@@ -56,6 +56,29 @@ struct HuggingFaceTokenizerTests {
         #expect(try ModelTokenizer(huggingFaceDirectory: directory).prefixesSpace)
     }
 
+    @Test func `canonically equivalent tokens keep separate ids and separate bytes`() throws {
+        // TinyLlama's vocabulary holds six pairs of distinct code points that
+        // Unicode considers canonically equivalent — Greek tonos against Greek
+        // oxia. Read through a `String`-keyed decoder, one of each pair
+        // overwrites the other and six ids decode to nothing, so Greek text
+        // comes back with characters missing and no error anywhere.
+        let directory = try ModelFixtures.require(
+            ModelFixtures.reference("TinyLlama-1.1B-Chat-v1.0"), "the published tokenizer")
+        let tokenizer = try ModelTokenizer(huggingFaceDirectory: directory)
+
+        for (tonos, oxia) in [
+            ("\u{03AF}", "\u{1F77}"), ("\u{03AC}", "\u{1F71}"), ("\u{03CC}", "\u{1F79}"),
+            ("\u{03AD}", "\u{1F73}"), ("\u{03AE}", "\u{1F75}"), ("\u{03CD}", "\u{1F7B}"),
+        ] {
+            let first = try #require(tokenizer.identifier(for: tonos))
+            let second = try #require(tokenizer.identifier(for: oxia))
+            #expect(first != second)
+            // And both decode to their own character rather than one to nothing.
+            #expect(tokenizer.decode([first]) == tonos)
+            #expect(tokenizer.decode([second]) == oxia)
+        }
+    }
+
     // MARK: - Where the chat template is read from
 
     @Test(arguments: [

@@ -1,6 +1,24 @@
 {
-  "originHash" : "01360e5592a0022a8edcd3fdddc079896e8fc4d95292ab000c1037f2c521adc7",
+  "originHash" : "822263fc013e9dd18c9f0e4e7e95d88fa9f1fbe75697dd13f7e2dbc77e8a457c",
   "pins" : [
+    {
+      "identity" : "adfoundation",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/g-cqd/ADFoundation.git",
+      "state" : {
+        "revision" : "1c18a999192d59127ca5df7f32251c5a165dcf8c",
+        "version" : "0.1.1"
+      }
+    },
+    {
+      "identity" : "adjson",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/g-cqd/ADJSON",
+      "state" : {
+        "revision" : "644b638147759451f90d558b7d8aefcc5426f749",
+        "version" : "0.1.1"
+      }
+    },
     {
       "identity" : "benchmark",
       "kind" : "remoteSourceControl",
@@ -107,6 +125,15 @@
       "state" : {
         "revision" : "0c0290ff6b24942dadb83a929ffaaa1481df04a2",
         "version" : "1.1.1"
+      }
+    },
+    {
+      "identity" : "swift-syntax",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swiftlang/swift-syntax.git",
+      "state" : {
+        "revision" : "79e4b74a295b6eb74a8b585e3a39d29e70c1dbd1",
+        "version" : "603.0.2"
       }
     },
     {

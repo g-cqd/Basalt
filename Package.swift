@@ -64,6 +64,40 @@ let package = Package(
         // encoded with special tokens *off* — so the engine drives the template
         // itself rather than through a wrapper that hides it.
         .package(url: "https://github.com/huggingface/swift-jinja", from: "2.4.2"),
+        // Reading `tokenizer.json`. Adopted for correctness first and speed
+        // second, though the speed is why it was looked at.
+        //
+        // Correctness: `Config` is decoded through `JSONDecoder`, whose keyed
+        // container hands key names out as Swift `String`s — and Swift compares
+        // strings by *canonical equivalence*. TinyLlama's vocabulary contains
+        // six pairs of distinct code points that are canonically equivalent
+        // (Greek tonos against Greek oxia, U+03AF against U+1F77 and five
+        // more). Each pair collapsed to one entry, so six token ids decoded to
+        // nothing and Greek text came back with characters missing, with no
+        // error anywhere. `BinaryDistinctString` exists in that library to
+        // prevent exactly this and never got the chance, because the loss
+        // happened inside Foundation before the keys reached it. Parsing bytes
+        // ourselves is the only way to keep them distinct.
+        //
+        // Speed, same run, release, on Llama 3.2's 17.2 MB file: `JSONDecoder`
+        // into that tree 6.87 s, the tape parse walked into the same tree
+        // 0.32 s. A whole tokenizer build went from about fourteen seconds to
+        // 1.03 s. The decoder is slow because `Config.init(from:)` tries `Int`,
+        // then `Float`, then `Bool` before `String`, so each of ~128k
+        // vocabulary strings pays three thrown-and-caught errors.
+        //
+        // Considered and rejected: `JSONSerialization` into
+        // `Config.init([NSString: Any])`, which needs no dependency. It fixes
+        // neither problem — it is `String`-keyed too, so it loses the same six
+        // entries — and its conversion ends in `fatalError` on an unrecognised
+        // type, i.e. a trap on input, in a library.
+        //
+        // `ADJSONCore` is the engine alone: Foundation-free, no swift-syntax,
+        // no macros, and built with `.strictMemorySafety()` as `BasaltCore` is.
+        // Pinned to the tag rather than `main`: at `main` it takes `aemi` on a
+        // branch, and a branch requirement would propagate into this package's
+        // graph, where everything else is pinned by version.
+        .package(url: "https://github.com/g-cqd/ADJSON", from: "0.1.1"),
     ],
     targets: [
         .target(name: "BasaltCore", swiftSettings: .strict),
@@ -78,6 +112,7 @@ let package = Package(
                 // already on disk or from a header already in memory.
                 .product(name: "Hub", package: "swift-transformers"),
                 .product(name: "Jinja", package: "swift-jinja"),
+                .product(name: "ADJSONCore", package: "ADJSON"),
             ],
             swiftSettings: .strict),
         .target(name: "BasaltBackends", dependencies: ["BasaltCore"], swiftSettings: .strict),

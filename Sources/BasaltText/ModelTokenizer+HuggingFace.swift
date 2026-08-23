@@ -235,12 +235,7 @@ extension ModelTokenizer {
 
     /// - Throws: ``TokenizerError/unreadableTokenizerFile(path:reason:)``.
     static func configuration(at url: URL) throws(TokenizerError) -> Config {
-        do {
-            return try JSONDecoder().decode(Config.self, from: try Data(contentsOf: url))
-        } catch {
-            throw TokenizerError.unreadableTokenizerFile(
-                path: url.path, reason: String(describing: error))
-        }
+        try HuggingFaceConfiguration.read(at: url)
     }
 
     /// The configuration at `url`, or `nil` when the file is not there.
