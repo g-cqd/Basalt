@@ -128,16 +128,26 @@ public struct DraftLengthPolicy: Sendable {
     ///   result, not a failure.
     /// - Complexity: O(``maximumDraftLength``).
     public var draftLength: Int {
+        // Plain decode is the incumbent and is evaluated first, so every later
+        // candidate has to unseat it rather than merely tie with it.
+        let plainSeconds = expectedSeconds(forDraftLength: 0)
+        guard plainSeconds > 0 else { return 0 }
         var best = 0
-        var bestRate = -Double.infinity
-        for length in 0...maximumDraftLength {
+        var bestRate = expectedTokens(forDraftLength: 0) / plainSeconds
+
+        for length in 1...Swift.max(maximumDraftLength, 1) where length <= maximumDraftLength {
             let seconds = expectedSeconds(forDraftLength: length)
             guard seconds > 0 else { continue }
             let rate = expectedTokens(forDraftLength: length) / seconds
-            // Strictly greater, so a tie keeps the shorter draft: equal
-            // predicted throughput at a shorter length is less work in flight
-            // and less to roll back when the estimate is wrong.
-            if rate > bestRate {
+            // A *relative* margin, not a bare `>`. At break-even — a draft
+            // costing exactly one target step against a perfect acceptance rate
+            // — the predicted throughput is algebraically identical at every
+            // length, and comparing raw doubles then picks whichever length
+            // happens to round up. The margin makes the tie resolve to the
+            // shorter draft, which is the right answer: equal predicted
+            // throughput at a shorter length is less work in flight and less to
+            // roll back when the estimate turns out wrong.
+            if rate > bestRate * (1 + 1e-9) {
                 bestRate = rate
                 best = length
             }

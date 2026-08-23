@@ -68,8 +68,16 @@ public enum SamplingPolicy: Sendable, Hashable {
 
     /// The index of the largest value, lowest index winning a tie.
     ///
+    /// Public because it is what "the model's answer" means for anyone
+    /// comparing two runs — a divergence study wants the token each run *would*
+    /// have chosen, which is this and not a draw from a distribution.
+    ///
+    /// The tie rule is stated rather than left to the loop: two logits can be
+    /// bit-identical, and a decoder whose answer then depended on iteration
+    /// order would not be reproducible.
+    ///
     /// - Complexity: O(*n*).
-    static func argmax(_ values: [Float]) -> Int {
+    public static func argmax(_ values: [Float]) -> Int {
         var best = 0
         var largest = -Float.infinity
         for index in 0..<values.count where values[index] > largest {
