@@ -97,6 +97,29 @@ struct ANENumericalVerificationTests {
         #expect(error < NumericalGate.tolerance, "the fused block drifted by \(error)")
     }
 
+    @Test(.enabled(if: ANERuntime.isAvailable), arguments: [1, 4, 16])
+    func `a whole transformer block matches the oracle`(sequence: Int) async throws {
+        // Sixteen nodes: a normalisation, three projections, two rotary
+        // embeddings, the attention core, an output projection, a residual and
+        // the whole gated feed-forward. One dispatch, and the deepest thing this
+        // gate has ever judged — the fp16 drift accumulates through eight
+        // chained reductions and a softmax.
+        let channels = 32
+        let positions = (0..<sequence).map { 11 + $0 * 3 }
+        let tables = RotaryFixture.tableMatrices(
+            headDimension: channels, heads: 1, positions: positions, theta: 10000,
+            pairing: .halved)
+        let error = try await NumericalGate.worstError(
+            try TransformerBlockFixture.wholeBlock(
+                channels: channels, hidden: 64, sequence: sequence),
+            inputs: [
+                "x": NumericalGate.activations(sequence: sequence, channels: channels),
+                "rcos": tables.cosines, "rsin": tables.sines,
+            ],
+            positions: positions)
+        #expect(error < NumericalGate.tolerance, "the whole block drifted by \(error) at S=\(sequence)")
+    }
+
     @Test(.enabled(if: ANERuntime.isAvailable))
     func `a multi-output region matches the oracle on every output`() async throws {
         // Also the regression test for surface binding: the outputs are q, k, v

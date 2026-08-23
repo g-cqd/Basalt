@@ -242,6 +242,16 @@ public struct MILLowering {
         return layout
     }
 
+    /// The layout of a named value, or `nil` when the name is a compiled-in
+    /// constant rather than a value in flight.
+    ///
+    /// The distinction is what tells a projection from a contraction: a `matmul`
+    /// whose right operand has a layout is contracting two activations, and one
+    /// whose right operand has none is reading a weight.
+    ///
+    /// - Complexity: O(1).
+    func valueLayout(of name: String) -> ANETensorLayout? { layouts[name] }
+
     /// The MIL identifier of an operand, whether it is a value or a constant.
     mutating func operand(_ name: String) throws(EngineError) -> String {
         if let identifier = constantIdentifiers[name] { return identifier }

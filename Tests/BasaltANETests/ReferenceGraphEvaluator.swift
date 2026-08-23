@@ -86,6 +86,13 @@ struct ReferenceGraphEvaluator {
         case .silu:
             return try activation(operand(0), gate: nil, kind: .silu)
         case .matmul:
+            // A weight on the right is a projection; a value on the right is one
+            // of attention's two contractions.
+            guard graph.constants[node.inputs[1]] != nil else {
+                return try contract(
+                    operand(0), try operand(1),
+                    transposeRight: node.attributes.transposeRight ?? true)
+            }
             return try project(operand(0), weightName: node.inputs[1], graph: graph, node: node)
         case .rmsNorm:
             let gain = node.inputs.count > 1 ? graph.constants[node.inputs[1]] : nil
@@ -131,6 +138,31 @@ struct ReferenceGraphEvaluator {
         var output = MutableTensor(dataType: .float32, shape: request.outputShape)
         try backend.matrixMultiply(request, into: &output)
         return Self.matrix(try output.toFloat32Array(), rows: input.count, columns: columns)
+    }
+
+    /// `input · other` or `input · otherᵀ`, through the same oracle projection.
+    ///
+    /// Attention's scores are `q · kᵀ` and its weighted values are `attn · V`,
+    /// so the two differ only in whether the right operand is transposed first.
+    /// Routing both through ``ReferenceBackend/matrixMultiply(_:into:)`` — whose
+    /// native form is `m` rows of `k` against `n` rows of `k` — means the
+    /// untransposed case transposes here, explicitly, where it can be read.
+    private func contract(
+        _ input: Matrix, _ other: Matrix, transposeRight: Bool
+    ) throws -> Matrix {
+        let rows = other.count
+        let columns = other.first?.count ?? 0
+        let right =
+            transposeRight
+            ? other
+            : (0..<columns).map { column in (0..<rows).map { other[$0][column] } }
+        let request = try MatrixMultiplyRequest(
+            input: try Self.view(input, name: "left"),
+            weights: try Self.view(right, name: "right"))
+        var output = MutableTensor(dataType: .float32, shape: request.outputShape)
+        try backend.matrixMultiply(request, into: &output)
+        return Self.matrix(
+            try output.toFloat32Array(), rows: input.count, columns: right.count)
     }
 
     private func normalise(

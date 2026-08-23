@@ -137,16 +137,28 @@ extension MILLowering {
 
     /// How a `matmul` node has to be spelled for the shapes it connects.
     struct MatmulPlan {
-        /// Declared shape of the weight constant.
+        /// Which of the four spellings a `matmul` node becomes.
+        enum Form {
+            /// A projection over `[1, C, 1, S]`: a 1x1 convolution.
+            case convolution
+            /// A genuinely two-dimensional `[M, K]` by `[N, K]`.
+            case matrix
+            /// Attention scores: two `[1, C, 1, S]` values contracted over the
+            /// channel axis into `[Sq, Sk]`.
+            case scores
+            /// Attention's weighted values: `[Sq, Sk]` against a `[1, C, 1, Sk]`
+            /// value, back into `[1, C, 1, Sq]`.
+            case context
+        }
+
+        let form: Form
+        /// Declared shape of the weight constant, when there is one.
         let weight: [Int]
-        /// Whether the weight is the right operand of a `matmul` rather than the
-        /// kernel of a convolution.
-        let isConvolution: Bool
         /// `transpose_y`, meaningless for the convolution form.
         let transposeRight: Bool
     }
 
-    /// Chooses between a 1x1 convolution and a `matmul`.
+    /// Chooses among the four spellings a `matmul` node can take.
     ///
     /// **The choice is the performance.** A projection over `[1, C, 1, S]` is a
     /// 1x1 convolution — that is the form that measured 9534 GFLOP/s with its
@@ -154,19 +166,24 @@ extension MILLowering {
     /// genuinely two-dimensional region uses `matmul`, which measured about 15%
     /// slower on the same arithmetic.
     ///
-    /// Both forms read the engine's weight layout — `n` rows of `k`, innermost
-    /// `k` — without repacking: a convolution kernel is `[Cout, Cin, 1, 1]` and
-    /// a transposed `matmul` right operand is `[N, K]`, and those are the same
-    /// bytes in the same order.
+    /// Both weight-bearing forms read the engine's weight layout — `n` rows of
+    /// `k`, innermost `k` — without repacking: a convolution kernel is
+    /// `[Cout, Cin, 1, 1]` and a transposed `matmul` right operand is `[N, K]`,
+    /// and those are the same bytes in the same order.
+    ///
+    /// The other two are attention's own contractions, where the right operand
+    /// is a value rather than a weight. They are the reason this returns a form
+    /// rather than a flag; see `MILLowering+Attention.swift`.
     ///
     /// - Complexity: O(1).
     func matmulPlan(_ node: GraphNode) throws(EngineError) -> MatmulPlan {
         let output = try layout(of: node.output.name)
         let input = try layout(of: node.inputs[0])
+        let right = valueLayout(of: node.inputs[1])
         let transposeRight = node.attributes.transposeRight ?? true
-        switch (input, output) {
+        switch (input, output, right) {
         case (.channelSequence(let inputChannels, let inputSequence),
-              .channelSequence(let outputChannels, let outputSequence)):
+              .channelSequence(let outputChannels, let outputSequence), nil):
             guard inputSequence == outputSequence else {
                 throw refusal(
                     "matmul \(node.output.name): a 1x1 convolution keeps the sequence length, "
@@ -179,23 +196,27 @@ extension MILLowering {
                         + "a transpose this lowering does not emit")
             }
             return MatmulPlan(
-                weight: [outputChannels, inputChannels, 1, 1], isConvolution: true,
+                form: .convolution, weight: [outputChannels, inputChannels, 1, 1],
                 transposeRight: true)
-        case (.matrix(let rows, let inner), .matrix(let outputRows, let columns)):
+        case (.matrix(let rows, let inner), .matrix(let outputRows, let columns), _):
             guard rows == outputRows else {
                 throw refusal(
                     "matmul \(node.output.name): row count \(rows) becomes \(outputRows)")
             }
             return MatmulPlan(
-                weight: transposeRight ? [columns, inner] : [inner, columns],
-                isConvolution: false, transposeRight: transposeRight)
+                form: .matrix, weight: transposeRight ? [columns, inner] : [inner, columns],
+                transposeRight: transposeRight)
+        case (.channelSequence, .matrix, .channelSequence),
+             (.matrix, .channelSequence, .channelSequence):
+            return try attentionPlan(node, input: input, output: output, right: right)
         default:
             throw refusal(
                 "matmul \(node.output.name): "
                     + "\(ANETensorLayout.milShape(input.milDimensions)) to "
                     + "\(ANETensorLayout.milShape(output.milDimensions)) is neither a 1x1 "
-                    + "convolution over [1, C, 1, S] nor a two-dimensional matmul; rank-3 "
-                    + "matmul is unverified on build \(ANEGraphConstraints.verifiedBuild)")
+                    + "convolution over [1, C, 1, S], nor a two-dimensional matmul, nor one of "
+                    + "attention's two contractions; rank-3 matmul is unverified on build "
+                    + "\(ANEGraphConstraints.verifiedBuild)")
         }
     }
 
@@ -208,7 +229,8 @@ extension MILLowering {
         let plan = try matmulPlan(node)
         let x = try operand(node.inputs[0])
         let weight = try operand(node.inputs[1])
-        if plan.isConvolution {
+        switch plan.form {
+        case .convolution:
             let padType = emitter.stringConstant("valid", stem: "conv_pad_type")
             let strides = emitter.int32VectorConstant([1, 1], stem: "conv_strides")
             let padding = emitter.int32VectorConstant([0, 0, 0, 0], stem: "conv_pad")
@@ -220,15 +242,18 @@ extension MILLowering {
                     ("dilations", dilations), ("groups", groups), ("pad", padding),
                     ("pad_type", padType), ("strides", strides), ("weight", weight), ("x", x),
                 ])
-            return
+        case .matrix:
+            let transposeX = emitter.boolConstant(false, stem: "matmul_transpose_x")
+            let transposeY = emitter.boolConstant(plan.transposeRight, stem: "matmul_transpose_y")
+            emitter.operation(
+                "matmul", result: result, dimensions: output.milDimensions,
+                arguments: [
+                    ("transpose_x", transposeX), ("transpose_y", transposeY), ("x", x),
+                    ("y", weight),
+                ])
+        case .scores, .context:
+            try emitAttention(node, result, output, form: plan.form)
         }
-        let transposeX = emitter.boolConstant(false, stem: "matmul_transpose_x")
-        let transposeY = emitter.boolConstant(plan.transposeRight, stem: "matmul_transpose_y")
-        emitter.operation(
-            "matmul", result: result, dimensions: output.milDimensions,
-            arguments: [
-                ("transpose_x", transposeX), ("transpose_y", transposeY), ("x", x), ("y", weight),
-            ])
     }
 
     // MARK: - Reductions and normalisations

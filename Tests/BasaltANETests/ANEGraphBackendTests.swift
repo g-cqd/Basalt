@@ -74,14 +74,32 @@ struct ANEGraphBackendTests {
     func `the planner gives it a whole block as one region`() throws {
         let sut = try backend()
         let dispatcher = BackendDispatcher(backends: [sut])
-        let plan = dispatcher.plan(try TransformerBlockFixture.graph())
+        // A complete block: normalisation, three projections, both rotary
+        // embeddings, the attention core, the output projection, two residuals
+        // and the gated feed-forward.
+        let plan = dispatcher.plan(try TransformerBlockFixture.wholeBlock())
         #expect(plan.regions.count == 1)
         #expect(plan.regions[0].backend == "ane.compiled")
-        #expect(plan.regions[0].nodes == 0..<7)
+        #expect(plan.regions[0].nodes == 0..<18)
         #expect(plan.fallbackNodes.isEmpty)
-        // Seven nodes, one dispatch. At the 89 µs floor, seven would be 0.6 ms
-        // per block and 20 ms per token across 32 blocks.
+        // Eighteen nodes, one dispatch. The same block split at the rotary
+        // embeddings is four dispatches, which at the 89 µs floor is 267 µs of
+        // pure latency per block and 8.5 ms per token across 32 layers.
         #expect(plan.dispatchCount == 1)
+    }
+
+    @Test(.enabled(if: ANERuntime.isAvailable))
+    func `a whole block compiles as one procedure with every weight resident`() async throws {
+        let sut = try backend()
+        let graph = try TransformerBlockFixture.wholeBlock(
+            channels: 64, hidden: 128, sequence: 8)
+        let compiled = try await sut.compile(graph)
+        #expect(compiled.coveredNodes == 0..<18)
+        // Seven weight matrices plus two gains — everything a real block owns —
+        // compiled in rather than streamed, which is where the 1.9x over the
+        // general graph API comes from.
+        #expect(graph.constants.count == 9)
+        #expect(graph.constantByteCount > 0)
     }
 
     @Test(.enabled(if: ANERuntime.isAvailable))

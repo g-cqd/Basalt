@@ -61,6 +61,7 @@ let benchmarks: @Sendable () -> Void = {
     // Whole fused regions on the accelerator, in GFLOP/s and GFLOP/J. Skipped
     // with a printed reason on a machine that has no such hardware.
     registerAcceleratorBenchmarks()
+    registerBlockFusionBenchmarks()
 }
 
 /// Registers one matrix-multiply benchmark.

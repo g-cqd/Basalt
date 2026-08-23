@@ -6,10 +6,12 @@ import Foundation
 
 /// A fused transformer feed-forward, built the way the planner hands one over.
 ///
-/// The largest region of a modern transformer block that this hardware takes as
-/// one procedure: pre-normalisation, a gated feed-forward, and a residual —
-/// seven nodes, three weight-bearing projections. What stops it being the whole
-/// block is the rotary embedding, which has no MIL spelling here.
+/// Pre-normalisation, a gated feed-forward, and a residual — seven nodes, three
+/// weight-bearing projections. It used to be the largest region a modern
+/// transformer block could be cut into, because the rotary embedding was
+/// recorded as having no MIL spelling; it has one, and `WholeTransformerBlock`
+/// is the fixture that measures the difference. This one stays as the baseline
+/// that number is a multiple of.
 enum FusedBlock {
     /// Multiply-accumulates, counted as two FLOPs each — the same accounting
     /// every other number in this package uses, so they compare directly.
@@ -232,7 +234,7 @@ private func benchmarkReferenceBlock(
 }
 
 /// Prints the measurement in a form that can be pasted into a calibration file.
-private func report(
+func report(
     _ name: String, iterations: Int, rate: Double, efficiency: Double,
     _ measurement: EnergyMeasurement
 ) {
@@ -260,7 +262,7 @@ private func report(
 
 extension Double {
     /// Rounds for display, so a pasted calibration entry is not fifteen digits.
-    fileprivate func rounded(to places: Int) -> Double {
+    func rounded(to places: Int) -> Double {
         var scale = 1.0
         for _ in 0..<places { scale *= 10 }
         return (self * scale).rounded() / scale
