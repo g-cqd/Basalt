@@ -1,0 +1,136 @@
+/// The measurements taken on the machine this engine was written for.
+///
+/// Every number here was measured on **MacBookPro17,1, Apple M1 (4P+4E, 8-core
+/// GPU, 16-core ANE), 16 GiB, macOS 27.0 build 26A5388g**, by the probe harness
+/// in `/tmp/mlceiling` and the Core ML PoC in `/tmp/anepoc`. They are data, not
+/// policy: replace the file and the dispatcher changes its mind.
+///
+/// Entries exist for backends this package does not yet contain — the matrix
+/// coprocessor, the GPU's `simdgroup_matrix` path, MPSGraph's ANE routing.
+/// That is intentional. The measurements are the durable part of this work and
+/// the code is the perishable part, so the numbers are recorded where the next
+/// backend author will find them rather than in a commit message.
+extension CalibrationProfile {
+    public static let appleM1 = CalibrationProfile(
+        machine: "MacBookPro17,1 / Apple M1 (4P+4E, 8-core GPU, 16-core ANE h13g), 16 GiB",
+        osBuild: "26A5388g",
+        capturedAt: "2026-08-23",
+        backends: [
+            // The correctness oracle. Scalar Swift over dequantised weights: no
+            // vector intrinsics, no blocking, chosen for legibility. Measured,
+            // not guessed, and the numbers say plainly that it is not a
+            // performance path: an fp32 decode GEMV at 3072x3072 takes 11.0 ms
+            // against the 0.6 ms the memory roof allows, so it runs at 3.4 GB/s
+            // where the machine sustains 54-59.
+            //
+            // The interesting part is what quantisation does to it. The same
+            // GEMV in Q4_K moves 3.6x fewer weight bytes and takes *longer* —
+            // 15 ms against 11 — because unpacking costs more than the bytes it
+            // saves. This backend is on the compute roof, not the memory one,
+            // which is exactly the inversion a real backend must not have and
+            // exactly why an oracle is kept separate from a fast path.
+            "cpu.neon.reference": PerformanceProfile(
+                throughputGFLOPS: [.float32: 1.7, .float16: 1.7],
+                achievedBandwidthGBs: 3.4,
+                submissionOverheadSeconds: 0,
+                provenance: "Benchmarks/KernelBenchmarks, p50 of 437 samples, "
+                    + "GEMV f32 3072x3072 = 11.0 ms; release build, this machine",
+            ),
+
+            // The matrix coprocessor through inline assembly, P-cluster,
+            // single-threaded, accumulating in fp32.
+            //
+            // 1163 GFLOP/s measured against a double-precision reference, and a
+            // verified kernel reaches 1337 of a ~1410 ceiling — 95% of it. The
+            // 3046 figure quoted earlier in this package's history is the
+            // *fp16-accumulate* op and is numerically unusable: 2049 + 1.0
+            // returns 2048.0. The array issues 1024 multiply-accumulates per
+            // slot whatever the input precision, so asking for fp32
+            // accumulation costs exactly 2x and there is no way to buy it back.
+            //
+            // No submission cost at all: the instructions issue from the
+            // calling thread.
+            "cpu.amx": PerformanceProfile(
+                throughputGFLOPS: [.float16: 1163.0, .float32: 1163.0],
+                achievedBandwidthGBs: 61.6,
+                submissionOverheadSeconds: 0,
+                provenance: "inline asm, P-cluster, QOS_CLASS_USER_INTERACTIVE, fp32-accumulate "
+                    + "matfp mode 3, 42/42 self-checks against a double-precision reference",
+            ),
+
+            // The best fp16 GEMM reachable without private API on the CPU.
+            "cpu.bnns": PerformanceProfile(
+                throughputGFLOPS: [.float16: 1283.0, .float32: 1000.0],
+                achievedBandwidthGBs: 61.6,
+                submissionOverheadSeconds: 0,
+                provenance: "bnns.c BNNSMatMul, single-threaded, median of 5",
+            ),
+
+            // Hand-written register-tiled Metal: the floor of the GPU range,
+            // and the reason a naive Metal port of a CPU kernel is a
+            // pessimisation rather than an optimisation.
+            "gpu.metal.registerTiled": PerformanceProfile(
+                throughputGFLOPS: [.float32: 259.0],
+                achievedBandwidthGBs: 56.6,
+                submissionOverheadSeconds: 0.000_08,
+                provenance: "gpu.m gemm_f32_reg, command-buffer GPU timer, median of 7",
+            ),
+
+            // The same GPU, the same shapes, using the matrix instructions:
+            // 4.8x the register-tiled kernel.
+            "gpu.metal.simdgroup": PerformanceProfile(
+                throughputGFLOPS: [.float16: 1244.0, .float32: 900.0],
+                achievedBandwidthGBs: 56.6,
+                submissionOverheadSeconds: 0.000_08,
+                provenance: "gpu.m gemm_f16_simd (simdgroup_matrix 64x64), GPU timer, median of 7",
+            ),
+
+            "gpu.mps": PerformanceProfile(
+                throughputGFLOPS: [.float16: 1918.0, .float32: 1200.0],
+                achievedBandwidthGBs: 56.6,
+                submissionOverheadSeconds: 0.000_15,
+                provenance: "mps.m MPSMatrixMultiplication, GPU timer, median of 7",
+            ),
+
+            // MPSGraph pinned to the GPU with the private allowedComputeDevices
+            // key. Faster than MPS proper, and still not the fast path.
+            "gpu.mpsgraph": PerformanceProfile(
+                throughputGFLOPS: [.float16: 2287.0, .float32: 1400.0],
+                achievedBandwidthGBs: 56.6,
+                submissionOverheadSeconds: 0.000_15,
+                provenance: "MPSGraph forced GPU-only, output-verified against a "
+                    + "double-precision reference; ~215 GFLOP/J",
+            ),
+
+            // MPSGraph left to its own devices in fp16 silently routes to the
+            // accelerator: 5115 GFLOP/s at ~327 GFLOP/J, 2.2x the same graph
+            // forced onto the GPU.
+            "ane.mpsgraph": PerformanceProfile(
+                throughputGFLOPS: [.float16: 5115.0],
+                achievedBandwidthGBs: 27.5,
+                submissionOverheadSeconds: 0.000_115,
+                provenance: "MPSGraph fp16 default routing, output-verified; dispatch floor "
+                    + "measured at 0.112 ms (C=1024) and 0.116 ms (C=4096)",
+            ),
+
+            // The same silicon reached through a hand-built compiled region
+            // with its weights resident as constants: 9534 GFLOP/s and ~1003
+            // GFLOP/J, 1.9x the general graph API and five times the GPU's
+            // energy efficiency. The difference is residency — weights compiled
+            // in rather than streamed as inputs.
+            //
+            // The submission cost is why this backend must be given whole
+            // blocks. 89-116 µs per dispatch, *independent of shape*: a decode
+            // step is latency-bound, and one dispatch per layer over 32 layers
+            // is 3.7 ms of floor per token, capping the machine near 270 tokens
+            // per second however fast the arithmetic is.
+            "ane.compiled": PerformanceProfile(
+                throughputGFLOPS: [.float16: 9534.0],
+                achievedBandwidthGBs: 27.5,
+                submissionOverheadSeconds: 0.000_089,
+                provenance: "hand-built compiled region, weights resident as constants, "
+                    + "output-verified against a double-precision reference; "
+                    + "energy from IOReport PMP per-block millijoule counters, unentitled",
+            ),
+        ])
+}

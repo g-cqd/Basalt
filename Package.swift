@@ -1,0 +1,94 @@
+// swift-tools-version: 6.4
+
+import PackageDescription
+
+/// A local inference engine built as a *plugin host*: the core owns nothing but
+/// protocols, a capability model, and a dispatcher, and every compute backend
+/// and every model format arrives from outside it.
+///
+/// The shape is a direct consequence of measurement rather than taste. On this
+/// machine the fastest way to do a prefill GEMM and the fastest way to do a
+/// decode GEMV are *different pieces of silicon*, and the spread across public
+/// APIs for the same fp16 GEMM is 20x (259 GFLOP/s for register-tiled Metal up
+/// to 5189 for MPSGraph's fp16 default path). A design that hardcodes one
+/// backend throws away most of the machine. So the core asks each backend what
+/// it can do and how fast it measured, and picks per operation and per shape.
+///
+/// Deliberately absent from this package: any private API. The AMX inline asm,
+/// the MPSGraph ANE routing, and the `_ANEClient` path all sit behind
+/// ``ComputeBackend`` and arrive later without the core changing.
+let package = Package(
+    name: "Basalt",
+    platforms: [.macOS(.v27)],
+    products: [
+        .library(name: "BasaltCore", targets: ["BasaltCore"]),
+        .library(name: "BasaltFormats", targets: ["BasaltFormats"]),
+        .library(name: "BasaltBackends", targets: ["BasaltBackends"]),
+    ],
+    dependencies: [
+        // The standard's benchmark requirement, and the only way to produce the
+        // calibration data the dispatcher consumes without hand-rolling a
+        // harness. Considered and rejected: XCTest's `measure`, which reports a
+        // mean and a standard deviation rather than the percentiles a hitch
+        // shows up in and cannot emit machine-readable output; and a bespoke
+        // timing loop, which is what `/tmp/mlceiling` already is and which would
+        // have to re-solve warm-up, outlier rejection and allocation counting.
+        .package(url: "https://github.com/ordo-one/benchmark", from: "1.29.0")
+    ],
+    targets: [
+        .target(name: "BasaltCore", swiftSettings: .strict),
+        .target(name: "BasaltFormats", dependencies: ["BasaltCore"], swiftSettings: .strict),
+        .target(name: "BasaltBackends", dependencies: ["BasaltCore"], swiftSettings: .strict),
+        .testTarget(
+            name: "BasaltCoreTests", dependencies: ["BasaltCore"], swiftSettings: .strict),
+        .testTarget(
+            name: "BasaltFormatsTests",
+            dependencies: ["BasaltFormats", "BasaltCore"],
+            swiftSettings: .strict),
+        .testTarget(
+            name: "BasaltBackendsTests",
+            dependencies: ["BasaltBackends", "BasaltCore", "BasaltFormats"],
+            swiftSettings: .strict),
+        .executableTarget(
+            name: "BasaltBenchmarks",
+            dependencies: [
+                "BasaltBackends", "BasaltCore", "BasaltFormats",
+                .product(name: "Benchmark", package: "benchmark"),
+            ],
+            path: "Benchmarks/BasaltBenchmarks",
+            swiftSettings: .strictBorrowingThirdParty,
+            plugins: [.plugin(name: "BenchmarkPlugin", package: "benchmark")]),
+    ]
+)
+
+extension [SwiftSetting] {
+    /// Warnings as errors plus complete concurrency checking, so a data race or
+    /// an unhandled case fails the build rather than a review.
+    ///
+    /// `strictMemorySafety` matters more here than in a pure-domain package:
+    /// tensor data is mapped memory read through raw pointers, and the setting
+    /// forces every such access to be spelled `unsafe` at the call site so the
+    /// small set of places that need auditing stays visible.
+    static var strict: Self {
+        [
+            .swiftLanguageMode(.v6),
+            .strictMemorySafety(),
+            .treatAllWarnings(as: .error),
+        ]
+    }
+
+    /// ``strict`` without strict memory safety, for the one target that calls
+    /// into a dependency not written under that rule.
+    ///
+    /// The benchmark harness exposes a mutable global and unsafe-typed
+    /// primitives, so adopting the setting here would mean scattering `unsafe`
+    /// over someone else's API rather than over anything this package can
+    /// audit. Everything shipped as a library keeps the full setting; nothing
+    /// in this target is linked into one.
+    static var strictBorrowingThirdParty: Self {
+        [
+            .swiftLanguageMode(.v6),
+            .treatAllWarnings(as: .error),
+        ]
+    }
+}

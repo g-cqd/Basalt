@@ -1,0 +1,49 @@
+import Foundation
+import Testing
+
+/// Real model files this suite validates against.
+///
+/// Kept outside the repository — a 100 MB checkpoint has no place in git — and
+/// discovered rather than required, so the suite still builds and mostly runs
+/// on a machine that has not fetched them. A test that needs one skips with a
+/// message naming the file, which is more useful than a green run that quietly
+/// tested nothing.
+enum ModelFixtures {
+    /// Where the harness puts downloaded models.
+    static let directory = URL(fileURLWithPath: "/tmp/basalt-models")
+
+    /// Six quantisations of the same 135M model.
+    ///
+    /// Six of one model rather than one of six models on purpose: the tensors
+    /// are the same weights at different bit rates, so dequantising each and
+    /// comparing against the fp16 build validates every block layout against a
+    /// known answer without needing llama.cpp in the loop.
+    static func gguf(_ quantisation: String) -> URL {
+        directory.appendingPathComponent("SmolLM2-135M-Instruct-\(quantisation).gguf")
+    }
+
+    static var allGGUFQuantisations: [String] {
+        ["Q4_0", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0", "f16"]
+    }
+
+    /// An MLX 4-bit export, in the Hugging Face cache layout.
+    static var mlxDirectory: URL? {
+        let cache = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(
+                ".cache/huggingface/hub/models--mlx-community--Llama-3.2-3B-Instruct-4bit/snapshots")
+        guard
+            let snapshots = try? FileManager.default.contentsOfDirectory(
+                at: cache, includingPropertiesForKeys: nil)
+        else { return nil }
+        return snapshots.first { FileManager.default.fileExists(
+            atPath: $0.appendingPathComponent("config.json").path)
+        }
+    }
+
+    /// Skips the calling test unless `url` exists.
+    static func require(_ url: URL, _ comment: Comment) throws -> URL {
+        try #require(
+            FileManager.default.fileExists(atPath: url.path) ? url : nil,
+            "fixture missing: \(url.path) — \(comment.description)")
+    }
+}

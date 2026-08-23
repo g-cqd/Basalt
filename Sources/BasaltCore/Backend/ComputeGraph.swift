@@ -1,0 +1,198 @@
+/// A region of a model, described so that a backend which compiles can compile
+/// it once and run it per token.
+///
+/// **Why this exists at all.** The fastest unit on this machine measured 9534
+/// GFLOP/s in fp16 when the whole computation was handed to it as one compiled
+/// procedure with its weights resident, against 5115 through a general graph
+/// API and 2287 on the GPU. But it also has a **dispatch floor of 89-116 µs
+/// that does not depend on shape** — 0.112 ms at C=1024 and 0.116 ms at C=4096
+/// — so a single-token decode is purely latency-bound. Dispatching once per
+/// layer costs 32 × 0.115 ms ≈ 3.7 ms per token and caps the machine at about
+/// 270 tokens per second *however fast the arithmetic is*.
+///
+/// A protocol that only offered per-operation primitives could therefore never
+/// use that unit well. This is the second level of participation: a backend is
+/// handed a region — ideally the whole model, at minimum a transformer block —
+/// compiles it once, and pays the floor once per token instead of once per
+/// operation.
+///
+/// **Deliberately not a compiler IR.** No control flow, no dynamic shapes, no
+/// subgraphs. It is a static single-assignment list of tensor operations with
+/// named values, which is the least that can express a transformer block and
+/// the most that every target can lower without a pass manager. A backend
+/// lowers it to whatever it speaks; nothing in this file knows what that is.
+public struct ComputeGraph: Sendable {
+    /// A name for the region, used in diagnostics and as a compilation cache
+    /// key.
+    public let name: String
+
+    /// Values supplied at execution time — activations, positions, the KV
+    /// cache.
+    public let inputs: [GraphValue]
+
+    /// Values read back after execution.
+    public let outputs: [GraphValue]
+
+    /// Weights, to be compiled *into* the region rather than passed in.
+    ///
+    /// This is the field that earns the 1.9x. The hand-built path beat the
+    /// general graph API because its weights were resident constants rather
+    /// than streamed inputs; a backend that treats these as inputs gets the
+    /// lower number.
+    public let constants: [String: TensorView]
+
+    /// Operations in dependency order. Every node's inputs are either graph
+    /// inputs, constants, or the output of an earlier node.
+    public let nodes: [GraphNode]
+
+    public init(
+        name: String,
+        inputs: [GraphValue],
+        outputs: [GraphValue],
+        constants: [String: TensorView] = [:],
+        nodes: [GraphNode]
+    ) {
+        self.name = name
+        self.inputs = inputs
+        self.outputs = outputs
+        self.constants = constants
+        self.nodes = nodes
+    }
+
+    /// Checks that every value a node reads is defined before it.
+    ///
+    /// - Throws: ``EngineError/malformedField(_:)`` naming the first
+    ///   undefined value. Cheap, and it turns a class of lowering bug into a
+    ///   message instead of a compile failure inside a backend's toolchain,
+    ///   where the diagnostics are someone else's.
+    /// - Complexity: O(*nodes* · *operands*).
+    public func validate() throws(EngineError) {
+        var defined = Set(inputs.map(\.name))
+        defined.formUnion(constants.keys)
+        for node in nodes {
+            for operand in node.inputs where !defined.contains(operand) {
+                throw EngineError.malformedField(
+                    "graph \(name): node \(node.operation.rawValue) reads undefined \(operand)")
+            }
+            defined.insert(node.output.name)
+        }
+        for output in outputs where !defined.contains(output.name) {
+            throw EngineError.malformedField("graph \(name): output \(output.name) is never defined")
+        }
+    }
+
+    /// Bytes of weight this region would compile in.
+    ///
+    /// - Complexity: O(*constants*).
+    public var constantByteCount: Int {
+        constants.values.reduce(0) { $0 + $1.descriptor.byteCount }
+    }
+}
+
+/// A named tensor flowing through a graph.
+public struct GraphValue: Sendable, Hashable {
+    public let name: String
+    public let shape: TensorShape
+
+    /// Element type at this edge.
+    ///
+    /// Not decoration. On build 26A5388g the accelerator's compiler **rejects
+    /// fp32, int32, int8 and uint8 on a region's inputs and outputs** — only
+    /// fp16 is accepted — so a graph whose boundary types are wrong fails at
+    /// compile rather than at run, and the type has to be visible here for a
+    /// backend to reject it early. Interior edges are less restricted.
+    public let dataType: TensorDataType
+
+    public init(name: String, shape: TensorShape, dataType: TensorDataType) {
+        self.name = name
+        self.shape = shape
+        self.dataType = dataType
+    }
+}
+
+/// One operation in a graph.
+public struct GraphNode: Sendable {
+    public let operation: GraphOperation
+    public let inputs: [String]
+    public let output: GraphValue
+    public let attributes: GraphAttributes
+
+    public init(
+        operation: GraphOperation, inputs: [String], output: GraphValue,
+        attributes: GraphAttributes = GraphAttributes()
+    ) {
+        self.operation = operation
+        self.inputs = inputs
+        self.output = output
+        self.attributes = attributes
+    }
+}
+
+/// The operations a graph region may contain.
+///
+/// A small, closed set, chosen as the intersection of what a transformer needs
+/// and what the accelerator's compiler accepts on this build. Two absences are
+/// deliberate and load-bearing:
+///
+/// - There is no `reciprocalSquareRoot`. It is **rejected at compile** on build
+///   26A5388g, so an RMS normalisation expressed with one cannot be lowered.
+///   ``rmsNorm`` is therefore a node in its own right, and a backend that has
+///   no fused form composes it from `mul`, `reduceMean`, `add` and a division.
+/// - There is no `clip`, for the same reason.
+///
+/// Anything outside this set belongs to the per-operation path.
+public enum GraphOperation: String, Sendable, Hashable, Codable, CaseIterable {
+    case identity
+    case add
+    case subtract
+    case multiply
+    case matmul
+    case softmax
+    case layerNorm
+    /// Present as a node rather than composed, because the obvious composition
+    /// needs a reciprocal square root and that op does not compile here.
+    case rmsNorm
+    case reduceMean
+    case exponential
+    case absolute
+    case relu
+    case sigmoid
+    case tanh
+    case gelu
+    case silu
+    /// Rotary embedding. Not in the accepted op set, so a graph containing one
+    /// is expected to be split around it — which the planner does by falling
+    /// back to per-operation for the nodes a backend rejects.
+    case rope
+}
+
+/// Per-node parameters, kept in one struct so adding one is not a protocol
+/// change.
+public struct GraphAttributes: Sendable, Hashable {
+    /// Epsilon for a normalisation.
+    public var epsilon: Float?
+    /// Axis for a reduction or a softmax; negative counts from the innermost.
+    public var axis: Int?
+    /// Scale applied before a softmax.
+    public var scale: Float?
+    /// Whether a matmul transposes its second operand. The engine's weights are
+    /// stored `n` rows of `k`, so a linear projection is `A · Bᵀ` and this is
+    /// normally true.
+    public var transposeRight: Bool?
+    /// RoPE base.
+    public var theta: Float?
+    /// RoPE pairing.
+    public var pairing: RotaryPairing?
+
+    public init(
+        epsilon: Float? = nil, axis: Int? = nil, scale: Float? = nil,
+        transposeRight: Bool? = nil, theta: Float? = nil, pairing: RotaryPairing? = nil
+    ) {
+        self.epsilon = epsilon
+        self.axis = axis
+        self.scale = scale
+        self.transposeRight = transposeRight
+        self.theta = theta
+        self.pairing = pairing
+    }
+}
