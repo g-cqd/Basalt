@@ -374,16 +374,17 @@ struct InMemoryKeyValueCacheTests {
         }
     }
 
-    @Test func `a quantised cache is declared but not yet built`() throws {
-        // The packing abstraction carries the intent so a future quantised
-        // cache is a new implementation rather than a new protocol. This one
-        // stores fp16, which is the precision the accelerator's boundary
-        // accepts, and says so instead of silently storing something else.
-        let quantised = try KeyValueCacheShape(
-            layerCount: 1, keyValueHeadCount: 1, headDimension: 32, capacity: 8,
-            storage: .q8_0, budgetBytes: .max)
-        #expect(throws: EngineError.unsupportedQuantisation("key/value cache storage q8_0")) {
-            try InMemoryKeyValueCache(shape: quantised)
+    @Test func `a packing this cache does not store is refused by name`() throws {
+        // The packing abstraction carries the intent, so an unimplemented layout
+        // is a refusal naming itself rather than a silent substitution. `q8_0`
+        // is stored — see the int8 suite — and the block packings are not: a
+        // super-block spanning 256 elements cannot address one position of one
+        // head without decoding its neighbours.
+        let unimplemented = try KeyValueCacheShape(
+            layerCount: 1, keyValueHeadCount: 1, headDimension: 256, capacity: 8,
+            storage: .q4_K, budgetBytes: .max)
+        #expect(throws: EngineError.unsupportedQuantisation("key/value cache storage q4_K")) {
+            try InMemoryKeyValueCache(shape: unimplemented)
         }
     }
 }
