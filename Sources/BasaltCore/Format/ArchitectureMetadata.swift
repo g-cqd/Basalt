@@ -112,6 +112,24 @@ public struct ArchitectureMetadata: Sendable, Hashable {
         keyValueHeadCount > 0 ? headCount / keyValueHeadCount : 1
     }
 
+    /// The key/value head that query head `queryHead` reads.
+    ///
+    /// Grouped-query attention is the normal case — eight key/value heads
+    /// against thirty-two query heads is routine — and this mapping is the one
+    /// piece of it that can be silently wrong: reading the neighbouring head's
+    /// keys produces fluent text that means nothing, which no norm-based check
+    /// catches.
+    ///
+    /// Written as `queryHead * keyValueHeadCount / headCount` rather than as
+    /// `queryHead / groupedQueryFactor` because the two differ when the counts
+    /// do not divide. Every checkpoint in the wild divides, but the division
+    /// form maps the last query head *outside* the cache when they do not, and
+    /// an out-of-range read is a crash rather than a refusal.
+    public func keyValueHead(forQueryHead queryHead: Int) -> Int {
+        guard headCount > 0, keyValueHeadCount > 0 else { return 0 }
+        return Swift.min(queryHead * keyValueHeadCount / headCount, keyValueHeadCount - 1)
+    }
+
     /// Bytes of KV cache one token costs at `dataType`, across all layers.
     ///
     /// Worth having on the metadata because it is the number that decides

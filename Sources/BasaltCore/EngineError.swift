@@ -68,4 +68,16 @@ public enum EngineError: Error, Sendable, Hashable {
 
     /// A calibration file could not be read or does not match the schema.
     case invalidCalibration(String)
+
+    // MARK: Cache
+
+    /// A key/value cache was asked to hold more positions than it was built
+    /// for, and its eviction policy does not permit dropping any.
+    ///
+    /// Both numbers are carried because the fix is always one of them: shorten
+    /// the step, raise the capacity, or choose a rolling window. Distinct from
+    /// ``allocationTooLarge(requested:limit:)``, which is about bytes at
+    /// construction; this is about positions at run time, and the cache has
+    /// already refused to reallocate.
+    case cacheCapacityExceeded(requested: Int, capacity: Int)
 }

@@ -306,6 +306,21 @@ public struct MutableTensor: Sendable {
         }
     }
 
+    /// A read-only view of this tensor, for handing an intermediate result to a
+    /// primitive that takes one.
+    ///
+    /// Zero-copy: `Data` slices share storage, so this is a retain. The view
+    /// keeps the bytes alive independently, which means mutating the tensor
+    /// afterwards copies rather than corrupting the view — correct, but it is
+    /// why a hot loop should finish with a view before writing again.
+    ///
+    /// - Complexity: O(1).
+    public func view(named name: String = "intermediate") throws(EngineError) -> TensorView {
+        let descriptor = try TensorDescriptor(
+            name: name, shape: shape, quantisation: .none(dataType), dataOffset: 0)
+        return try TensorView(descriptor: descriptor, bytes: bytes)
+    }
+
     /// The values as `Float`, for tests and for callers that want a plain
     /// array. Copies, and says so in the name's absence of "view".
     public func toFloat32Array() throws(EngineError) -> [Float] {
