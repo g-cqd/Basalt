@@ -94,15 +94,18 @@ extension MetalBackend {
         let activations = try Self.activationFloat32(request.input)
         let outputBytes = shape.columns * TensorDataType.float32.byteWidth
 
+        let packing = MetalPacking.of(scheme)
+        // The dense kernels consume one element per unit; the quantised ones
+        // consume what four packed bytes decode to.
+        let unitsPerRow = packing?.unitCount(forElements: shape.inner) ?? shape.inner
+        let blockSize = Swift.max(scheme.blockElementCount, 1)
         var parameters = GEMVParams(
             columns: UInt32(shape.inner), rowCount: UInt32(shape.columns),
-            rowStride: UInt32(stride), weightOffset: 0)
-        var planeParameters = DequantiseParams(
-            unitCount: 0, weightOffset: 0,
-            groupSize: UInt32(scheme.blockElementCount),
-            groupsPerRow: UInt32(shape.inner / Swift.max(scheme.blockElementCount, 1)))
+            rowStride: UInt32(stride), weightOffset: 0,
+            unitsPerRow: UInt32(unitsPerRow), groupSize: UInt32(blockSize),
+            groupsPerRow: UInt32(shape.inner / blockSize))
         let planes = try siblingPlanes(
-            of: request.weights, needed: MetalPacking.of(scheme)?.hasSiblingPlanes ?? false)
+            of: request.weights, needed: packing?.hasSiblingPlanes ?? false)
 
         var failure: EngineError?
         var produced: Data?
@@ -128,9 +131,6 @@ extension MetalBackend {
                 if let planes {
                     encoder.setBuffer(planes.scales, offset: 0, index: 4)
                     encoder.setBuffer(planes.biases, offset: 0, index: 5)
-                    unsafe encoder.setBytes(
-                        &planeParameters, length: MemoryLayout<DequantiseParams>.stride,
-                        index: 6)
                 }
             }
             guard failure == nil else { return }

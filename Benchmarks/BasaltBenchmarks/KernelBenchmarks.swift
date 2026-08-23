@@ -58,6 +58,10 @@ let benchmarks: @Sendable () -> Void = {
         name: "dequantise mlx4/64 4 Mi weights", sut: sut,
         scheme: .mlxAffine(bits: 4, groupSize: 64))
 
+    // The GPU against the same shapes, which is where the inversion above is
+    // meant to disappear: a packing that moves fewer bytes must take less time.
+    registerMetalBenchmarks()
+
     // Whole fused regions on the accelerator, in GFLOP/s and GFLOP/J. Skipped
     // with a printed reason on a machine that has no such hardware.
     registerAcceleratorBenchmarks()
