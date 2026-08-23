@@ -74,7 +74,6 @@ const char *basalt_ane_probe_detail(void) { return probeDetail; }
 @interface BasaltANEModelBox : NSObject
 @property(nonatomic, strong) id model;
 @property(nonatomic, strong) id request;
-@property(nonatomic, copy) NSString *bundlePath;
 /// `(__bridge id)IOSurfaceRef`, retained by the arrays.
 @property(nonatomic, strong) NSMutableArray *inputSurfaces;
 @property(nonatomic, strong) NSMutableArray *outputSurfaces;
@@ -84,6 +83,19 @@ const char *basalt_ane_probe_detail(void) { return probeDetail; }
 
 @implementation BasaltANEModelBox
 @end
+
+/// Serialises every model-lifecycle call into the daemon.
+///
+/// Compiling, loading and unloading all go through one system service, and
+/// driving them concurrently from several threads produces sporadic failures
+/// with no `NSError` attached — a compile that simply returns NO. Measured:
+/// sequential compiles of the same content succeed indefinitely, concurrent
+/// ones fail perhaps one time in three.
+///
+/// Serialising costs nothing that matters. These are once-per-region
+/// operations of hundreds of milliseconds; the arithmetic path, `evaluate`, is
+/// deliberately *not* under this lock and stays concurrent across models.
+static pthread_mutex_t lifecycleLock = PTHREAD_MUTEX_INITIALIZER;
 
 static void copyError(char *buffer, size_t capacity, NSString *phase, NSError *error) {
     if (!buffer || capacity == 0) return;
@@ -121,6 +133,7 @@ BasaltANEModel *basalt_ane_model_create(
             strlcpy(error, "a region needs at least one input and one output", error_capacity);
         return NULL;
     }
+    pthread_mutex_lock(&lifecycleLock);
     @autoreleasepool {
         NSError *nsError = nil;
         NSData *milData = [NSData dataWithBytes:mil_text length:mil_length];
@@ -135,21 +148,34 @@ BasaltANEModel *basalt_ane_model_create(
             milData, weightsDictionary, nil);
         if (!descriptor) {
             copyError(error, error_capacity, @"descriptor", nil);
+            pthread_mutex_unlock(&lifecycleLock);
             return NULL;
         }
         id model = ((id(*)(Class, SEL, id))objc_msgSend)(
             modelClass, @selector(inMemoryModelWithDescriptor:), descriptor);
         if (!model) {
             copyError(error, error_capacity, @"model", nil);
+            pthread_mutex_unlock(&lifecycleLock);
             return NULL;
         }
 
         // The bundle has to exist on disk under the model's own identifier, or
         // compilation fails with `verifyBundleAtPath: invalid model`.
+        //
+        // That identifier is a hash of the model's *content*, so two identical
+        // regions want the same directory — and one finishing would delete the
+        // bundle the other was still compiling from, which surfaces as
+        // `issueSandboxExtensionForPath: file access failure` from whichever
+        // lost. Measured: the bundle is needed only until `load` returns, after
+        // which the model evaluates correctly with the directory gone. So the
+        // whole window is serialised and the directory is removed inside it,
+        // leaving nothing for a second caller to collide with.
+        //
         NSString *identifier = ((id(*)(id, SEL))objc_msgSend)(model, @selector(hexStringIdentifier));
         NSString *bundlePath =
             [NSTemporaryDirectory() stringByAppendingPathComponent:identifier];
         NSFileManager *files = NSFileManager.defaultManager;
+
         [files createDirectoryAtPath:[bundlePath stringByAppendingPathComponent:@"weights"]
             withIntermediateDirectories:YES
                              attributes:nil
@@ -158,25 +184,24 @@ BasaltANEModel *basalt_ane_model_create(
                   atomically:YES];
         [weightData writeToFile:[bundlePath stringByAppendingPathComponent:@"weights/weight.bin"]
                      atomically:YES];
-
         BOOL ok = ((BOOL(*)(id, SEL, unsigned, id, NSError **))objc_msgSend)(
             model, @selector(compileWithQoS:options:error:), kQoS, @{}, &nsError);
-        if (!ok) {
-            copyError(error, error_capacity, @"compile", nsError);
-            [files removeItemAtPath:bundlePath error:nil];
-            return NULL;
+        NSString *phase = @"compile";
+        if (ok) {
+            phase = @"load";
+            ok = ((BOOL(*)(id, SEL, unsigned, id, NSError **))objc_msgSend)(
+                model, @selector(loadWithQoS:options:error:), kQoS, @{}, &nsError);
         }
-        ok = ((BOOL(*)(id, SEL, unsigned, id, NSError **))objc_msgSend)(
-            model, @selector(loadWithQoS:options:error:), kQoS, @{}, &nsError);
+        [files removeItemAtPath:bundlePath error:nil];
+
         if (!ok) {
-            copyError(error, error_capacity, @"load", nsError);
-            [files removeItemAtPath:bundlePath error:nil];
+            copyError(error, error_capacity, phase, nsError);
+            pthread_mutex_unlock(&lifecycleLock);
             return NULL;
         }
 
         BasaltANEModelBox *box = [BasaltANEModelBox new];
         box.model = model;
-        box.bundlePath = bundlePath;
         box.inputSurfaces = [NSMutableArray arrayWithCapacity:input_count];
         box.outputSurfaces = [NSMutableArray arrayWithCapacity:output_count];
         box.inputCapacities = [NSMutableArray arrayWithCapacity:input_count];
@@ -220,10 +245,12 @@ BasaltANEModel *basalt_ane_model_create(
             wrappedInputs, inputIndices, wrappedOutputs, outputIndices, nil, nil, @0);
         if (!box.request) {
             copyError(error, error_capacity, @"request", nil);
-            [files removeItemAtPath:bundlePath error:nil];
+            pthread_mutex_unlock(&lifecycleLock);
             return NULL;
         }
-        return (BasaltANEModel *)CFBridgingRetain(box);
+        BasaltANEModel *handle = (BasaltANEModel *)CFBridgingRetain(box);
+        pthread_mutex_unlock(&lifecycleLock);
+        return handle;
     }
 }
 
@@ -310,13 +337,16 @@ int32_t basalt_ane_model_evaluate(BasaltANEModel *model, char *error, size_t err
 
 void basalt_ane_model_destroy(BasaltANEModel *model) {
     if (!model) return;
+    // Under the same lock as creation: an unload racing another model's compile
+    // is one of the ways the daemon returns a bare NO.
+    pthread_mutex_lock(&lifecycleLock);
     @autoreleasepool {
         BasaltANEModelBox *box = CFBridgingRelease(model);
         NSError *unloadError = nil;
+        // No bundle to clean up: it was removed as soon as `load` returned,
+        // which is the last moment anything reads it.
         ((BOOL(*)(id, SEL, unsigned, NSError **))objc_msgSend)(
             box.model, @selector(unloadWithQoS:error:), kQoS, &unloadError);
-        if (box.bundlePath) {
-            [NSFileManager.defaultManager removeItemAtPath:box.bundlePath error:nil];
-        }
     }
+    pthread_mutex_unlock(&lifecycleLock);
 }
