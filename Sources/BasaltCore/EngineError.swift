@@ -50,6 +50,26 @@ public enum EngineError: Error, Sendable, Hashable {
     /// The named tensor is not in this model.
     case missingTensor(name: String)
 
+    /// The checkpoint needs an architectural feature this runtime does not
+    /// implement.
+    ///
+    /// **Why this is its own case rather than a `malformedField`.** Nothing is
+    /// wrong with the file: it is a perfectly good Gemma, or a Qwen2 with
+    /// attention biases, and some other engine runs it. What is wrong is that
+    /// running it *here* would mean silently dropping a term from the
+    /// arithmetic, and a transformer missing one term does not crash or produce
+    /// noise — it produces fluent text that means something slightly different.
+    /// That failure is invisible to every downstream check, so the only safe
+    /// place to catch it is at load, by name.
+    ///
+    /// - Parameters:
+    ///   - feature: what the checkpoint wants, in the runtime's own vocabulary
+    ///     — `sliding-window attention`, `QK normalisation`, `attention bias`.
+    ///   - detail: the evidence, so the refusal can be checked without a
+    ///     debugger: the metadata key that said so, or the tensor whose presence
+    ///     gave it away.
+    case unsupportedArchitecture(feature: String, detail: String)
+
     // MARK: Dispatch and compute
 
     /// No registered backend accepted the operation. Carries the description so

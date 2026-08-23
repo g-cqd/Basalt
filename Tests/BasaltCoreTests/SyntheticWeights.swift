@@ -1,0 +1,97 @@
+import Foundation
+
+@testable import BasaltCore
+
+/// A checkpoint that exists only as names, shapes and header keys.
+///
+/// The architectural refusals are decisions about *what a file declares*, not
+/// about what its weights hold, so testing them against a 100 MB download would
+/// be testing the download. This builds a ``ModelWeights`` whose tensors are all
+/// real enough to be named and none of which is ever read — which is exactly the
+/// surface ``ArchitectureSupport`` inspects.
+enum SyntheticWeights {
+    /// One mapping, shared by every placement. Its contents are irrelevant: the
+    /// refusals are header decisions and never fault a page.
+    private static let backing: MappedFile? = {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("basalt-synthetic-weights.bin")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try? Data(count: 1 << 16).write(to: url)
+        }
+        return try? MappedFile(contentsOf: url)
+    }()
+
+    /// A llama-shaped checkpoint, plus whatever extra tensors and keys a test
+    /// wants to add to it.
+    ///
+    /// - Parameters:
+    ///   - architecture: the family name, which prefixes every GGUF key.
+    ///   - layers: how many blocks to name.
+    ///   - extraTensors: names to add on top of the nine per block.
+    ///   - metadata: header keys to add.
+    static func llama(
+        architecture: String = "llama",
+        layers: Int = 2,
+        headDimension: Int = 16,
+        contextLength: Int = 4096,
+        vocabularySize: Int = 32,
+        tiesWordEmbeddings: Bool = false,
+        sparsity: SparseActivation? = nil,
+        extraTensors: [String] = [],
+        metadata: [(String, MetadataValue)] = []
+    ) throws -> ModelWeights {
+        guard let file = backing else { throw SyntheticFixtureError.unavailable }
+        let width = 64
+        var names = ["token_embd.weight", "output_norm.weight"]
+        for layer in 0..<layers {
+            names += [
+                "blk.\(layer).attn_norm.weight", "blk.\(layer).attn_q.weight",
+                "blk.\(layer).attn_k.weight", "blk.\(layer).attn_v.weight",
+                "blk.\(layer).attn_output.weight", "blk.\(layer).ffn_norm.weight",
+                "blk.\(layer).ffn_gate.weight", "blk.\(layer).ffn_up.weight",
+                "blk.\(layer).ffn_down.weight",
+            ]
+        }
+        names += extraTensors
+
+        var placements: [TensorPlacement] = []
+        for name in names {
+            // The embedding is the one tensor whose declared shape is checked,
+            // so it gets the layout a real one has: one row per token.
+            let dimensions = name == "token_embd.weight" ? [width, vocabularySize] : [4, 1]
+            placements.append(
+                TensorPlacement(
+                    descriptor: try TensorDescriptor(
+                        name: name, shape: try TensorShape(dimensions),
+                        quantisation: .none(.float32), dataOffset: 0),
+                    file: file, baseOffset: 0))
+        }
+
+        return ModelWeights(
+            format: "synthetic",
+            sourcePath: "/dev/null",
+            architecture: ArchitectureMetadata(
+                architecture: architecture,
+                layerCount: layers,
+                embeddingDimension: width,
+                feedForwardDimension: width * 2,
+                headCount: 4,
+                keyValueHeadCount: 4,
+                headDimension: headDimension,
+                vocabularySize: vocabularySize,
+                contextLength: contextLength,
+                normEpsilon: 1e-5,
+                ropeTheta: 10000,
+                ropePairing: .interleaved,
+                activation: .silu,
+                tiesWordEmbeddings: tiesWordEmbeddings,
+                sparsity: sparsity),
+            tokenizer: .absent,
+            metadata: ModelMetadata(metadata),
+            placements: placements)
+    }
+}
+
+/// The one way building a synthetic checkpoint can fail: the temporary file
+/// backing every placement could not be mapped.
+enum SyntheticFixtureError: Error { case unavailable }
