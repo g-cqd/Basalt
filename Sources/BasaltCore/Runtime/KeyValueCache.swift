@@ -151,6 +151,15 @@ extension KeyValueCache {
     /// writer appending concurrently. The protocol already says a cache belongs
     /// to one sequence, and speculation is that sequence stepping twice.
     ///
+    /// **This form assumes every layer of the cache is in use.** A cache
+    /// allocated for a whole checkpoint but driven by a model that runs only
+    /// some of its blocks — which is exactly how a draft model is built from a
+    /// prefix — has permanently empty layers past that depth, and this refuses
+    /// rather than skipping them, because it cannot tell an empty layer that is
+    /// empty on purpose from one that a caller forgot to fill. Drive such a
+    /// cache with ``truncate(toLength:layer:)`` over the range actually
+    /// written.
+    ///
     /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` naming the
     ///   shortest layer against the requested length.
     /// - Complexity: O(*layers*).
