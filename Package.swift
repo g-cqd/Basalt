@@ -100,16 +100,16 @@ let package = Package(
         .target(
             name: "BasaltANE", dependencies: ["BasaltCore", "CBasaltANE"],
             swiftSettings: .strict),
-        // The GPU. Two `.metal` files rather than one because the quantised
-        // decoders are templates that only the kernels in their own translation
-        // unit instantiate, and splitting them the other way — a shared header —
-        // would depend on how SwiftPM invokes the Metal compiler rather than on
-        // anything this package controls. `.process` compiles both into a single
-        // `default.metallib` inside the target's resource bundle, which
-        // `Bundle.module` finds.
+        // The GPU. `.process` on the two `.metal` files compiles both into a
+        // single `default.metallib` inside the target's resource bundle, which
+        // `Bundle.module` finds; `QuantisedDecoders.h` is excluded because it is
+        // reached by a quoted `#include` from the file beside it rather than by
+        // anything SwiftPM needs to know about, and listing it as a resource
+        // would copy a header into a shipped bundle.
         .target(
             name: "BasaltMetal",
             dependencies: ["BasaltCore"],
+            exclude: ["QuantisedDecoders.h"],
             resources: [.process("Dense.metal"), .process("Quantised.metal")],
             swiftSettings: .strict),
         // Per-block energy and exact DRAM byte counters, from IOReport. C for

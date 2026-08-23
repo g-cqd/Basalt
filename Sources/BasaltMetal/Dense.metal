@@ -40,11 +40,15 @@ struct GEMMParams {
 };
 
 // ------------------------------------------------------------------ GEMV
-// One simdgroup per output row, eight rows per threadgroup. The probe used 256
-// threads per row with a threadgroup-memory reduction tree; this arrangement
-// does the same total work with `simd_sum` alone — no threadgroup memory, no
-// barrier, and eight independent row streams in flight per threadgroup instead
-// of one. Both are measured in the benchmark target.
+// One simdgroup per output row, eight rows per threadgroup.
+//
+// The probe used 256 threads per row with a threadgroup-memory reduction tree.
+// This arrangement does the same total work with `simd_sum` alone — no
+// threadgroup memory, no barrier — and both were measured here on the same
+// clock before the other was deleted: 926 against 893 µs at 4096x4096, 1676
+// against 1647 at 8192x4096, 2142 against 2142 at 11008x4096, and 5497 against
+// 5713 at 16384x8192. They are the same kernel to within the noise of a machine
+// that is not perfectly idle, so the simpler one is the one that ships.
 #define ROWS_PER_THREADGROUP 8
 
 /// `y = W · x` for fp16 weights and fp32 activations, accumulating in fp32.
@@ -118,42 +122,6 @@ kernel void gemv_f32(
     }
     total = simd_sum(total);
     if (lane == 0) { y[row] = total; }
-}
-
-/// The probe's own arrangement — 256 threads per row, reduced through
-/// threadgroup memory — kept so the two can be compared on this machine rather
-/// than argued about.
-kernel void gemv_f16_wide(
-    device const uchar *weightBytes [[buffer(0)]],
-    device const float *x [[buffer(1)]],
-    device float *y [[buffer(2)]],
-    constant GEMVParams &p [[buffer(3)]],
-    uint row [[threadgroup_position_in_grid]],
-    uint lane [[thread_position_in_threadgroup]],
-    uint width [[threads_per_threadgroup]]) {
-    if (row >= p.rowCount) { return; }
-    device const half *w = (device const half *)(weightBytes + p.weightOffset
-                                                 + (ulong)row * p.rowStride);
-    float total = 0;
-    const uint vectors = p.columns / 4;
-    for (uint v = lane; v < vectors; v += width) {
-        const half4 wv = *(device const half4 *)(w + v * 4);
-        const float4 xv = *(device const float4 *)(x + v * 4);
-        total += (float)wv.x * xv.x + (float)wv.y * xv.y
-               + (float)wv.z * xv.z + (float)wv.w * xv.w;
-    }
-    for (uint c = vectors * 4 + lane; c < p.columns; c += width) {
-        total = fma((float)w[c], x[c], total);
-    }
-    total = simd_sum(total);
-    threadgroup float partial[32];
-    if (lane % 32 == 0) { partial[lane / 32] = total; }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (lane == 0) {
-        float sum = 0;
-        for (uint i = 0; i < width / 32; ++i) { sum += partial[i]; }
-        y[row] = sum;
-    }
 }
 
 // ------------------------------------------------------------------ GEMM

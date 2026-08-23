@@ -7,7 +7,6 @@ import BasaltCore
 /// probe time on a user's machine.
 enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvFloat16 = "gemv_f16"
-    case gemvFloat16Wide = "gemv_f16_wide"
     case gemvFloat32 = "gemv_f32"
     case gemmFloat16 = "gemm_f16"
     case gemmFloat32 = "gemm_f32"
