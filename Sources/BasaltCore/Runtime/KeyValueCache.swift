@@ -88,6 +88,45 @@ public protocol KeyValueCache: AnyObject, Sendable {
         _ plane: KeyValuePlane, layer: Int, head: Int, into destination: inout MutableTensor
     ) throws(EngineError)
 
+    /// Drops the newest positions of `layer`, keeping the oldest `length` of
+    /// the ones currently resident.
+    ///
+    /// **Why the protocol needs this.** Speculation writes positions it may not
+    /// keep. A draft model proposes *k* tokens, the target verifies all *k* in
+    /// one pass — which means all *k* were appended to both caches before either
+    /// model knew how many were correct — and a rejection at position *j* has to
+    /// leave both caches holding exactly *j*. Without truncation the only way
+    /// back is ``reset()`` and a re-prefill of the whole conversation, which
+    /// costs more than speculation saves and makes the technique pointless.
+    ///
+    /// **The unit is resident positions, not absolute ones.** `length` is
+    /// compared against ``length(ofLayer:)`` and nothing else. Under
+    /// ``KeyValueCacheEviction/refuse`` the two numberings coincide because
+    /// nothing was ever dropped; under ``KeyValueCacheEviction/slidingWindow``
+    /// they do not, and the absolute position this keeps up to is
+    /// `evictedCount(ofLayer:) + length`. Truncation removes from the *newest*
+    /// end and eviction from the oldest, so they compose: the documented
+    /// invariant that the cache holds absolute positions `e ..< e + n` survives
+    /// both.
+    ///
+    /// Truncation never un-evicts. ``evictedCount(ofLayer:)`` is unchanged by
+    /// this call, because the bytes behind an evicted position have already
+    /// been overwritten by a newer one and no bookkeeping can bring them back.
+    ///
+    /// - Parameter length: positions to keep, `0 ... length(ofLayer:)`.
+    ///   Truncating to the current length is a no-op; truncating to zero empties
+    ///   the layer.
+    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` for a `length`
+    ///   that is negative or greater than what is resident — refused rather than
+    ///   clamped, because a caller asking to keep more than exists has lost
+    ///   track of its own accepted prefix, and silently keeping what happens to
+    ///   be there would hand it positions from a rejected draft.
+    /// - Complexity: O(1). Nothing is deallocated, nothing is moved, and nothing
+    ///   is zeroed: the bytes past the new length simply stop being reachable
+    ///   through ``read(_:layer:head:into:)``, exactly as they are after
+    ///   ``reset()``.
+    func truncate(toLength length: Int, layer: Int) throws(EngineError)
+
     /// Forgets everything, keeping the memory.
     ///
     /// A new conversation must not cost a reallocation of gigabytes, so this
@@ -97,6 +136,45 @@ public protocol KeyValueCache: AnyObject, Sendable {
 }
 
 extension KeyValueCache {
+    /// Drops the newest positions of *every* layer, keeping the oldest `length`.
+    ///
+    /// The form a speculative rollback actually wants: a rejected draft is
+    /// rejected for the whole model, not for one block, and a cache left with
+    /// layers of different lengths would attend over a different number of
+    /// positions in each — which produces fluent output that is wrong, the
+    /// failure mode nothing downstream can detect.
+    ///
+    /// **Every layer is checked before any layer is changed**, so a `length`
+    /// that is too long for one of them leaves all of them alone. That check is
+    /// not a transaction: this type synchronises per call, so the guarantee
+    /// holds for the one sequence a cache belongs to and not against a second
+    /// writer appending concurrently. The protocol already says a cache belongs
+    /// to one sequence, and speculation is that sequence stepping twice.
+    ///
+    /// **This form assumes every layer of the cache is in use.** A cache
+    /// allocated for a whole checkpoint but driven by a model that runs only
+    /// some of its blocks — which is exactly how a draft model is built from a
+    /// prefix — has permanently empty layers past that depth, and this refuses
+    /// rather than skipping them, because it cannot tell an empty layer that is
+    /// empty on purpose from one that a caller forgot to fill. Drive such a
+    /// cache with ``truncate(toLength:layer:)`` over the range actually
+    /// written.
+    ///
+    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` naming the
+    ///   shortest layer against the requested length.
+    /// - Complexity: O(*layers*).
+    public func truncate(toLength length: Int) throws(EngineError) {
+        for layer in 0..<shape.layerCount {
+            let resident = self.length(ofLayer: layer)
+            guard length >= 0, length <= resident else {
+                throw EngineError.shapeMismatch(expected: [resident], actual: [length])
+            }
+        }
+        for layer in 0..<shape.layerCount {
+            try truncate(toLength: length, layer: layer)
+        }
+    }
+
     /// Bytes this cache streams for one more token, at its current length.
     ///
     /// The term the dispatcher's roofline needs. It is not a property of the

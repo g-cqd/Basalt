@@ -37,6 +37,9 @@ public final class InMemoryKeyValueCache: KeyValueCache {
     private struct Storage {
         var keys: MutableTensor
         var values: MutableTensor
+        /// fp16 group scales, one plane each, empty for an unquantised cache.
+        var keyScales: MutableTensor
+        var valueScales: MutableTensor
         /// Slot the next position of each layer goes into.
         var nextSlot: [Int]
         /// Positions resident per layer.
@@ -47,21 +50,39 @@ public final class InMemoryKeyValueCache: KeyValueCache {
 
     private let state: Mutex<Storage>
 
+    /// The int8 codec, or `nil` when this cache stores floats directly.
+    ///
+    /// Held rather than derived per call because the group arithmetic is
+    /// evaluated once per element of every read, and a read at long context is
+    /// the largest thing a decode step does.
+    private let quantised: QuantisedKeyValuePlane?
+
     /// Allocates the whole cache.
     ///
-    /// - Throws: ``EngineError/unsupportedQuantisation(_:)`` for a packing this
-    ///   implementation does not store. fp16 is the baseline because it is the
-    ///   precision the accelerator's region boundary accepts; fp32 is offered
-    ///   for a caller checking arithmetic against an exact reference. A
-    ///   quantised cache is describable by ``KeyValueCacheShape`` and is not
-    ///   built here — refusing by name is what keeps that a future
-    ///   implementation rather than a silent substitution.
+    /// Three packings are stored. fp16 is the baseline because it is the
+    /// precision the accelerator's region boundary accepts; fp32 is offered for
+    /// a caller checking arithmetic against an exact reference; and
+    /// ``QuantisationScheme/q8_0`` stores int8 codes under one fp16 scale per
+    /// 32 elements, at 1.0625 bytes per element against fp16's 2 — a 46.9% cut
+    /// in the traffic that dominates long-context decode. What the third costs
+    /// in output quality is measured, not assumed; see
+    /// ``QuantisedKeyValuePlane`` for why its groups run along the element axis.
+    ///
+    /// - Throws: ``EngineError/unsupportedQuantisation(_:)`` naming any other
+    ///   packing. Refusing by name is what keeps an unimplemented layout a
+    ///   refusal rather than a silent substitution.
     /// - Complexity: O(*shape.byteCount*), once. The allocation is zero-filled
     ///   and never grows.
     public init(shape: KeyValueCacheShape) throws(EngineError) {
-        guard case .none(let element) = shape.storage,
-            element == .float16 || element == .float32
-        else {
+        let element: TensorDataType
+        switch shape.storage {
+        case .none(let type) where type == .float16 || type == .float32:
+            element = type
+            self.quantised = nil
+        case .q8_0:
+            element = .int8
+            self.quantised = QuantisedKeyValuePlane(shape: shape)
+        default:
             throw EngineError.unsupportedQuantisation(
                 "key/value cache storage \(shape.storage)")
         }
@@ -78,18 +99,33 @@ public final class InMemoryKeyValueCache: KeyValueCache {
             shape: try TensorShape([
                 shape.capacity, shape.headDimension, shape.keyValueHeadCount, shape.layerCount,
             ]))
+        // Empty rather than absent when unquantised, so that `residentByteCount`
+        // stays the whole footprint and every path below can read the planes
+        // without asking whether they exist.
+        let empty = try TensorShape([0])
+        let keyScales = MutableTensor(
+            dataType: .float16, shape: try quantised?.scaleShape(.keys) ?? empty)
+        let valueScales = MutableTensor(
+            dataType: .float16, shape: try quantised?.scaleShape(.values) ?? empty)
         let zeroes = [Int](repeating: 0, count: shape.layerCount)
         self.state = Mutex(
             Storage(
-                keys: keys, values: values, nextSlot: zeroes, length: zeroes, evicted: zeroes))
+                keys: keys, values: values, keyScales: keyScales, valueScales: valueScales,
+                nextSlot: zeroes, length: zeroes, evicted: zeroes))
     }
 
     /// Bytes actually held, as opposed to the bytes the shape says are needed.
     ///
     /// Exposed so that "nothing reallocated" is assertable rather than asserted:
-    /// a reset or a wrap that grew the buffer would show here.
+    /// a reset or a wrap that grew the buffer would show here. The scale planes
+    /// are counted, because a quantised cache whose scales were unaccounted for
+    /// would report a footprint 6% below what it actually occupies — and the
+    /// point of quantising the cache is the footprint.
     public var residentByteCount: Int {
-        state.withLock { $0.keys.bytes.count + $0.values.bytes.count }
+        state.withLock {
+            $0.keys.bytes.count + $0.values.bytes.count
+                + $0.keyScales.bytes.count + $0.valueScales.bytes.count
+        }
     }
 
     public func length(ofLayer layer: Int) -> Int {
@@ -100,6 +136,32 @@ public final class InMemoryKeyValueCache: KeyValueCache {
     public func evictedCount(ofLayer layer: Int) -> Int {
         guard shape.layerCount > layer, layer >= 0 else { return 0 }
         return state.withLock { $0.evicted[layer] }
+    }
+
+    public func truncate(toLength length: Int, layer: Int) throws(EngineError) {
+        try validate(layer: layer, head: 0)
+        let failure: EngineError? = state.withLock { storage in
+            let resident = storage.length[layer]
+            guard length >= 0, length <= resident else {
+                return EngineError.shapeMismatch(expected: [resident], actual: [length])
+            }
+            // Rewinding the write cursor is the whole operation. The ring is
+            // addressed only through `nextSlot` and `length`, so moving the
+            // cursor back by the number of dropped positions makes them
+            // unreachable and makes their slots the next ones written — which is
+            // what lets a rejected draft be overwritten by the corrected token
+            // without a single byte moving.
+            let dropped = resident - length
+            storage.nextSlot[layer] =
+                (storage.nextSlot[layer] + shape.capacity - dropped) % shape.capacity
+            storage.length[layer] = length
+            // `evicted` is deliberately untouched: those positions were
+            // overwritten by newer ones long before this call, so the oldest
+            // absolute position the cache holds is unchanged by dropping the
+            // newest.
+            return nil
+        }
+        if let failure { throw failure }
     }
 
     public func reset() {
@@ -144,8 +206,15 @@ public final class InMemoryKeyValueCache: KeyValueCache {
                     requested: resident + tokenCount, capacity: shape.capacity)
             }
             let startSlot = storage.nextSlot[layer]
-            switch storage.keys.dataType {
-            case .float32:
+            switch (storage.keys.dataType, quantised) {
+            case (.int8, .some(let codec)):
+                codec.scatter(keyValues, plane: .keys, into: &storage.keys,
+                    scales: &storage.keyScales, layer: layer, tokenCount: tokenCount,
+                    startSlot: startSlot)
+                codec.scatter(valueValues, plane: .values, into: &storage.values,
+                    scales: &storage.valueScales, layer: layer, tokenCount: tokenCount,
+                    startSlot: startSlot)
+            case (.float32, _):
                 scatter(keyValues, as: Float.self, plane: .keys, into: &storage.keys,
                     layer: layer, tokenCount: tokenCount, startSlot: startSlot)
                 scatter(valueValues, as: Float.self, plane: .values, into: &storage.values,
@@ -217,8 +286,13 @@ public final class InMemoryKeyValueCache: KeyValueCache {
             // window has wrapped and the seam elsewhere afterwards.
             let start = (storage.nextSlot[layer] + shape.capacity - resident) % shape.capacity
             let source = plane == .keys ? storage.keys : storage.values
-            switch source.dataType {
-            case .float32:
+            switch (source.dataType, quantised) {
+            case (.int8, .some(let codec)):
+                codec.gather(source,
+                    scales: plane == .keys ? storage.keyScales : storage.valueScales,
+                    plane: plane, layer: layer, head: head, start: start, length: resident,
+                    into: &destination)
+            case (.float32, _):
                 gather(source, as: Float.self, plane: plane, layer: layer, head: head,
                     start: start, length: resident, into: &destination)
             default:
