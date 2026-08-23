@@ -17,13 +17,23 @@ public struct MILProgram: Sendable, Equatable {
     /// Constants, packed in the layout ``ANEWeightsBlob`` documents.
     public let weights: Data
 
-    /// Graph input names in the order the procedure's signature declares them.
+    /// Graph inputs **in surface-index order**, which is ASCII byte order of
+    /// their MIL identifier — *not* the order the signature declares them.
     ///
-    /// The runtime binds buffers by index, so this array *is* the calling
-    /// convention. Keeping it beside the text means the two cannot drift.
+    /// This is the calling convention, and it is not the one the text suggests.
+    /// Measured: a procedure `main(zulu, alpha)` computing `zulu - alpha`, given
+    /// 5 on surface 0 and 2 on surface 1, returns **-3**. The compiler binds
+    /// `alpha` to surface 0 because `alpha` sorts first, and the declaration
+    /// order is decoration.
+    ///
+    /// Nothing says so, and a region with one input and one output — which is
+    /// every example anyone publishes — cannot reveal it. The first thing it
+    /// breaks is an attention block returning `q`, `k` and `v`, which come back
+    /// as `k`, `q`, `v` and produce output that is wrong in a way no shape check
+    /// can catch.
     public let inputs: [MILBinding]
 
-    /// Graph output names in the order the procedure returns them.
+    /// Graph outputs in surface-index order. Same rule, same reason.
     public let outputs: [MILBinding]
 
     public init(text: String, weights: Data, inputs: [MILBinding], outputs: [MILBinding]) {
@@ -39,22 +49,61 @@ public struct MILProgram: Sendable, Equatable {
 
 /// One edge of a compiled region, and how many bytes the runtime must give it.
 public struct MILBinding: Sendable, Equatable {
-    /// The name the graph used, not the mangled MIL identifier — callers bind by
-    /// the name they wrote.
+    /// The name the graph used. Callers bind by the name they wrote.
     public let name: String
+
+    /// The mangled identifier in the emitted text.
+    ///
+    /// Carried because it, not ``name``, decides which surface index this edge
+    /// gets: the compiler sorts liveins and liveouts into ASCII byte order of
+    /// this string. Two graph values whose names differ only in a character the
+    /// mangling flattens can therefore swap surfaces, which is why the mangling
+    /// guarantees uniqueness rather than merely legality.
+    public let milIdentifier: String
 
     /// The accepted layout this edge was classified as.
     public let layout: ANETensorLayout
 
-    /// Bytes of fp16 storage this edge needs.
+    /// Bytes the caller's densely-packed tensor occupies.
     ///
     /// Boundary tensors are fp16 and nothing else compiles, so this is exactly
     /// two per element rather than a lookup on a data type.
     public var byteCount: Int { layout.elementCount * 2 }
 
-    public init(name: String, layout: ANETensorLayout) {
+    /// Bytes the IOSurface behind this edge must be allocated with.
+    ///
+    /// Larger than ``byteCount`` whenever the innermost extent is not a multiple
+    /// of 32 fp16 elements, because the hardware pads each row to 64 bytes. A
+    /// decode step is one token wide and is therefore always in that case.
+    public var surfaceByteCount: Int { layout.surfaceByteCount }
+
+    public init(name: String, milIdentifier: String, layout: ANETensorLayout) {
         self.name = name
+        self.milIdentifier = milIdentifier
         self.layout = layout
+    }
+
+    /// Orders bindings the way the compiler assigns surface indices.
+    ///
+    /// ASCII byte order, established by feeding it four names chosen so that
+    /// byte order and case-insensitive order disagree — `Zb`, `_a`, `aC`, `B1`
+    /// come back as `B1`, `Zb`, `_a`, `aC`, which is byte order and nothing
+    /// else. Spelled over UTF-8 bytes rather than with `String`'s `<`, because
+    /// that one is Unicode-aware and this one must match a C sort exactly.
+    ///
+    /// - Complexity: O(*shorter name*).
+    static func precedes(_ first: MILBinding, _ second: MILBinding) -> Bool {
+        var left = first.milIdentifier.utf8.makeIterator()
+        var right = second.milIdentifier.utf8.makeIterator()
+        while true {
+            switch (left.next(), right.next()) {
+            case (nil, nil): return false
+            case (nil, _): return true
+            case (_, nil): return false
+            case (let leftByte?, let rightByte?):
+                if leftByte != rightByte { return leftByte < rightByte }
+            }
+        }
     }
 }
 

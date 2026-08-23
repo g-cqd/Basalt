@@ -98,6 +98,29 @@ public enum ANEGraphConstraints {
     /// normalisation that has a gain.
     public static let channelBroadcastDimensions = "[1, C, 1, 1]"
 
+    /// Row stride the hardware lays a tensor out with, in bytes.
+    ///
+    /// **The innermost axis is padded to 64 bytes and nothing says so.** A
+    /// `[1, C, 1, S]` tensor occupies `C × align(2S, 64)` bytes, not `2CS`, and
+    /// getting this wrong fails in the two worst ways available:
+    ///
+    /// - with a surface sized to the dense tensor, `evaluate` fails with
+    ///   `ANEProgramProcessRequestDirect() … Request cancelled` — the same
+    ///   message a `[1, C, S, 1]` shape gives, so it looks like a shape bug;
+    /// - with a surface merely large enough, `evaluate` **succeeds and returns
+    ///   wrong data**, because the rows are read back at the wrong stride.
+    ///
+    /// It stayed invisible in every earlier measurement because they all used
+    /// S ∈ {32, 64, 256, 1024, 2048}, and 32 fp16 elements is exactly 64 bytes —
+    /// so the padded layout and the dense one coincided. A single-token decode
+    /// step is S = 1, where they do not: at `[1, 4, 1, 1]` exactly three of the
+    /// four outputs come back wrong.
+    ///
+    /// Verified correct for every innermost extent from 1 to 128 once the
+    /// surface is laid out at this stride, on `[1, C, 1, S]`, `[M, N]` and `[N]`
+    /// alike.
+    public static let surfaceRowAlignmentBytes = 64
+
     /// Measured cost of one `evaluate`, independent of shape.
     ///
     /// 0.099 ms at C=32 and 0.156 ms at C=512 for work spanning four orders of

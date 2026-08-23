@@ -44,7 +44,20 @@ let package = Package(
         .target(name: "BasaltCore", swiftSettings: .strict),
         .target(name: "BasaltFormats", dependencies: ["BasaltCore"], swiftSettings: .strict),
         .target(name: "BasaltBackends", dependencies: ["BasaltCore"], swiftSettings: .strict),
-        .target(name: "BasaltANE", dependencies: ["BasaltCore"], swiftSettings: .strict),
+        // The only target in this package that names a private framework. It is
+        // C because Swift cannot send a message to a class it has no
+        // declaration for, and because ARC manages the lifetimes of four
+        // objects that hold each other where a malloc'd struct would not.
+        .target(
+            name: "CBasaltANE",
+            linkerSettings: [
+                .linkedFramework("Foundation"),
+                .linkedFramework("IOSurface"),
+                .linkedFramework("IOKit"),
+            ]),
+        .target(
+            name: "BasaltANE", dependencies: ["BasaltCore", "CBasaltANE"],
+            swiftSettings: .strict),
         .testTarget(
             name: "BasaltANETests",
             dependencies: ["BasaltANE", "BasaltCore"],

@@ -60,13 +60,28 @@ public struct MILLowering {
 
         let signature = try procedureSignature()
         let returns = try emitReturns()
+        // Sorted, not in declaration order: the compiler assigns surface indices
+        // by ASCII byte order of the identifier, and the signature order it
+        // reads back is decoration. See ``MILProgram/inputs``.
         var inputs: [MILBinding] = []
-        for value in graph.inputs { inputs.append(MILBinding(name: value.name, layout: try layout(of: value.name))) }
+        for value in graph.inputs {
+            inputs.append(
+                MILBinding(
+                    name: value.name, milIdentifier: emitter.symbols.identifier(for: value.name),
+                    layout: try layout(of: value.name)))
+        }
         var outputs: [MILBinding] = []
-        for value in graph.outputs { outputs.append(MILBinding(name: value.name, layout: try layout(of: value.name))) }
+        for (value, identifier) in zip(graph.outputs, returns) {
+            outputs.append(
+                MILBinding(
+                    name: value.name, milIdentifier: identifier,
+                    layout: try layout(of: value.name)))
+        }
         return MILProgram(
             text: emitter.program(signature: signature, returns: returns),
-            weights: blob.bytes, inputs: inputs, outputs: outputs)
+            weights: blob.bytes,
+            inputs: inputs.sorted(by: MILBinding.precedes),
+            outputs: outputs.sorted(by: MILBinding.precedes))
     }
 
     /// Checks the two rules that are absolute at a region's edge: fp16, and a

@@ -1,0 +1,322 @@
+#import "include/CBasaltANE.h"
+
+#import <Foundation/Foundation.h>
+#import <IOSurface/IOSurface.h>
+#import <IOKit/IOKitLib.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <dlfcn.h>
+#import <pthread.h>
+
+// The four classes this bridge drives, resolved once.
+static Class descriptorClass, modelClass, requestClass, surfaceObjectClass;
+static int32_t probeResult = -1;
+static char probeDetail[256];
+
+static const char *kFrameworkPath =
+    "/System/Library/PrivateFrameworks/AppleNeuralEngine.framework/AppleNeuralEngine";
+
+// The QoS the probes ran at. 21 is `QOS_CLASS_USER_INTERACTIVE`'s raw value;
+// the sweep across 0, 9, 17, 21, 33 and 100 showed no measurable difference in
+// evaluate latency, so this is the value that was verified rather than a tuned
+// one.
+static const unsigned kQoS = 21;
+
+/// Runs the probe exactly once, however many threads ask.
+///
+/// `pthread_once` rather than a guard on the cached result: the four class
+/// pointers and the result are separate writes, and a second thread reading a
+/// non-negative result while the classes were still being resolved would
+/// message nil and get a silent zero back.
+static void runProbe(void) {
+    probeDetail[0] = '\0';
+    if (!dlopen(kFrameworkPath, RTLD_NOW)) {
+        const char *reason = dlerror();
+        strlcpy(probeDetail, reason ? reason : "dlopen failed", sizeof probeDetail);
+        probeResult = 1;
+        return;
+    }
+    descriptorClass = objc_getClass("_ANEInMemoryModelDescriptor");
+    modelClass = objc_getClass("_ANEInMemoryModel");
+    requestClass = objc_getClass("_ANERequest");
+    surfaceObjectClass = objc_getClass("_ANEIOSurfaceObject");
+    if (!descriptorClass || !modelClass || !requestClass || !surfaceObjectClass) {
+        strlcpy(probeDetail,
+                "AppleNeuralEngine.framework loaded but _ANEInMemoryModelDescriptor, "
+                "_ANEInMemoryModel, _ANERequest or _ANEIOSurfaceObject is absent",
+                sizeof probeDetail);
+        probeResult = 2;
+        return;
+    }
+    // Read-only registry matching, which needs no entitlement. A machine whose
+    // neural engine is fused off has the framework and no device.
+    io_service_t device =
+        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("H11ANEIn"));
+    if (!device) {
+        strlcpy(probeDetail, "no H11ANEIn device in the IO registry", sizeof probeDetail);
+        probeResult = 3;
+        return;
+    }
+    IOObjectRelease(device);
+    probeResult = 0;
+}
+
+int32_t basalt_ane_probe(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, runProbe);
+    return probeResult;
+}
+
+const char *basalt_ane_probe_detail(void) { return probeDetail; }
+
+/// Holds every reference the model needs alive as one Objective-C object, so
+/// ARC manages the graph of them and a malloc'd struct does not have to.
+@interface BasaltANEModelBox : NSObject
+@property(nonatomic, strong) id model;
+@property(nonatomic, strong) id request;
+@property(nonatomic, copy) NSString *bundlePath;
+/// `(__bridge id)IOSurfaceRef`, retained by the arrays.
+@property(nonatomic, strong) NSMutableArray *inputSurfaces;
+@property(nonatomic, strong) NSMutableArray *outputSurfaces;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *inputCapacities;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *outputCapacities;
+@end
+
+@implementation BasaltANEModelBox
+@end
+
+static void copyError(char *buffer, size_t capacity, NSString *phase, NSError *error) {
+    if (!buffer || capacity == 0) return;
+    NSString *detail = error.localizedDescription ?: @"no NSError";
+    strlcpy(buffer, [[NSString stringWithFormat:@"%@: %@", phase, detail] UTF8String], capacity);
+}
+
+/// A linear IOSurface of `bytes`, which is how a compiled region's liveins and
+/// liveouts are handed over. One byte per element and one row keeps the surface
+/// a flat buffer; the compiled program owns the interpretation of the layout.
+static IOSurfaceRef makeSurface(size_t bytes) {
+    if (bytes == 0) bytes = 1;
+    return IOSurfaceCreate((__bridge CFDictionaryRef) @{
+        (id)kIOSurfaceWidth : @(bytes),
+        (id)kIOSurfaceHeight : @1,
+        (id)kIOSurfaceBytesPerElement : @1,
+        (id)kIOSurfaceBytesPerRow : @(bytes),
+        (id)kIOSurfaceAllocSize : @(bytes),
+        (id)kIOSurfacePixelFormat : @0
+    });
+}
+
+BasaltANEModel *basalt_ane_model_create(
+    const char *mil_text, size_t mil_length,
+    const void *weights, size_t weights_length,
+    const size_t *input_bytes, int32_t input_count,
+    const size_t *output_bytes, int32_t output_count,
+    char *error, size_t error_capacity) {
+    if (basalt_ane_probe() != 0) {
+        if (error && error_capacity) strlcpy(error, probeDetail, error_capacity);
+        return NULL;
+    }
+    if (input_count <= 0 || output_count <= 0) {
+        if (error && error_capacity)
+            strlcpy(error, "a region needs at least one input and one output", error_capacity);
+        return NULL;
+    }
+    @autoreleasepool {
+        NSError *nsError = nil;
+        NSData *milData = [NSData dataWithBytes:mil_text length:mil_length];
+        // The descriptor returns nil for a nil weights dictionary even when the
+        // program reads no constants, so this is never omitted.
+        NSData *weightData = [NSData dataWithBytes:weights length:weights_length];
+        NSDictionary *weightsDictionary =
+            @{@"@model_path/weights/weight.bin" : @{@"offset" : @0, @"data" : weightData}};
+
+        id descriptor = ((id(*)(Class, SEL, id, id, id))objc_msgSend)(
+            descriptorClass, @selector(modelWithMILText:weights:optionsPlist:),
+            milData, weightsDictionary, nil);
+        if (!descriptor) {
+            copyError(error, error_capacity, @"descriptor", nil);
+            return NULL;
+        }
+        id model = ((id(*)(Class, SEL, id))objc_msgSend)(
+            modelClass, @selector(inMemoryModelWithDescriptor:), descriptor);
+        if (!model) {
+            copyError(error, error_capacity, @"model", nil);
+            return NULL;
+        }
+
+        // The bundle has to exist on disk under the model's own identifier, or
+        // compilation fails with `verifyBundleAtPath: invalid model`.
+        NSString *identifier = ((id(*)(id, SEL))objc_msgSend)(model, @selector(hexStringIdentifier));
+        NSString *bundlePath =
+            [NSTemporaryDirectory() stringByAppendingPathComponent:identifier];
+        NSFileManager *files = NSFileManager.defaultManager;
+        [files createDirectoryAtPath:[bundlePath stringByAppendingPathComponent:@"weights"]
+            withIntermediateDirectories:YES
+                             attributes:nil
+                                  error:nil];
+        [milData writeToFile:[bundlePath stringByAppendingPathComponent:@"model.mil"]
+                  atomically:YES];
+        [weightData writeToFile:[bundlePath stringByAppendingPathComponent:@"weights/weight.bin"]
+                     atomically:YES];
+
+        BOOL ok = ((BOOL(*)(id, SEL, unsigned, id, NSError **))objc_msgSend)(
+            model, @selector(compileWithQoS:options:error:), kQoS, @{}, &nsError);
+        if (!ok) {
+            copyError(error, error_capacity, @"compile", nsError);
+            [files removeItemAtPath:bundlePath error:nil];
+            return NULL;
+        }
+        ok = ((BOOL(*)(id, SEL, unsigned, id, NSError **))objc_msgSend)(
+            model, @selector(loadWithQoS:options:error:), kQoS, @{}, &nsError);
+        if (!ok) {
+            copyError(error, error_capacity, @"load", nsError);
+            [files removeItemAtPath:bundlePath error:nil];
+            return NULL;
+        }
+
+        BasaltANEModelBox *box = [BasaltANEModelBox new];
+        box.model = model;
+        box.bundlePath = bundlePath;
+        box.inputSurfaces = [NSMutableArray arrayWithCapacity:input_count];
+        box.outputSurfaces = [NSMutableArray arrayWithCapacity:output_count];
+        box.inputCapacities = [NSMutableArray arrayWithCapacity:input_count];
+        box.outputCapacities = [NSMutableArray arrayWithCapacity:output_count];
+
+        NSMutableArray *wrappedInputs = NSMutableArray.new, *inputIndices = NSMutableArray.new;
+        NSMutableArray *wrappedOutputs = NSMutableArray.new, *outputIndices = NSMutableArray.new;
+        for (int32_t index = 0; index < input_count; index++) {
+            IOSurfaceRef surface = makeSurface(input_bytes[index]);
+            // Zero once, so a per-token write only has to touch the real rows
+            // and the padding between them can never hold a previous token's
+            // bytes for a reduction over the innermost axis to fold in.
+            if (IOSurfaceLock(surface, 0, NULL) == kIOReturnSuccess) {
+                void *base = IOSurfaceGetBaseAddress(surface);
+                if (base) memset(base, 0, input_bytes[index]);
+                IOSurfaceUnlock(surface, 0, NULL);
+            }
+            [box.inputSurfaces addObject:CFBridgingRelease(surface)];
+            [box.inputCapacities addObject:@(input_bytes[index])];
+            [wrappedInputs addObject:((id(*)(Class, SEL, IOSurfaceRef))objc_msgSend)(
+                                         surfaceObjectClass, @selector(objectWithIOSurface:),
+                                         surface)];
+            [inputIndices addObject:@(index)];
+        }
+        for (int32_t index = 0; index < output_count; index++) {
+            IOSurfaceRef surface = makeSurface(output_bytes[index]);
+            [box.outputSurfaces addObject:CFBridgingRelease(surface)];
+            [box.outputCapacities addObject:@(output_bytes[index])];
+            [wrappedOutputs addObject:((id(*)(Class, SEL, IOSurfaceRef))objc_msgSend)(
+                                          surfaceObjectClass, @selector(objectWithIOSurface:),
+                                          surface)];
+            [outputIndices addObject:@(index)];
+        }
+        // `perfStats:` is an array, one entry per procedure, and `-[_ANERequest
+        // validate]` sends it `-count`. Passing a bare stats object raises
+        // "unrecognized selector"; nil is correct when stats are not wanted.
+        box.request = ((id(*)(Class, SEL, id, id, id, id, id, id, id))objc_msgSend)(
+            requestClass,
+            @selector(requestWithInputs:inputIndices:outputs:outputIndices:weightsBuffer:perfStats:
+                                       procedureIndex:),
+            wrappedInputs, inputIndices, wrappedOutputs, outputIndices, nil, nil, @0);
+        if (!box.request) {
+            copyError(error, error_capacity, @"request", nil);
+            [files removeItemAtPath:bundlePath error:nil];
+            return NULL;
+        }
+        return (BasaltANEModel *)CFBridgingRetain(box);
+    }
+}
+
+/// Locks a surface, runs `body` over its base address, unlocks it.
+///
+/// `span` is the surface bytes the caller will touch, checked against the
+/// allocation so a wrong row geometry is a returned status rather than a fault.
+static int32_t withSurface(NSArray *surfaces, NSArray<NSNumber *> *capacities, int32_t index,
+                           size_t span, uint32_t lockOptions, void (^body)(void *base)) {
+    if (index < 0 || (NSUInteger)index >= surfaces.count) return 1;
+    if (span > capacities[index].unsignedLongValue) return 2;
+    IOSurfaceRef surface = (__bridge IOSurfaceRef)surfaces[index];
+    if (IOSurfaceLock(surface, lockOptions, NULL) != kIOReturnSuccess) return 3;
+    void *base = IOSurfaceGetBaseAddress(surface);
+    if (base) body(base);
+    IOSurfaceUnlock(surface, lockOptions, NULL);
+    return base ? 0 : 4;
+}
+
+/// Bytes of the surface a strided copy will reach.
+///
+/// The last row is only `row_bytes` long, not a whole stride, so using
+/// `row_count * row_stride` here would reject a correctly-sized surface.
+static size_t strideSpan(size_t row_bytes, size_t row_stride, size_t row_count) {
+    if (row_count == 0) return 0;
+    return (row_count - 1) * row_stride + row_bytes;
+}
+
+int32_t basalt_ane_model_write_input(
+    BasaltANEModel *model, int32_t index, const void *source,
+    size_t row_bytes, size_t row_stride, size_t row_count) {
+    if (!model || !source || row_stride < row_bytes) return 1;
+    BasaltANEModelBox *box = (__bridge BasaltANEModelBox *)model;
+    return withSurface(box.inputSurfaces, box.inputCapacities, index,
+                       strideSpan(row_bytes, row_stride, row_count), 0, ^(void *base) {
+                           // The padding between rows was zeroed at creation and
+                           // nothing but this function writes the surface, so it
+                           // is still zero and is deliberately not touched.
+                           if (row_stride == row_bytes) {
+                               memcpy(base, source, row_bytes * row_count);
+                               return;
+                           }
+                           for (size_t row = 0; row < row_count; row++) {
+                               memcpy((uint8_t *)base + row * row_stride,
+                                      (const uint8_t *)source + row * row_bytes, row_bytes);
+                           }
+                       });
+}
+
+int32_t basalt_ane_model_read_output(
+    BasaltANEModel *model, int32_t index, void *destination,
+    size_t row_bytes, size_t row_stride, size_t row_count) {
+    if (!model || !destination || row_stride < row_bytes) return 1;
+    BasaltANEModelBox *box = (__bridge BasaltANEModelBox *)model;
+    return withSurface(box.outputSurfaces, box.outputCapacities, index,
+                       strideSpan(row_bytes, row_stride, row_count), kIOSurfaceLockReadOnly,
+                       ^(void *base) {
+                           if (row_stride == row_bytes) {
+                               memcpy(destination, base, row_bytes * row_count);
+                               return;
+                           }
+                           for (size_t row = 0; row < row_count; row++) {
+                               memcpy((uint8_t *)destination + row * row_bytes,
+                                      (const uint8_t *)base + row * row_stride, row_bytes);
+                           }
+                       });
+}
+
+int32_t basalt_ane_model_evaluate(BasaltANEModel *model, char *error, size_t error_capacity) {
+    if (!model) return 1;
+    @autoreleasepool {
+        BasaltANEModelBox *box = (__bridge BasaltANEModelBox *)model;
+        NSError *nsError = nil;
+        BOOL ok = ((BOOL(*)(id, SEL, unsigned, id, id, NSError **))objc_msgSend)(
+            box.model, @selector(evaluateWithQoS:options:request:error:), kQoS, @{}, box.request,
+            &nsError);
+        if (!ok) {
+            copyError(error, error_capacity, @"evaluate", nsError);
+            return 2;
+        }
+        return 0;
+    }
+}
+
+void basalt_ane_model_destroy(BasaltANEModel *model) {
+    if (!model) return;
+    @autoreleasepool {
+        BasaltANEModelBox *box = CFBridgingRelease(model);
+        NSError *unloadError = nil;
+        ((BOOL(*)(id, SEL, unsigned, NSError **))objc_msgSend)(
+            box.model, @selector(unloadWithQoS:error:), kQoS, &unloadError);
+        if (box.bundlePath) {
+            [NSFileManager.defaultManager removeItemAtPath:box.bundlePath error:nil];
+        }
+    }
+}

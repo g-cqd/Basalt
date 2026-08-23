@@ -60,6 +60,37 @@ public enum ANETensorLayout: Sendable, Hashable {
         milDimensions.reduce(1, *)
     }
 
+    // MARK: - Surface geometry
+
+    /// Extent of the innermost axis — the one that gets padded.
+    public var rowElementCount: Int { milDimensions.last ?? 1 }
+
+    /// Number of rows, i.e. every other axis multiplied out.
+    public var rowCount: Int { elementCount / max(rowElementCount, 1) }
+
+    /// Bytes one row of real data occupies.
+    public var rowByteCount: Int { rowElementCount * 2 }
+
+    /// Bytes between the starts of two consecutive rows in an IOSurface.
+    ///
+    /// **This is not `rowByteCount`.** The hardware pads the innermost axis to
+    /// ``ANEGraphConstraints/surfaceRowAlignmentBytes``, and a caller that
+    /// assumes a dense layout gets either a cancelled request or silently wrong
+    /// numbers. See that property for why it went unnoticed for so long.
+    public var rowStrideByteCount: Int {
+        let alignment = ANEGraphConstraints.surfaceRowAlignmentBytes
+        return (rowByteCount + alignment - 1) / alignment * alignment
+    }
+
+    /// Bytes an IOSurface for this tensor must be allocated with.
+    public var surfaceByteCount: Int { rowCount * rowStrideByteCount }
+
+    /// Whether the padded layout and the dense one coincide.
+    ///
+    /// True exactly when the innermost extent is a multiple of 32 fp16 elements
+    /// — which every shape in the original measurements happened to be.
+    public var isDenselyPacked: Bool { rowByteCount == rowStrideByteCount }
+
     /// Renders a dimension list the way MIL spells it.
     static func milShape(_ dimensions: [Int]) -> String {
         "[" + dimensions.map(String.init).joined(separator: ", ") + "]"
