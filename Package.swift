@@ -58,6 +58,16 @@ let package = Package(
         .target(
             name: "BasaltANE", dependencies: ["BasaltCore", "CBasaltANE"],
             swiftSettings: .strict),
+        // Per-block energy and exact DRAM byte counters, from IOReport. C for
+        // the same reason as the bridge: the entry points are exported by
+        // `libIOReport.dylib` and declared in no SDK header.
+        .target(
+            name: "CBasaltMeter",
+            linkerSettings: [
+                .linkedFramework("CoreFoundation"),
+                .linkedFramework("IOKit"),
+                .linkedLibrary("IOReport"),
+            ]),
         .testTarget(
             name: "BasaltANETests",
             // `BasaltBackends` is here and not in the target: the numerical
@@ -79,7 +89,7 @@ let package = Package(
         .executableTarget(
             name: "BasaltBenchmarks",
             dependencies: [
-                "BasaltBackends", "BasaltCore", "BasaltFormats",
+                "BasaltBackends", "BasaltCore", "BasaltFormats", "BasaltANE", "CBasaltMeter",
                 .product(name: "Benchmark", package: "benchmark"),
             ],
             path: "Benchmarks/BasaltBenchmarks",

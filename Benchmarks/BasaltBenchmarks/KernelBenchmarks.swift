@@ -57,6 +57,10 @@ let benchmarks: @Sendable () -> Void = {
     benchmarkDequantise(
         name: "dequantise mlx4/64 4 Mi weights", sut: sut,
         scheme: .mlxAffine(bits: 4, groupSize: 64))
+
+    // Whole fused regions on the accelerator, in GFLOP/s and GFLOP/J. Skipped
+    // with a printed reason on a machine that has no such hardware.
+    registerAcceleratorBenchmarks()
 }
 
 /// Registers one matrix-multiply benchmark.

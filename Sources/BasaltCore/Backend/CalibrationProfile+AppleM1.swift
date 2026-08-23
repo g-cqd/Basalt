@@ -124,13 +124,34 @@ extension CalibrationProfile {
             // step is latency-bound, and one dispatch per layer over 32 layers
             // is 3.7 ms of floor per token, capping the machine near 270 tokens
             // per second however fast the arithmetic is.
+            // The bandwidth figure is the one that moved. It was 27.5 GB/s,
+            // carried over from a probe that never streamed a realistic weight
+            // set. A 2048x5504 feed-forward block one token wide reads its 67.6
+            // MiB of resident constants every evaluation and takes 1.400 ms:
+            // 48.3 GB/s of weight bytes, with the exact DRAM counters showing
+            // 54.1 GB/s in total. That is the machine's memory roof, not a
+            // fraction of it.
+            //
+            // The correction matters because it changes what the dispatcher
+            // believes about decode. At 27.5 GB/s the roofline priced a decode
+            // step at nearly twice its real cost, and would have preferred a
+            // compute-bound backend for work that is not compute-bound. Nothing
+            // about this unit is slow at decode — a decode step is simply a
+            // stream of weights, and residency buys nothing once the weights
+            // exceed what stays on-chip.
             "ane.compiled": PerformanceProfile(
                 throughputGFLOPS: [.float16: 9534.0],
-                achievedBandwidthGBs: 27.5,
+                achievedBandwidthGBs: 48.3,
                 submissionOverheadSeconds: 0.000_089,
                 provenance: "hand-built compiled region, weights resident as constants, "
                     + "output-verified against a double-precision reference; "
-                    + "energy from IOReport PMP per-block millijoule counters, unentitled",
+                    + "energy from IOReport PMP per-block millijoule counters, unentitled. "
+                    + "Whole fused feed-forward blocks through BasaltANE: 2048x5504 S=256 at "
+                    + "5185 GFLOP/s and 791 GFLOP/J, S=1 at 1.400 ms and 48.3 GB/s of weight "
+                    + "reads, 512x1376 S=64 at 1093 GFLOP/s and 309 GFLOP/J. The block rate is "
+                    + "below the 9534 peak because a block's normalisation, gate and residual "
+                    + "cost time and contribute no counted FLOPs; 9534 remains the arithmetic "
+                    + "rate the roofline should price with",
             ),
         ])
 }
