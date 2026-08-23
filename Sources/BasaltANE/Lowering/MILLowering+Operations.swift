@@ -50,7 +50,9 @@ extension MILLowering {
 
     /// Emits one node.
     ///
-    /// - Complexity: O(*operands*); at most five statements for any one node.
+    /// - Complexity: O(*operands*); at most five statements for any one node,
+    ///   plus the literal constants a form needs, which are declared once for
+    ///   the whole region however many nodes read them.
     mutating func emit(_ node: GraphNode) throws(EngineError) {
         let output = try layout(of: node.output.name)
         let result = emitter.symbols.identifier(for: node.output.name)

@@ -103,8 +103,12 @@ extension MILLowering {
         // outermost and the second-innermost, and dropping them gives the [C, S]
         // that `matmul` will take.
         let axes = emitter.int32VectorConstant([0, 2], stem: "attention_axes")
-        let transposeFalse = emitter.boolConstant(false, stem: "matmul_transpose_x")
-        let transposeTrue = emitter.boolConstant(true, stem: "matmul_transpose_y")
+        // Literals deduplicate by value, so these two are whichever identifiers
+        // the first `false` and the first `true` in the region were given — the
+        // same way a convolution's unit strides and unit dilations share one
+        // declaration. The stems name what they are, not where they are used.
+        let transposeFalse = emitter.boolConstant(false, stem: "transpose_false")
+        let transposeTrue = emitter.boolConstant(true, stem: "transpose_true")
 
         switch form {
         case .scores:

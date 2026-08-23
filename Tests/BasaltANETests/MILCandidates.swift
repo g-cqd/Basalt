@@ -7,12 +7,24 @@ import BasaltCore
 /// differ from a rejected form by exactly one argument.
 struct MILCandidate: Sendable, CustomStringConvertible {
     let signature: String
+
+    /// The entry in ``ANEGraphConstraints`` this candidate is the evidence for.
+    ///
+    /// Named explicitly rather than matched against ``signature``, because a
+    /// candidate's label sometimes says what is being varied — the groups of a
+    /// convolution, the declared shape of a constant — where the constraint
+    /// entry names the spelling. A test checks that every one of these resolves.
+    var constraintKey: String?
+
     var inputs: [RawMILProbe.Edge] = [RawMILProbe.Edge("x", [1, 8, 1, 32])]
     var constants: [RawMILProbe.Constant] = []
     var statements: [String]
     var output = RawMILProbe.Edge("y", [1, 8, 1, 32])
 
     var description: String { signature }
+
+    /// The constraint entry this candidate belongs under.
+    var recordedAs: String { constraintKey ?? signature }
 
     /// Compiles and runs this candidate.
     func probe() throws -> RawMILProbe.Outcome {
@@ -32,6 +44,10 @@ struct MILCandidate: Sendable, CustomStringConvertible {
 extension MILCandidate {
     static let full = [1, 8, 1, 32]
     static let half = [1, 4, 1, 32]
+
+    /// One constraint entry covers every convolution arity; the candidates below
+    /// vary only its `groups`.
+    static let convolutionKey = "conv(dilations=,groups=,pad=,pad_type=,strides=,weight=,x=)"
 
     /// Spellings that compile and evaluate.
     static var accepted: [MILCandidate] {
@@ -121,6 +137,7 @@ extension MILCandidate {
                 output: RawMILProbe.Edge("y", [1, 16, 1, 32])),
             MILCandidate(
                 signature: "split(axis=,num_splits=,x=) into two named results",
+                constraintKey: "split(axis=,num_splits=,x=)",
                 statements: [
                     RawMILProbe.scalar("int32", "pax", "1"),
                     RawMILProbe.scalar("int32", "pns", "2"),
@@ -167,6 +184,7 @@ extension MILCandidate {
             // per-head rotation costs one statement instead of one per head.
             MILCandidate(
                 signature: "conv(groups=2) with a [Cout, Cin/2, 1, 1] kernel",
+                constraintKey: Self.convolutionKey,
                 constants: [
                     RawMILProbe.Constant(
                         "kw", [8, 4, 1, 1], (0..<32).map { Float($0 % 5) / 4 - 0.5 })
@@ -174,6 +192,7 @@ extension MILCandidate {
                 statements: Self.convolution(groups: 2)),
             MILCandidate(
                 signature: "conv(groups=C) with a [Cout, 1, 1, 1] kernel (depthwise)",
+                constraintKey: Self.convolutionKey,
                 constants: [
                     RawMILProbe.Constant("kw", [8, 1, 1, 1], (0..<8).map { Float($0 % 5) / 4 })
                 ],
@@ -182,9 +201,11 @@ extension MILCandidate {
             // and compiles.
             MILCandidate(
                 signature: "mul(y=,x=) — arguments out of alphabetical order",
+                constraintKey: "mul(y=,x=)",
                 statements: [RawMILProbe.statement(full, "y", "mul(y=x,x=x)")]),
             MILCandidate(
                 signature: "a per-channel constant declared [1, C, 1, 1]",
+                constraintKey: "a constant declared [1, C, 1, 1] or [C, 1, 1]",
                 constants: [
                     RawMILProbe.Constant("gm", [1, 8, 1, 1], (0..<8).map { Float($0) / 8 + 0.5 })
                 ],
@@ -194,6 +215,7 @@ extension MILCandidate {
             // change per token — but it bounds what a constant may be.
             MILCandidate(
                 signature: "a compiled-in constant declared [1, C, 1, S]",
+                constraintKey: "a constant declared [1, C, 1, S]",
                 constants: [
                     RawMILProbe.Constant("tb", full, (0..<256).map { Float($0 % 5) / 4 })
                 ],
@@ -260,6 +282,7 @@ extension MILCandidate {
                 ]),
             MILCandidate(
                 signature: "concat(axis=,values=) — without interleave",
+                constraintKey: "concat(axis=,values=)",
                 statements: [
                     RawMILProbe.scalar("int32", "cax", "1"),
                     RawMILProbe.statement([1, 16, 1, 32], "y", "concat(axis=cax,values=(x, x))"),
@@ -267,6 +290,7 @@ extension MILCandidate {
                 output: RawMILProbe.Edge("y", [1, 16, 1, 32])),
             MILCandidate(
                 signature: "layer_norm(axes=,epsilon=,gamma=,x=) with gamma [1, C, 1, 1]",
+                constraintKey: "layer_norm(gamma=)",
                 constants: [
                     RawMILProbe.Constant("gm", [1, 8, 1, 1], (0..<8).map { Float($0) / 8 + 0.5 })
                 ],
@@ -278,6 +302,7 @@ extension MILCandidate {
                 ]),
             MILCandidate(
                 signature: "layer_norm(axes=,epsilon=,gamma=,x=) with gamma [C]",
+                constraintKey: "layer_norm(gamma=)",
                 constants: [
                     RawMILProbe.Constant("gm", [8], (0..<8).map { Float($0) / 8 + 0.5 })
                 ],
@@ -289,6 +314,7 @@ extension MILCandidate {
                 ]),
             MILCandidate(
                 signature: "matmul(transpose_x=,transpose_y=,x=,y=) with a rank-4 operand",
+                constraintKey: "matmul with a rank-4 operand",
                 constants: [
                     RawMILProbe.Constant("wm", [1, 8, 1, 8], (0..<64).map { Float($0 % 3) - 1 })
                 ],
@@ -300,6 +326,7 @@ extension MILCandidate {
                 ]),
             MILCandidate(
                 signature: "a per-channel constant declared [1, C]",
+                constraintKey: "a constant declared [C] or [1, C]",
                 constants: [
                     RawMILProbe.Constant("gm", [1, 8], (0..<8).map { Float($0) / 8 + 0.5 })
                 ],

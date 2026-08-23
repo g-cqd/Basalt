@@ -32,6 +32,39 @@ struct MILOperationSurfaceTests {
         #expect(outcome.values != nil, "\(candidate.signature) was refused: \(outcome)")
     }
 
+    @Test func `every spelling this suite probes is written down in the constraints`() throws {
+        // The two are maintained separately on purpose — one is what the machine
+        // said, the other is what a reader of the backend is told — so they are
+        // compared rather than derived from each other. Guarded in one direction:
+        // every probed spelling must appear, and must appear on the side the
+        // machine put it. A constraint entry with no probe is a claim this suite
+        // does not cover, which is why the entries are signatures and not names.
+        for candidate in MILCandidate.accepted {
+            #expect(
+                ANEGraphConstraints.acceptedOperations[candidate.recordedAs] != nil,
+                "\(candidate.signature) compiles, but nothing records \(candidate.recordedAs)")
+            #expect(
+                ANEGraphConstraints.rejectedOperations[candidate.recordedAs] == nil,
+                "\(candidate.recordedAs) compiles and is recorded as rejected")
+        }
+        for candidate in MILCandidate.rejected {
+            #expect(
+                ANEGraphConstraints.rejectedOperations[candidate.recordedAs] != nil,
+                "\(candidate.signature) is refused, but nothing records \(candidate.recordedAs)")
+        }
+        // The four the prior notes had on the wrong side, named so that putting
+        // any of them back is a failing test rather than a quiet regression —
+        // and so that the one that cost the most, `slice_by_index`, cannot be
+        // used to justify giving up on rope a third time.
+        for signature in [
+            "slice_by_index(begin=,end=,x=)", "clip(alpha=,beta=,x=)", "sqrt(x=)",
+            "rsqrt(epsilon=,x=)",
+        ] {
+            #expect(ANEGraphConstraints.acceptedOperations[signature] != nil)
+            #expect(ANEGraphConstraints.rejectedOperations[signature] == nil)
+        }
+    }
+
     @Test(.enabled(if: ANERuntime.isAvailable), arguments: MILCandidate.rejected)
     func `each rejected spelling fails at compile, not inside a token`(
         candidate: MILCandidate

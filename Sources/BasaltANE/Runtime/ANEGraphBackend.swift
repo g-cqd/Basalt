@@ -45,9 +45,11 @@ public struct ANEGraphBackend: GraphBackend, ProbeableBackend {
     /// compiler's helper process dies with "Couldn't communicate with a helper
     /// application" and takes the compile with it.
     ///
-    /// For scale: 352 fused weight-bearing operations is more than ten
-    /// transformer blocks. The ceiling is not what limits fusion here — rotary
-    /// embedding is.
+    /// **This is now the only thing that limits fusion.** It used to be rotary
+    /// embedding, which had no lowering and split every block of every model
+    /// that uses one; it lowers to a grouped convolution, and 80 whole
+    /// transformer blocks — 1440 nodes at 480 MiB — compile as one procedure.
+    /// A 32-layer model 512 wide is 192 MiB and fits entire.
     public let maximumCompiledConstantBytes = 512 << 20
 
     private init(capabilities: BackendCapabilities) {
