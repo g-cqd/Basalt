@@ -37,6 +37,25 @@ struct BlockDequantiserTests {
         return [UInt8(truncatingIfNeeded: bits), UInt8(truncatingIfNeeded: bits >> 8)]
     }
 
+    /// bf16 bit pattern, little-endian: the top two bytes of the fp32.
+    private func brain(_ value: Float) -> [UInt8] {
+        let bits = UInt16(truncatingIfNeeded: value.bitPattern >> 16).littleEndian
+        return [UInt8(truncatingIfNeeded: bits), UInt8(truncatingIfNeeded: bits >> 8)]
+    }
+
+    /// Both format readers map bf16 — GGUF type 30 and safetensors `BF16` — and
+    /// `ReferenceBackend` declares it supported, so a checkpoint holding it
+    /// loaded and then threw at the first matmul rather than at load. bf16 is
+    /// fp32 with the low mantissa truncated, so decoding it is a shift.
+    @Test(arguments: [Float(0), 1, -1, 2.5, -0.125, 65536, -3.0517578e-5])
+    func `bf16 widens by restoring the mantissa bits the format dropped`(
+        value: Float
+    ) throws {
+        let expected = Float(bitPattern: value.bitPattern & 0xFFFF_0000)
+        let values = try decode(.none(.bfloat16), brain(value), count: 1)
+        #expect(values[0] == expected)
+    }
+
     @Test func `Q4_0 splits nibbles across the block, low half first`() throws {
         // Scale 0.5, every nibble distinct: byte j holds low nibble j and high
         // nibble j. The low nibbles must land at outputs 0-15 and the high ones

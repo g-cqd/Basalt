@@ -39,7 +39,7 @@ public enum BlockDequantiser {
         // `withUnsafeBytes`, which is `rethrows` over `any Error`; hoisting the
         // validation keeps the error type precise instead of widening it.
         switch scheme {
-        case .none(.float32), .none(.float16),
+        case .none(.float32), .none(.float16), .none(.bfloat16),
             .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q4_K, .q5_K, .q6_K:
             break
         case .none(let type):
@@ -84,6 +84,15 @@ public enum BlockDequantiser {
                         destination[index] = Float(
                             unsafe source.unsafeLoadUnaligned(
                                 fromByteOffset: index * 2, as: Float16.self))
+                    }
+                case .none(.bfloat16):
+                    // bf16 is fp32 with the low mantissa dropped, so widening
+                    // is a shift rather than a conversion: no exponent
+                    // rebiasing, and every value round-trips exactly.
+                    for index in 0..<count {
+                        let bits = unsafe source.unsafeLoadUnaligned(
+                            fromByteOffset: index * 2, as: UInt16.self)
+                        destination[index] = Float(bitPattern: UInt32(UInt16(littleEndian: bits)) << 16)
                     }
                 case .q4_0: dequantiseQ4_0(source, into: &destination, blocks: count / 32)
                 case .q4_1: dequantiseQ4_1(source, into: &destination, blocks: count / 32)
