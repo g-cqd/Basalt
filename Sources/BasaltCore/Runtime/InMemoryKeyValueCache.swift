@@ -102,6 +102,32 @@ public final class InMemoryKeyValueCache: KeyValueCache {
         return state.withLock { $0.evicted[layer] }
     }
 
+    public func truncate(toLength length: Int, layer: Int) throws(EngineError) {
+        try validate(layer: layer, head: 0)
+        let failure: EngineError? = state.withLock { storage in
+            let resident = storage.length[layer]
+            guard length >= 0, length <= resident else {
+                return EngineError.shapeMismatch(expected: [resident], actual: [length])
+            }
+            // Rewinding the write cursor is the whole operation. The ring is
+            // addressed only through `nextSlot` and `length`, so moving the
+            // cursor back by the number of dropped positions makes them
+            // unreachable and makes their slots the next ones written — which is
+            // what lets a rejected draft be overwritten by the corrected token
+            // without a single byte moving.
+            let dropped = resident - length
+            storage.nextSlot[layer] =
+                (storage.nextSlot[layer] + shape.capacity - dropped) % shape.capacity
+            storage.length[layer] = length
+            // `evicted` is deliberately untouched: those positions were
+            // overwritten by newer ones long before this call, so the oldest
+            // absolute position the cache holds is unchanged by dropping the
+            // newest.
+            return nil
+        }
+        if let failure { throw failure }
+    }
+
     public func reset() {
         state.withLock { storage in
             for layer in 0..<shape.layerCount {
