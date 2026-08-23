@@ -184,13 +184,18 @@ extension ModelTokenizer {
     /// Every end-of-sequence id `config.json` and `generation_config.json`
     /// declare, which is where a *set* of them lives.
     ///
-    /// - Complexity: O(1).
+    /// A file that does not parse contributes nothing rather than failing the
+    /// load: neither is the vocabulary, and a model whose terminator list is
+    /// short still runs.
+    ///
+    /// - Complexity: O(*n*) in the two files' length.
     static func terminators(in directory: URL) -> Set<Int> {
         var identifiers: Set<Int> = []
         for name in ["config.json", "generation_config.json"] {
-            guard let config = try? Self.optionalConfiguration(
-                at: directory.appendingPathComponent(name)) ?? nil
-            else { continue }
+            // `try?` flattens the throwing call's own optional, so one binding
+            // covers both "the file is not there" and "the file did not parse".
+            let url = directory.appendingPathComponent(name)
+            guard let config = try? Self.optionalConfiguration(at: url) else { continue }
             let value = config["eosTokenId"]
             if let single = value.integer() {
                 identifiers.insert(single)

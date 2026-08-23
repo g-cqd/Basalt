@@ -56,6 +56,53 @@ struct HuggingFaceTokenizerTests {
         #expect(try ModelTokenizer(huggingFaceDirectory: directory).prefixesSpace)
     }
 
+    // MARK: - Where the chat template is read from
+
+    @Test(arguments: [
+        (sidecar: String?(nil), expected: "from-json"),
+        (sidecar: "from-sidecar", expected: "from-sidecar"),
+    ])
+    func `a sidecar jinja file wins over the template embedded in JSON`(
+        sidecar: String?, expected: String
+    ) throws {
+        // `transformers` now writes templates to `chat_template.jinja`, because
+        // a multi-page Jinja program embedded in a JSON string is unreadable and
+        // unmergeable. A checkpoint caught mid-migration carries both, and the
+        // file is the newer of the two.
+        let directory = try Self.minimalVocabularyDirectory(
+            chatTemplate: "{{ 'from-json' }}",
+            sidecar: sidecar.map { "{{ '\($0)' }}" })
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let tokenizer = try ModelTokenizer(huggingFaceDirectory: directory)
+        let template = try #require(tokenizer.chatTemplate)
+        #expect(try template.render([.user("hi")]) == expected)
+    }
+
+    /// The smallest byte-level vocabulary that builds, so a test about template
+    /// resolution does not need a checkpoint.
+    static func minimalVocabularyDirectory(
+        chatTemplate: String, sidecar: String?
+    ) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hf-template-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let vocabulary = #"""
+            {"version": "1.0", "added_tokens": [],
+             "pre_tokenizer": {"type": "ByteLevel", "use_regex": true},
+             "decoder": {"type": "ByteLevel"},
+             "model": {"type": "BPE", "vocab": {"a": 0, "b": 1}, "merges": [["a", "b"]]}}
+            """#
+        try Data(vocabulary.utf8).write(to: directory.appendingPathComponent("tokenizer.json"))
+        try Data(#"{"tokenizer_class": "GPT2Tokenizer", "chat_template": "\#(chatTemplate)"}"#.utf8)
+            .write(to: directory.appendingPathComponent("tokenizer_config.json"))
+        if let sidecar {
+            try Data(sidecar.utf8)
+                .write(to: directory.appendingPathComponent("chat_template.jinja"))
+        }
+        return directory
+    }
+
     // MARK: - Refusing
 
     @Test func `a directory without a tokenizer names the file it wanted`() throws {
