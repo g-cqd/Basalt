@@ -146,11 +146,23 @@ public enum ANEGraphConstraints {
     /// on file said so, and the failure names a path the caller never supplied.
     public static let requiresOnDiskBundle = true
 
-    /// Largest number of chained weight-bearing operations verified in one
-    /// procedure, and the resident weight bytes that came with it.
+    /// How much of a model actually fits in one procedure, measured.
     ///
-    /// Recorded because it is the number that decides how much of a model can be
-    /// one dispatch. See ``ANEGraphBackend/maximumCompiledConstantBytes``.
-    public static let verifiedFusedOperationCount = 40
-    public static let verifiedResidentConstantBytes = 80 << 20
+    /// **The limit is resident weight bytes, not graph size.** 64 stacked
+    /// transformer feed-forward blocks — 448 nodes, 192 of them weight-bearing —
+    /// compile, load and evaluate as a single procedure in 3.5 seconds at 258
+    /// MiB of constants. Node count never became the constraint at any width
+    /// tried.
+    ///
+    /// The byte ceiling is a cliff rather than a slope: 352 chained projections
+    /// at 704 MiB compile, and 384 at 768 MiB kill the compiler's helper process
+    /// with "Couldn't communicate with a helper application".
+    /// ``ANEGraphBackend/maximumCompiledConstantBytes`` sits at 512 MiB to stay
+    /// clear of it.
+    ///
+    /// So what limits fusion here is not this. It is
+    /// ``GraphOperation/rope``, which has no MIL spelling and splits every block
+    /// of every model that uses rotary embedding.
+    public static let verifiedFusedNodeCount = 448
+    public static let verifiedResidentConstantBytes = 258 << 20
 }
