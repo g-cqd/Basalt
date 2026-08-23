@@ -31,18 +31,32 @@ enum GraphFixtures {
         GraphValue(name: name, shape: shape, dataType: type)
     }
 
-    /// An fp16 constant of `elementCount` elements, filled with a repeating
-    /// pattern so a packed blob has something distinguishable in it.
+    /// An fp16 constant of `elementCount` distinct, exactly-representable
+    /// values.
+    ///
+    /// Distinct matters. A constant filled with one repeated value verifies
+    /// nothing about orientation: a transposed weight matrix produces the same
+    /// answer as a correct one, and the projection test that is supposed to
+    /// catch exactly that would pass. The values are bounded and quarter-integer
+    /// so fp16 holds them exactly and the input contributes no error of its own.
     static func constant(
-        _ name: String, elementCount: Int, fill: UInt8 = 0x3C,
+        _ name: String, elementCount: Int, seed: Int = 1,
         quantisation: QuantisationScheme = .none(.float16)
     ) throws -> TensorView {
         let descriptor = try TensorDescriptor(
             name: name, shape: try TensorShape([elementCount]), quantisation: quantisation,
             dataOffset: 0)
-        return try TensorView(
-            descriptor: descriptor,
-            bytes: Data(repeating: fill, count: descriptor.byteCount))
+        guard quantisation == .none(.float16) else {
+            return try TensorView(
+                descriptor: descriptor, bytes: Data(count: descriptor.byteCount))
+        }
+        var bytes = Data(capacity: descriptor.byteCount)
+        for index in 0..<elementCount {
+            let value = Float16(Double((index &* 7 &+ seed &* 13) % 9 - 4) / 8)
+            bytes.append(UInt8(truncatingIfNeeded: value.bitPattern))
+            bytes.append(UInt8(truncatingIfNeeded: value.bitPattern >> 8))
+        }
+        return try TensorView(descriptor: descriptor, bytes: bytes)
     }
 
     /// A one-node graph over `[1, C, 1, S]`, which is what most spelling tests

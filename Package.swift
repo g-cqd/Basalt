@@ -60,7 +60,11 @@ let package = Package(
             swiftSettings: .strict),
         .testTarget(
             name: "BasaltANETests",
-            dependencies: ["BasaltANE", "BasaltCore"],
+            // `BasaltBackends` is here and not in the target: the numerical
+            // gate checks every compiled region against `ReferenceBackend`, and
+            // the oracle belongs in the tests rather than shipped alongside the
+            // thing it judges.
+            dependencies: ["BasaltANE", "BasaltCore", "BasaltBackends"],
             swiftSettings: .strict),
         .testTarget(
             name: "BasaltCoreTests", dependencies: ["BasaltCore"], swiftSettings: .strict),

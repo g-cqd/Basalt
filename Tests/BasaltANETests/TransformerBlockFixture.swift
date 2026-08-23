@@ -36,13 +36,13 @@ enum TransformerBlockFixture {
             name: "ffn", inputs: [value("x", wide)], outputs: [value("block_out", wide)],
             constants: [
                 "ffn_norm.weight": try GraphFixtures.constant(
-                    "ffn_norm.weight", elementCount: channels),
+                    "ffn_norm.weight", elementCount: channels, seed: 1),
                 "ffn_gate.weight": try GraphFixtures.constant(
-                    "ffn_gate.weight", elementCount: hidden * channels),
+                    "ffn_gate.weight", elementCount: hidden * channels, seed: 2),
                 "ffn_up.weight": try GraphFixtures.constant(
-                    "ffn_up.weight", elementCount: hidden * channels),
+                    "ffn_up.weight", elementCount: hidden * channels, seed: 3),
                 "ffn_down.weight": try GraphFixtures.constant(
-                    "ffn_down.weight", elementCount: channels * hidden),
+                    "ffn_down.weight", elementCount: channels * hidden, seed: 4),
             ],
             nodes: [
                 GraphNode(
@@ -78,17 +78,20 @@ enum TransformerBlockFixture {
         }
         var constants: [String: TensorView] = [
             "attn_norm.weight": try GraphFixtures.constant(
-                "attn_norm.weight", elementCount: channels)
+                "attn_norm.weight", elementCount: channels, seed: 5)
         ]
         var nodes = [
             GraphNode(
                 operation: .rmsNorm, inputs: ["x", "attn_norm.weight"], output: value("n"),
                 attributes: GraphAttributes(epsilon: 1e-5))
         ]
-        for projection in ["q", "k", "v"] {
+        // Seeded by position, not by `hashValue`: String hashing is seeded per
+        // process, so the fixture would differ between runs and a golden test
+        // over the packed blob would be flaky in a way that looks like hardware.
+        for (offset, projection) in ["q", "k", "v"].enumerated() {
             let name = "attn_\(projection).weight"
             constants[name] = try GraphFixtures.constant(
-                name, elementCount: channels * channels)
+                name, elementCount: channels * channels, seed: 6 + offset)
             nodes.append(
                 GraphNode(operation: .matmul, inputs: ["n", name], output: value(projection)))
         }
