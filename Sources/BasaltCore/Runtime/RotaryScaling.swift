@@ -1,3 +1,4 @@
+import func Foundation.logf
 import func Foundation.powf
 
 /// How a checkpoint stretches RoPE's frequency series to reach past the context
@@ -13,12 +14,12 @@ import func Foundation.powf
 /// comparison against a short prompt will catch. So the scheme is a closed enum
 /// with named parameters, chosen once at load and never inferred.
 ///
-/// **What is deliberately absent.** YaRN, dynamic/NTK, and LongRoPE are real and
-/// are not here. Each needs a term this runtime does not have — an attention
-/// temperature that scales the softmax, a factor recomputed per sequence length,
-/// or a per-dimension table selected by how long the prompt is — and each is
-/// refused by name in ``init(metadata:family:)`` rather than approximated by
-/// ``linear(factor:)``, which is what "close enough" would mean here.
+/// **What is deliberately absent.** Dynamic/NTK and LongRoPE are real and are
+/// not here. Each needs a term this runtime does not have — a factor recomputed
+/// per sequence length, or a per-dimension table selected by how long the prompt
+/// is — and each is refused by name in ``init(metadata:family:)`` rather than
+/// approximated by ``linear(factor:)``, which is what "close enough" would mean
+/// here.
 public enum RotaryScaling: Sendable, Hashable {
     /// The frequencies the model was trained with, untouched.
     case none
@@ -42,6 +43,36 @@ public enum RotaryScaling: Sendable, Hashable {
         lowFrequencyFactor: Float,
         highFrequencyFactor: Float,
         originalContextLength: Int)
+
+    /// YaRN's NTK-by-parts interpolation, plus the attention temperature that
+    /// comes with it.
+    ///
+    /// **Why this one fits and dynamic/LongRoPE do not.** The ramp is a closed
+    /// form over the pair index, evaluated once at load, so it is a *different
+    /// frequency series and nothing else* — which is exactly what
+    /// ``RotaryRequest/inverseFrequencies`` was designed to carry. The one term
+    /// it needs beyond the table is the temperature, and that is a single
+    /// multiplier on the attention logits, which the softmax's own scale
+    /// already expresses. Nothing in the kernel learns YaRN's name.
+    ///
+    /// The boundaries are expressed as *rotation counts* rather than as
+    /// dimension indices: `betaFast` is how many turns a component may complete
+    /// inside the trained window and still need no stretching at all, and
+    /// `betaSlow` is how few it may complete before it needs the whole factor.
+    ///
+    /// - Parameters:
+    ///   - betaFast: 32 in the paper, and the default when a header omits it.
+    ///   - betaSlow: 1 in the paper. Note it is the *smaller* rotation count and
+    ///     therefore produces the *larger* pair index, because the count falls
+    ///     as the wavelength grows.
+    ///   - attentionFactor: `sqrt(1/t)`, when a checkpoint states one. `nil`
+    ///     means the paper's own fit, `0.1 · ln(factor) + 1`.
+    case yarn(
+        factor: Float,
+        originalContextLength: Int,
+        betaFast: Float,
+        betaSlow: Float,
+        attentionFactor: Float?)
 
     /// The inverse frequencies one head rotates by, one per rotated pair.
     ///
@@ -96,7 +127,61 @@ public enum RotaryScaling: Sendable, Hashable {
                     (1 - ramp) * frequencies[pair] / factor + ramp * frequencies[pair]
             }
             return frequencies
+        case .yarn(let factor, let trained, let betaFast, let betaSlow, _):
+            guard factor > 1, trained > 0, betaFast > betaSlow, betaSlow > 0, theta > 1 else {
+                return frequencies
+            }
+            // The published inverse of the rotation count: which pair index has
+            // the wavelength that completes `rotations` turns inside the
+            // trained window. `headDimension` is the *full* head width here,
+            // because the count enters the frequency series as `theta^(2i/d)`.
+            func correctionIndex(_ rotations: Float) -> Float {
+                Float(headDimension) * logf(Float(trained) / (rotations * 2 * .pi))
+                    / (2 * logf(theta))
+            }
+            // Floored and ceiled, and clamped against the full head width
+            // rather than against the number of pairs — both are what the
+            // reference implementation does, and the second is load-bearing at
+            // small theta, where it leaves the slowest components short of full
+            // interpolation.
+            let low = Swift.max(correctionIndex(betaFast).rounded(.down), 0)
+            var high = Swift.min(correctionIndex(betaSlow).rounded(.up), Float(headDimension) - 1)
+            // The singularity guard the reference carries, spelled the same way
+            // so a degenerate header produces the same table here as there.
+            if low == high { high += 0.001 }
+            for pair in 0..<half {
+                let ramp = Swift.min(Swift.max((Float(pair) - low) / (high - low), 0), 1)
+                // At the fast end the ramp is zero and the component is
+                // extrapolated — left exactly as trained. At the slow end it is
+                // one and the component is interpolated — divided by the whole
+                // factor, which is what linear scaling does to every component.
+                frequencies[pair] =
+                    ramp * frequencies[pair] / factor + (1 - ramp) * frequencies[pair]
+            }
+            return frequencies
         }
+    }
+
+    /// What this scheme multiplies the attention logits by, before the softmax.
+    ///
+    /// `1` for every scheme but YaRN, which raises the temperature so that a
+    /// stretched model's attention stays as sharp as it was trained to be.
+    ///
+    /// **The square is not a typo.** The paper states the temperature as
+    /// `softmax(qᵀk / (t·sqrt(d)))` with `sqrt(1/t) = 0.1·ln(s) + 1`, and every
+    /// reference implementation applies it by scaling *cos and sin* — which
+    /// multiplies the query and the key by `sqrt(1/t)` each, so what reaches the
+    /// logits is `1/t`, the square. Folding it into the softmax's scale instead
+    /// is the same arithmetic in one multiplication rather than two rotations'
+    /// worth, and it is the only form in which the frequency table stays a pure
+    /// frequency table.
+    public var attentionScale: Float {
+        guard case .yarn(let factor, _, _, _, let stated) = self else { return 1 }
+        // A stated factor wins outright, matching the reference: DeepSeek's
+        // `mscale` pair resolves to one of these and its value is not the
+        // paper's fit.
+        let root = stated ?? (factor > 1 ? 0.1 * logf(factor) + 1 : 1)
+        return root * root
     }
 }
 
@@ -184,6 +269,51 @@ extension RotaryScaling {
             self = .llama3(
                 factor: factor, lowFrequencyFactor: low, highFrequencyFactor: high,
                 originalContextLength: trained)
+        case "yarn":
+            guard let factor, factor > 0 else {
+                throw EngineError.unsupportedArchitecture(
+                    feature: "yarn RoPE scaling", detail: "no positive scaling factor")
+            }
+            let trained = metadata.first(of: [
+                "rope_scaling.original_max_position_embeddings",
+                key("rope.scaling.original_context_length"),
+            ])?.intValue
+            guard let trained, trained > 0 else {
+                throw EngineError.unsupportedArchitecture(
+                    feature: "yarn RoPE scaling",
+                    detail:
+                        "needs original_max_position_embeddings: the ramp is expressed in "
+                        + "rotations inside the *trained* window, and there is no honest default "
+                        + "for how long that window was")
+            }
+            // Unlike llama3's low and high frequency factors, these two have
+            // published defaults — 32 and 1 — that every reference
+            // implementation applies when a config omits them. Defaulting here
+            // is therefore reading the specification, not guessing.
+            let betaFast = metadata.first(of: [
+                "rope_scaling.beta_fast", key("rope.scaling.yarn_beta_fast"),
+            ])?.floatValue ?? 32
+            let betaSlow = metadata.first(of: [
+                "rope_scaling.beta_slow", key("rope.scaling.yarn_beta_slow"),
+            ])?.floatValue ?? 1
+            guard betaFast > betaSlow, betaSlow > 0 else {
+                throw EngineError.unsupportedArchitecture(
+                    feature: "yarn RoPE scaling",
+                    detail:
+                        "beta_fast \(betaFast) and beta_slow \(betaSlow) do not bracket a band; "
+                        + "the ramp needs beta_fast > beta_slow > 0")
+            }
+            self = .yarn(
+                factor: factor, originalContextLength: trained, betaFast: betaFast,
+                betaSlow: betaSlow,
+                // llama.cpp writes two attention factors and multiplies them;
+                // Hugging Face writes one. Whichever is present replaces the
+                // paper's fit rather than scaling it, which is what the
+                // reference does with a stated `attention_factor`.
+                attentionFactor: metadata.first(of: [
+                    "rope_scaling.attention_factor", key("rope.scaling.yarn_attn_factor"),
+                    key("rope.scaling.attn_factor"),
+                ])?.floatValue)
         case let other?:
             throw EngineError.unsupportedArchitecture(
                 feature: "\(other) RoPE scaling",

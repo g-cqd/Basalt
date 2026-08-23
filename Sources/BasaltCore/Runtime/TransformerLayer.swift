@@ -51,6 +51,10 @@ public struct TransformerLayer: Sendable {
     /// The frequency series this model rotates by, resolved once.
     private let inverseFrequencies: [Float]
 
+    /// What the checkpoint's RoPE scaling multiplies the attention logits by —
+    /// YaRN's attention temperature, and 1 for every other scheme.
+    let attentionScale: Float
+
     /// Which block this is, and therefore which slice of the cache it owns.
     let index: Int
 
@@ -77,6 +81,7 @@ public struct TransformerLayer: Sendable {
         self.names = try LayerTensorNames(layer: index, in: weights)
         self.weights = weights
         self.inverseFrequencies = resolved.inverseFrequencies
+        self.attentionScale = resolved.attentionScale
         self.index = index
     }
 

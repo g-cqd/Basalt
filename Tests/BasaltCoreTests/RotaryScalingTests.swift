@@ -1,4 +1,5 @@
 import Testing
+import func Foundation.logf
 import func Foundation.powf
 
 @testable import BasaltCore
@@ -109,6 +110,125 @@ struct RotaryScalingTests {
         }
     }
 
+    // MARK: - YaRN
+
+    @Test func `yarn leaves a fast enough component alone and stretches one that turns too slowly`()
+    {
+        // The convention, stated the way the paper states it rather than the
+        // way the code computes it. A component is measured by how many turns
+        // it completes inside the *trained* window: more than `beta_fast` and
+        // it needs no stretching at all, fewer than `beta_slow` and it needs
+        // the whole factor. Reading the two betas the other way round, or
+        // dividing where the scheme multiplies, moves the boundary to the wrong
+        // end of the series and produces a model whose sense of distance is
+        // wrong in a way no shape check sees.
+        let factor: Float = 4
+        let trained = 32768
+        let theta: Float = 1_000_000
+        let headDimension = 128
+        let sut = RotaryScaling.yarn(
+            factor: factor, originalContextLength: trained, betaFast: 32, betaSlow: 1,
+            attentionFactor: nil
+        ).inverseFrequencies(headDimension: headDimension, theta: theta)
+        let base = baseline(headDimension: headDimension, theta: theta)
+
+        var untouched = 0
+        var stretched = 0
+        for pair in 0..<base.count {
+            let rotations = Float(trained) / (2 * Float.pi / base[pair])
+            if rotations > 32 {
+                #expect(sut[pair] == base[pair], "pair \(pair) turns \(rotations) times and moved")
+                untouched += 1
+            } else if rotations < 1 {
+                #expect(
+                    sut[pair] == base[pair] / factor,
+                    "pair \(pair) turns \(rotations) times and was not fully stretched")
+                stretched += 1
+            }
+            // And nothing leaves the interval the two ends define.
+            #expect(sut[pair] <= base[pair])
+            #expect(sut[pair] >= base[pair] / factor)
+        }
+        #expect(untouched > 0, "no component was fast enough to be left alone")
+        #expect(stretched > 0, "no component was slow enough to be fully stretched")
+    }
+
+    @Test func `the correction range is clamped against the head width, not the pair count`() {
+        // A one-character difference with a visible consequence. The reference
+        // clamps the upper correction index against `headDimension - 1`, which
+        // at a small theta and a long trained window lands *past* the last pair
+        // — so the slowest component is only partly interpolated and never
+        // reaches the full factor. Clamping against the pair count instead
+        // would push the ramp to 1 at the last pair and stretch it the whole
+        // way, which is a different table and a different model.
+        let factor: Float = 4
+        let trained = 131_072
+        let theta: Float = 10_000
+        let headDimension = 128
+        let sut = RotaryScaling.yarn(
+            factor: factor, originalContextLength: trained, betaFast: 32, betaSlow: 1,
+            attentionFactor: nil
+        ).inverseFrequencies(headDimension: headDimension, theta: theta)
+        let base = baseline(headDimension: headDimension, theta: theta)
+
+        func correction(_ rotations: Float) -> Float {
+            Float(headDimension) * logf(Float(trained) / (rotations * 2 * .pi)) / (2 * logf(theta))
+        }
+        let low = correction(32).rounded(.down)
+        let high = correction(1).rounded(.up)
+        #expect(low == 45)
+        #expect(high == 70, "the band should run past the last pair at this theta")
+
+        let last = base.count - 1
+        let ramp = (Float(last) - low) / (high - low)
+        let expected = ramp * base[last] / factor + (1 - ramp) * base[last]
+        #expect(abs(sut[last] - expected) <= 1e-6 * expected)
+        #expect(
+            abs(sut[last] - base[last] / factor) > 1e-6 * base[last] / factor,
+            "the slowest pair was stretched the whole way, so the clamp used the pair count")
+    }
+
+    @Test func `yarn's temperature is the paper's, and reaches the logits squared`() {
+        // The paper writes `softmax(qᵀk / (t·sqrt(d)))` with
+        // `sqrt(1/t) = 0.1·ln(s) + 1`, and every reference implementation
+        // applies it by scaling cos and sin — which multiplies the query and
+        // the key by that root *each*, so the logits carry `1/t`. Carrying the
+        // root instead would leave a stretched model's attention uniformly
+        // flatter than it was trained to be, which reads as vagueness rather
+        // than as a bug.
+        for factor: Float in [2, 4, 8, 32] {
+            let root = 0.1 * logf(factor) + 1
+            let sut = RotaryScaling.yarn(
+                factor: factor, originalContextLength: 4096, betaFast: 32, betaSlow: 1,
+                attentionFactor: nil)
+            #expect(abs(sut.attentionScale - root * root) <= 1e-6 * root * root)
+            #expect(
+                abs(sut.attentionScale - root) > 1e-3,
+                "the root and its square agree, so this factor proves nothing")
+        }
+        // The paper's own worked example, s = 8.
+        let eight = RotaryScaling.yarn(
+            factor: 8, originalContextLength: 4096, betaFast: 32, betaSlow: 1,
+            attentionFactor: nil)
+        #expect(abs(eight.attentionScale.squareRoot() - 1.2079) < 1e-3)
+        // Nothing else has a temperature, and a scheme that grew one silently
+        // would flatten every model this runtime already runs.
+        #expect(RotaryScaling.none.attentionScale == 1)
+        #expect(RotaryScaling.linear(factor: 4).attentionScale == 1)
+        #expect(
+            RotaryScaling.llama3(
+                factor: 32, lowFrequencyFactor: 1, highFrequencyFactor: 4,
+                originalContextLength: 8192
+            ).attentionScale == 1)
+    }
+
+    @Test func `a stated attention factor replaces the paper's fit rather than scaling it`() {
+        let sut = RotaryScaling.yarn(
+            factor: 8, originalContextLength: 4096, betaFast: 32, betaSlow: 1,
+            attentionFactor: 1.5)
+        #expect(sut.attentionScale == 2.25)
+    }
+
     // MARK: - Reading it off a checkpoint
 
     @Test func `a file that says nothing is unscaled`() throws {
@@ -141,7 +261,7 @@ struct RotaryScalingTests {
         #expect(try RotaryScaling(metadata: metadata, family: "llama") == .linear(factor: 8))
     }
 
-    @Test(arguments: ["yarn", "longrope", "dynamic", "su"])
+    @Test(arguments: ["longrope", "dynamic", "su"])
     func `a scheme the forward pass cannot express is refused by name`(scheme: String) throws {
         let metadata = ModelMetadata([
             ("llama.rope.scaling.type", .string(scheme)),
@@ -159,6 +279,58 @@ struct RotaryScalingTests {
                 return
             }
             #expect(feature.contains(scheme), "the refusal did not name \(scheme)")
+        }
+    }
+
+    @Test func `the Hugging Face yarn object is read field by field`() throws {
+        let metadata = ModelMetadata([
+            ("rope_scaling.rope_type", .string("yarn")),
+            ("rope_scaling.factor", .float(4)),
+            ("rope_scaling.original_max_position_embeddings", .integer(32768)),
+            ("rope_scaling.beta_fast", .float(16)),
+            ("rope_scaling.beta_slow", .float(2)),
+            ("rope_scaling.attention_factor", .float(1.25)),
+        ])
+        #expect(
+            try RotaryScaling(metadata: metadata, family: "qwen2")
+                == .yarn(
+                    factor: 4, originalContextLength: 32768, betaFast: 16, betaSlow: 2,
+                    attentionFactor: 1.25))
+    }
+
+    @Test func `GGUF's namespaced yarn keys are read, and the betas default to the paper's`()
+        throws
+    {
+        // `beta_fast` and `beta_slow` are the one pair of parameters in this
+        // file it is *correct* to default: 32 and 1 are stated in the paper and
+        // applied by every reference implementation when a config omits them.
+        // The trained context length has no such default, so its absence is a
+        // refusal rather than a guess.
+        let metadata = ModelMetadata([
+            ("llama.rope.scaling.type", .string("yarn")),
+            ("llama.rope.scaling.factor", .float(2)),
+            ("llama.rope.scaling.original_context_length", .integer(8192)),
+        ])
+        #expect(
+            try RotaryScaling(metadata: metadata, family: "llama")
+                == .yarn(
+                    factor: 2, originalContextLength: 8192, betaFast: 32, betaSlow: 1,
+                    attentionFactor: nil))
+    }
+
+    @Test func `yarn without the window it was trained on is refused rather than assumed`() throws {
+        let metadata = ModelMetadata([
+            ("rope_scaling.rope_type", .string("yarn")), ("rope_scaling.factor", .float(4)),
+        ])
+        do {
+            _ = try RotaryScaling(metadata: metadata, family: "llama")
+            Issue.record("yarn without a trained context length was accepted")
+        } catch {
+            guard case .unsupportedArchitecture(let feature, _) = error else {
+                Issue.record("wrong error \(error)")
+                return
+            }
+            #expect(feature == "yarn RoPE scaling")
         }
     }
 

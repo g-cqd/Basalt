@@ -39,6 +39,17 @@ public struct ArchitectureSupport: Sendable, Hashable {
     /// kernel knowing one exists.
     public let inverseFrequencies: [Float]
 
+    /// What the checkpoint's scaling scheme multiplies the attention logits by,
+    /// `1` for every scheme that has no such term.
+    ///
+    /// The second and last thing a long-context scheme can ask for beyond a
+    /// frequency series. YaRN raises the softmax temperature so that a
+    /// stretched model's attention stays as sharp as it was trained to be, and
+    /// a runtime that applied YaRN's frequencies without its temperature would
+    /// produce text whose attention is uniformly flatter than the checkpoint
+    /// means — which reads as vagueness, not as an error.
+    public let attentionScale: Float
+
     /// Every feature this runtime detects and declines to run, in the wording
     /// its refusals use.
     ///
@@ -113,6 +124,7 @@ public struct ArchitectureSupport: Sendable, Hashable {
 
         self.scaling = resolved
         self.inverseFrequencies = frequencies
+        self.attentionScale = resolved.attentionScale
     }
 
     // MARK: - Refusals from the header

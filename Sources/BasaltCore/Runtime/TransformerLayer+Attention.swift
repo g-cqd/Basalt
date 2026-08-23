@@ -53,7 +53,12 @@ extension TransformerLayer {
                 weightQuantisation: cache.shape.storage,
                 keyValueCacheByteCount: cache.shape.bytesReadBesideOnePlane(length: length)))
 
-        let scale = 1 / Float(headDimension).squareRoot()
+        // The softmax's scale is where a multiplier on the logits goes, and a
+        // long-context scheme's attention temperature is exactly that: YaRN
+        // divides the scores by `t`, and its reference implementation reaches
+        // the same place by scaling the query and the key by `sqrt(1/t)` each.
+        // One multiplication here, no kernel that knows the scheme's name.
+        let scale = attentionScale / Float(headDimension).squareRoot()
         let keyShape = try TensorShape([headDimension, length])
         let valueShape = try TensorShape([length, headDimension])
         let scoreShape = try TensorShape([length, tokens])
