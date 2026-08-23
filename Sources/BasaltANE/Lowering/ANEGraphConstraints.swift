@@ -1,0 +1,133 @@
+import BasaltCore
+
+/// What the on-device model compiler actually accepts, established by probing it
+/// rather than by reading anyone's documentation — there is none.
+///
+/// **Every constant here is specific to macOS 27.0 build 26A5388g.** The
+/// compiler that enforces these rules ships with the OS, the previous release
+/// enforced a different set, and nothing here is architectural. A backend built
+/// on them checks ``verifiedBuild`` and says so when it does not match.
+///
+/// The reason to write them down: each one cost a compile failure whose only
+/// diagnostic was `_ANECompiler : ANECCompile() FAILED`, with no line, no op
+/// name and no reason. Several of them invalidate the published examples, and
+/// three of them contradict the notes this backend was started from.
+public enum ANEGraphConstraints {
+    /// The OS build every constant in this type was verified against.
+    public static let verifiedBuild = "26A5388g"
+
+    /// The only element type permitted on a region's inputs and outputs.
+    ///
+    /// fp32, int32, int8 and uint8 are all rejected at compile. `bool` is
+    /// accepted but useless here. The `tensor<fp32, …>` signature followed by a
+    /// `cast`, which every published example uses, **no longer compiles**: the
+    /// livein is rejected before the body is looked at.
+    public static let boundaryDataType: TensorDataType = .float16
+
+    /// The only element type a compiled-in constant may hold.
+    ///
+    /// The weights blob header carries a single dtype tag for the whole file and
+    /// 2 (fp16) is the only value that compiles. A quantised weight therefore
+    /// cannot be handed to this backend directly — it has to be dequantised into
+    /// fp16 first, which is exactly the split ``ComputeBackend/dequantise(_:into:)``
+    /// exists to allow.
+    public static let constantDataType: TensorDataType = .float16
+
+    /// Graph operations this backend can lower.
+    ///
+    /// ``GraphOperation/rope`` is absent because no MIL op computes it and the
+    /// compositions that would need `slice_by_index` do not compile. A graph
+    /// containing one is split around it by the planner.
+    public static let supportedOperations: Set<GraphOperation> = [
+        .identity, .add, .subtract, .multiply, .matmul, .softmax, .layerNorm,
+        .rmsNorm, .reduceMean, .exponential, .absolute, .relu, .sigmoid, .tanh,
+        .gelu, .silu,
+    ]
+
+    /// Why a graph operation outside ``supportedOperations`` cannot be lowered.
+    ///
+    /// A reason rather than a bare "unsupported", because the planner's job when
+    /// it sees one is to split the region, and whoever reads the log next wants
+    /// to know whether that is permanent or a missing afternoon's work.
+    public static func unsupportedReason(for operation: GraphOperation) -> String {
+        switch operation {
+        case .rope:
+            "rope has no accepted MIL spelling: the pairwise form needs slice_by_index, "
+                + "which is rejected on build \(verifiedBuild). A region containing one is "
+                + "split around it"
+        default:
+            "\(operation.rawValue) has no accepted MIL spelling on build \(verifiedBuild)"
+        }
+    }
+
+    /// MIL ops that are rejected at compile, with what was actually tried.
+    ///
+    /// Kept as data so the next person does not rediscover them one 400 ms
+    /// compile at a time. The three marked *contradicts prior notes* were
+    /// recorded as settled and are not:
+    ///
+    /// - `rsqrt(x=)` is rejected, but **`rsqrt(epsilon=…, x=…)` compiles and is
+    ///   numerically correct** (worst relative error 8.8e-4 against a
+    ///   double-precision reference). The prior note "rsqrt is rejected, which
+    ///   is why rmsNorm is a node rather than a composition" is wrong about the
+    ///   cause: the op is there, the *arity* was wrong. ``GraphOperation/rmsNorm``
+    ///   being a node is still right, but for the ordinary reason that fusing it
+    ///   is better than emitting five nodes.
+    /// - `sqrt(x=)` compiles; `sqrt(epsilon=…, x=…)` does not. The epsilon
+    ///   parameter is accepted by exactly one of the two.
+    /// - `layer_norm` rejects a `gamma=` operand at every shape tried, so an
+    ///   affine normalisation is `layer_norm` followed by a separate `mul`.
+    public static let rejectedOperations: [String: String] = [
+        "rsqrt(x=)": "compiles only as rsqrt(epsilon=,x=) — contradicts prior notes",
+        "sqrt(epsilon=,x=)": "compiles only as sqrt(x=)",
+        "clip(alpha=,beta=,x=)": "rejected; relu6(x=) is accepted and is the only clamp available",
+        "neg(x=)": "rejected; use sub(x=zero,y=a) or mul by a -1 constant",
+        "log(x=)": "rejected",
+        "slice_by_index(begin=,end=,x=)": "rejected, which is what blocks a rope composition",
+        "layer_norm(gamma=)": "rejected at [C], [1,C,1,1] and [C,1,1]; apply the gain as a separate mul",
+        "matmul with a rank-4 operand": "rejected; a [1,C,1,S] projection must lower to a 1x1 conv",
+    ]
+
+    /// Shapes a compiled-in constant may be declared with when it broadcasts
+    /// against a `[1, C, 1, S]` activation.
+    ///
+    /// Measured: `[1, C, 1, 1]` and `[C, 1, 1]` compile and produce correct
+    /// values; **`[C]` and `[1, C]` are rejected at compile**. A per-channel gain
+    /// vector therefore cannot be declared with its natural rank-1 shape, which
+    /// is not something any example mentions and which silently blocks every
+    /// normalisation that has a gain.
+    public static let channelBroadcastDimensions = "[1, C, 1, 1]"
+
+    /// Measured cost of one `evaluate`, independent of shape.
+    ///
+    /// 0.099 ms at C=32 and 0.156 ms at C=512 for work spanning four orders of
+    /// magnitude: this is latency, not arithmetic. It is the entire reason a
+    /// region rather than an operation is the unit of work here.
+    public static let dispatchOverheadSeconds = 0.000_089
+
+    /// Whether the descriptor requires a non-nil weights dictionary.
+    ///
+    /// `modelWithMILText:weights:optionsPlist:` returns nil when the weights
+    /// dictionary is nil, **even for a region with no constants at all**. An
+    /// empty blob is required, not an absent one, so ``MILProgram`` always
+    /// carries a blob.
+    public static let requiresWeightsDictionary = true
+
+    /// Whether the MIL text and weights blob must also exist on disk.
+    ///
+    /// **They must.** Compiling without writing `model.mil` and
+    /// `weights/weight.bin` into a directory named by the model's
+    /// `hexStringIdentifier` fails with `verifyBundleAtPath: invalid model`. The
+    /// in-memory descriptor is not self-sufficient despite its name; it is a
+    /// handle to a bundle the caller is expected to have materialised. Nothing
+    /// on file said so, and the failure names a path the caller never supplied.
+    public static let requiresOnDiskBundle = true
+
+    /// Largest number of chained weight-bearing operations verified in one
+    /// procedure, and the resident weight bytes that came with it.
+    ///
+    /// Recorded because it is the number that decides how much of a model can be
+    /// one dispatch. See ``ANEGraphBackend/maximumCompiledConstantBytes``.
+    public static let verifiedFusedOperationCount = 40
+    public static let verifiedResidentConstantBytes = 80 << 20
+}

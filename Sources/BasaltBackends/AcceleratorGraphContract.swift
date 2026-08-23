@@ -11,6 +11,12 @@ import BasaltCore
 /// The reason to write them down rather than discover them again: every one of
 /// them was found by a compile failure or an evaluate failure with no useful
 /// diagnostic, and two of them silently invalidate the published examples.
+///
+/// > Superseded: `BasaltANE.ANEGraphConstraints` is now the authoritative list,
+/// > because it is the one a lowering is written against and a test suite
+/// > checks. This type is kept as the statement of what a *future* backend must
+/// > satisfy, visible to a reader who has not linked the private-API product —
+/// > and one of its claims turned out to be wrong, corrected below.
 public enum AcceleratorGraphContract {
     /// The OS build these constraints were verified against.
     ///
@@ -39,10 +45,7 @@ public enum AcceleratorGraphContract {
     /// Graph operations the compiler accepts.
     ///
     /// The engine's ``GraphOperation`` set is the intersection of this and what
-    /// a transformer needs, which is why it has no reciprocal square root and
-    /// no clip: both are **rejected**, and an RMS normalisation written the
-    /// obvious way needs the former. That is why ``GraphOperation/rmsNorm`` is
-    /// a node in its own right rather than a composition.
+    /// a transformer needs.
     public static let acceptedOperations: Set<GraphOperation> = [
         .identity, .relu, .sigmoid, .tanh, .gelu, .silu, .add, .multiply,
         .softmax, .layerNorm, .reduceMean, .subtract, .exponential, .absolute,
@@ -51,7 +54,23 @@ public enum AcceleratorGraphContract {
 
     /// Operations that are *not* accepted, kept explicit so a backend author
     /// does not rediscover them one compile at a time.
-    public static let rejectedOperationNames = ["rsqrt", "clip"]
+    ///
+    /// **Corrected.** This list previously read `["rsqrt", "clip"]` and the
+    /// `rsqrt` entry was wrong in the way that mattered: `rsqrt(x=)` is
+    /// rejected, but **`rsqrt(epsilon=, x=)` compiles** and is correct to a
+    /// worst relative error of 8.8e-4 against a double-precision reference. The
+    /// probe that produced the original list only ever tried the one-argument
+    /// form, so a missing parameter was recorded as a missing operation — and
+    /// the conclusion drawn from it, that an RMS normalisation cannot be
+    /// composed here, was false.
+    ///
+    /// ``GraphOperation/rmsNorm`` remains a node rather than a composition, for
+    /// the ordinary reason that one node is cheaper to plan and price than five.
+    public static let rejectedOperationNames = [
+        "rsqrt(x=) — but rsqrt(epsilon=,x=) is accepted",
+        "sqrt(epsilon=,x=) — but sqrt(x=) is accepted",
+        "clip", "neg", "log", "slice_by_index", "layer_norm(gamma=)",
+    ]
 
     /// Layout of the multi-tensor weights blob a compiled region carries.
     ///

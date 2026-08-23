@@ -24,6 +24,11 @@ let package = Package(
         .library(name: "BasaltCore", targets: ["BasaltCore"]),
         .library(name: "BasaltFormats", targets: ["BasaltFormats"]),
         .library(name: "BasaltBackends", targets: ["BasaltBackends"]),
+        // Kept a separate product from ``BasaltBackends`` so that depending on
+        // the engine does not drag in private API. Everything that reaches for
+        // `AppleNeuralEngine.framework` is behind this one name, and a client
+        // that must stay clean simply does not link it.
+        .library(name: "BasaltANE", targets: ["BasaltANE"]),
     ],
     dependencies: [
         // The standard's benchmark requirement, and the only way to produce the
@@ -39,6 +44,11 @@ let package = Package(
         .target(name: "BasaltCore", swiftSettings: .strict),
         .target(name: "BasaltFormats", dependencies: ["BasaltCore"], swiftSettings: .strict),
         .target(name: "BasaltBackends", dependencies: ["BasaltCore"], swiftSettings: .strict),
+        .target(name: "BasaltANE", dependencies: ["BasaltCore"], swiftSettings: .strict),
+        .testTarget(
+            name: "BasaltANETests",
+            dependencies: ["BasaltANE", "BasaltCore"],
+            swiftSettings: .strict),
         .testTarget(
             name: "BasaltCoreTests", dependencies: ["BasaltCore"], swiftSettings: .strict),
         .testTarget(

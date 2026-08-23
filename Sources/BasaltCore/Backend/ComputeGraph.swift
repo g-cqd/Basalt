@@ -132,13 +132,17 @@ public struct GraphNode: Sendable {
 ///
 /// A small, closed set, chosen as the intersection of what a transformer needs
 /// and what the accelerator's compiler accepts on this build. Two absences are
-/// deliberate and load-bearing:
+/// deliberate:
 ///
-/// - There is no `reciprocalSquareRoot`. It is **rejected at compile** on build
-///   26A5388g, so an RMS normalisation expressed with one cannot be lowered.
-///   ``rmsNorm`` is therefore a node in its own right, and a backend that has
-///   no fused form composes it from `mul`, `reduceMean`, `add` and a division.
-/// - There is no `clip`, for the same reason.
+/// - There is no `reciprocalSquareRoot` and no `clip`, because neither is a
+///   thing a transformer graph needs to name. ``rmsNorm`` is a node in its own
+///   right so that a backend with a fused form can use it and the planner has
+///   one node to price rather than five.
+/// - This file previously claimed a reciprocal square root was *rejected* by the
+///   accelerator's compiler and that this was why ``rmsNorm`` had to be a node.
+///   That was wrong: `rsqrt` is rejected only without its `epsilon` argument,
+///   and the accelerator backend lowers ``rmsNorm`` through it. The conclusion
+///   survives; the reason given for it did not.
 ///
 /// Anything outside this set belongs to the per-operation path.
 public enum GraphOperation: String, Sendable, Hashable, Codable, CaseIterable {
