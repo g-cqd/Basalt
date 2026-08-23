@@ -23,6 +23,11 @@ let package = Package(
     products: [
         .library(name: "BasaltCore", targets: ["BasaltCore"]),
         .library(name: "BasaltFormats", targets: ["BasaltFormats"]),
+        // Separate from ``BasaltCore`` because it is the only library here with
+        // a third-party dependency. A caller that only loads weights and runs a
+        // forward pass never links a vocabulary, a Jinja engine, or a JSON
+        // parser, and the core stays buildable with nothing checked out.
+        .library(name: "BasaltText", targets: ["BasaltText"]),
         .library(name: "BasaltBackends", targets: ["BasaltBackends"]),
         // Kept a separate product from ``BasaltBackends`` so that depending on
         // the engine does not drag in private API. Everything that reaches for
@@ -38,11 +43,43 @@ let package = Package(
         // shows up in and cannot emit machine-readable output; and a bespoke
         // timing loop, which is what `/tmp/mlceiling` already is and which would
         // have to re-solve warm-up, outlier rejection and allocation counting.
-        .package(url: "https://github.com/ordo-one/benchmark", from: "1.29.0")
+        .package(url: "https://github.com/ordo-one/benchmark", from: "1.29.0"),
+        // The vocabulary layer, for ``BasaltText`` only. Considered and
+        // rejected: hand-rolling byte-level BPE and SentencePiece, which is a
+        // week of work whose failure mode is *silent* — a merge table applied
+        // in the wrong order still produces ids, still decodes to something,
+        // and only shows up as a model that answers slightly wrong forever. The
+        // reference behaviour lives in `huggingface/tokenizers`, this is the
+        // port of it that the same organisation maintains, and it carries
+        // `swift-jinja` for the chat templates that GGUF and Hugging Face both
+        // ship as Jinja source. Apache-2.0, so no licence friction.
+        //
+        // The cost is real and bounded: five transitive packages, none of which
+        // ``BasaltCore`` links.
+        .package(url: "https://github.com/huggingface/swift-transformers", from: "1.3.3"),
+        // Already in the graph beneath swift-transformers; named here because
+        // ``ChatTemplate`` renders to a `String` and the tokenizer's own
+        // template call renders straight to ids. The string is the useful
+        // artefact — it is what gets logged, diffed against `transformers`, and
+        // encoded with special tokens *off* — so the engine drives the template
+        // itself rather than through a wrapper that hides it.
+        .package(url: "https://github.com/huggingface/swift-jinja", from: "2.4.2"),
     ],
     targets: [
         .target(name: "BasaltCore", swiftSettings: .strict),
         .target(name: "BasaltFormats", dependencies: ["BasaltCore"], swiftSettings: .strict),
+        .target(
+            name: "BasaltText",
+            dependencies: [
+                "BasaltCore",
+                .product(name: "Tokenizers", package: "swift-transformers"),
+                // `Hub` is named for its `Config` type only. Nothing here
+                // reaches the network: every tokenizer is built from a file
+                // already on disk or from a header already in memory.
+                .product(name: "Hub", package: "swift-transformers"),
+                .product(name: "Jinja", package: "swift-jinja"),
+            ],
+            swiftSettings: .strict),
         .target(name: "BasaltBackends", dependencies: ["BasaltCore"], swiftSettings: .strict),
         // The only target in this package that names a private framework. It is
         // C because Swift cannot send a message to a class it has no
@@ -81,6 +118,14 @@ let package = Package(
         .testTarget(
             name: "BasaltFormatsTests",
             dependencies: ["BasaltFormats", "BasaltCore"],
+            swiftSettings: .strict),
+        .testTarget(
+            name: "BasaltTextTests",
+            // `BasaltFormats` is here and not in the target: the round-trip
+            // gate loads real checkpoints to get their vocabularies, and the
+            // text layer itself needs no loader — it reads a ``ModelWeights``
+            // whoever produced it.
+            dependencies: ["BasaltText", "BasaltCore", "BasaltFormats"],
             swiftSettings: .strict),
         .testTarget(
             name: "BasaltBackendsTests",
