@@ -19,7 +19,9 @@
 /// **What is implemented**: RoPE with no scaling, with linear scaling, with
 /// llama3's frequency correction, and with llama.cpp's precomputed per-pair
 /// multipliers; grouped-query and multi-query attention; RMS normalisation with
-/// a gain; gated SiLU/GeLU feed-forward; tied and untied output projections.
+/// a gain, before each sub-block and — when the checkpoint ships the tensor —
+/// after it as well; gated SiLU/GeLU feed-forward; tied and untied output
+/// projections.
 ///
 /// **What is refused, by name**: see ``refusableFeatures``.
 public struct ArchitectureSupport: Sendable, Hashable {
@@ -47,7 +49,6 @@ public struct ArchitectureSupport: Sendable, Hashable {
         "attention bias",
         "feed-forward bias",
         "QK normalisation",
-        "per-layer post-normalisation",
         "embedding scaling",
         "partial RoPE",
         "logit softcapping",
@@ -224,15 +225,6 @@ public struct ArchitectureSupport: Sendable, Hashable {
                 [
                     "attn_q_norm.weight", "attn_k_norm.weight",
                     "self_attn.q_norm.weight", "self_attn.k_norm.weight",
-                ]
-            ),
-            (
-                "per-layer post-normalisation",
-                "a normalisation after attention or after the feed-forward, on top of the two "
-                    + "before them",
-                [
-                    "post_attention_norm.weight", "ffn_post_norm.weight",
-                    "post_feedforward_layernorm.weight",
                 ]
             ),
             (

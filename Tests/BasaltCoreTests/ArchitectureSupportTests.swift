@@ -39,8 +39,6 @@ struct ArchitectureSupportTests {
             ("blk.0.ffn_up.bias", "feed-forward bias"),
             ("blk.0.attn_q_norm.weight", "QK normalisation"),
             ("model.layers.0.self_attn.k_norm.weight", "QK normalisation"),
-            ("blk.1.post_attention_norm.weight", "per-layer post-normalisation"),
-            ("blk.0.ffn_post_norm.weight", "per-layer post-normalisation"),
             ("blk.0.ffn_gate_inp.weight", "mixture-of-experts routing"),
             ("blk.0.attn_norm.bias", "layer normalisation with a bias"),
         ])
@@ -53,6 +51,18 @@ struct ArchitectureSupportTests {
         // resolved only the nine it knows about would never notice.
         let weights = try SyntheticWeights.llama(extraTensors: [tensor])
         #expect(refusal(weights) == feature, "\(tensor) was not refused as \(feature)")
+    }
+
+    @Test(
+        arguments: [
+            "blk.1.post_attention_norm.weight", "blk.0.ffn_post_norm.weight",
+            "blk.0.post_ffw_norm.weight", "model.layers.0.post_feedforward_layernorm.weight",
+        ])
+    func `a per-layer post-normalisation is run rather than refused`(tensor: String) throws {
+        // The refusal these replace was never about the tensor being unreadable
+        // — it was about the block having nowhere to put it. It has one now.
+        let weights = try SyntheticWeights.llama(extraTensors: [tensor])
+        #expect(refusal(weights) == nil, "\(tensor) is implemented and was still refused")
     }
 
     @Test func `the last block is checked, not just the first`() throws {
@@ -150,7 +160,7 @@ struct ArchitectureSupportTests {
         // it to users, and a feature detected but unlisted is a support burden.
         for feature in [
             "sliding-window attention", "attention bias", "feed-forward bias",
-            "QK normalisation", "per-layer post-normalisation", "embedding scaling",
+            "QK normalisation", "embedding scaling",
             "partial RoPE", "logit softcapping", "mixture-of-experts routing",
             "layer normalisation with a bias",
         ] {

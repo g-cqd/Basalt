@@ -10,6 +10,15 @@
 ///
 /// Resolution is by presence rather than by ``ModelWeights/format``, because a
 /// converter that mixes conventions — and they exist — then still loads.
+///
+/// ### Optional names are how an architectural term is detected
+/// Nine tensors are required and the rest are optional, and the optional ones
+/// are not conveniences: each is a *term in the arithmetic* that the header
+/// usually says nothing about. A Qwen2 export announces nothing about its
+/// attention biases and a Gemma3 announces nothing about its QK normalisation;
+/// both simply ship the tensor. So the tensor is the announcement, and an
+/// optional name that resolves is an instruction to ``TransformerLayer`` to
+/// compute one more term.
 public struct LayerTensorNames: Sendable, Hashable {
     public let attentionNorm: String
     public let query: String
@@ -21,37 +30,86 @@ public struct LayerTensorNames: Sendable, Hashable {
     public let up: String
     public let down: String
 
-    /// Candidate spellings, most specific first.
-    private static let conventions: [@Sendable (Int) -> [String: String]] = [
-        // llama.cpp / GGUF
-        { index in
-            [
-                "attentionNorm": "blk.\(index).attn_norm.weight",
-                "query": "blk.\(index).attn_q.weight",
-                "key": "blk.\(index).attn_k.weight",
-                "value": "blk.\(index).attn_v.weight",
-                "attentionOutput": "blk.\(index).attn_output.weight",
-                "feedForwardNorm": "blk.\(index).ffn_norm.weight",
-                "gate": "blk.\(index).ffn_gate.weight",
-                "up": "blk.\(index).ffn_up.weight",
-                "down": "blk.\(index).ffn_down.weight",
-            ]
-        },
-        // Hugging Face / MLX
-        { index in
-            [
-                "attentionNorm": "model.layers.\(index).input_layernorm.weight",
-                "query": "model.layers.\(index).self_attn.q_proj.weight",
-                "key": "model.layers.\(index).self_attn.k_proj.weight",
-                "value": "model.layers.\(index).self_attn.v_proj.weight",
-                "attentionOutput": "model.layers.\(index).self_attn.o_proj.weight",
-                "feedForwardNorm": "model.layers.\(index).post_attention_layernorm.weight",
-                "gate": "model.layers.\(index).mlp.gate_proj.weight",
-                "up": "model.layers.\(index).mlp.up_proj.weight",
-                "down": "model.layers.\(index).mlp.down_proj.weight",
-            ]
-        },
-    ]
+    /// The gain of the normalisation applied to the attention output *before*
+    /// it rejoins the residual stream, or `nil` for the llama shape that has
+    /// none.
+    public let attentionPostNorm: String?
+
+    /// The same for the feed-forward's output.
+    public let feedForwardPostNorm: String?
+
+    /// One naming scheme's spellings for a single block.
+    ///
+    /// Candidate lists rather than single names wherever two exports disagree
+    /// about which tensor a spelling refers to. Everything else is a fixed
+    /// string, because everything else means the same thing everywhere.
+    private struct Convention {
+        let attentionNorm: String
+        let query: String
+        let key: String
+        let value: String
+        let attentionOutput: String
+
+        /// Most specific first. A checkpoint with a *dedicated* pre-feed-forward
+        /// gain uses that one, and only a checkpoint without it means what a
+        /// llama means by `post_attention_layernorm`.
+        let feedForwardNorm: [String]
+
+        let gate: String
+        let up: String
+        let down: String
+        let attentionPostNorm: [String]
+        let feedForwardPostNorm: [String]
+    }
+
+    /// llama.cpp / GGUF.
+    private static func gguf(_ index: Int) -> Convention {
+        Convention(
+            attentionNorm: "blk.\(index).attn_norm.weight",
+            query: "blk.\(index).attn_q.weight",
+            key: "blk.\(index).attn_k.weight",
+            value: "blk.\(index).attn_v.weight",
+            attentionOutput: "blk.\(index).attn_output.weight",
+            feedForwardNorm: ["blk.\(index).ffn_norm.weight"],
+            gate: "blk.\(index).ffn_gate.weight",
+            up: "blk.\(index).ffn_up.weight",
+            down: "blk.\(index).ffn_down.weight",
+            attentionPostNorm: ["blk.\(index).post_attention_norm.weight"],
+            // `post_ffw_norm` is what llama.cpp's own converter writes for
+            // Gemma2 and Gemma3; `ffn_post_norm` is the spelling other
+            // converters chose for the same tensor. Knowing only one of them
+            // would run the other checkpoint a normalisation short.
+            feedForwardPostNorm: [
+                "blk.\(index).post_ffw_norm.weight", "blk.\(index).ffn_post_norm.weight",
+            ])
+    }
+
+    /// Hugging Face / MLX.
+    private static func huggingFace(_ index: Int) -> Convention {
+        Convention(
+            attentionNorm: "model.layers.\(index).input_layernorm.weight",
+            query: "model.layers.\(index).self_attn.q_proj.weight",
+            key: "model.layers.\(index).self_attn.k_proj.weight",
+            value: "model.layers.\(index).self_attn.v_proj.weight",
+            attentionOutput: "model.layers.\(index).self_attn.o_proj.weight",
+            // The one genuinely ambiguous spelling in either convention. A
+            // llama calls the gain *before* its feed-forward
+            // `post_attention_layernorm`; a Gemma calls the one *after its
+            // attention* by that same name and puts `pre_feedforward_layernorm`
+            // before the feed-forward. Reading a Gemma with a llama's table
+            // resolves every tensor, misses nothing, normalises the attention
+            // output twice and the feed-forward input not at all, and produces
+            // fluent text that means something else.
+            feedForwardNorm: [
+                "model.layers.\(index).pre_feedforward_layernorm.weight",
+                "model.layers.\(index).post_attention_layernorm.weight",
+            ],
+            gate: "model.layers.\(index).mlp.gate_proj.weight",
+            up: "model.layers.\(index).mlp.up_proj.weight",
+            down: "model.layers.\(index).mlp.down_proj.weight",
+            attentionPostNorm: ["model.layers.\(index).post_attention_layernorm.weight"],
+            feedForwardPostNorm: ["model.layers.\(index).post_feedforward_layernorm.weight"])
+    }
 
     /// Finds layer `index`'s tensors in `weights`.
     ///
@@ -61,29 +119,44 @@ public struct LayerTensorNames: Sendable, Hashable {
     ///   projection is the most recognisable thing to have looked for.
     /// - Complexity: O(1) — a fixed number of dictionary lookups.
     public init(layer index: Int, in weights: ModelWeights) throws(EngineError) {
-        for convention in Self.conventions {
-            let names = convention(index)
-            guard let query = names["query"], weights.contains(query) else { continue }
-            self.attentionNorm = names["attentionNorm"] ?? ""
-            self.query = query
-            self.key = names["key"] ?? ""
-            self.value = names["value"] ?? ""
-            self.attentionOutput = names["attentionOutput"] ?? ""
-            self.feedForwardNorm = names["feedForwardNorm"] ?? ""
-            self.gate = names["gate"] ?? ""
-            self.up = names["up"] ?? ""
-            self.down = names["down"] ?? ""
+        for convention in [Self.gguf(index), Self.huggingFace(index)] {
+            guard weights.contains(convention.query) else { continue }
+            // The last candidate is the fallback rather than `nil`, so a model
+            // missing its feed-forward gain entirely fails later by *name*
+            // instead of by empty string.
+            let feedForwardNorm =
+                convention.feedForwardNorm.first(where: weights.contains)
+                ?? convention.feedForwardNorm[convention.feedForwardNorm.count - 1]
+            self.attentionNorm = convention.attentionNorm
+            self.query = convention.query
+            self.key = convention.key
+            self.value = convention.value
+            self.attentionOutput = convention.attentionOutput
+            self.feedForwardNorm = feedForwardNorm
+            self.gate = convention.gate
+            self.up = convention.up
+            self.down = convention.down
+            // Excluding the name already taken as the feed-forward's own gain
+            // is what keeps a llama from acquiring a post-normalisation it was
+            // never trained with: `post_attention_layernorm` is a candidate for
+            // both, and it cannot be both.
+            self.attentionPostNorm = convention.attentionPostNorm.first {
+                $0 != feedForwardNorm && weights.contains($0)
+            }
+            self.feedForwardPostNorm = convention.feedForwardPostNorm
+                .first(where: weights.contains)
             return
         }
         throw EngineError.missingTensor(name: "blk.\(index).attn_q.weight")
     }
 
-    /// Every name, for a caller that wants to check they all exist before
-    /// starting.
+    /// Every name this block resolved, for a caller that wants to check they
+    /// all exist before starting. Optional terms appear only when the
+    /// checkpoint ships them.
     public var all: [String] {
         [
             attentionNorm, query, key, value, attentionOutput,
             feedForwardNorm, gate, up, down,
-        ]
+        ] + [attentionPostNorm, feedForwardPostNorm].compactMap(\.self)
     }
 }
