@@ -20,8 +20,8 @@
 /// llama3's frequency correction, and with llama.cpp's precomputed per-pair
 /// multipliers; grouped-query and multi-query attention; RMS normalisation with
 /// a gain, before each sub-block and — when the checkpoint ships the tensor —
-/// after it as well; gated SiLU/GeLU feed-forward; tied and untied output
-/// projections.
+/// after it as well; gated SiLU/GeLU feed-forward; a bias on any of the seven
+/// projections; tied and untied output projections.
 ///
 /// **What is refused, by name**: see ``refusableFeatures``.
 public struct ArchitectureSupport: Sendable, Hashable {
@@ -99,6 +99,7 @@ public struct ArchitectureSupport: Sendable, Hashable {
         try Self.refuseScalarFeatures(
             metadata: metadata, key: key, family: family.lowercased(), architecture: architecture)
         try Self.refuseTensorFeatures(in: weights)
+        try Self.refuseUndiscoverableBias(in: weights)
 
         let resolved: RotaryScaling
         if let scaling {
@@ -173,17 +174,6 @@ public struct ArchitectureSupport: Sendable, Hashable {
                     + "probability rather than only the extremes")
         }
 
-        if metadata.first(of: ["attention_bias"])?.boolValue == true {
-            throw EngineError.unsupportedArchitecture(
-                feature: "attention bias",
-                detail: "attention_bias is set; the query, key and value projections carry biases")
-        }
-        if metadata.first(of: ["mlp_bias"])?.boolValue == true {
-            throw EngineError.unsupportedArchitecture(
-                feature: "feed-forward bias",
-                detail: "mlp_bias is set; the gate, up and down projections carry biases")
-        }
-
         if architecture.sparsity?.isSparse == true {
             throw EngineError.unsupportedArchitecture(
                 feature: "mixture-of-experts routing",
@@ -203,22 +193,6 @@ public struct ArchitectureSupport: Sendable, Hashable {
     /// normalisation. The tensor is the announcement.
     private static let extraSuffixes:
         [(feature: String, why: String, names: [String])] = [
-            (
-                "attention bias",
-                "a bias added to the query, key or value projection",
-                [
-                    "attn_q.bias", "attn_k.bias", "attn_v.bias",
-                    "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias",
-                ]
-            ),
-            (
-                "feed-forward bias",
-                "a bias added to a feed-forward projection",
-                [
-                    "ffn_gate.bias", "ffn_up.bias", "ffn_down.bias",
-                    "mlp.gate_proj.bias", "mlp.up_proj.bias", "mlp.down_proj.bias",
-                ]
-            ),
             (
                 "QK normalisation",
                 "queries and keys normalised inside attention, before the rotation",
@@ -260,6 +234,52 @@ public struct ArchitectureSupport: Sendable, Hashable {
                         feature: extra.feature, detail: "\(found) is present: \(extra.why)")
                 }
             }
+        }
+    }
+
+    /// Refuses a header that promises a bias the blocks do not carry.
+    ///
+    /// The biases are implemented, so a bias *tensor* is no longer a refusal —
+    /// ``LayerTensorNames`` resolves it and ``TransformerLayer`` adds it. What
+    /// is still a refusal is the other direction: `attention_bias` or
+    /// `mlp_bias` set true and no such tensor findable under either naming
+    /// convention in any block. That means either the file is incomplete or it
+    /// spells the biases a third way, and in both cases the runtime would drop
+    /// a term the header has just told it about — which is the one thing this
+    /// type exists to prevent.
+    ///
+    /// Resolved through ``LayerTensorNames`` rather than against a list of
+    /// suffixes kept here, so the names this checks are by construction the
+    /// names the block will actually use.
+    ///
+    /// - Complexity: O(*layers*) dictionary lookups.
+    private static func refuseUndiscoverableBias(in weights: ModelWeights) throws(EngineError) {
+        var attention = false
+        var feedForward = false
+        for layer in 0..<weights.architecture.layerCount {
+            guard let names = try? LayerTensorNames(layer: layer, in: weights) else { continue }
+            attention =
+                attention || names.queryBias != nil || names.keyBias != nil
+                || names.valueBias != nil || names.attentionOutputBias != nil
+            feedForward =
+                feedForward || names.gateBias != nil || names.upBias != nil
+                || names.downBias != nil
+        }
+        let metadata = weights.metadata
+        if metadata.first(of: ["attention_bias"])?.boolValue == true, !attention {
+            throw EngineError.unsupportedArchitecture(
+                feature: "attention bias",
+                detail:
+                    "attention_bias is set and no block carries `attn_q.bias` or "
+                    + "`self_attn.q_proj.bias`, so the biases the header promises cannot be "
+                    + "applied")
+        }
+        if metadata.first(of: ["mlp_bias"])?.boolValue == true, !feedForward {
+            throw EngineError.unsupportedArchitecture(
+                feature: "feed-forward bias",
+                detail:
+                    "mlp_bias is set and no block carries `ffn_gate.bias` or "
+                    + "`mlp.gate_proj.bias`, so the biases the header promises cannot be applied")
         }
     }
 

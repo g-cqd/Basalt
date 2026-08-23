@@ -1,4 +1,5 @@
 import Foundation
+import BasaltBackends
 import BasaltCore
 
 /// A checkpoint every weight of which the test chose.
@@ -165,4 +166,26 @@ func rootMeanSquareNormalise(
     for value in values { sumOfSquares += value * value }
     let scale = 1 / (sumOfSquares / Float(values.count) + epsilon).squareRoot()
     return values.enumerated().map { $0.element * scale * (gain?[$0.offset] ?? 1) }
+}
+
+/// One head vector through the rotary embedding, as a block's own kernel would
+/// do it.
+///
+/// Reached for through ``ReferenceBackend`` rather than transcribed, because
+/// the questions these tests ask about the rotation are all about *order* —
+/// what happens before it and what happens after — and never about the rotation
+/// itself, which ``ReferenceBackendElementwiseTests`` already pins against its
+/// definition.
+///
+/// - Complexity: O(*headDimension*).
+func rotatedHead(
+    _ values: [Float], position: Int, headDimension: Int, theta: Float = 10_000
+) throws -> [Float] {
+    let request = try RotaryRequest(
+        input: try TensorFixtures.float32(values, shape: [headDimension, 1]),
+        headDimension: headDimension, headCount: 1, positions: [position],
+        theta: theta, pairing: .interleaved)
+    var output = MutableTensor(dataType: .float32, shape: try TensorShape([headDimension, 1]))
+    try ReferenceBackend().rotaryEmbedding(request, into: &output)
+    return try output.toFloat32Array()
 }

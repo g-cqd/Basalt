@@ -38,6 +38,26 @@ public struct LayerTensorNames: Sendable, Hashable {
     /// The same for the feed-forward's output.
     public let feedForwardPostNorm: String?
 
+    /// The bias added to the query projection, or `nil`. Qwen2 has one, llama
+    /// does not, and neither says so in its header.
+    public let queryBias: String?
+
+    public let keyBias: String?
+    public let valueBias: String?
+
+    /// The bias on the attention output projection. Rarer than the other three
+    /// — Qwen2 biases its queries, keys and values and not its output — and
+    /// resolved for the same reason: a checkpoint that has one and a runtime
+    /// that ignores it disagree by a constant per feature, forever.
+    public let attentionOutputBias: String?
+
+    /// The bias on the gate projection, which is added *before* the activation
+    /// and is therefore the one ordering point in the feed-forward.
+    public let gateBias: String?
+
+    public let upBias: String?
+    public let downBias: String?
+
     /// One naming scheme's spellings for a single block.
     ///
     /// Candidate lists rather than single names wherever two exports disagree
@@ -111,6 +131,19 @@ public struct LayerTensorNames: Sendable, Hashable {
             feedForwardPostNorm: ["model.layers.\(index).post_feedforward_layernorm.weight"])
     }
 
+    /// The bias that sits beside a projection's weights: the same name with
+    /// `.bias` in place of `.weight`.
+    ///
+    /// Derived rather than listed a second time per convention, because both
+    /// conventions spell it that way and a duplicated table is a table that
+    /// drifts — `blk.0.attn_q.weight` becomes `blk.0.attn_q.bias` and
+    /// `model.layers.0.self_attn.q_proj.weight` becomes
+    /// `model.layers.0.self_attn.q_proj.bias`.
+    public static func biasName(besides weight: String) -> String {
+        weight.hasSuffix(".weight")
+            ? weight.dropLast("weight".count) + "bias" : weight + ".bias"
+    }
+
     /// Finds layer `index`'s tensors in `weights`.
     ///
     /// - Throws: ``EngineError/missingTensor(name:)`` naming the query
@@ -145,6 +178,17 @@ public struct LayerTensorNames: Sendable, Hashable {
             }
             self.feedForwardPostNorm = convention.feedForwardPostNorm
                 .first(where: weights.contains)
+            func bias(of weight: String) -> String? {
+                let name = Self.biasName(besides: weight)
+                return weights.contains(name) ? name : nil
+            }
+            self.queryBias = bias(of: convention.query)
+            self.keyBias = bias(of: convention.key)
+            self.valueBias = bias(of: convention.value)
+            self.attentionOutputBias = bias(of: convention.attentionOutput)
+            self.gateBias = bias(of: convention.gate)
+            self.upBias = bias(of: convention.up)
+            self.downBias = bias(of: convention.down)
             return
         }
         throw EngineError.missingTensor(name: "blk.\(index).attn_q.weight")
@@ -157,6 +201,10 @@ public struct LayerTensorNames: Sendable, Hashable {
         [
             attentionNorm, query, key, value, attentionOutput,
             feedForwardNorm, gate, up, down,
-        ] + [attentionPostNorm, feedForwardPostNorm].compactMap(\.self)
+        ]
+            + [
+                attentionPostNorm, feedForwardPostNorm, queryBias, keyBias, valueBias,
+                attentionOutputBias, gateBias, upBias, downBias,
+            ].compactMap(\.self)
     }
 }

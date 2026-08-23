@@ -125,9 +125,12 @@ public struct TransformerLayer: Sendable {
         // --- Attention ---
         let normalised = try normalise(hidden, gain: names.attentionNorm, scratch: scratch)
         let normalisedView = try normalised.view()
-        let projectedQueries = try project(normalisedView, by: names.query, scratch: scratch)
-        let projectedKeys = try project(normalisedView, by: names.key, scratch: scratch)
-        let values = try project(normalisedView, by: names.value, scratch: scratch)
+        let projectedQueries = try project(
+            normalisedView, by: names.query, bias: names.queryBias, scratch: scratch)
+        let projectedKeys = try project(
+            normalisedView, by: names.key, bias: names.keyBias, scratch: scratch)
+        let values = try project(
+            normalisedView, by: names.value, bias: names.valueBias, scratch: scratch)
 
         let queries = try rotate(
             projectedQueries, positions: positions, heads: heads, dim: headDimension,
@@ -145,7 +148,9 @@ public struct TransformerLayer: Sendable {
             queries: queries, cache: cache, tokens: tokens,
             heads: heads, headDimension: headDimension, scratch: scratch)
         scratch?.give(queries)
-        let projected = try project(try attended.view(), by: names.attentionOutput, scratch: scratch)
+        let projected = try project(
+            try attended.view(), by: names.attentionOutput, bias: names.attentionOutputBias,
+            scratch: scratch)
         scratch?.give(attended)
         // `add` writes into its right-hand operand and returns it, so the
         // residual stream now lives in the buffer handed to it and must not be
@@ -158,8 +163,12 @@ public struct TransformerLayer: Sendable {
         let normalisedAgain = try normalise(
             try afterAttention.view(), gain: names.feedForwardNorm, scratch: scratch)
         let againView = try normalisedAgain.view()
-        let gate = try project(againView, by: names.gate, scratch: scratch)
-        let up = try project(againView, by: names.up, scratch: scratch)
+        // The gate's bias is added by the projection and therefore *before* the
+        // activation below, which is the one ordering point in the feed-forward:
+        // `silu(Wx + b)` and `silu(Wx) + b` have the same shape and the same
+        // magnitude and are different models.
+        let gate = try project(againView, by: names.gate, bias: names.gateBias, scratch: scratch)
+        let up = try project(againView, by: names.up, bias: names.upBias, scratch: scratch)
         scratch?.give(normalisedAgain)
 
         let activationRequest = try ActivationRequest(
@@ -171,7 +180,8 @@ public struct TransformerLayer: Sendable {
         scratch?.give(gate)
         scratch?.give(up)
 
-        let down = try project(try activated.view(), by: names.down, scratch: scratch)
+        let down = try project(
+            try activated.view(), by: names.down, bias: names.downBias, scratch: scratch)
         scratch?.give(activated)
         let output = try add(
             try afterAttention.view(),
@@ -219,11 +229,27 @@ public struct TransformerLayer: Sendable {
         return normalised
     }
 
+    /// One linear projection, with whatever bias the checkpoint ships beside it.
+    ///
+    /// ``MatrixMultiplyRequest`` has always carried a bias and every backend
+    /// has always applied it; what was missing was a name to look it up by.
+    /// That is the whole of what a Qwen2's attention biases needed, and it is
+    /// why they were refused rather than approximated: the arithmetic was
+    /// already here and the resolution was not.
+    ///
+    /// - Complexity: O(*rows* · *columns* · *inner*) in the backend, unchanged
+    ///   by the bias — it is one add per output, not one per multiply.
     private func project(
-        _ input: TensorView, by name: String, scratch: ScratchArena?
+        _ input: TensorView, by name: String, bias biasName: String? = nil,
+        scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
+        // `Optional.map` cannot carry a typed throw, so the bias is fetched
+        // with a plain branch rather than widening the error type for one
+        // optional.
+        var bias: TensorView?
+        if let biasName { bias = try weights.view(of: biasName) }
         let request = try MatrixMultiplyRequest(
-            input: input, weights: try weights.view(of: name))
+            input: input, weights: try weights.view(of: name), bias: bias)
         var output = scratch?.take(dataType: .float32, shape: request.outputShape)
             ?? MutableTensor(dataType: .float32, shape: request.outputShape)
         try dispatcher.backend(for: request.descriptor).matrixMultiply(request, into: &output)

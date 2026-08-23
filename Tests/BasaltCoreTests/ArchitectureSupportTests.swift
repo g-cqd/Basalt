@@ -34,9 +34,6 @@ struct ArchitectureSupportTests {
 
     @Test(
         arguments: [
-            ("blk.1.attn_q.bias", "attention bias"),
-            ("model.layers.1.self_attn.k_proj.bias", "attention bias"),
-            ("blk.0.ffn_up.bias", "feed-forward bias"),
             ("blk.0.attn_q_norm.weight", "QK normalisation"),
             ("model.layers.0.self_attn.k_norm.weight", "QK normalisation"),
             ("blk.0.ffn_gate_inp.weight", "mixture-of-experts routing"),
@@ -57,10 +54,13 @@ struct ArchitectureSupportTests {
         arguments: [
             "blk.1.post_attention_norm.weight", "blk.0.ffn_post_norm.weight",
             "blk.0.post_ffw_norm.weight", "model.layers.0.post_feedforward_layernorm.weight",
+            "blk.1.attn_q.bias", "blk.0.attn_output.bias", "blk.0.ffn_up.bias",
+            "model.layers.0.self_attn.k_proj.bias", "model.layers.1.mlp.down_proj.bias",
         ])
-    func `a per-layer post-normalisation is run rather than refused`(tensor: String) throws {
-        // The refusal these replace was never about the tensor being unreadable
-        // — it was about the block having nowhere to put it. It has one now.
+    func `a term the block now computes is run rather than refused`(tensor: String) throws {
+        // The refusals these replace were never about the tensor being
+        // unreadable — they were about the block having nowhere to put it. It
+        // has somewhere now, so presence is an instruction rather than a wall.
         let weights = try SyntheticWeights.llama(extraTensors: [tensor])
         #expect(refusal(weights) == nil, "\(tensor) is implemented and was still refused")
     }
@@ -109,9 +109,28 @@ struct ArchitectureSupportTests {
         #expect(refusal(weights) == "logit softcapping")
     }
 
-    @Test func `a declared attention bias is refused even before its tensors are seen`() throws {
-        let weights = try SyntheticWeights.llama(metadata: [("attention_bias", .boolean(true))])
-        #expect(refusal(weights) == "attention bias")
+    @Test(
+        arguments: [
+            ("attention_bias", "attention bias"), ("mlp_bias", "feed-forward bias"),
+        ])
+    func `a bias the header promises and no block carries is refused`(
+        key: String, feature: String
+    ) throws {
+        // The refusal that survives implementing the biases, and it points the
+        // other way. A header that says its projections carry biases and a
+        // checkpoint in which none can be found under either naming convention
+        // means the file is incomplete or spells them a third way. Running it
+        // would drop a term the header has just named, which is the whole
+        // failure this type exists to catch.
+        let weights = try SyntheticWeights.llama(metadata: [(key, .boolean(true))])
+        #expect(refusal(weights) == feature)
+    }
+
+    @Test func `a declared bias whose tensors are present is run`() throws {
+        let weights = try SyntheticWeights.llama(
+            extraTensors: ["blk.0.attn_q.bias", "blk.0.ffn_gate.bias"],
+            metadata: [("attention_bias", .boolean(true)), ("mlp_bias", .boolean(true))])
+        #expect(refusal(weights) == nil)
     }
 
     @Test func `a mixture of experts is refused from its declared sparsity`() throws {
