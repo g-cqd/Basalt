@@ -26,6 +26,15 @@ import struct Foundation.Data
 struct ReferenceGraphEvaluator {
     let backend = ReferenceBackend()
 
+    /// Absolute position of each token, for a ``GraphOperation/rope``.
+    ///
+    /// Held here rather than read out of the graph because a position is not a
+    /// property of a region — the compiled thing takes `cos` and `sin` as
+    /// values. The oracle deliberately does **not** use those tables: it builds
+    /// its own from `theta`, the pairing and these positions, so a wrong table
+    /// on the accelerator's side is a disagreement rather than a shared mistake.
+    var positions: [Int] = []
+
     /// A value in flight: `sequence` rows of `channels`.
     typealias Matrix = [[Double]]
 
@@ -98,7 +107,7 @@ struct ReferenceGraphEvaluator {
         case .reduceMean:
             return try operand(0).map { row in [row.reduce(0, +) / Double(row.count)] }
         case .rope:
-            throw EngineError.unsupportedOperation(backend: "oracle", operation: "rope")
+            return try rotate(operand(0), node: node)
         }
     }
 
@@ -134,6 +143,33 @@ struct ReferenceGraphEvaluator {
         try backend.rmsNorm(request, into: &output)
         return Self.matrix(
             try output.toFloat32Array(), rows: input.count, columns: request.rowLength)
+    }
+
+    /// Rotary embedding, through ``ReferenceBackend/rotaryEmbedding(_:into:)``.
+    ///
+    /// The oracle rebuilds the rotation from `theta` and ``positions`` with its
+    /// own `powf`/`cosf`/`sinf`, and never looks at the `cos` and `sin` operands
+    /// the graph carries. So this disagrees unless the tables the caller
+    /// uploaded, the constant rotation the lowering generated, the grouped
+    /// convolution and the pairing all say the same thing.
+    private func rotate(_ input: Matrix, node: GraphNode) throws -> Matrix {
+        guard let pairing = node.attributes.pairing,
+            let headDimension = node.attributes.headDimension
+        else {
+            throw EngineError.malformedField("rope needs a pairing and a headDimension")
+        }
+        let channels = input.first?.count ?? 0
+        guard positions.count == input.count else {
+            throw EngineError.shapeMismatch(expected: [input.count], actual: [positions.count])
+        }
+        let request = try RotaryRequest(
+            input: try Self.view(input, name: "activation"), headDimension: headDimension,
+            headCount: channels / Swift.max(headDimension, 1), positions: positions,
+            theta: node.attributes.theta ?? 10000, pairing: pairing)
+        var output = MutableTensor(
+            dataType: .float32, shape: try TensorShape([channels, input.count]))
+        try backend.rotaryEmbedding(request, into: &output)
+        return Self.matrix(try output.toFloat32Array(), rows: input.count, columns: channels)
     }
 
     private func softmax(_ input: Matrix, scale: Float) throws -> Matrix {

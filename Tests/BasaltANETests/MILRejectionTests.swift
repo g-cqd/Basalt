@@ -113,23 +113,80 @@ struct MILRejectionTests {
 
     // MARK: - Operations
 
-    @Test func `a rotary embedding is refused, and says what blocks it`() throws {
+    @Test func `a rotary embedding without its tables is refused`() throws {
+        // The node takes the activation and the cos and sin tables. Given one
+        // operand it is not a rope that needs splitting out, it is a caller who
+        // has not said what rotation to apply.
         let graph = try GraphFixtures.singleNode(.rope)
         let detail = reason { try MILLowering.lower(graph) }
+        #expect(detail?.contains("three operands") == true)
+        #expect(detail?.contains("Positions are values here") == true)
+    }
+
+    @Test func `a rotary embedding with no pairing is refused rather than guessed`() throws {
+        // The one refusal in this file that prevents *plausible* output: both
+        // pairings have identical shapes, and picking the wrong one gives text
+        // that reads well and ignores word order.
+        let graph = try GraphFixtures.singleNode(
+            .rope, inputs: ["x", "rcos", "rsin"],
+            attributes: GraphAttributes(headDimension: 32))
+        let detail = reason { try MILLowering.lower(graph) }
+        #expect(detail?.contains("no pairing") == true)
+        #expect(detail?.contains("ignores word order") == true)
+    }
+
+    @Test func `a rotary embedding with no head width is refused`() throws {
+        let graph = try GraphFixtures.singleNode(
+            .rope, inputs: ["x", "rcos", "rsin"],
+            attributes: GraphAttributes(pairing: .halved))
+        #expect(reason { try MILLowering.lower(graph) }?.contains("no headDimension") == true)
+    }
+
+    @Test(arguments: [7, 31, 48])
+    func `a head width that does not tile the channels is refused`(width: Int) throws {
+        // 64 channels: 7 and 31 are odd or do not divide, 48 divides nothing.
+        // A grouped convolution needs whole heads and would otherwise be a
+        // silently wrong grouping.
+        let graph = try GraphFixtures.singleNode(
+            .rope, inputs: ["x", "rcos", "rsin"],
+            attributes: GraphAttributes(pairing: .halved, headDimension: width),
+            channels: 64)
+        let detail = reason { try MILLowering.lower(graph) }
         #expect(detail?.contains("rope") == true)
-        #expect(detail?.contains("slice_by_index") == true)
+        #expect(detail?.contains("even") == true || detail?.contains("whole number") == true)
+    }
+
+    @Test func `a rotary table that is not the activation's shape is refused`() throws {
+        // A table with one value per channel would be a rotation that does not
+        // depend on position, which is not a rope at all.
+        let wide = try GraphFixtures.channelSequence(channels: 64, sequence: 32)
+        let narrow = try GraphFixtures.channelSequence(channels: 64, sequence: 1)
+        let graph = ComputeGraph(
+            name: "rope",
+            inputs: [
+                GraphFixtures.value("x", wide), GraphFixtures.value("rcos", narrow),
+                GraphFixtures.value("rsin", wide),
+            ],
+            outputs: [GraphFixtures.value("y", wide)],
+            nodes: [
+                GraphNode(
+                    operation: .rope, inputs: ["x", "rcos", "rsin"],
+                    output: GraphFixtures.value("y", wide),
+                    attributes: GraphAttributes(pairing: .halved, headDimension: 32))
+            ])
+        #expect(reason { try MILLowering.lower(graph) }?.contains("must match the activation") == true)
     }
 
     @Test func `every operation the hardware accepts is in the supported set`() throws {
         // The two sets are maintained separately — one is what the compiler
         // takes, the other is what this lowering emits — so they are compared
-        // rather than derived from each other.
-        for operation in GraphOperation.allCases where operation != .rope {
+        // rather than derived from each other. Since rope gained a spelling
+        // there is nothing left outside.
+        for operation in GraphOperation.allCases {
             #expect(
                 ANEGraphConstraints.supportedOperations.contains(operation),
                 "\(operation.rawValue) has a spelling but is not declared supported")
         }
-        #expect(!ANEGraphConstraints.supportedOperations.contains(.rope))
     }
 
     @Test func `an operation given the wrong number of operands is refused`() throws {

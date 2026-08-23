@@ -144,6 +144,11 @@ public struct GraphNode: Sendable {
 ///   and the accelerator backend lowers ``rmsNorm`` through it. The conclusion
 ///   survives; the reason given for it did not.
 ///
+/// The same mistake was made a second time, about ``rope``, and is now also
+/// corrected: it was recorded as having no spelling because a composition
+/// through `slice_by_index` was believed impossible. `slice_by_index` compiles,
+/// and so does a cheaper form that needs no slicing at all.
+///
 /// Anything outside this set belongs to the per-operation path.
 public enum GraphOperation: String, Sendable, Hashable, Codable, CaseIterable {
     case identity
@@ -164,9 +169,17 @@ public enum GraphOperation: String, Sendable, Hashable, Codable, CaseIterable {
     case tanh
     case gelu
     case silu
-    /// Rotary embedding. Not in the accepted op set, so a graph containing one
-    /// is expected to be split around it — which the planner does by falling
-    /// back to per-operation for the nodes a backend rejects.
+    /// Rotary embedding, as `x·cos + rotate_half(x)·sin`.
+    ///
+    /// Takes three operands — the activation and the `cos` and `sin` tables for
+    /// the positions being computed — rather than a position list, because a
+    /// position is not a property of the region: the same compiled block runs at
+    /// every position, so the tables are values and only the pairing and the
+    /// head width are attributes.
+    ///
+    /// It was previously recorded here as unfusable. It is not: `rotate_half` is
+    /// a fixed permutation with signs, which is a constant matrix, which is a
+    /// grouped 1x1 convolution. See ``GraphAttributes/headDimension``.
     case rope
 }
 
@@ -184,13 +197,30 @@ public struct GraphAttributes: Sendable, Hashable {
     /// normally true.
     public var transposeRight: Bool?
     /// RoPE base.
+    ///
+    /// Describes what a ``GraphOperation/rope`` node's `cos` and `sin` tables
+    /// were built from. Carried for backends that build the tables themselves —
+    /// the per-operation path does, through ``RotaryRequest`` — and for an
+    /// oracle that has to reproduce the rotation independently. A backend given
+    /// the tables as operands does not read it.
     public var theta: Float?
-    /// RoPE pairing.
+
+    /// RoPE pairing. Required on a ``GraphOperation/rope`` node: choosing wrong
+    /// gives fluent text that ignores word order, so it is never defaulted.
     public var pairing: RotaryPairing?
+
+    /// Width of one attention head, for a ``GraphOperation/rope`` node.
+    ///
+    /// Required, and not inferable: a `[1, C, 1, S]` activation carries every
+    /// head on the channel axis, and the rotation is per head. `C / headDimension`
+    /// heads rotate independently, which is exactly what a grouped convolution
+    /// expresses.
+    public var headDimension: Int?
 
     public init(
         epsilon: Float? = nil, axis: Int? = nil, scale: Float? = nil,
-        transposeRight: Bool? = nil, theta: Float? = nil, pairing: RotaryPairing? = nil
+        transposeRight: Bool? = nil, theta: Float? = nil, pairing: RotaryPairing? = nil,
+        headDimension: Int? = nil
     ) {
         self.epsilon = epsilon
         self.axis = axis
@@ -198,5 +228,6 @@ public struct GraphAttributes: Sendable, Hashable {
         self.transposeRight = transposeRight
         self.theta = theta
         self.pairing = pairing
+        self.headDimension = headDimension
     }
 }

@@ -52,12 +52,11 @@ struct ANEGraphBackendTests {
     }
 
     @Test(.enabled(if: ANERuntime.isAvailable))
-    func `it takes every operation a transformer needs except the rotary one`() throws {
+    func `it takes every operation a transformer needs, the rotary one included`() throws {
         let sut = try backend()
-        for operation in GraphOperation.allCases where operation != .rope {
+        for operation in GraphOperation.allCases {
             #expect(sut.supportedOperations.contains(operation))
         }
-        #expect(!sut.supportedOperations.contains(.rope))
     }
 
     @Test(.enabled(if: ANERuntime.isAvailable))
@@ -86,7 +85,11 @@ struct ANEGraphBackendTests {
     }
 
     @Test(.enabled(if: ANERuntime.isAvailable))
-    func `the planner splits a block around the rotary embedding`() throws {
+    func `the planner no longer splits a block around the rotary embedding`() throws {
+        // This test used to assert the opposite, and the split it asserted was
+        // the whole reason a block could not fuse: two extra dispatches per
+        // block, 64 extra crossings of the 89 µs floor per token across 32
+        // layers. With rope lowered there is one region and one dispatch.
         let sut = try backend()
         let dispatcher = BackendDispatcher(backends: [sut])
         let shape = try GraphFixtures.channelSequence(channels: 32, sequence: 32)
@@ -94,18 +97,22 @@ struct ANEGraphBackendTests {
             GraphValue(name: name, shape: shape, dataType: .float16)
         }
         let graph = ComputeGraph(
-            name: "attention", inputs: [value("x")], outputs: [value("out")],
+            name: "attention",
+            inputs: [value("x"), value("rcos"), value("rsin")], outputs: [value("out")],
             nodes: [
                 GraphNode(operation: .rmsNorm, inputs: ["x"], output: value("n")),
                 GraphNode(operation: .identity, inputs: ["n"], output: value("q")),
-                GraphNode(operation: .rope, inputs: ["q"], output: value("qr")),
+                GraphNode(
+                    operation: .rope, inputs: ["q", "rcos", "rsin"], output: value("qr"),
+                    attributes: GraphAttributes(pairing: .halved, headDimension: 16)),
                 GraphNode(operation: .softmax, inputs: ["qr"], output: value("a")),
                 GraphNode(operation: .multiply, inputs: ["a", "x"], output: value("out")),
             ])
         let plan = dispatcher.plan(graph)
-        #expect(plan.regions.count == 2)
-        #expect(plan.fallbackNodes == [2])
-        #expect(plan.dispatchCount == 3)
+        #expect(plan.regions.count == 1)
+        #expect(plan.regions[0].nodes == 0..<5)
+        #expect(plan.fallbackNodes.isEmpty)
+        #expect(plan.dispatchCount == 1)
     }
 
     // MARK: - Compiling
@@ -122,14 +129,17 @@ struct ANEGraphBackendTests {
 
     @Test(.enabled(if: ANERuntime.isAvailable))
     func `a region the hardware refuses is a request to split, not a failure`() async throws {
+        // The layout that compiles and then fails at evaluate. Refusing it here,
+        // at lowering, is what turns it into a partition decision instead of a
+        // fault inside a token.
         let sut = try backend()
-        let shape = try GraphFixtures.channelSequence(channels: 16, sequence: 32)
+        let shape = try GraphFixtures.trapLayout(channels: 16, sequence: 32)
         let graph = ComputeGraph(
-            name: "rotary", inputs: [GraphFixtures.value("x", shape)],
+            name: "trap", inputs: [GraphFixtures.value("x", shape)],
             outputs: [GraphFixtures.value("y", shape)],
             nodes: [
                 GraphNode(
-                    operation: .rope, inputs: ["x"], output: GraphFixtures.value("y", shape))
+                    operation: .identity, inputs: ["x"], output: GraphFixtures.value("y", shape))
             ])
         await #expect(throws: EngineError.self) { try await sut.compile(graph) }
     }

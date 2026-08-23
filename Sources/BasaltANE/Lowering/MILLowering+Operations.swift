@@ -9,6 +9,10 @@ import BasaltCore
 /// because there is no `silu` op, `layer_norm` cannot take its own gain, and a
 /// projection over `[1, C, 1, S]` is a convolution because `matmul` rejects a
 /// rank-4 operand.
+///
+/// ``GraphOperation/rope`` lives in `MILLowering+Rotary.swift`, because the
+/// reason it is spelled the way it is takes more explaining than it does
+/// statements.
 extension MILLowering {
     /// The constants an operation reads, with the shape each must be declared
     /// at.
@@ -19,6 +23,7 @@ extension MILLowering {
     /// - Complexity: O(*operands*).
     func constantDimensions(of node: GraphNode) throws(EngineError) -> [ConstantUse] {
         let output = try layout(of: node.output.name)
+        if node.operation == .rope { return try rotaryConstants(of: node) }
         if node.operation == .matmul {
             guard node.inputs.count == 2 else {
                 throw refusal("matmul \(node.output.name) takes two operands")
@@ -66,10 +71,7 @@ extension MILLowering {
         case .reduceMean: try emitReduceMean(node, result, output)
         case .layerNorm: try emitLayerNorm(node, result, output)
         case .rmsNorm: try emitRMSNorm(node, result, output)
-        // Unreachable: `classifyInterior` refuses an unsupported operation
-        // before anything is emitted. Kept so that adding a case to
-        // ``GraphOperation`` is a compile error here rather than a silent gap.
-        case .rope: throw refusal(ANEGraphConstraints.unsupportedReason(for: .rope))
+        case .rope: try emitRope(node, result, output)
         }
     }
 

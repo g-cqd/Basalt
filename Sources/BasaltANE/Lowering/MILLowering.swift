@@ -137,6 +137,21 @@ public struct MILLowering {
                     }
                     continue
                 }
+                // A generated constant — the rotation a rope lowers to — is
+                // packed once per geometry, so two rope nodes of the same head
+                // width share it however many blocks apart they are.
+                if let generated = entry.generated {
+                    guard graph.constants[entry.name] == nil else {
+                        throw refusal(
+                            "constant \(entry.name) is supplied by the graph and is also the name "
+                                + "this lowering generates a rotation under; rename it")
+                    }
+                    seen[entry.name] = entry.dimensions
+                    planned.append(
+                        PlannedConstant(
+                            name: entry.name, dimensions: entry.dimensions, bytes: generated))
+                    continue
+                }
                 guard let view = graph.constants[entry.name] else { continue }
                 guard view.quantisation == .none(ANEGraphConstraints.constantDataType) else {
                     throw refusal(
@@ -280,4 +295,8 @@ struct PlannedConstant {
 struct ConstantUse {
     let name: String
     let dimensions: [Int]
+
+    /// Bytes the lowering produces itself, for a constant no graph value
+    /// supplies. `nil` means it comes from ``ComputeGraph/constants``.
+    var generated: Data?
 }

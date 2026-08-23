@@ -84,6 +84,50 @@ enum RotaryFixture {
         return (cosines, sines)
     }
 
+    /// The same tables as the oracle's `[token][channel]` matrices, which is the
+    /// convention every graph input in the numerical gate is written in.
+    ///
+    /// - Complexity: O(*heads* · *headDimension* · *positions*).
+    static func tableMatrices(
+        headDimension: Int, heads: Int, positions: [Int], theta: Float, pairing: RotaryPairing
+    ) -> (cosines: [[Double]], sines: [[Double]]) {
+        let channels = headDimension * heads
+        let flat = tables(
+            headDimension: headDimension, heads: heads, positions: positions, theta: theta,
+            pairing: pairing)
+        func transposed(_ values: [Float]) -> [[Double]] {
+            positions.indices.map { slot in
+                (0..<channels).map { Double(values[$0 * positions.count + slot]) }
+            }
+        }
+        return (transposed(flat.cosines), transposed(flat.sines))
+    }
+
+    /// A one-node rope graph over `[1, C, 1, S]`, with the tables as liveins.
+    ///
+    /// - Complexity: O(1).
+    static func graph(
+        headDimension: Int, heads: Int, sequence: Int, pairing: RotaryPairing,
+        theta: Float = 10000
+    ) throws -> ComputeGraph {
+        let shape = try GraphFixtures.channelSequence(
+            channels: headDimension * heads, sequence: sequence)
+        return ComputeGraph(
+            name: "rope",
+            inputs: [
+                GraphFixtures.value("x", shape), GraphFixtures.value("rcos", shape),
+                GraphFixtures.value("rsin", shape),
+            ],
+            outputs: [GraphFixtures.value("y", shape)],
+            nodes: [
+                GraphNode(
+                    operation: .rope, inputs: ["x", "rcos", "rsin"],
+                    output: GraphFixtures.value("y", shape),
+                    attributes: GraphAttributes(
+                        theta: theta, pairing: pairing, headDimension: headDimension))
+            ])
+    }
+
     /// Rotary embedding from its definition, over channel-major values.
     ///
     /// Written out here rather than routed through ``ReferenceBackend`` because

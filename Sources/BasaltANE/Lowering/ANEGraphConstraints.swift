@@ -35,29 +35,30 @@ public enum ANEGraphConstraints {
 
     /// Graph operations this backend can lower.
     ///
-    /// ``GraphOperation/rope`` is absent because no MIL op computes it and the
-    /// compositions that would need `slice_by_index` do not compile. A graph
-    /// containing one is split around it by the planner.
-    public static let supportedOperations: Set<GraphOperation> = [
-        .identity, .add, .subtract, .multiply, .matmul, .softmax, .layerNorm,
-        .rmsNorm, .reduceMean, .exponential, .absolute, .relu, .sigmoid, .tanh,
-        .gelu, .silu,
-    ]
+    /// **All of them.** ``GraphOperation/rope`` was the one absence, recorded
+    /// here as having no MIL spelling because a composition through
+    /// `slice_by_index` was believed impossible. Both halves of that were wrong:
+    /// `slice_by_index` compiles, and rope does not need it. `rotate_half` is a
+    /// permutation with signs — a constant matrix — and a constant matrix over
+    /// `[1, C, 1, S]` is the grouped 1x1 convolution the projections already
+    /// use. See ``MILLowering/emitRope(_:_:_:)``.
+    ///
+    /// So nothing in this set splits a transformer block any more, and what
+    /// limits fusion is the resident-byte ceiling and nothing else.
+    public static let supportedOperations: Set<GraphOperation> = Set(GraphOperation.allCases)
 
     /// Why a graph operation outside ``supportedOperations`` cannot be lowered.
     ///
     /// A reason rather than a bare "unsupported", because the planner's job when
     /// it sees one is to split the region, and whoever reads the log next wants
     /// to know whether that is permanent or a missing afternoon's work.
+    ///
+    /// Currently unreachable, because the set above is every case. It stays
+    /// because ``MILLowering/emit(_:)`` switches exhaustively over
+    /// ``GraphOperation``, so a new case is a compile error there and lands here
+    /// with a sentence rather than a crash.
     public static func unsupportedReason(for operation: GraphOperation) -> String {
-        switch operation {
-        case .rope:
-            "rope has no accepted MIL spelling: the pairwise form needs slice_by_index, "
-                + "which is rejected on build \(verifiedBuild). A region containing one is "
-                + "split around it"
-        default:
-            "\(operation.rawValue) has no accepted MIL spelling on build \(verifiedBuild)"
-        }
+        "\(operation.rawValue) has no accepted MIL spelling on build \(verifiedBuild)"
     }
 
     /// MIL ops that are rejected at compile, with what was actually tried.
