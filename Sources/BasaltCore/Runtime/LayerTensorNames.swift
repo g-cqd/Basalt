@@ -38,6 +38,15 @@ public struct LayerTensorNames: Sendable, Hashable {
     /// The same for the feed-forward's output.
     public let feedForwardPostNorm: String?
 
+    /// The gain of the normalisation applied to each *head* of the query
+    /// projection, before the rotation. Gemma3 and Qwen3 have one; it is
+    /// `headDimension` long, not `headCount · headDimension`, and that is the
+    /// whole of what makes the axis a trap.
+    public let queryNorm: String?
+
+    /// The same for the key projection.
+    public let keyNorm: String?
+
     /// The bias added to the query projection, or `nil`. Qwen2 has one, llama
     /// does not, and neither says so in its header.
     public let queryBias: String?
@@ -80,6 +89,8 @@ public struct LayerTensorNames: Sendable, Hashable {
         let down: String
         let attentionPostNorm: [String]
         let feedForwardPostNorm: [String]
+        let queryNorm: String
+        let keyNorm: String
     }
 
     /// llama.cpp / GGUF.
@@ -101,7 +112,9 @@ public struct LayerTensorNames: Sendable, Hashable {
             // would run the other checkpoint a normalisation short.
             feedForwardPostNorm: [
                 "blk.\(index).post_ffw_norm.weight", "blk.\(index).ffn_post_norm.weight",
-            ])
+            ],
+            queryNorm: "blk.\(index).attn_q_norm.weight",
+            keyNorm: "blk.\(index).attn_k_norm.weight")
     }
 
     /// Hugging Face / MLX.
@@ -128,7 +141,9 @@ public struct LayerTensorNames: Sendable, Hashable {
             up: "model.layers.\(index).mlp.up_proj.weight",
             down: "model.layers.\(index).mlp.down_proj.weight",
             attentionPostNorm: ["model.layers.\(index).post_attention_layernorm.weight"],
-            feedForwardPostNorm: ["model.layers.\(index).post_feedforward_layernorm.weight"])
+            feedForwardPostNorm: ["model.layers.\(index).post_feedforward_layernorm.weight"],
+            queryNorm: "model.layers.\(index).self_attn.q_norm.weight",
+            keyNorm: "model.layers.\(index).self_attn.k_norm.weight")
     }
 
     /// The bias that sits beside a projection's weights: the same name with
@@ -178,6 +193,8 @@ public struct LayerTensorNames: Sendable, Hashable {
             }
             self.feedForwardPostNorm = convention.feedForwardPostNorm
                 .first(where: weights.contains)
+            self.queryNorm = weights.contains(convention.queryNorm) ? convention.queryNorm : nil
+            self.keyNorm = weights.contains(convention.keyNorm) ? convention.keyNorm : nil
             func bias(of weight: String) -> String? {
                 let name = Self.biasName(besides: weight)
                 return weights.contains(name) ? name : nil
@@ -203,8 +220,8 @@ public struct LayerTensorNames: Sendable, Hashable {
             feedForwardNorm, gate, up, down,
         ]
             + [
-                attentionPostNorm, feedForwardPostNorm, queryBias, keyBias, valueBias,
-                attentionOutputBias, gateBias, upBias, downBias,
+                attentionPostNorm, feedForwardPostNorm, queryNorm, keyNorm, queryBias, keyBias,
+                valueBias, attentionOutputBias, gateBias, upBias, downBias,
             ].compactMap(\.self)
     }
 }

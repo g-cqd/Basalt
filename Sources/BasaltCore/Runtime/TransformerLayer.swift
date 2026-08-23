@@ -24,7 +24,8 @@
 /// with no bias, a gated feed-forward, one rotation of the whole head — plus
 /// the extra terms a checkpoint announces by shipping a tensor for them, which
 /// ``LayerTensorNames`` resolves and this block computes when they are there:
-/// a second normalisation on each sub-block's output. Everything a checkpoint
+/// a second normalisation on each sub-block's output, a per-head normalisation
+/// of the queries and keys, a bias on any projection. Everything a checkpoint
 /// might ask for beyond that is refused at construction by
 /// ``ArchitectureSupport``, which is built here when the caller does not supply
 /// one. A block that quietly dropped a term would produce fluent output and
@@ -132,11 +133,22 @@ public struct TransformerLayer: Sendable {
         let values = try project(
             normalisedView, by: names.value, bias: names.valueBias, scratch: scratch)
 
+        // Between the projection and the rotation, which is where Gemma3 and
+        // Qwen3 put it and the only place it can go: RoPE preserves each head's
+        // norm, so with a uniform gain the two orders agree and with the
+        // non-uniform gains these checkpoints actually ship they do not.
+        let normalisedQueries = try normalisePerHead(
+            projectedQueries, gain: names.queryNorm, heads: heads, headDimension: headDimension,
+            tokens: tokens, scratch: scratch)
+        let normalisedKeys = try normalisePerHead(
+            projectedKeys, gain: names.keyNorm, heads: keyValueHeads, headDimension: headDimension,
+            tokens: tokens, scratch: scratch)
+
         let queries = try rotate(
-            projectedQueries, positions: positions, heads: heads, dim: headDimension,
+            normalisedQueries, positions: positions, heads: heads, dim: headDimension,
             scratch: scratch)
         let keys = try rotate(
-            projectedKeys, positions: positions, heads: keyValueHeads, dim: headDimension,
+            normalisedKeys, positions: positions, heads: keyValueHeads, dim: headDimension,
             scratch: scratch)
         try cache.append(
             keys: try keys.view(named: "keys"), values: try values.view(named: "values"),
@@ -202,6 +214,45 @@ public struct TransformerLayer: Sendable {
             ?? MutableTensor(dataType: .float32, shape: input.shape)
         try dispatcher.backend(for: request.descriptor).rmsNorm(request, into: &output)
         return output
+    }
+
+    /// Normalises each head of a projection over its own width, or hands it
+    /// back untouched when the checkpoint has no such gain.
+    ///
+    /// **The axis is the whole difficulty.** A projected query is
+    /// `[heads · headDimension, tokens]`, and ``NormalisationRequest`` takes the
+    /// axis it reduces over from ``TensorShape/leadingDimension`` — so the
+    /// obvious call normalises over every head at once and produces one scale
+    /// where there should be `heads` of them. It would not even fail loudly: a
+    /// `headDimension`-long gain against a `heads · headDimension`-long row is
+    /// a shape mismatch, but a single-head model has the two the same and every
+    /// other model gets a head with an unusual magnitude quietly flattened into
+    /// its neighbours.
+    ///
+    /// The fix is a *view*, not a copy. `MutableTensor` is `Data`-backed and
+    /// the projection is already laid out head-major within each token, so
+    /// re-describing the same bytes as `[headDimension, heads · tokens]` is a
+    /// retain and makes each row exactly one head of one token. The result is
+    /// re-described back the same way.
+    ///
+    /// - Complexity: O(*tokens* · *heads* · *headDimension*), no copy.
+    private func normalisePerHead(
+        _ input: consuming MutableTensor, gain name: String?, heads: Int, headDimension: Int,
+        tokens: Int, scratch: ScratchArena?
+    ) throws(EngineError) -> MutableTensor {
+        guard let name else { return input }
+        let shape = input.shape
+        let perHead = try TensorShape([headDimension, heads * tokens])
+        let reinterpreted = try MutableTensor(
+            dataType: input.dataType, shape: perHead, bytes: input.bytes)
+        let request = try NormalisationRequest(
+            input: try reinterpreted.view(named: name), gain: try weights.view(of: name),
+            epsilon: architecture.normEpsilon)
+        var output = scratch?.take(dataType: .float32, shape: perHead)
+            ?? MutableTensor(dataType: .float32, shape: perHead)
+        try dispatcher.backend(for: request.descriptor).rmsNorm(request, into: &output)
+        scratch?.give(input)
+        return try MutableTensor(dataType: .float32, shape: shape, bytes: output.bytes)
     }
 
     /// Normalises a sub-block's output on its way back to the residual stream,

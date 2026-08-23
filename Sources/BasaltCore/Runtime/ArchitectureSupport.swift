@@ -20,7 +20,8 @@
 /// llama3's frequency correction, and with llama.cpp's precomputed per-pair
 /// multipliers; grouped-query and multi-query attention; RMS normalisation with
 /// a gain, before each sub-block and — when the checkpoint ships the tensor —
-/// after it as well; gated SiLU/GeLU feed-forward; a bias on any of the seven
+/// after it as well; per-head normalisation of the queries and keys before the
+/// rotation; gated SiLU/GeLU feed-forward; a bias on any of the seven
 /// projections; tied and untied output projections.
 ///
 /// **What is refused, by name**: see ``refusableFeatures``.
@@ -48,7 +49,6 @@ public struct ArchitectureSupport: Sendable, Hashable {
         "sliding-window attention",
         "attention bias",
         "feed-forward bias",
-        "QK normalisation",
         "embedding scaling",
         "partial RoPE",
         "logit softcapping",
@@ -193,14 +193,6 @@ public struct ArchitectureSupport: Sendable, Hashable {
     /// normalisation. The tensor is the announcement.
     private static let extraSuffixes:
         [(feature: String, why: String, names: [String])] = [
-            (
-                "QK normalisation",
-                "queries and keys normalised inside attention, before the rotation",
-                [
-                    "attn_q_norm.weight", "attn_k_norm.weight",
-                    "self_attn.q_norm.weight", "self_attn.k_norm.weight",
-                ]
-            ),
             (
                 "mixture-of-experts routing",
                 "a router that selects which feed-forward experts fire for each token",

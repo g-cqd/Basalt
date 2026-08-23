@@ -34,18 +34,17 @@ struct ArchitectureSupportTests {
 
     @Test(
         arguments: [
-            ("blk.0.attn_q_norm.weight", "QK normalisation"),
-            ("model.layers.0.self_attn.k_norm.weight", "QK normalisation"),
             ("blk.0.ffn_gate_inp.weight", "mixture-of-experts routing"),
             ("blk.0.attn_norm.bias", "layer normalisation with a bias"),
         ])
     func `a tensor this runtime would ignore is a refusal`(
         tensor: String, feature: String
     ) throws {
-        // The tensor is the announcement. A Qwen2 export says nothing in its
-        // header about attention biases and a Gemma3 says nothing about QK
-        // normalisation; both simply ship the tensor, and a runtime that
-        // resolved only the nine it knows about would never notice.
+        // The tensor is the announcement. A Mixtral says nothing in its header
+        // about which of its feed-forwards fire, and a model normalised with a
+        // bias says nothing about it either; both simply ship the tensor, and a
+        // runtime that resolved only the nine it knows about would never
+        // notice.
         let weights = try SyntheticWeights.llama(extraTensors: [tensor])
         #expect(refusal(weights) == feature, "\(tensor) was not refused as \(feature)")
     }
@@ -56,6 +55,7 @@ struct ArchitectureSupportTests {
             "blk.0.post_ffw_norm.weight", "model.layers.0.post_feedforward_layernorm.weight",
             "blk.1.attn_q.bias", "blk.0.attn_output.bias", "blk.0.ffn_up.bias",
             "model.layers.0.self_attn.k_proj.bias", "model.layers.1.mlp.down_proj.bias",
+            "blk.0.attn_q_norm.weight", "model.layers.0.self_attn.k_norm.weight",
         ])
     func `a term the block now computes is run rather than refused`(tensor: String) throws {
         // The refusals these replace were never about the tensor being
@@ -66,13 +66,12 @@ struct ArchitectureSupportTests {
     }
 
     @Test func `the last block is checked, not just the first`() throws {
-        // Gemma3 alternates local and global attention and a mixture of experts
-        // routes per layer, so a checkpoint can be an ordinary llama for its
-        // first block and not for its eleventh. Checking block zero and
-        // stopping is the bug this asserts against.
+        // A mixture of experts routes per layer, so a checkpoint can be an
+        // ordinary llama for its first block and not for its sixth. Checking
+        // block zero and stopping is the bug this asserts against.
         let weights = try SyntheticWeights.llama(
-            layers: 6, extraTensors: ["blk.5.attn_q_norm.weight"])
-        #expect(refusal(weights) == "QK normalisation")
+            layers: 6, extraTensors: ["blk.5.ffn_gate_inp.weight"])
+        #expect(refusal(weights) == "mixture-of-experts routing")
     }
 
     // MARK: - Refused because the header says so
@@ -179,7 +178,7 @@ struct ArchitectureSupportTests {
         // it to users, and a feature detected but unlisted is a support burden.
         for feature in [
             "sliding-window attention", "attention bias", "feed-forward bias",
-            "QK normalisation", "embedding scaling",
+            "embedding scaling",
             "partial RoPE", "logit softcapping", "mixture-of-experts routing",
             "layer normalisation with a bias",
         ] {
