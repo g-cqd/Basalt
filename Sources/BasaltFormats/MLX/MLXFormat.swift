@@ -73,12 +73,18 @@ public enum MLXFormat: ModelFormat {
                     planes: try planes(weight: entry, scales: scales, biases: biases, name: name)))
         }
 
+        // `config.json` first, then whatever `tokenizer_config.json` says about
+        // framing a conversation. The second is additive and namespaced, so a
+        // key the architecture depends on cannot be overwritten by one.
+        var metadata = config.metadata
+        MLXTokenizerConfiguration(directory: url)?.contribute(to: &metadata)
+
         return ModelWeights(
             format: formatIdentifier,
             sourcePath: url.path,
             architecture: try config.architecture(),
             tokenizer: tokenizer(in: url),
-            metadata: config.metadata,
+            metadata: metadata,
             placements: placements)
     }
 
@@ -169,6 +175,13 @@ public enum MLXFormat: ModelFormat {
     }
 
     /// MLX ships the Hugging Face tokenizer alongside the weights.
+    ///
+    /// The reference names `tokenizer.json`, which is the vocabulary. The rest
+    /// of what a tokenizer needs — the chat template, the special-token names,
+    /// whether a sequence begins with BOS — is in siblings of that file, and
+    /// the scalar parts of it are lifted onto ``ModelWeights/metadata`` by
+    /// ``MLXTokenizerConfiguration`` so that a caller can read them without
+    /// reopening anything.
     private static func tokenizer(in directory: URL) -> TokenizerReference {
         let path = directory.appendingPathComponent("tokenizer.json")
         guard FileManager.default.fileExists(atPath: path.path) else { return .absent }
