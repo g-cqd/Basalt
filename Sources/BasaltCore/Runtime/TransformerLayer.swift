@@ -1,30 +1,40 @@
-/// One transformer block, executed through the dispatcher.
+/// One transformer block, executed through the dispatcher and over a cache.
 ///
 /// The proof that the stack holds: weights arrive from either loader, every
 /// primitive is chosen per operation and per shape by
 /// ``BackendDispatcher/backend(for:)``, and the block runs without knowing
 /// which file it came from or which silicon ran it.
 ///
-/// ### What this is not, yet
-/// There is no KV cache, so a call attends only to the positions it is given.
-/// That is the seam the generation loop plugs into and it is deliberate rather
-/// than unfinished: the cache is the largest thing a decode step reads —
-/// ``ArchitectureMetadata/keyValueCacheBytesPerToken(dataType:)`` says how much
-/// per token — and since decode runs at 96-104% of the memory roof, the cache's
-/// layout decides the token rate more than any kernel does. Designing it
-/// alongside the compiled-region backend, which wants the cache resident rather
-/// than passed in, is the point at which it should be designed.
+/// ### The cache is not an optimisation here
+/// A block attends over a ``KeyValueCache`` rather than over the tokens it was
+/// handed, and there is no second path that does not. Decode reads the whole
+/// cache every token at 96-104% of the memory roof, so at long context the cache
+/// is the same size as the weights and its layout decides the token rate more
+/// than any kernel does. That makes "attention over a cache" the only shape this
+/// block has, and a single-token call simply the case where the cache holds one
+/// more position than it did.
 ///
-/// The seam is: ``forward(hidden:positions:)`` becomes
-/// `forward(hidden:positions:cache:)`, the two projections that build keys and
-/// values append to the cache instead of feeding attention directly, and the
-/// attention reduction runs over the cache's length. Nothing else in this type
-/// changes.
+/// The two projections that build keys and values append; the reduction runs
+/// over ``KeyValueCache/length(ofLayer:)``. The rotary embedding is applied to
+/// keys *before* they are cached, which is what lets a rolling window drop the
+/// oldest positions without invalidating the ones that remain.
+///
+/// ### What a compiling backend would do instead
+/// The reductions below are the oracle's own loops, scalar and unfused, because
+/// that is what a per-operation backend can be checked against. A backend that
+/// compiles takes the whole region — score, softmax, weighted sum — as one
+/// ``ComputeGraph``, with the cache among the values it holds resident rather
+/// than streams. Nothing here changes when it arrives: it is a second
+/// conformance to ``KeyValueCache`` and a region the planner already knows how
+/// to hand over.
 public struct TransformerLayer: Sendable {
     private let dispatcher: BackendDispatcher
     private let architecture: ArchitectureMetadata
     private let names: LayerTensorNames
     private let weights: ModelWeights
+
+    /// Which block this is, and therefore which slice of the cache it owns.
+    private let index: Int
 
     /// - Throws: ``EngineError/missingTensor(name:)`` when the block's tensors
     ///   are not present under either naming convention.
@@ -35,26 +45,46 @@ public struct TransformerLayer: Sendable {
         self.architecture = weights.architecture
         self.names = try LayerTensorNames(layer: index, in: weights)
         self.weights = weights
+        self.index = index
     }
 
-    /// Runs the block.
+    /// Runs the block, appending this step's keys and values to `cache` and
+    /// attending over everything the cache holds.
     ///
     /// - Parameters:
     ///   - hidden: `positions.count` rows of `embeddingDimension`, fp32.
     ///   - positions: absolute position of each row, for the rotary embedding.
+    ///   - cache: this sequence's cache. A cache shaped for another model is
+    ///     refused rather than written into.
     /// - Returns: the block's output, same shape as `hidden`.
-    /// - Throws: whatever a loader or a backend throws; nothing here fails on
-    ///   its own account.
-    /// - Complexity: O(*t* · *d* · (*d* + *f*)) for *t* tokens, *d* wide, with
-    ///   a feed-forward of *f*, plus O(*t*² · *d*) for the attention.
+    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` for a cache of
+    ///   the wrong shape,
+    ///   ``EngineError/cacheCapacityExceeded(requested:capacity:)`` when the step
+    ///   will not fit, ``EngineError/noBackendAvailable(operation:)`` when no
+    ///   backend can hold the cache at this length, and whatever a loader or a
+    ///   backend throws.
+    /// - Complexity: O(*t* · *d* · (*d* + *f*)) for *t* tokens, *d* wide, with a
+    ///   feed-forward of *f*, plus O(*t* · *n* · *d*) for the attention over a
+    ///   cache holding *n* positions. The second term is the one that grows
+    ///   through a conversation.
     public func forward(
-        hidden: TensorView, positions: [Int]
+        hidden: TensorView, positions: [Int], cache: any KeyValueCache
     ) throws(EngineError) -> MutableTensor {
-        let width = architecture.embeddingDimension
         let heads = architecture.headCount
         let keyValueHeads = architecture.keyValueHeadCount
         let headDimension = architecture.headDimension
         let tokens = positions.count
+        guard cache.shape.layerCount > index,
+            cache.shape.keyValueHeadCount == keyValueHeads,
+            cache.shape.headDimension == headDimension
+        else {
+            throw EngineError.shapeMismatch(
+                expected: [architecture.layerCount, keyValueHeads, headDimension],
+                actual: [
+                    cache.shape.layerCount, cache.shape.keyValueHeadCount,
+                    cache.shape.headDimension,
+                ])
+        }
 
         // --- Attention ---
         let normalised = try normalise(hidden, gain: names.attentionNorm)
@@ -64,27 +94,29 @@ public struct TransformerLayer: Sendable {
 
         queries = try rotate(queries, positions: positions, heads: heads, dim: headDimension)
         keys = try rotate(keys, positions: positions, heads: keyValueHeads, dim: headDimension)
+        try cache.append(
+            keys: try keys.view(named: "keys"), values: try values.view(named: "values"),
+            layer: index, tokenCount: tokens)
 
         let attended = try attend(
-            queries: queries, keys: keys, values: values, tokens: tokens,
-            heads: heads, keyValueHeads: keyValueHeads, headDimension: headDimension)
-        let projected = try project(try view(attended), by: names.attentionOutput)
+            queries: queries, cache: cache, tokens: tokens,
+            heads: heads, headDimension: headDimension)
+        let projected = try project(try attended.view(), by: names.attentionOutput)
         let afterAttention = try add(hidden, projected)
 
         // --- Feed-forward ---
-        let normalisedAgain = try normalise(try view(afterAttention), gain: names.feedForwardNorm)
+        let normalisedAgain = try normalise(try afterAttention.view(), gain: names.feedForwardNorm)
         let gate = try project(normalisedAgain, by: names.gate)
         let up = try project(normalisedAgain, by: names.up)
 
         let activationRequest = try ActivationRequest(
-            input: try view(up), gate: try view(gate), kind: architecture.activation)
+            input: try up.view(), gate: try gate.view(), kind: architecture.activation)
         var activated = MutableTensor(dataType: .float32, shape: up.shape)
         try dispatcher.backend(for: activationRequest.descriptor)
             .activation(activationRequest, into: &activated)
 
-        let down = try project(try view(activated), by: names.down)
-        _ = width
-        return try add(try view(afterAttention), down)
+        let down = try project(try activated.view(), by: names.down)
+        return try add(try afterAttention.view(), down)
     }
 
     // MARK: - Steps
@@ -96,7 +128,7 @@ public struct TransformerLayer: Sendable {
             input: input, gain: try weights.view(of: name), epsilon: architecture.normEpsilon)
         var output = MutableTensor(dataType: .float32, shape: input.shape)
         try dispatcher.backend(for: request.descriptor).rmsNorm(request, into: &output)
-        return try view(output)
+        return try output.view()
     }
 
     private func project(
@@ -113,7 +145,7 @@ public struct TransformerLayer: Sendable {
         _ input: MutableTensor, positions: [Int], heads: Int, dim: Int
     ) throws(EngineError) -> MutableTensor {
         let request = try RotaryRequest(
-            input: try view(input), headDimension: dim, headCount: heads,
+            input: try input.view(), headDimension: dim, headCount: heads,
             positions: positions, theta: architecture.ropeTheta,
             pairing: architecture.ropePairing)
         var output = MutableTensor(dataType: .float32, shape: input.shape)
@@ -121,68 +153,105 @@ public struct TransformerLayer: Sendable {
         return output
     }
 
-    /// Scaled dot-product attention with grouped queries and causal masking.
+    /// Scaled dot-product attention over the cache, with grouped queries and
+    /// causal masking.
     ///
-    /// Written against the primitives rather than as one fused kernel, because
-    /// that is what a per-operation backend can run. A compiling backend takes
-    /// the same computation as one region instead, which is where the
-    /// dispatch floor stops mattering.
+    /// Iterated over *key/value* heads on the outside and the query heads that
+    /// share each of them on the inside, so a plane is read once per group
+    /// rather than once per query head. That is what grouped-query attention is
+    /// for, and it is also what makes the bytes this block moves equal the
+    /// number the roofline was given for it.
     ///
-    /// - Complexity: O(*heads* · *tokens*² · *headDim*).
+    /// Causal masking is an offset rather than a mask tensor: row *r* of this
+    /// step sits at cache index `length - tokens + r`, so everything at or
+    /// before that index is visible and everything after it is not. A
+    /// single-token step therefore masks nothing, which is correct — a cache
+    /// holds only the past.
+    ///
+    /// - Complexity: O(*heads* · *tokens* · *length* · *headDim*).
     private func attend(
-        queries: MutableTensor, keys: MutableTensor, values: MutableTensor,
-        tokens: Int, heads: Int, keyValueHeads: Int, headDimension: Int
+        queries: MutableTensor, cache: any KeyValueCache, tokens: Int,
+        heads: Int, headDimension: Int
     ) throws(EngineError) -> MutableTensor {
-        let queryValues = try queries.toFloat32Array()
-        let keyValues = try keys.toFloat32Array()
-        let valueValues = try values.toFloat32Array()
-        let scale = 1 / Float(headDimension).squareRoot()
-        let group = heads / max(keyValueHeads, 1)
-
         var output = MutableTensor(
             dataType: .float32, shape: try TensorShape([heads * headDimension, tokens]))
-        var scores = [Float](repeating: 0, count: tokens * tokens)
+        let length = cache.length(ofLayer: index)
+        guard length > 0, tokens > 0 else { return output }
 
-        for head in 0..<heads {
-            let keyHead = head / max(group, 1)
-            for query in 0..<tokens {
-                for key in 0..<tokens {
-                    var total: Float = 0
-                    for element in 0..<headDimension {
-                        let q = queryValues[query * heads * headDimension
-                            + head * headDimension + element]
-                        let k = keyValues[key * keyValueHeads * headDimension
-                            + keyHead * headDimension + element]
-                        total += q * k
-                    }
-                    scores[query * tokens + key] = total
-                }
-            }
-            let scoreView = try floatView(scores, shape: [tokens, tokens])
-            let softmaxRequest = try SoftmaxRequest(
-                input: scoreView, scale: scale, causalOffset: 0)
-            var weightsTensor = MutableTensor(
-                dataType: .float32, shape: try TensorShape([tokens, tokens]))
-            try dispatcher.backend(for: softmaxRequest.descriptor)
-                .softmax(softmaxRequest, into: &weightsTensor)
-            let attentionWeights = try weightsTensor.toFloat32Array()
+        // Priced before it is run. The reduction's cost is dominated by the
+        // cache rather than by its arithmetic, so a backend whose working set
+        // cannot hold the cache at this length declines here instead of part-way
+        // through a block. Selection only — the loops below are the oracle's,
+        // and a backend that wants to *run* this asks for the whole region.
+        _ = try dispatcher.backend(
+            for: OperationDescriptor(
+                kind: tokens == 1 ? .gemv : .gemm,
+                rows: tokens, columns: length, inner: headDimension, batchCount: heads,
+                weightQuantisation: cache.shape.storage,
+                keyValueCacheByteCount: cache.shape.bytesReadBesideOnePlane(length: length)))
 
-            output.withMutableSpan(of: Float.self) { destination in
+        let queryValues = try queries.toFloat32Array()
+        let scale = 1 / Float(headDimension).squareRoot()
+        var keyScratch = MutableTensor(
+            dataType: .float32, shape: try TensorShape([headDimension, length]))
+        var valueScratch = MutableTensor(
+            dataType: .float32, shape: try TensorShape([length, headDimension]))
+        var scores = [Float](repeating: 0, count: tokens * length)
+
+        for keyValueHead in 0..<cache.shape.keyValueHeadCount {
+            try cache.read(.keys, layer: index, head: keyValueHead, into: &keyScratch)
+            try cache.read(.values, layer: index, head: keyValueHead, into: &valueScratch)
+            let keyValues = try keyScratch.toFloat32Array()
+            let valueValues = try valueScratch.toFloat32Array()
+
+            for head in 0..<heads
+            where architecture.keyValueHead(forQueryHead: head) == keyValueHead {
                 for query in 0..<tokens {
-                    for element in 0..<headDimension {
+                    for key in 0..<length {
                         var total: Float = 0
-                        for key in 0..<tokens {
-                            total += attentionWeights[query * tokens + key]
-                                * valueValues[key * keyValueHeads * headDimension
-                                    + keyHead * headDimension + element]
+                        for element in 0..<headDimension {
+                            let q = queryValues[
+                                query * heads * headDimension + head * headDimension + element]
+                            total += q * keyValues[key * headDimension + element]
                         }
-                        destination[query * heads * headDimension
-                            + head * headDimension + element] = total
+                        scores[query * length + key] = total
+                    }
+                }
+                let attentionWeights = try weightScores(
+                    scores, tokens: tokens, length: length, scale: scale)
+
+                output.withMutableSpan(of: Float.self) { destination in
+                    for query in 0..<tokens {
+                        for element in 0..<headDimension {
+                            var total: Float = 0
+                            for key in 0..<length {
+                                // Values are stored element-major, so this walk
+                                // over positions is contiguous.
+                                total += attentionWeights[query * length + key]
+                                    * valueValues[element * length + key]
+                            }
+                            destination[
+                                query * heads * headDimension + head * headDimension + element] =
+                                total
+                        }
                     }
                 }
             }
         }
         return output
+    }
+
+    /// - Complexity: O(*tokens* · *length*).
+    private func weightScores(
+        _ scores: [Float], tokens: Int, length: Int, scale: Float
+    ) throws(EngineError) -> [Float] {
+        let request = try SoftmaxRequest(
+            input: try floatView(scores, shape: [length, tokens]),
+            scale: scale, causalOffset: length - tokens)
+        var weighted = MutableTensor(
+            dataType: .float32, shape: try TensorShape([length, tokens]))
+        try dispatcher.backend(for: request.descriptor).softmax(request, into: &weighted)
+        return try weighted.toFloat32Array()
     }
 
     private func add(
@@ -196,13 +265,6 @@ public struct TransformerLayer: Sendable {
         return output
     }
 
-    private func view(_ tensor: MutableTensor) throws(EngineError) -> TensorView {
-        let descriptor = try TensorDescriptor(
-            name: "intermediate", shape: tensor.shape,
-            quantisation: .none(tensor.dataType), dataOffset: 0)
-        return try TensorView(descriptor: descriptor, bytes: tensor.bytes)
-    }
-
     private func floatView(
         _ values: [Float], shape: [Int]
     ) throws(EngineError) -> TensorView {
@@ -210,7 +272,7 @@ public struct TransformerLayer: Sendable {
         tensor.withMutableSpan(of: Float.self) { destination in
             for index in 0..<destination.count { destination[index] = values[index] }
         }
-        return try view(tensor)
+        return try tensor.view()
     }
 }
 

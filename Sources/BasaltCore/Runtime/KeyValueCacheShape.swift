@@ -159,6 +159,24 @@ public struct KeyValueCacheShape: Sendable, Hashable {
         bytesPerToken / layerCount * Swift.max(length, 0)
     }
 
+    /// Bytes a block's attention streams beyond the single plane that a
+    /// reduction's own shape already accounts for.
+    ///
+    /// An attention reduction is *shaped* by one head's keys — `length` rows of
+    /// `headDimension`, which is what fixes its arithmetic — so an
+    /// ``OperationDescriptor`` describing it already counts one plane in its
+    /// operand term. Everything else the block streams, the other key/value
+    /// heads and all of the values, has no shape in that descriptor and belongs
+    /// in ``OperationDescriptor/keyValueCacheByteCount``.
+    ///
+    /// The split is what keeps grouped-query attention priced correctly: FLOPs
+    /// counted once per query head, bytes counted once per key/value head.
+    ///
+    /// - Complexity: O(1).
+    public func bytesReadBesideOnePlane(length: Int) -> Int {
+        bytesReadPerLayer(length: length) - planeByteCount(length: length)
+    }
+
     /// Bytes a whole decode step reads from the cache at `length` positions.
     ///
     /// This is the term that adds to the weight bytes in the roofline. At 32K on

@@ -18,6 +18,17 @@ struct EndToEndTests {
         ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
     }
 
+    /// A cache for this model, large enough for anything these tests run.
+    private func cache(
+        for architecture: ArchitectureMetadata, capacity: Int = 16,
+        eviction: KeyValueCacheEviction = .refuse
+    ) throws -> InMemoryKeyValueCache {
+        try InMemoryKeyValueCache(
+            shape: try KeyValueCacheShape(
+                architecture: architecture, capacity: capacity, eviction: eviction,
+                budgetBytes: 1 << 30))
+    }
+
     private func hidden(width: Int, tokens: Int, seed: UInt64) throws -> TensorView {
         // Small magnitudes: a normalisation immediately follows, so the scale
         // is irrelevant, and keeping it near unit avoids an fp16 fixture
@@ -51,11 +62,16 @@ struct EndToEndTests {
 
         let tokens = 3
         let width = weights.architecture.embeddingDimension
+        let store = try cache(for: weights.architecture)
         let output = try sut.forward(
             hidden: try hidden(width: width, tokens: tokens, seed: 5),
-            positions: Array(0..<tokens))
+            positions: Array(0..<tokens), cache: store)
 
         #expect(output.elementCount == width * tokens)
+        // The block appended what it computed: three positions in, three
+        // positions cached, and the cache now prices the next token.
+        #expect(store.length(ofLayer: 0) == tokens)
+        #expect(store.bytesReadPerToken == store.shape.bytesRead(length: tokens))
         let values = try output.toFloat32Array()
         #expect(values.allSatisfy { $0.isFinite })
         // A residual stream that came out identically zero would mean the block
@@ -75,7 +91,8 @@ struct EndToEndTests {
         let sut = try TransformerLayer(layer: 0, of: weights, dispatcher: dispatcher())
         let width = weights.architecture.embeddingDimension
         let output = try sut.forward(
-            hidden: try hidden(width: width, tokens: 1, seed: 6), positions: [0])
+            hidden: try hidden(width: width, tokens: 1, seed: 6), positions: [0],
+            cache: try cache(for: weights.architecture))
 
         #expect(output.elementCount == width)
         let values = try output.toFloat32Array()
@@ -101,9 +118,15 @@ struct EndToEndTests {
         let positions = Array(0..<tokens)
 
         let exact = try TransformerLayer(layer: 0, of: reference, dispatcher: dispatcher())
-            .forward(hidden: input, positions: positions).toFloat32Array()
+            .forward(
+                hidden: input, positions: positions,
+                cache: try cache(for: reference.architecture)
+            ).toFloat32Array()
         let approximate = try TransformerLayer(layer: 0, of: quantised, dispatcher: dispatcher())
-            .forward(hidden: input, positions: positions).toFloat32Array()
+            .forward(
+                hidden: input, positions: positions,
+                cache: try cache(for: quantised.architecture)
+            ).toFloat32Array()
 
         #expect(exact.count == approximate.count)
         var squaredError: Double = 0
@@ -168,6 +191,15 @@ struct EndToEndTests {
             OperationDescriptor(
                 kind: .dequantise, rows: 256, columns: 1, inner: 1,
                 weightQuantisation: .q6_K),
+            // The attention reduction, priced with the cache behind it. It is
+            // the one operation whose cost depends on how far into the
+            // conversation the block is, so it is the one most likely to find
+            // no backend late rather than early.
+            OperationDescriptor(
+                kind: .gemv, rows: 1, columns: 2048, inner: architecture.headDimension,
+                batchCount: architecture.headCount, weightQuantisation: .none(.float16),
+                keyValueCacheByteCount: architecture.keyValueCacheBytesPerToken(
+                    dataType: .float16) * 2048),
         ]
         for descriptor in descriptors {
             #expect(throws: Never.self, "no backend for \(descriptor)") {
