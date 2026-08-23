@@ -105,13 +105,23 @@ extension ReferenceBackend {
 
     /// Rotary position embedding.
     ///
-    /// Frequencies are recomputed per head rather than tabulated per sequence.
-    /// A table would be faster and would also be shared state that a real
-    /// backend could get wrong in the same way; recomputing keeps this
-    /// independent.
+    /// **The frequency series is a table, and where it comes from is the
+    /// caller's business.** When ``RotaryRequest/inverseFrequencies`` is absent
+    /// this derives the series from `theta` exactly as the paper states it, one
+    /// `powf` per rotated pair — the definition, and the slowest thing in this
+    /// file. When it is present the derivation has already happened once for the
+    /// whole model, which is both the cheaper arrangement and the only one in
+    /// which a long-context scaling scheme is expressible: every such scheme is a
+    /// different series and nothing else, so a kernel that computed its own could
+    /// never be told about one.
     ///
-    /// - Complexity: O(*positions* · *heads* · *headDim*), with a `powf` per
-    ///   rotated pair — the slowest thing in this file, and correct.
+    /// The table is hoisted out of the position and head loops either way, since
+    /// it depends on neither. That is not a cleverness an oracle should avoid: it
+    /// is the same arithmetic evaluated in the same order, and the alternative
+    /// was recomputing an identical value `positions · heads` times.
+    ///
+    /// - Complexity: O(*positions* · *heads* · *headDim*), plus O(*headDim*)
+    ///   for the series when it is not supplied.
     public func rotaryEmbedding(
         _ request: RotaryRequest, into output: inout MutableTensor
     ) throws(EngineError) {
@@ -126,15 +136,16 @@ extension ReferenceBackend {
         let pairing = request.pairing
         let positions = request.positions
         let headCount = request.headCount
+        let frequencies =
+            request.inverseFrequencies
+            ?? (0..<half).map { 1 / powf(theta, Float(2 * $0) / Float(headDimension)) }
 
         output.withMutableSpan(of: Float.self) { destination in
             for (positionIndex, position) in positions.enumerated() {
                 for head in 0..<headCount {
                     let base = (positionIndex * headCount + head) * headDimension
                     for pair in 0..<half {
-                        let frequency =
-                            1 / powf(theta, Float(2 * pair) / Float(headDimension))
-                        let angle = Float(position) * frequency
+                        let angle = Float(position) * frequencies[pair]
                         let cosine = cosf(angle)
                         let sine = sinf(angle)
                         // The two layouts differ only in which elements pair

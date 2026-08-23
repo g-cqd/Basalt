@@ -20,6 +20,17 @@ public enum SamplingPolicy: Sendable, Hashable {
     ///   as its own case rather than as a division by zero.
     case temperature(Float)
 
+    /// Temperature plus the truncations, in the order
+    /// ``SamplingConfiguration`` documents.
+    ///
+    /// A case rather than a separate type applied afterwards, because
+    /// speculation's correctness argument is stated relative to *the policy*:
+    /// the draft and the target must truncate identically or the acceptance
+    /// ratio compares two different distributions and the emitted tokens are no
+    /// longer the target's. Anything a caller can turn on has to be inside
+    /// ``distribution(from:)`` for that argument to hold.
+    case configured(SamplingConfiguration)
+
     /// The distribution this policy induces over the vocabulary.
     ///
     /// Returned as an explicit probability vector rather than as a sampled
@@ -36,6 +47,11 @@ public enum SamplingPolicy: Sendable, Hashable {
         case .greedy:
             var probabilities = [Float](repeating: 0, count: logits.count)
             probabilities[Self.argmax(logits)] = 1
+            return probabilities
+        case .configured(let configuration):
+            var probabilities = SamplingPolicy.temperature(configuration.temperature)
+                .distribution(from: logits)
+            configuration.truncate(&probabilities)
             return probabilities
         case .temperature(let temperature):
             guard temperature > 0 else {

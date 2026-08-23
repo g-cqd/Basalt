@@ -162,6 +162,30 @@ public struct RotaryRequest: Sendable {
     /// original formulation and 500000 for Llama 3.
     public let theta: Float
 
+    /// The inverse frequency of each rotated pair, `headDimension / 2` of them,
+    /// or `nil` to derive them from ``theta``.
+    ///
+    /// Two things ride on this one optional.
+    ///
+    /// The first is speed. Deriving the series costs a `powf` per rotated pair
+    /// per head per token — measured as the dominant cost of the rotation, which
+    /// is itself named as the dominant cost of a fused block — and it depends on
+    /// nothing that changes during a generation. A caller that hands the table
+    /// over turns that into a load.
+    ///
+    /// The second is expressiveness, and it is the reason the table is here
+    /// rather than hidden inside a backend. Every long-context scheme — linear
+    /// interpolation, llama3's frequency correction, llama.cpp's precomputed
+    /// per-pair multipliers — is a *different frequency series* and nothing else.
+    /// Passing the series makes all of them expressible without a kernel
+    /// learning any of their names, and makes ``ArchitectureSupport`` the single
+    /// place that decides which one a checkpoint gets.
+    ///
+    /// `nil` keeps the derivation in the kernel, which is what
+    /// ``RotaryScaling/none`` amounts to and what every test that builds a
+    /// request by hand wants.
+    public let inverseFrequencies: [Float]?
+
     /// Whether the rotated pairs are `(i, i+1)` — the interleaved layout GGUF
     /// calls `NORM` — or `(i, i + headDimension/2)`, the halved layout used by
     /// Hugging Face and therefore by MLX. Getting this wrong produces fluent
@@ -171,9 +195,16 @@ public struct RotaryRequest: Sendable {
 
     public let descriptor: OperationDescriptor
 
+    /// - Throws: ``EngineError/invalidShape(dimensions:)`` for an odd head width,
+    ///   or ``EngineError/shapeMismatch(expected:actual:)`` when the input is not
+    ///   `positions.count * headCount * headDimension` elements or the frequency
+    ///   table is not one value per rotated pair. The table's length is checked
+    ///   here rather than trusted, because a table sized for another head width
+    ///   would rotate the wrong pairs by the wrong angles and produce fluent
+    ///   output.
     public init(
         input: TensorView, headDimension: Int, headCount: Int, positions: [Int],
-        theta: Float, pairing: RotaryPairing
+        theta: Float, pairing: RotaryPairing, inverseFrequencies: [Float]? = nil
     ) throws(EngineError) {
         guard headDimension > 0, headDimension % 2 == 0 else {
             throw EngineError.invalidShape(dimensions: [headDimension])
@@ -182,12 +213,17 @@ public struct RotaryRequest: Sendable {
         guard input.elementCount == expected else {
             throw EngineError.shapeMismatch(expected: [expected], actual: [input.elementCount])
         }
+        if let inverseFrequencies, inverseFrequencies.count != headDimension / 2 {
+            throw EngineError.shapeMismatch(
+                expected: [headDimension / 2], actual: [inverseFrequencies.count])
+        }
         self.input = input
         self.headDimension = headDimension
         self.headCount = headCount
         self.positions = positions
         self.theta = theta
         self.pairing = pairing
+        self.inverseFrequencies = inverseFrequencies
         self.descriptor = OperationDescriptor(
             kind: .rope, rows: positions.count * headCount, columns: headDimension,
             inner: headDimension, activationType: input.quantisation.dequantisedType)
