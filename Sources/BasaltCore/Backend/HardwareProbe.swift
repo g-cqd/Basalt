@@ -7,6 +7,13 @@ import Darwin
 /// the two are mutually exclusive: a binary that assumes AMX because it is
 /// arm64 traps on an M4, and a binary that assumes SME because it is Apple
 /// silicon never runs on the M1 this engine was measured on.
+///
+/// **Why this lives in the core rather than beside a backend.** It answers
+/// questions ``BackendCapabilities`` is made of — how much memory may be
+/// resident, how many independent units there are — and every backend target
+/// that is not the GPU has to ask them. Keeping it here means a matrix or BLAS
+/// backend does not have to link the correctness oracle to find out what machine
+/// it is on.
 public enum HardwareProbe {
     /// Reads an integer `sysctl`.
     ///
@@ -61,6 +68,22 @@ public enum HardwareProbe {
     /// number even though it will only use one thread of it, because the
     /// coprocessor is per-cluster.
     public static var performanceCoreCount: Int { integer("hw.perflevel0.physicalcpu") ?? 1 }
+
+    /// Independent clusters at `perflevel0`, at least 1.
+    ///
+    /// Derived rather than assumed, because it is the number that decides how
+    /// many matrix workers a machine can profitably run: the coprocessor block
+    /// is shared per cluster, so a part with two performance clusters has two
+    /// blocks and a part with one has one. `cpusperl2` is the cores that share
+    /// an L2, which on every Apple part so far is exactly a cluster.
+    ///
+    /// This machine reports 4 physical cores and 4 per L2, so: one cluster.
+    /// An M1 Ultra reports 16 and 4, so: four.
+    public static var performanceClusterCount: Int {
+        let cores = performanceCoreCount
+        guard let perCluster = integer("hw.perflevel0.cpusperl2"), perCluster > 0 else { return 1 }
+        return Swift.max(1, cores / perCluster)
+    }
 
     /// Physical cores in the efficiency cluster, 0 on a machine without one.
     ///
