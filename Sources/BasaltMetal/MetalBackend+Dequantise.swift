@@ -114,11 +114,17 @@ extension MetalBackend {
 
     /// The scale and bias planes MLX stores beside the weights.
     ///
-    /// Copied rather than wrapped, unlike the weights. At the popular settings —
-    /// four bits, group 64 — the two planes together are one thirty-second of
-    /// the weight bytes, so the copy is inside the noise of a transfer the
-    /// wrapped weights avoid entirely, and it keeps the borrow nesting shallow
-    /// enough to read.
+    /// Copied rather than wrapped, unlike the weights, because at four bits and
+    /// group 64 the two planes together are one thirty-second of the weight
+    /// bytes and copying them keeps the borrow nesting shallow enough to read.
+    ///
+    /// **Known cost, measured.** Unlike the weights, this copy happens on every
+    /// call: ``WeightBufferCache`` keys on a page range and these go through
+    /// ``MetalContext/copiedBuffer(_:)``, which does not consult it. It shows up
+    /// as MLX being the slowest packing at 3072x3072 decode — 878 µs against 614
+    /// for Q4_K, which moves *more* bytes. Fixing it means giving the kernel a
+    /// byte offset for each plane the way the weights already have one, and is
+    /// left undone rather than half-done.
     ///
     /// - Returns: `nil` when this packing has no sibling planes.
     /// - Throws: ``EngineError/unsupportedQuantisation(_:)`` when a packing that

@@ -8,12 +8,15 @@ import Metal
 /// ### Concurrency
 /// `Sendable` because the macOS 27 SDK annotates `MTLDevice`, `MTLCommandQueue`,
 /// `MTLLibrary` and `MTLComputePipelineState` as such. `MTLBuffer` is *not*
-/// annotated, which is why no buffer is stored here: every buffer is created,
-/// used, and released inside a single synchronous call, so none crosses an
-/// isolation boundary and none needs a lock.
+/// annotated, which is why the only buffers held between calls live in
+/// ``WeightBufferCache`` behind a lock; every other buffer is created, used and
+/// released inside one synchronous call and crosses no isolation boundary.
 struct MetalContext: Sendable {
     let device: any MTLDevice
     let queue: any MTLCommandQueue
+
+    /// Weight tensors already wrapped for the GPU.
+    let weightBuffers: WeightBufferCache
 
     /// One pipeline per kernel, compiled eagerly.
     ///
@@ -79,10 +82,16 @@ struct MetalContext: Sendable {
                     + "threads per threadgroup, below the \(kernel.threadsPerThreadgroup) "
                     + "its dispatch geometry requires")
         }
+        let workingSet = Int(device.recommendedMaxWorkingSetSize)
         return .success(
             MetalContext(
-                device: device, queue: queue, pipelines: pipelines,
-                workingSetBytes: Int(device.recommendedMaxWorkingSetSize),
+                device: device, queue: queue,
+                // Half the working set: wired pages cannot be evicted, so the
+                // other half has to hold the activations, the outputs, and
+                // everything on this machine that is not this backend.
+                weightBuffers: WeightBufferCache(budgetBytes: workingSet / 2),
+                pipelines: pipelines,
+                workingSetBytes: workingSet,
                 allocationBytes: device.maxBufferLength))
     }
 
@@ -143,34 +152,47 @@ extension MetalContext {
     ///   `data` begins inside it.
     /// - Returns: `nil` when the buffer could not be created, which the caller
     ///   turns into an ``EngineError``.
-    /// - Warning: the pages become resident and wired for the buffer's lifetime.
-    ///   The buffer is released when `body` returns, which is why every kernel
-    ///   here waits for completion inside the borrow: it bounds wired residency
-    ///   to one operation against a 13.00 GiB ceiling that cannot be evicted.
+    /// - Warning: the pages become resident and *wired*, and wired pages cannot
+    ///   be evicted. ``WeightBufferCache`` keeps them wired between calls —
+    ///   which is the point, since wrapping measured about 21 µs per MiB and a
+    ///   decode step re-reads the same weights every token — and bounds the
+    ///   total at half the device's 13.00 GiB working set.
     /// - Complexity: O(1); no bytes are moved.
     func withDeviceBuffer<R>(
         _ data: Data, _ body: (any MTLBuffer, Int) throws -> R
     ) rethrows -> R? {
-        try unsafe data.withUnsafeBytes { raw -> R? in
-            guard let base = raw.baseAddress, raw.count > 0 else { return nil }
-            guard raw.count >= Self.pageSize else {
-                guard let buffer = unsafe device.makeBuffer(
-                    bytes: base, length: raw.count, options: .storageModeShared)
-                else { return nil }
-                return try body(buffer, 0)
-            }
+        // The page arithmetic happens inside the borrow; the buffer built from
+        // it deliberately outlives the borrow, and the cache retains `data` so
+        // the pages stay mapped and the address stays put.
+        let region: (base: UInt, offset: Int, length: Int)? = unsafe data.withUnsafeBytes {
+            raw in
+            guard let base = raw.baseAddress, raw.count >= Self.pageSize else { return nil }
             let address = UInt(bitPattern: base)
-            let pageMask = UInt(Self.pageSize - 1)
-            let pageStart = address & ~pageMask
+            let pageStart = address & ~UInt(Self.pageSize - 1)
             let offset = Int(address - pageStart)
             let length = (offset + raw.count + Self.pageSize - 1) & ~(Self.pageSize - 1)
-            guard let start = unsafe UnsafeMutableRawPointer(bitPattern: pageStart),
-                let buffer = unsafe device.makeBuffer(
-                    bytesNoCopy: start, length: length, options: .storageModeShared,
-                    deallocator: nil)
-            else { return nil }
-            return try body(buffer, offset)
+            return (pageStart, offset, length)
         }
+        guard let region else {
+            // Below one page the wrap is not worth its VM work and, worse, a
+            // small `Data` may live inline in the struct on the stack, where
+            // rounding down to a page boundary would hand the GPU somebody
+            // else's frame. Those are copied.
+            guard let buffer = copiedBuffer(data) else { return nil }
+            return try body(buffer, 0)
+        }
+        let wrapped = weightBuffers.buffer(
+            base: region.base, length: region.length, backing: data
+        ) {
+            guard let start = unsafe UnsafeMutableRawPointer(bitPattern: region.base),
+                let buffer = unsafe device.makeBuffer(
+                    bytesNoCopy: start, length: region.length,
+                    options: .storageModeShared, deallocator: nil)
+            else { return nil }
+            return WeightBufferCache.Wrapped(buffer: buffer)
+        }
+        guard let wrapped else { return nil }
+        return try body(wrapped.buffer, region.offset)
     }
 
     /// A fresh device buffer holding a copy of `data`.
