@@ -3,15 +3,15 @@ import Metal
 
 /// The node that makes a whole decode step one region.
 ///
-/// **Two dispatches, not one, and the reason is a hardware fact rather than a
-/// preference.** The append has to be complete before *any* threadgroup of the
-/// reduction reads the plane it wrote, and a dispatch has no global barrier —
-/// only the boundary between two dispatches on the same encoder does. So the
-/// node lowers to `kv_append` followed by `attention`, which inside a shared
-/// command buffer costs one more encoded dispatch out of about 480 and no
-/// submission at all. Under the per-operation contract those same two would have
-/// been two round trips per layer, 60 per token, and the whole exercise would
-/// have been pointless.
+/// **Three dispatches, not one, and the reason is a hardware fact rather than a
+/// preference.** A dispatch has no global barrier; only the boundary between two
+/// dispatches on the same encoder does. The append has to be complete before any
+/// threadgroup of the reduction reads the plane it wrote, and the reduction's
+/// chunks have to be complete before they are combined. So the node lowers to
+/// `kv_append`, `attention_split` and `attention_combine` — three encoded
+/// dispatches out of about 540 and no submission at all. Under the per-operation
+/// contract those same three would have been three round trips per layer, 90 per
+/// token, and the whole exercise would have been pointless.
 ///
 /// It stays *one* ``GraphOperation`` because the ordering between them is not
 /// expressible in an SSA list: the thing that passes from the append to the
@@ -110,9 +110,17 @@ extension MetalGraphBuilder {
                 layer: layer))
 
         let queries = try binding(of: node.inputs[0]).at(0)
-        let output = try activation(node.output)
-        // The kernel carves this into the query it caches, one accumulator per
-        // simdgroup, and each simdgroup's running maximum and denominator.
+        let chunks = AttentionParams.chunks
+        // One record of `headDimension + 2` floats per (token, head, chunk): the
+        // chunk's weighted sum, then its own maximum and denominator.
+        let partials = try scratch(elements: tokens * heads * chunks * (headDimension + 2))
+        let parameters = AttentionParams(
+            headCount: UInt32(heads), keyValueHeadCount: UInt32(keyValueHeads),
+            headDimension: UInt32(headDimension), length: 0, tokenCount: UInt32(tokens),
+            capacity: 0, start: 0, layer: UInt32(layer), chunkCount: UInt32(chunks),
+            scale: scale)
+        // The split kernel carves this into the query it caches, one accumulator
+        // per simdgroup, and each simdgroup's running maximum and denominator.
         let scratchBytes =
             (headDimension * (1 + Self.simdgroupsPerThreadgroup)
                 + 2 * Self.simdgroupsPerThreadgroup) * MemoryLayout<Float>.stride
@@ -122,17 +130,23 @@ extension MetalGraphBuilder {
                 bindings: [
                     queries, MetalGraphStep.Binding(.cacheKeys, at: 1),
                     MetalGraphStep.Binding(.cacheValues, at: 2),
-                    MetalGraphStep.Binding(.buffer(output), at: 3),
+                    MetalGraphStep.Binding(.buffer(partials), at: 3),
                 ],
-                payload: .attention(
-                    AttentionParams(
-                        headCount: UInt32(heads), keyValueHeadCount: UInt32(keyValueHeads),
-                        headDimension: UInt32(headDimension), length: 0,
-                        tokenCount: UInt32(tokens), capacity: 0, start: 0, layer: UInt32(layer),
-                        scale: scale)),
-                payloadIndex: 4,
-                threadgroups: MTLSize(width: heads, height: tokens, depth: 1),
+                payload: .attention(parameters), payloadIndex: 4,
+                threadgroups: MTLSize(width: heads, height: tokens, depth: chunks),
                 threadgroupMemoryBytes: scratchBytes,
+                layer: layer))
+
+        let output = try activation(node.output)
+        steps.append(
+            MetalGraphStep(
+                kernel: .fixed(.attentionCombine),
+                bindings: [
+                    MetalGraphStep.Binding(.buffer(partials), at: 0),
+                    MetalGraphStep.Binding(.buffer(output), at: 1),
+                ],
+                payload: .attention(parameters), payloadIndex: 2,
+                threadgroups: MTLSize(width: heads, height: tokens, depth: 1),
                 layer: layer))
     }
 }

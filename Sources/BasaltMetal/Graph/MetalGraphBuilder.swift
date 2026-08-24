@@ -42,6 +42,22 @@ struct MetalGraphBuilder {
         return buffers.count - 1
     }
 
+    /// Allocates an fp32 buffer that no graph value names.
+    ///
+    /// For a lowering that needs somewhere to put a partial result — the
+    /// attention split writes one record per chunk, which the combine then reads
+    /// — and which therefore has no ``GraphValue`` to be the output of.
+    ///
+    /// - Complexity: O(1).
+    mutating func scratch(elements: Int) throws(EngineError) -> Int {
+        let bytes = Swift.max(elements, 1) * TensorDataType.float32.byteWidth
+        guard bytes <= allocationLimit, let buffer = context.emptyBuffer(byteCount: bytes) else {
+            throw EngineError.allocationTooLarge(requested: bytes, limit: allocationLimit)
+        }
+        buffers.append(MetalBufferBox(buffer))
+        return buffers.count - 1
+    }
+
     /// Wraps a weight tensor in place, keeping its pages mapped and wired.
     ///
     /// - Returns: the binding, carrying the byte offset the tensor starts at

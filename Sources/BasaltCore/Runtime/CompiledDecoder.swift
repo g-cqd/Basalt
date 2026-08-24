@@ -31,8 +31,9 @@ public final class CompiledDecoder: Sendable {
     public let backend: BackendIdentifier
 
     /// Nodes in the compiled region — 482 for a 30-layer llama-shaped model,
-    /// against the 211 dispatches the per-operation path would issue for the
-    /// matmuls alone.
+    /// against the 211 submissions the per-operation path makes for the matmuls
+    /// alone. A node is not a kernel launch: a backend may need more than one,
+    /// and the GPU's attention node needs three.
     public let nodeCount: Int
 
     /// Measured cost of the one submission this makes per token.

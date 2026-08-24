@@ -4,7 +4,7 @@ import Metal
 
 /// The per-step encoding, and the two copies at the region's boundary.
 ///
-/// Everything here runs about 480 times per token inside one command buffer, so
+/// Everything here runs about 540 times per token inside one command buffer, so
 /// it is written to do the least a dispatch can be given: a pipeline, the
 /// buffers the kernel declares, one small constant, and a threadgroup count that
 /// was computed at compile time.

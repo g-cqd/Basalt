@@ -43,8 +43,9 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case elementwise = "elementwise"
     case appendCacheFloat16 = "kv_append_f16"
     case appendCacheFloat32 = "kv_append_f32"
-    case attentionFloat16 = "attention_f16"
-    case attentionFloat32 = "attention_f32"
+    case attentionFloat16 = "attention_split_f16"
+    case attentionFloat32 = "attention_split_f32"
+    case attentionCombine = "attention_combine"
 
     /// Threads one threadgroup of this kernel runs with.
     ///
@@ -276,5 +277,18 @@ struct AttentionParams: Sendable {
     var capacity: UInt32
     var start: UInt32
     var layer: UInt32
+    var chunkCount: UInt32
     var scale: Float
+
+    /// Threadgroups the cached positions are split across.
+    ///
+    /// **Eight, fixed, and the number is a measurement rather than a guess.** A
+    /// decode step has one token, so one threadgroup per query head is nine of
+    /// them for this model — on a GPU with tens of cores, and the reduction
+    /// measured 8 GB/s against a 68 GB/s roof at that shape, which is latency,
+    /// not bandwidth. Eight chunks makes it 72 threadgroups. It is fixed rather
+    /// than chosen per token because the grid is resolved when the region is
+    /// compiled, and an empty chunk costs one threadgroup that reads its
+    /// parameters and returns.
+    static let chunks = 8
 }
