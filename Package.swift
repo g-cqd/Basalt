@@ -295,6 +295,18 @@ let package = Package(
             path: "Benchmarks/BasaltBenchmarks",
             swiftSettings: .strictBorrowingThirdParty,
             plugins: [.plugin(name: "BenchmarkPlugin", package: "benchmark")]),
+        // The engine under test in the head-to-head comparison against
+        // llama.cpp. An executable rather than a test, because the thing being
+        // measured includes process start, model load and shader compilation —
+        // charging the comparison for what a reader actually waits for.
+        .executableTarget(
+            name: "BasaltRun",
+            dependencies: [
+                "BasaltBackends", "BasaltCore", "BasaltFormats", "BasaltMetal", "BasaltText",
+                "CBasaltMeter",
+            ],
+            path: "Benchmarks/Comparison/BasaltRun",
+            swiftSettings: .strictBorrowingThirdParty),
     ]
 )
 

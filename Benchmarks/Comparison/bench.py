@@ -1,0 +1,1309 @@
+#!/usr/bin/env python3
+"""Cross-engine comparison harness: Basalt against llama.cpp, on one machine.
+
+The claim this exists to test is "Basalt beats all currently known backends".
+That claim is not currently checkable, and this harness is built around the
+three reasons why -- so that each reason becomes a thing the code enforces
+rather than a caveat someone remembers to write down.
+
+  1. No external baseline had been measured. `llama.cpp` is now built with
+     Metal at a pinned commit and is driven here as a first-class engine, not
+     as a footnote.
+  2. Every Basalt number so far was taken while a second toolchain was
+     compiling, at load average 3.5-5.5, which makes all of them upper bounds
+     on the time and therefore lower bounds on the speed. `measure` refuses to
+     run at all unless the machine is quiet, and re-checks after every single
+     repetition so that a daemon waking up mid-cell invalidates that cell
+     instead of silently skewing it.
+  3. Only one real backend existed. That one is not this harness's to fix, but
+     the record it writes names every backend that was selected *and* every one
+     that was rejected and why, so a future reader can tell which engine
+     actually ran.
+
+Three rules that are easy to get wrong and are enforced here rather than
+documented:
+
+  * **Correctness gates speed.** `verify` runs first and compares greedy output
+    byte-for-byte. Two engines that produce different text are not comparable at
+    any speed, and a harness that reports tokens/sec for divergent output is
+    reporting a number about nothing.
+  * **Median and IQR, never mean and standard deviation.** Thermal throttling
+    and scheduler interference both truncate at the fast end and have no bound
+    at the slow end, so the distribution is skewed right. A mean of a
+    right-skewed sample reports the tail; the median reports the typical token.
+  * **Cold and warm are different populations.** The first run pays page-cache
+    misses, dyld, and Metal shader compilation -- llama.cpp's embedded metallib
+    took 12.4 s to load on the very first invocation on this machine and ~0.1 s
+    afterwards. Averaging that into a warm number is how a 100x outlier gets
+    laundered into a 10% claim, so the cold run is reported separately and never
+    pooled.
+
+Usage:
+    ./bench.py preflight                 # is the machine quiet enough? (no measurement)
+    ./bench.py calibrate                 # record the unthrottled speed-of-light probe
+    ./bench.py verify                    # greedy output equality; safe on a busy machine
+    ./bench.py measure                   # the real thing; refuses unless quiet
+    ./bench.py measure --dry-run         # exercise the whole path, mark output invalid
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field, asdict
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+BASALT_ROOT = HERE.parent.parent
+REPO_ROOT = BASALT_ROOT.parent
+
+# --------------------------------------------------------------------------
+# Paths. Everything external lives outside the repository on purpose: a 4 GB
+# checkout of a baseline engine is not this project's history.
+# --------------------------------------------------------------------------
+
+LLAMA_SRC = Path("/tmp/llamacpp/src")
+LLAMA_BIN = Path("/tmp/llamacpp/build/bin")
+LLAMA_COMPLETION = LLAMA_BIN / "llama-completion"
+LLAMA_TOKENIZE = LLAMA_BIN / "llama-tokenize"
+LLAMA_BENCH = LLAMA_BIN / "llama-bench"
+
+BASALT_RUN = BASALT_ROOT / ".build" / "release" / "BasaltRun"
+SOCWATT = HERE / "socwatt"
+DIESTATE = HERE / "diestate"
+
+MODELS = Path("/tmp/basalt-models")
+RESULTS = HERE / "results"
+CALIBRATION_FILE = RESULTS / "calibration.json"
+
+# The six SmolLM2 quantisations on disk. TinyLlama Q2_K is deliberately absent:
+# Basalt refuses ggml_type 10, so it cannot be part of a comparison. That
+# exclusion is recorded in correctness.json rather than left implicit, because
+# "wins on every model tested" means something very different when the set of
+# models tested is the set the winner happens to support.
+DEFAULT_MODELS = [
+    "SmolLM2-135M-Instruct-Q4_0.gguf",
+    "SmolLM2-135M-Instruct-Q4_K_M.gguf",
+    "SmolLM2-135M-Instruct-Q5_K_M.gguf",
+    "SmolLM2-135M-Instruct-Q6_K.gguf",
+    "SmolLM2-135M-Instruct-Q8_0.gguf",
+    "SmolLM2-135M-Instruct-f16.gguf",
+]
+
+# --------------------------------------------------------------------------
+# The gate.
+#
+# Every threshold here was chosen against an observed failure on this machine,
+# not picked for looking round.
+# --------------------------------------------------------------------------
+
+# The stated contamination window was load 3.5-5.5. 2.5 sits below that with
+# margin while still being reachable on a machine that has a browser open.
+MAX_LOAD_1 = 2.5
+# 15% slower than the calibrated floor. Below that and you are inside the
+# run-to-run noise of the probe itself; above it and something is stealing the
+# clock. This is the check that actually works on this machine, because
+# `pmset -g therm` reports nothing here at all.
+MAX_PROBE_RATIO = 1.15
+# Soak before the first measured run. Long enough for the die to leave its
+# idle-clock boost and settle, short enough that the whole protocol finishes.
+SOAK_SECONDS = 90.0
+# Idle baseline for the energy figure. Whole-SoC counters include the machine's
+# resting draw, and on a short run that is most of the total. Sampled repeatedly
+# because consecutive one-second windows here have read 0.78 W and 4.40 W.
+IDLE_BASELINE_SECONDS = 5.0
+IDLE_BASELINE_SAMPLES = 7
+# If the idle samples spread more than this fraction of their own median, the
+# machine is not resting and there is no baseline to subtract.
+MAX_IDLE_RELATIVE_SPREAD = 0.25
+MIN_REPETITIONS = 5
+
+
+class Refusal(Exception):
+    """Raised when the harness will not produce a number.
+
+    Deliberately not a warning. The failure mode this whole file exists to
+    prevent is a plausible-looking measurement taken under conditions that
+    invalidate it, and a warning on stderr is exactly how such a number gets
+    published anyway.
+    """
+
+
+# --------------------------------------------------------------------------
+# Machine state
+# --------------------------------------------------------------------------
+
+
+def read_die_state(reference_ns: float = 0.0) -> dict[str, Any]:
+    if not DIESTATE.exists():
+        raise Refusal(f"{DIESTATE} is not built; run `{HERE}/build.sh`")
+    argv = [str(DIESTATE)]
+    if reference_ns:
+        argv += ["--reference-ns", str(reference_ns)]
+    out = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def load_calibration() -> dict[str, Any] | None:
+    if CALIBRATION_FILE.exists():
+        return json.loads(CALIBRATION_FILE.read_text())
+    return None
+
+
+def gate(state: dict[str, Any], calibration: dict[str, Any] | None) -> list[str]:
+    """Every reason the machine is unfit to measure on. Empty means fit."""
+    problems: list[str] = []
+
+    if state["load_1"] >= MAX_LOAD_1:
+        problems.append(
+            f"1-minute load average is {state['load_1']:.2f}, needs to be under "
+            f"{MAX_LOAD_1}. Earlier Basalt numbers were taken at 3.5-5.5 and are "
+            f"upper bounds because of it."
+        )
+
+    if state["thermal_state"] != "nominal":
+        problems.append(
+            f"NSProcessInfo.thermalState is '{state['thermal_state']}', needs "
+            f"'nominal'. The die is already being managed."
+        )
+
+    if state["low_power_mode"]:
+        problems.append("Low Power Mode is on, which caps clocks outright.")
+
+    if state["power_source"] != "ac":
+        problems.append(
+            f"Power source is '{state['power_source']}'. On battery the SoC runs "
+            f"to a different power target; a run taken there is not comparable "
+            f"to one taken on AC."
+        )
+
+    limit = state["cpu_speed_limit"]
+    if limit not in ("not_recorded", "100"):
+        problems.append(
+            f"pmset reports CPU_Speed_Limit={limit}. Anything below 100 means "
+            f"the CPU is being clamped."
+        )
+
+    # The empirical check. `pmset -g therm` prints "No CPU power status has been
+    # recorded" on this machine, so gating on it alone would pass
+    # unconditionally and look like a check while being none.
+    if calibration is None:
+        problems.append(
+            "No speed-of-light calibration on record. Run `./bench.py calibrate` "
+            "on a quiet machine first -- without it the only throttle signal is "
+            "pmset, which reports nothing on this hardware."
+        )
+    else:
+        ratio = state["probe_ns"] / calibration["probe_ns"]
+        if ratio > MAX_PROBE_RATIO:
+            problems.append(
+                f"Fixed-work probe is {ratio:.2f}x its calibrated floor "
+                f"({state['probe_ns']:.0f} ns against {calibration['probe_ns']:.0f} ns), "
+                f"over the {MAX_PROBE_RATIO}x limit. The die is slower right now "
+                f"than it is when idle, whatever pmset says."
+            )
+        if calibration.get("machine") != machine_fingerprint():
+            problems.append(
+                "Calibration was taken on a different machine or OS build; "
+                "re-run `./bench.py calibrate`."
+            )
+
+    return problems
+
+
+def machine_fingerprint() -> str:
+    build = subprocess.run(
+        ["sw_vers", "-buildVersion"], capture_output=True, text=True
+    ).stdout.strip()
+    model = subprocess.run(
+        ["sysctl", "-n", "hw.model"], capture_output=True, text=True
+    ).stdout.strip()
+    return f"{model}/{build}"
+
+
+# --------------------------------------------------------------------------
+# Provenance. A number without these is not reproducible and should not be
+# quoted.
+# --------------------------------------------------------------------------
+
+
+def git_commit(path: Path) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        dirty = subprocess.run(
+            ["git", "-C", str(path), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        return result.stdout.strip() + ("-dirty" if dirty else "")
+    except subprocess.CalledProcessError:
+        return "unknown"
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def provenance(models: list[Path]) -> dict[str, Any]:
+    build_flags = "unknown"
+    cache = Path("/tmp/llamacpp/build/CMakeCache.txt")
+    if cache.exists():
+        wanted = (
+            "CMAKE_BUILD_TYPE",
+            "GGML_METAL:",
+            "GGML_METAL_EMBED_LIBRARY",
+            "GGML_ACCELERATE",
+            "GGML_BLAS:",
+            "LLAMA_CURL",
+        )
+        build_flags = ";".join(
+            line.strip()
+            for line in cache.read_text().splitlines()
+            if any(line.startswith(w) for w in wanted)
+        )
+
+    return {
+        "harness_sha256": sha256(Path(__file__)),
+        "basalt_commit": git_commit(BASALT_ROOT),
+        "llamacpp_commit": git_commit(LLAMA_SRC),
+        "llamacpp_build_flags": build_flags,
+        "os": {
+            "product_version": platform.mac_ver()[0],
+            "build_version": subprocess.run(
+                ["sw_vers", "-buildVersion"], capture_output=True, text=True
+            ).stdout.strip(),
+            "machine": machine_fingerprint(),
+            "arch": platform.machine(),
+        },
+        "models": {
+            str(m): {
+                "sha256": sha256(m),
+                "bytes": m.stat().st_size,
+                # Read off the filename, then cross-checked against what
+                # llama.cpp reports the file type to be, because a mislabelled
+                # file is a comparison between two quantisations.
+                "quantisation_from_name": quantisation_of(m),
+            }
+            for m in models
+        },
+    }
+
+
+def quantisation_of(path: Path) -> str:
+    match = re.search(r"(f16|F16|Q\d[_A-Za-z0-9]*|IQ\d[_A-Za-z0-9]*)", path.name)
+    return match.group(1) if match else "unknown"
+
+
+# --------------------------------------------------------------------------
+# Statistics. Median and IQR, deliberately. See the module docstring.
+# --------------------------------------------------------------------------
+
+
+def quantile(values: list[float], q: float) -> float:
+    if not values:
+        return float("nan")
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    position = q * (len(ordered) - 1)
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    weight = position - lower
+    return ordered[lower] * (1 - weight) + ordered[upper] * weight
+
+
+def summarise(values: list[float]) -> dict[str, Any]:
+    if not values:
+        return {"n": 0}
+    q1, q3 = quantile(values, 0.25), quantile(values, 0.75)
+    return {
+        "n": len(values),
+        "median": statistics.median(values),
+        "q1": q1,
+        "q3": q3,
+        "iqr": q3 - q1,
+        "min": min(values),
+        "max": max(values),
+    }
+
+
+# --------------------------------------------------------------------------
+# Engines
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class Cell:
+    """One (engine, model, configuration) combination to measure."""
+
+    engine: str
+    model: Path
+    prompt_file: Path
+    tokens: int
+    context: int
+    batch: int
+    threads: int
+    flash_attention: str
+    gpu_layers: int
+
+
+def llama_tokenize(model: Path, prompt_file: Path, add_bos: bool) -> list[int]:
+    argv = [str(LLAMA_TOKENIZE), "-m", str(model), "-f", str(prompt_file), "--ids"]
+    if not add_bos:
+        argv.append("--no-bos")
+    out = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+    match = re.search(r"\[[\d,\s]*\]", out)
+    if not match:
+        raise Refusal(f"llama-tokenize produced no id list:\n{out}")
+    return json.loads(match.group(0))
+
+
+LLAMA_TIMINGS = {
+    "load": re.compile(r"load time\s*=\s*([\d.]+) ms"),
+    "prefill": re.compile(r"prompt eval time\s*=\s*([\d.]+) ms /\s*(\d+) tokens"),
+    "decode": re.compile(r"eval time\s*=\s*([\d.]+) ms /\s*(\d+) runs"),
+    "total": re.compile(r"total time\s*=\s*([\d.]+) ms /\s*(\d+) tokens"),
+}
+
+
+def run_llama(cell: Cell, energy_json: Path | None) -> dict[str, Any]:
+    """One llama.cpp completion, greedy, raw (no chat template)."""
+    argv = [
+        str(LLAMA_COMPLETION),
+        "-m", str(cell.model),
+        "-f", str(cell.prompt_file),
+        # Raw completion. Without this llama.cpp enters conversation mode and
+        # wraps the prompt in the checkpoint's chat template -- on this machine
+        # that turned a 5-word prompt into 14 tokens, which would have made
+        # every prefill comparison meaningless.
+        "-no-cnv",
+        "--no-escape",
+        "-n", str(cell.tokens),
+        # Greedy, spelled three ways because the defaults are not greedy:
+        # temperature 0 collapses the distribution, top-k 1 forces argmax, and
+        # a fixed seed makes the remaining RNG draw irrelevant.
+        "--temp", "0",
+        "--top-k", "1",
+        "-s", "0",
+        # Fixed token count on both sides. Without it a terminator ends one
+        # engine early and the two runs do different amounts of work.
+        "--ignore-eos",
+        "-c", str(cell.context),
+        "-b", str(cell.batch),
+        "-ub", str(cell.batch),
+        "-fa", cell.flash_attention,
+        "-ngl", str(cell.gpu_layers),
+        "-t", str(cell.threads),
+        # llama.cpp warms up with an empty run by default. That would move work
+        # out of the measured window on one side only.
+        "--no-warmup",
+    ]
+    if energy_json:
+        argv = [str(SOCWATT), "-o", str(energy_json), "--"] + argv
+
+    started = time.monotonic()
+    result = subprocess.run(argv, capture_output=True, text=True)
+    wall = time.monotonic() - started
+    if result.returncode != 0:
+        raise Refusal(f"llama.cpp failed ({result.returncode}):\n{result.stderr[-2000:]}")
+
+    stderr = result.stderr
+    timings: dict[str, Any] = {}
+    for name, pattern in LLAMA_TIMINGS.items():
+        match = pattern.search(stderr)
+        if match:
+            timings[name + "_ms"] = float(match.group(1))
+            if match.lastindex and match.lastindex >= 2:
+                timings[name + "_count"] = int(match.group(2))
+
+    prefill_ms = timings.get("prefill_ms")
+    decode_ms = timings.get("decode_ms")
+    decode_runs = timings.get("decode_count", 0)
+    # llama.cpp reports the decode phase only as a total and a count, i.e. it
+    # hands back a MEAN per token and nothing else. There is no per-token
+    # distribution available without patching it, so the median and IQR for
+    # this side are taken across whole-process repetitions rather than across
+    # tokens. That is a coarser statistic than Basalt's and it is labelled as
+    # such wherever it is used.
+    mean_decode_step_s = (decode_ms / 1000.0 / decode_runs) if decode_runs else None
+
+    file_type = None
+    ft = re.search(r"file type\s*=\s*(\S+)", stderr)
+    if ft:
+        file_type = ft.group(1)
+
+    return {
+        "engine": "llama.cpp",
+        "argv": argv,
+        "text": result.stdout,
+        "file_type": file_type,
+        "prefill_seconds": prefill_ms / 1000.0 if prefill_ms is not None else None,
+        "prefill_tokens": timings.get("prefill_count"),
+        "mean_decode_step_seconds": mean_decode_step_s,
+        "decode_tokens": decode_runs,
+        "load_seconds": timings.get("load_ms", 0) / 1000.0,
+        # Defined to match Basalt's time-to-first-token, which is one prefill
+        # plus one decode step. llama.cpp does not report the first token's
+        # arrival, so this is DERIVED, not observed, and inherits the mean.
+        "derived_ttft_seconds": (
+            prefill_ms / 1000.0 + mean_decode_step_s
+            if prefill_ms is not None and mean_decode_step_s is not None
+            else None
+        ),
+        "ttft_is_derived": True,
+        "decode_is_mean_only": True,
+        "process_seconds": wall,
+    }
+
+
+def run_basalt(cell: Cell, energy_json: Path | None) -> dict[str, Any]:
+    """One Basalt generation, greedy, through the same process boundary."""
+    record_path = RESULTS / "tmp-basalt.json"
+    argv = [
+        str(BASALT_RUN),
+        "--model", str(cell.model),
+        "--prompt-file", str(cell.prompt_file),
+        "--tokens", str(cell.tokens),
+        "--ctx", str(cell.context),
+        # Matched to llama.cpp's -ub rather than left at Basalt's whole-prompt
+        # default. A 795-token prompt is one GEMM at chunk 795 and two at chunk
+        # 512, and those are different amounts of arithmetic per launch with
+        # different arithmetic intensity. Leaving each engine on its own default
+        # would compare two prefill strategies while calling it one number.
+        "--prefill-chunk", str(cell.batch),
+        "--ignore-eos",
+        "--measure-prefill",
+        "--json", str(record_path),
+    ]
+    if energy_json:
+        argv = [str(SOCWATT), "-o", str(energy_json), "--"] + argv
+
+    started = time.monotonic()
+    result = subprocess.run(argv, capture_output=True, text=True)
+    wall = time.monotonic() - started
+    if result.returncode != 0:
+        raise Refusal(f"basalt-run failed ({result.returncode}):\n{result.stderr[-2000:]}")
+
+    record = json.loads(record_path.read_text())
+    steps = record["timing"]["decode_step_seconds"]
+    return {
+        "engine": "basalt",
+        "argv": argv,
+        "text": record["generated"]["text"],
+        "generated_tokens": record["generated"]["tokens"],
+        "generated_byte_count": record["generated"]["byte_count"],
+        "prompt_tokens": record["prompt"]["tokens"],
+        "prompt_token_count": record["prompt"]["token_count"],
+        "prompt_byte_count": record["prompt"]["byte_count"],
+        "prefill_seconds": record["timing"]["prefill_seconds"],
+        "ttft_seconds": record["timing"]["time_to_first_token_seconds"],
+        "ttft_is_derived": False,
+        "decode_step_seconds": steps,
+        "decode_is_mean_only": False,
+        "median_decode_step_seconds": statistics.median(steps) if steps else None,
+        # The same statistic llama.cpp reports, computed the same way, so a
+        # mean-to-mean comparison is available. Without it the headline compares
+        # Basalt's MEDIAN per-token time against llama.cpp's MEAN per-token
+        # time -- and on a right-skewed distribution the median is the smaller
+        # number, so that comparison silently favours Basalt by exactly the
+        # amount the distribution is skewed.
+        "mean_decode_step_seconds": (sum(steps) / len(steps)) if steps else None,
+        "load_seconds": record["timing"]["load_seconds"],
+        "process_seconds": wall,
+        "config": record["config"],
+        "energy_in_process": record.get("energy"),
+        "finish_reason": record["generated"]["finish_reason"],
+    }
+
+
+# --------------------------------------------------------------------------
+# Correctness. This runs before any timing and it decides whether timing means
+# anything at all.
+# --------------------------------------------------------------------------
+
+
+# llama.cpp's CLI prints this after generation ends, whatever was generated.
+# Verified empirically on this build by generating 8, 16, 24 and 25 tokens from
+# the same prompt: the two newlines are present in all four, identical, and the
+# 24-token output is a strict prefix of the 25-token output once they are
+# removed. So this is the tool's epilogue and not model output.
+LLAMA_CLI_EPILOGUE = "\n\n"
+
+
+def normalise_completion(full_output: str, prompt_text: str) -> tuple[str, bool]:
+    """Strip llama.cpp's prompt echo and its fixed CLI epilogue.
+
+    Returns the completion and whether the epilogue was found.
+
+    Deliberately NOT `rstrip()`. Stripping trailing whitespace would silently
+    hide a real divergence in which one engine emits trailing newlines and the
+    other does not -- which is exactly the kind of off-by-one-token difference
+    this check exists to catch. Only the one known constant suffix is removed,
+    and only when it is exactly present.
+    """
+    text = full_output
+    if text.startswith(prompt_text):
+        text = text[len(prompt_text):]
+    if text.endswith(LLAMA_CLI_EPILOGUE):
+        return text[: -len(LLAMA_CLI_EPILOGUE)], True
+    return text, False
+
+
+def command_verify(args: argparse.Namespace) -> int:
+    """Greedy output equality, before anybody talks about speed.
+
+    Correctness does not depend on how busy the machine is, so unlike `measure`
+    this deliberately does NOT gate on load. A wrong answer is wrong at any
+    load average.
+    """
+    RESULTS.mkdir(exist_ok=True)
+    prompt_file = Path(args.prompt)
+    prompt_text = prompt_file.read_text()
+    models = [MODELS / name for name in args.models]
+
+    findings: list[dict[str, Any]] = []
+    coverage_gaps: list[str] = []
+    all_match = True
+
+    for model in models:
+        if not model.exists():
+            print(f"  SKIP {model.name}: not on disk")
+            continue
+
+        cell = Cell(
+            engine="both",
+            model=model,
+            prompt_file=prompt_file,
+            tokens=args.tokens,
+            context=args.context,
+            batch=args.batch,
+            threads=args.threads,
+            flash_attention=args.flash_attn,
+            gpu_layers=args.gpu_layers,
+        )
+
+        # An engine refusing a model is a legitimate outcome and a reportable
+        # one, not a crash. It is also the asymmetry most likely to flatter
+        # whichever engine supports fewer formats: a comparison run only on the
+        # quantisations both engines can load silently becomes a comparison on
+        # the narrower engine's home ground.
+        try:
+            basalt = run_basalt(cell, None)
+        except Refusal as refusal:
+            print(f"  UNSUPPORTED {model.name}: basalt refused it")
+            findings.append(
+                {
+                    "model": model.name,
+                    "quantisation": quantisation_of(model),
+                    "basalt_supported": False,
+                    "basalt_refusal": str(refusal).strip().splitlines()[-1],
+                    "generated_text_match": None,
+                }
+            )
+            coverage_gaps.append(model.name)
+            continue
+
+        llama = run_llama(cell, None)
+        llama_text, epilogue_found = normalise_completion(llama["text"], prompt_text)
+
+        # Tokeniser agreement on the prompt, checked separately. If the two
+        # engines split the prompt differently they are not doing the same
+        # work, and any tokens/sec comparison between them is arithmetic on
+        # incomparable units even when the output text happens to agree.
+        llama_prompt_ids = llama_tokenize(model, prompt_file, add_bos=True)
+        llama_prompt_ids_nobos = llama_tokenize(model, prompt_file, add_bos=False)
+        basalt_prompt_ids = basalt["prompt_tokens"]
+        prompt_match = basalt_prompt_ids in (llama_prompt_ids, llama_prompt_ids_nobos)
+
+        text_match = basalt["text"] == llama_text
+        # Where they diverge, to the character. "They differ" is not a finding;
+        # "they agree for 61 characters and then Basalt says X where llama.cpp
+        # says Y" is.
+        divergence = None
+        if not text_match:
+            limit = min(len(basalt["text"]), len(llama_text))
+            index = next(
+                (i for i in range(limit) if basalt["text"][i] != llama_text[i]), limit
+            )
+            divergence = {
+                "first_differing_character": index,
+                "common_prefix": basalt["text"][:index],
+                "basalt_continues": basalt["text"][index : index + 80],
+                "llamacpp_continues": llama_text[index : index + 80],
+            }
+
+        finding = {
+            "model": model.name,
+            "quantisation": quantisation_of(model),
+            "basalt_supported": True,
+            "prompt_tokens_match": prompt_match,
+            "basalt_prompt_tokens": basalt_prompt_ids,
+            "llamacpp_prompt_tokens_with_bos": llama_prompt_ids,
+            "llamacpp_prompt_tokens_without_bos": llama_prompt_ids_nobos,
+            "basalt_prompt_byte_count": basalt["prompt_byte_count"],
+            # Surfaced rather than assumed. If the epilogue ever stops being
+            # present, the stripping above silently became a no-op and the
+            # comparison is doing something other than what it says.
+            "llamacpp_epilogue_found": epilogue_found,
+            "generated_text_match": text_match,
+            "basalt_text": basalt["text"],
+            "llamacpp_text": llama_text,
+            "basalt_generated_tokens": basalt["generated_tokens"],
+            "basalt_generated_byte_count": basalt["generated_byte_count"],
+            "basalt_finish_reason": basalt["finish_reason"],
+            "divergence": divergence,
+        }
+        findings.append(finding)
+
+        status = "MATCH" if text_match else "DIVERGES"
+        print(f"  {status:9} {model.name}")
+        print(
+            f"            prompt tokens: basalt {len(basalt_prompt_ids)} "
+            f"({basalt['prompt_byte_count']} bytes) vs llama.cpp "
+            f"{len(llama_prompt_ids)} with BOS / {len(llama_prompt_ids_nobos)} without"
+            f"  -> {'agree' if prompt_match else 'DISAGREE'}"
+        )
+        if divergence:
+            print(f"            first difference at character {divergence['first_differing_character']}")
+            print(f"              basalt: {divergence['basalt_continues']!r}")
+            print(f"              llama : {divergence['llamacpp_continues']!r}")
+        all_match = all_match and text_match and prompt_match
+
+    out = RESULTS / "correctness.json"
+    out.write_text(
+        json.dumps(
+            {
+                "kind": "correctness",
+                "provenance": provenance([m for m in models if m.exists()]),
+                "prompt": prompt_text,
+                "tokens": args.tokens,
+                "sampling": "greedy (temp 0, top-k 1, seed 0) on both sides",
+                "note": (
+                    "Text equality is the primary check and needs no patching of "
+                    "either engine. Exact generated-token-id equality is NOT "
+                    "checked: llama.cpp's CLI emits text, not ids, and "
+                    "re-tokenising its output would be a different question "
+                    "(re-tokenisation is not guaranteed to reproduce a "
+                    "generation's id sequence). Byte-identical text under greedy "
+                    "sampling is strong evidence of identical tokens; it is not "
+                    "proof."
+                ),
+                "all_match": all_match,
+                # Named explicitly so that a later reader can see which models
+                # were compared and which were quietly not. "Basalt wins on
+                # every model we could run it on" is a materially weaker claim
+                # than "Basalt wins", and the difference is this list.
+                "models_basalt_cannot_load": coverage_gaps,
+                "coverage_note": (
+                    "Every model in this list was loadable by llama.cpp and "
+                    "refused by Basalt. Any headline comparison is therefore "
+                    "restricted to Basalt's supported subset, which is a "
+                    "narrower claim than it appears."
+                ),
+                "findings": findings,
+            },
+            indent=2,
+        )
+    )
+    print(f"\n  written: {out}")
+    if coverage_gaps:
+        print(f"\n  Basalt could not load {len(coverage_gaps)}: {', '.join(coverage_gaps)}")
+        print("  llama.cpp loads these. The comparison runs on Basalt's subset.")
+    if not all_match:
+        print("\n  Engines produce different output. That IS the finding.")
+        print("  Do not run `measure` until this is resolved: a speed comparison")
+        print("  between engines that produce different text compares nothing.")
+        return 1
+    return 0
+
+
+# --------------------------------------------------------------------------
+# Measurement
+# --------------------------------------------------------------------------
+
+
+def measure_idle_baseline(dry_run: bool) -> tuple[dict[str, Any], float]:
+    """The machine's resting draw, which every energy figure has to be net of.
+
+    Repeated rather than sampled once, and summarised by median, because these
+    counters are extremely spiky: consecutive one-second windows on this machine
+    read 0.78 W and 4.40 W depending on whether a daemon happened to wake. A
+    single sample is not a baseline, it is a coin flip.
+
+    The spread is also used as evidence in its own right. If the inter-quartile
+    range of the idle samples is a large fraction of their median, the machine
+    is not idle, whatever the load average says -- and an energy number computed
+    against that baseline would be quoting noise to three decimal places.
+    """
+    print(
+        f"  measuring idle baseline: {IDLE_BASELINE_SAMPLES} x "
+        f"{IDLE_BASELINE_SECONDS:.0f}s ..."
+    )
+    samples = []
+    for index in range(IDLE_BASELINE_SAMPLES):
+        path = RESULTS / f"idle-baseline-{index}.json"
+        subprocess.run(
+            [str(SOCWATT), "-o", str(path), "--idle", str(IDLE_BASELINE_SECONDS)], check=True
+        )
+        sample = json.loads(path.read_text())
+        if not sample["available"]:
+            raise Refusal("IOReport counters unavailable; energy cannot be reported")
+        samples.append(sample)
+
+    watts = [s["total_joules"] / s["seconds"] for s in samples if s["seconds"]]
+    stats = summarise(watts)
+    median_watts = stats["median"]
+    relative_spread = stats["iqr"] / median_watts if median_watts else float("inf")
+
+    print(
+        f"  idle baseline: {median_watts:.2f} W median, IQR {stats['iqr']:.2f} W "
+        f"({relative_spread * 100:.0f}% of median), range "
+        f"{stats['min']:.2f}-{stats['max']:.2f} W"
+    )
+    if relative_spread > MAX_IDLE_RELATIVE_SPREAD and not dry_run:
+        raise Refusal(
+            f"idle baseline spread is {relative_spread * 100:.0f}% of its median, over "
+            f"the {MAX_IDLE_RELATIVE_SPREAD * 100:.0f}% limit. The machine is not "
+            f"resting, so there is no baseline to subtract and joules per token "
+            f"cannot be reported honestly."
+        )
+
+    return (
+        {
+            "samples": samples,
+            "watts": watts,
+            "statistics": stats,
+            "relative_spread": relative_spread,
+            "scope": "whole-soc",
+        },
+        median_watts,
+    )
+
+
+def soak(cell: Cell, seconds_wanted: float) -> dict[str, Any]:
+    """Drive the machine to thermal steady state before the first measurement.
+
+    A die at idle clock is briefly *faster* than a die at steady state, so the
+    first run of an unsoaked sequence is systematically optimistic and every
+    later run pays for it. Soaking with the real workload rather than a
+    synthetic load means the blocks that are about to be measured are the ones
+    brought up to temperature.
+    """
+    print(f"  soaking for {seconds_wanted:.0f}s with the workload under test...")
+    started = time.monotonic()
+    iterations = 0
+    while time.monotonic() - started < seconds_wanted:
+        run_llama(cell, None)
+        run_basalt(cell, None)
+        iterations += 1
+    state = read_die_state()
+    print(
+        f"  soaked: {iterations} iterations, thermal_state={state['thermal_state']}, "
+        f"load_1={state['load_1']:.2f}"
+    )
+    return {"seconds": time.monotonic() - started, "iterations": iterations, "after": state}
+
+
+def energy_summary(
+    warm: list[dict[str, Any]], cell: Cell, idle_watts: float
+) -> dict[str, Any]:
+    """Joules per generated token, gross and net of the machine's resting draw.
+
+    Both numbers are reported because neither alone is honest. The gross figure
+    includes the idle draw the machine would have burned doing nothing, which
+    systematically favours the faster engine -- it holds the measurement window
+    open for less time and so is charged less idle. The net figure removes that,
+    but it can go negative or near-zero if the baseline was taken under
+    different conditions, which is itself a signal that the baseline is stale.
+
+    Both are WHOLE-SOC, on both sides. IOReport's counters are in the power
+    manager and have no notion of a process, so this is not "the energy Basalt
+    used"; it is "the energy the machine used while Basalt was the only thing
+    running". That is the same quantity measured for llama.cpp, which is the
+    only reason the two are comparable at all.
+    """
+    usable = [r for r in warm if r["energy_whole_soc"]["available"]]
+    if not usable:
+        return {"available": False, "scope": "whole-soc"}
+
+    gross = [r["energy_whole_soc"]["total_joules"] for r in usable]
+    seconds = [r["energy_whole_soc"]["seconds"] for r in usable]
+    net = [g - idle_watts * s for g, s in zip(gross, seconds)]
+
+    net_stats = summarise(net)
+    # A negative net means the machine drew LESS power running the engine than
+    # it did during the idle baseline, which is not physical. It means the
+    # baseline was taken under heavier conditions than the run -- a stale or
+    # contaminated baseline. Surfaced rather than clamped to zero, because
+    # clamping would turn a broken measurement into a plausible small number.
+    baseline_invalid = net_stats["median"] < 0
+
+    return {
+        "available": True,
+        "scope": "whole-soc",
+        "baseline_invalid": baseline_invalid,
+        "baseline_invalid_note": (
+            "Net energy is negative: the machine drew less power running this "
+            "engine than during the idle baseline. That is not physical; the "
+            "baseline was taken under heavier load than the run. Do not quote "
+            "net joules per token from this record."
+            if baseline_invalid
+            else None
+        ),
+        "note": (
+            "Whole-SoC on BOTH engines, measured by the same external instrument "
+            "(socwatt). Not per-process: these counters cannot be attributed to a "
+            "task. Includes process startup and model load."
+        ),
+        "idle_watts_subtracted": idle_watts,
+        "gross_joules": summarise(gross),
+        "net_joules": net_stats,
+        "gross_joules_per_token": summarise([g / cell.tokens for g in gross]),
+        "net_joules_per_token": summarise([n / cell.tokens for n in net]),
+        "by_block_joules": {
+            block: summarise([r["energy_whole_soc"][f"{block}_joules"] for r in usable])
+            for block in ("cpu", "gpu", "dram", "ane")
+        },
+        "dram_read_bytes": summarise([r["energy_whole_soc"]["dram_read_bytes"] for r in usable]),
+        "dram_write_bytes": summarise(
+            [r["energy_whole_soc"]["dram_write_bytes"] for r in usable]
+        ),
+    }
+
+
+def measure_cell(
+    cell: Cell,
+    repetitions: int,
+    calibration: dict[str, Any] | None,
+    dry_run: bool,
+    idle_watts: float,
+) -> dict[str, Any]:
+    runner = run_basalt if cell.engine == "basalt" else run_llama
+    runs = []
+    energy_dir = RESULTS / "energy"
+    energy_dir.mkdir(parents=True, exist_ok=True)
+
+    for index in range(repetitions):
+        before = read_die_state(calibration["probe_ns"] if calibration else 0)
+        problems = gate(before, calibration)
+        if problems and not dry_run:
+            raise Refusal(
+                f"machine became unfit before {cell.engine} repetition {index}:\n  - "
+                + "\n  - ".join(problems)
+            )
+
+        energy_json = energy_dir / f"{cell.engine}-{cell.model.stem}-{index}.json"
+        record = runner(cell, energy_json)
+        record["energy_whole_soc"] = json.loads(energy_json.read_text())
+
+        after = read_die_state(calibration["probe_ns"] if calibration else 0)
+        after_problems = gate(after, calibration)
+        # Checked after as well as before: a daemon that woke up during the run
+        # would otherwise contaminate the sample invisibly. The cell is marked
+        # rather than silently dropped, so the record shows what happened.
+        record["contaminated"] = bool(after_problems)
+        record["contamination_reasons"] = after_problems
+        record["die_state_before"] = before
+        record["die_state_after"] = after
+        # The first run is a different population: cold page cache, cold dyld,
+        # cold Metal pipeline state. Kept and labelled, never pooled.
+        record["is_cold"] = index == 0
+        runs.append(record)
+
+        if after_problems and not dry_run:
+            raise Refusal(
+                f"machine became unfit DURING {cell.engine} repetition {index}:\n  - "
+                + "\n  - ".join(after_problems)
+                + "\n  That repetition is discarded; the run is not salvageable."
+            )
+
+    warm = [r for r in runs if not r["is_cold"]]
+    cold = [r for r in runs if r["is_cold"]]
+
+    def field_of(records: list[dict], key: str) -> list[float]:
+        return [r[key] for r in records if r.get(key) is not None]
+
+    decode_key = (
+        "median_decode_step_seconds" if cell.engine == "basalt" else "mean_decode_step_seconds"
+    )
+    ttft_key = "ttft_seconds" if cell.engine == "basalt" else "derived_ttft_seconds"
+
+    summary = {
+        "engine": cell.engine,
+        "model": cell.model.name,
+        "quantisation": quantisation_of(cell.model),
+        "config": {
+            "tokens": cell.tokens,
+            "context": cell.context,
+            "batch": cell.batch,
+            "ubatch": cell.batch,
+            "threads": cell.threads,
+            "flash_attention": cell.flash_attention,
+            "gpu_layers": cell.gpu_layers,
+        },
+        "repetitions": repetitions,
+        "warm": {
+            "prefill_seconds": summarise(field_of(warm, "prefill_seconds")),
+            "time_to_first_token_seconds": summarise(field_of(warm, ttft_key)),
+            "decode_step_seconds": summarise(field_of(warm, decode_key)),
+            # Mean on BOTH engines, so the headline can be checked against a
+            # comparison that does not mix statistics. llama.cpp has no choice
+            # but to report a mean; this is Basalt held to the same standard.
+            "decode_step_seconds_mean_matched": summarise(
+                field_of(warm, "mean_decode_step_seconds")
+            ),
+            "process_seconds": summarise(field_of(warm, "process_seconds")),
+        },
+        "cold": {
+            "prefill_seconds": field_of(cold, "prefill_seconds"),
+            "time_to_first_token_seconds": field_of(cold, ttft_key),
+            "decode_step_seconds": field_of(cold, decode_key),
+            "process_seconds": field_of(cold, "process_seconds"),
+        },
+        "ttft_is_derived": runs[0]["ttft_is_derived"],
+        "decode_is_mean_only": runs[0]["decode_is_mean_only"],
+        "energy": energy_summary(warm, cell, idle_watts),
+        "any_contaminated": any(r["contaminated"] for r in runs),
+        "runs": runs,
+    }
+    return summary
+
+
+def command_measure(args: argparse.Namespace) -> int:
+    RESULTS.mkdir(exist_ok=True)
+    calibration = load_calibration()
+
+    if args.repetitions < MIN_REPETITIONS:
+        raise Refusal(
+            f"{args.repetitions} repetitions is below the {MIN_REPETITIONS} the "
+            f"protocol requires. A median and an IQR over fewer than five points "
+            f"are not summaries of anything."
+        )
+
+    state = read_die_state(calibration["probe_ns"] if calibration else 0)
+    problems = gate(state, calibration)
+
+    if problems:
+        print("REFUSING TO MEASURE. The machine is not fit:\n")
+        for problem in problems:
+            print(f"  - {problem}")
+        print()
+        if not args.dry_run:
+            print("  Nothing was measured and nothing was written.")
+            print("  Re-run this exact command when the machine is quiet:\n")
+            print(f"    {shlex_join(sys.argv)}\n")
+            return 1
+        print("  --dry-run: proceeding anyway. Output will be marked INVALID and")
+        print("  must not be quoted as a result.\n")
+
+    # Correctness first. A speed number for engines that disagree is not a
+    # result, so the harness will not even collect one.
+    correctness = RESULTS / "correctness.json"
+    if not correctness.exists():
+        raise Refusal(
+            "No correctness record. Run `./bench.py verify` first -- comparing "
+            "the speed of two engines before checking they produce the same text "
+            "is the single commonest way these comparisons go wrong."
+        )
+    verdict = json.loads(correctness.read_text())
+    if not verdict["all_match"] and not args.dry_run:
+        raise Refusal(
+            "The last `verify` found the engines producing different output. "
+            "Fix that first; a speed comparison between them measures nothing."
+        )
+
+    # The correctness record has to be about the configuration being measured.
+    # Verifying on a 5-token prompt and then measuring an 795-token one would
+    # leave the entire prefill GEMM path unverified -- and that is precisely the
+    # path where two engines are most likely to disagree numerically, because it
+    # is where accumulation order differs.
+    prompt_text = Path(args.prompt).read_text()
+    verified_models = {
+        f["model"] for f in verdict["findings"] if f.get("generated_text_match")
+    }
+    mismatches = []
+    if verdict["prompt"] != prompt_text:
+        mismatches.append("the prompt differs from the one that was verified")
+    if verdict["tokens"] != args.tokens:
+        mismatches.append(
+            f"verified at {verdict['tokens']} tokens, measuring at {args.tokens}"
+        )
+    unverified = [m for m in args.models if m not in verified_models]
+    if unverified:
+        mismatches.append(f"never verified: {', '.join(unverified)}")
+    if mismatches:
+        message = (
+            "The correctness record does not cover what you are about to "
+            "measure:\n  - " + "\n  - ".join(mismatches) + "\n  Re-run `verify` "
+            "with the same --prompt, --tokens and --models."
+        )
+        if not args.dry_run:
+            raise Refusal(message)
+        print(f"  WARNING (dry run, would refuse): {message}\n")
+    else:
+        print(
+            f"  correctness: {len(verified_models)} model(s) verified "
+            f"byte-identical at this exact configuration"
+        )
+
+    models = [MODELS / name for name in args.models if (MODELS / name).exists()]
+    if not models:
+        raise Refusal(f"none of {args.models} are in {MODELS}")
+
+    prompt_file = Path(args.prompt)
+
+    def cell_for(engine: str, model: Path) -> Cell:
+        return Cell(
+            engine=engine,
+            model=model,
+            prompt_file=prompt_file,
+            tokens=args.tokens,
+            context=args.context,
+            batch=args.batch,
+            threads=args.threads,
+            flash_attention=args.flash_attn,
+            gpu_layers=args.gpu_layers,
+        )
+
+    idle, idle_watts = measure_idle_baseline(args.dry_run)
+
+    soak_record = soak(cell_for("llama.cpp", models[0]), args.soak)
+
+    cells = []
+    for model in models:
+        for engine in ("basalt", "llama.cpp"):
+            print(f"  measuring {engine} on {model.name} ...")
+            cells.append(
+                measure_cell(
+                    cell_for(engine, model),
+                    args.repetitions,
+                    calibration,
+                    args.dry_run,
+                    idle_watts,
+                )
+            )
+
+    bad_baseline = [c["engine"] for c in cells if c["energy"].get("baseline_invalid")]
+    invalid = bool(problems) or any(c["any_contaminated"] for c in cells)
+    report = {
+        "kind": "measurement",
+        "valid": not invalid,
+        "invalid_reasons": problems
+        + (
+            ["one or more cells were contaminated mid-run"]
+            if any(c["any_contaminated"] for c in cells)
+            else []
+        )
+        + (
+            [
+                f"net energy went negative for {', '.join(bad_baseline)}: the idle "
+                f"baseline was taken under heavier load than the runs"
+            ]
+            if bad_baseline
+            else []
+        ),
+        "dry_run": args.dry_run,
+        "provenance": provenance(models),
+        "gate": {
+            "max_load_1": MAX_LOAD_1,
+            "max_probe_ratio": MAX_PROBE_RATIO,
+            "calibration": calibration,
+            "state_at_start": state,
+        },
+        "idle_baseline": idle,
+        "idle_watts": idle_watts,
+        "soak": soak_record,
+        "sampling": "greedy on both sides: temperature 0, top-k 1, seed 0, no penalties",
+        "caveats": CAVEATS,
+        "cells": cells,
+    }
+    out = RESULTS / ("measurement-INVALID.json" if invalid else "measurement.json")
+    out.write_text(json.dumps(report, indent=2, default=str))
+    print(f"\n  written: {out}")
+    if invalid:
+        print("  Marked INVALID. These numbers must not be quoted.")
+        return 1
+    return 0
+
+
+CAVEATS = [
+    "Energy on BOTH sides is whole-SoC, not per-process. IOReport's PMP counters "
+    "live in the power manager, which knows about silicon blocks and not about "
+    "tasks. Subtract idle_watts * seconds before quoting joules per token.",
+    "llama.cpp reports its decode phase only as a total and a token count, i.e. a "
+    "MEAN per token. Basalt reports every individual decode step. The median and "
+    "IQR for llama.cpp are therefore taken across process repetitions, not across "
+    "tokens, and are a coarser statistic than Basalt's.",
+    "BECAUSE OF THAT, the headline decode_step_seconds compares Basalt's MEDIAN "
+    "per-token time against llama.cpp's MEAN per-token time. On a right-skewed "
+    "distribution the median is the smaller number, so that comparison favours "
+    "Basalt by however much the distribution is skewed. Use "
+    "decode_step_seconds_mean_matched for a mean-to-mean comparison; if the two "
+    "disagree, the skew is the story.",
+    "Thread count is pinned for llama.cpp (-t) but Basalt exposes no equivalent "
+    "flag, so its degree of CPU parallelism is unpinned and unrecorded. With "
+    "-ngl 99 most work is on the GPU and this matters little, but it is not "
+    "controlled.",
+    "Greedy tie-breaking differs in principle: Basalt breaks an argmax tie "
+    "towards the lower token id, llama.cpp's top-k sort does not specify. A tie "
+    "would produce a divergence that is not a bug in either engine.",
+    "llama.cpp's time-to-first-token is DERIVED (prompt eval time + mean decode "
+    "step), because its CLI does not report when the first token arrived. "
+    "Basalt's is observed directly.",
+    "Basalt's --prefill-chunk is forced to equal llama.cpp's -ub so both chunk "
+    "the prefill identically. Neither engine's default was accepted: llama.cpp "
+    "defaults to -b 2048 -ub 512 with flash attention 'auto', Basalt to a "
+    "single whole-prompt pass. Both are pinned in cells[].config.",
+    "Only one model family was compared. Basalt cannot load the TinyLlama Q2_K "
+    "fixture, so every cell here is SmolLM2-135M. A 135M model does not stress "
+    "memory bandwidth the way a 7B model does, and per-token fixed overhead "
+    "dominates at this size. These results do not generalise across model "
+    "scales, and 'beats all known backends' is not supported by one 135M model.",
+    "Basalt's isolated prefill is measured on a fresh cache immediately before "
+    "the generation run, so it pays first-touch allocation that the in-stream "
+    "prefill does not. It has been observed LONGER than the whole "
+    "time-to-first-token as a result. Treat prefill_seconds as an upper bound.",
+    "tokens/sec is not comparable across tokenisers. Both token counts and byte "
+    "counts are recorded so the reader can check whether the two engines split "
+    "the prompt the same way.",
+    "Generated-token-id equality is not verified, only text equality. See "
+    "correctness.json's note.",
+]
+
+
+def shlex_join(argv: list[str]) -> str:
+    import shlex
+
+    return " ".join(shlex.quote(a) for a in argv)
+
+
+# --------------------------------------------------------------------------
+# Remaining commands
+# --------------------------------------------------------------------------
+
+
+def command_preflight(args: argparse.Namespace) -> int:
+    calibration = load_calibration()
+    state = read_die_state(calibration["probe_ns"] if calibration else 0)
+    problems = gate(state, calibration)
+    print(json.dumps(state, indent=2))
+    if problems:
+        print("\nNOT FIT TO MEASURE:")
+        for problem in problems:
+            print(f"  - {problem}")
+        return 1
+    print("\nFit to measure.")
+    return 0
+
+
+def command_calibrate(args: argparse.Namespace) -> int:
+    """Record the machine's unthrottled speed of light.
+
+    Takes the MINIMUM over many repetitions, not the median: the fastest time
+    ever observed is the closest available estimate of an unperturbed die, and
+    every source of error here can only make a sample slower.
+    """
+    RESULTS.mkdir(exist_ok=True)
+    state = read_die_state()
+    if state["load_1"] >= MAX_LOAD_1 and not args.force:
+        print(
+            f"REFUSING TO CALIBRATE at load {state['load_1']:.2f}. A reference "
+            f"taken on a busy machine is too slow, which would raise the ceiling "
+            f"and let every later contaminated run through the gate. This is the "
+            f"one measurement that MUST be taken on an idle machine."
+        )
+        return 1
+    out = subprocess.run(
+        [str(DIESTATE), "--calibrate", "--reps", str(args.reps)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    record = json.loads(out)
+    record["machine"] = machine_fingerprint()
+    record["recorded_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    CALIBRATION_FILE.write_text(json.dumps(record, indent=2))
+    print(json.dumps(record, indent=2))
+    print(f"\n  written: {CALIBRATION_FILE}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def add_common(p: argparse.ArgumentParser) -> None:
+        # The same defaults for `verify` and `measure`, so that the correctness
+        # record and the timing record are about the same configuration. They
+        # are checked against each other before any measurement is taken.
+        p.add_argument("--models", nargs="+", default=DEFAULT_MODELS)
+        # The long prompt by default. A five-token prompt makes prefill a
+        # rounding error and a GEMV, so it tests neither the compute-bound
+        # regime nor the kernel that regime uses. 795 tokens is a real GEMM.
+        p.add_argument("--prompt", default=str(HERE / "prompt-long.txt"))
+        p.add_argument("--tokens", type=int, default=64)
+        p.add_argument("--context", type=int, default=1024)
+        # Recorded on both sides rather than accepting either engine's default:
+        # llama.cpp defaults to -b 2048 -ub 512 -fa auto, Basalt to a whole-prompt
+        # prefill. Silently accepting both is how a comparison ends up measuring
+        # two different configurations.
+        p.add_argument("--batch", type=int, default=512)
+        p.add_argument("--threads", type=int, default=4)
+        p.add_argument("--flash-attn", default="on", choices=["on", "off", "auto"])
+        p.add_argument("--gpu-layers", type=int, default=99)
+
+    preflight = sub.add_parser("preflight", help="report machine fitness; measures nothing")
+    preflight.set_defaults(func=command_preflight)
+
+    calibrate = sub.add_parser("calibrate", help="record the unthrottled speed-of-light probe")
+    calibrate.add_argument("--reps", type=int, default=40)
+    calibrate.add_argument("--force", action="store_true")
+    calibrate.set_defaults(func=command_calibrate)
+
+    verify = sub.add_parser("verify", help="greedy output equality; safe on a busy machine")
+    add_common(verify)
+    verify.set_defaults(func=command_verify)
+
+    measure = sub.add_parser("measure", help="the real thing; refuses unless the machine is quiet")
+    add_common(measure)
+    measure.add_argument("--repetitions", type=int, default=7)
+    measure.add_argument("--soak", type=float, default=SOAK_SECONDS)
+    measure.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="exercise the whole path on a busy machine; output is marked INVALID",
+    )
+    measure.set_defaults(func=command_measure)
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    try:
+        return args.func(args)
+    except Refusal as refusal:
+        print(f"\nREFUSED: {refusal}\n", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

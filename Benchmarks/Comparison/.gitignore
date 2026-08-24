@@ -1,0 +1,15 @@
+# Compiled instruments. Rebuilt by build.sh; the sources are the artefact.
+socwatt
+diestate
+*.dSYM/
+__pycache__/
+
+# Measurement output. Deliberately not committed: a result file is only
+# meaningful together with the machine state it was taken on, and a stale one
+# in the tree is worse than none -- someone will quote it.
+#
+# calibration.json is the exception worth thinking about: it IS machine state,
+# it is checked against a machine fingerprint before use, and it is cheap to
+# regenerate. Kept out too, so that a checkout on another machine cannot
+# silently inherit a ceiling measured somewhere else.
+results/
