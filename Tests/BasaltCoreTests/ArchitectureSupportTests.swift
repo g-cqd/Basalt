@@ -102,10 +102,24 @@ struct ArchitectureSupportTests {
         #expect(refusal(weights) == "partial RoPE")
     }
 
-    @Test func `logit softcapping is refused`() throws {
-        let weights = try SyntheticWeights.llama(
+    @Test func `a cap on the attention scores is refused, one on the logits is run`() throws {
+        // The two softcappings are one word apart and are not the same problem.
+        // The final one is a `tanh` over a finished logit row and lives in
+        // `LanguageModel`; the attention one is a term *inside* every softmax,
+        // which every backend would have to honour and none does. So one is
+        // carried and the other is named.
+        let capped = try SyntheticWeights.llama(
             metadata: [("final_logit_softcapping", .float(30))])
-        #expect(refusal(weights) == "logit softcapping")
+        #expect(refusal(capped) == nil)
+        #expect(try ArchitectureSupport(of: capped).finalLogitSoftcap == 30)
+
+        let attention = try SyntheticWeights.llama(
+            metadata: [("attn_logit_softcapping", .float(50))])
+        #expect(refusal(attention) == "attention logit softcapping")
+    }
+
+    @Test func `a checkpoint that caps nothing carries no cap`() throws {
+        #expect(try ArchitectureSupport(of: try SyntheticWeights.llama()).finalLogitSoftcap == nil)
     }
 
     @Test(
@@ -138,13 +152,58 @@ struct ArchitectureSupportTests {
         #expect(refusal(weights) == "mixture-of-experts routing")
     }
 
-    @Test func `a gemma is refused for the two terms it adds`() throws {
+    @Test func `a gemma is run, and gets the embedding scale its family name implies`() throws {
         // Gemma's differences are invisible in the tensor names: it has the same
         // nine per block under the same spellings, and adds a sqrt(d) scale on
         // the embeddings and two more normalisations. So the family name is the
-        // only signal, and it is used.
+        // only signal, and it is used — now to *apply* the scale rather than to
+        // refuse the family. The post-normalisations are detected by tensor and
+        // were already run.
         let weights = try SyntheticWeights.llama(architecture: "gemma3")
-        #expect(refusal(weights) == "embedding scaling")
+        #expect(refusal(weights) == nil)
+        let sut = try ArchitectureSupport(of: weights)
+        #expect(
+            sut.embeddingScale == Float(weights.architecture.embeddingDimension).squareRoot())
+    }
+
+    @Test func `every other family leaves its embeddings alone`() throws {
+        // The other half, and the one that would be silent: a scale applied
+        // everywhere is as wrong as a scale applied nowhere, and neither
+        // crashes.
+        for family in ["llama", "qwen2", "mistral", "phi3"] {
+            let weights = try SyntheticWeights.llama(architecture: family)
+            #expect(try ArchitectureSupport(of: weights).embeddingScale == 1, "\(family)")
+        }
+    }
+
+    // MARK: - Refused because the geometry is per layer
+
+    @Test func `a checkpoint whose head width varies by layer is refused`() throws {
+        // Gemma 3n and Gemma 4 give their local and their global blocks
+        // different head widths — 256 against 512 in the E4B checkpoint. Every
+        // tensor still resolves, because the shapes are per tensor; what
+        // breaks is that this runtime carries one head width, one rotary table
+        // and one cache plane geometry for the whole stack.
+        let weights = try SyntheticWeights.llama(
+            architecture: "gemma4", headDimension: 16,
+            metadata: [("gemma4.attention.key_length_swa", .integer(8))])
+        #expect(refusal(weights) == "per-layer attention geometry")
+    }
+
+    @Test func `a per-layer embedding table is refused`() throws {
+        // 2.8G of the E4B checkpoint's 7.5G parameters are this table. Its
+        // absence from the forward pass costs nothing in shape and everything
+        // in meaning.
+        let weights = try SyntheticWeights.llama(
+            architecture: "gemma4", extraTensors: ["per_layer_token_embd.weight"])
+        #expect(refusal(weights) == "per-layer embeddings")
+    }
+
+    @Test func `blocks that reuse an earlier block's cache are refused`() throws {
+        let weights = try SyntheticWeights.llama(
+            architecture: "gemma4", layers: 6,
+            metadata: [("gemma4.attention.shared_kv_layers", .integer(2))])
+        #expect(refusal(weights) == "key/value cache sharing across layers")
     }
 
     @Test func `an empty vocabulary is refused rather than sampled from`() throws {
@@ -196,15 +255,31 @@ struct ArchitectureSupportTests {
                     contextLength: 32768,
                     metadata: [("llama.attention.sliding_window", .integer(4096))])
             ),
-            ("embedding scaling", try SyntheticWeights.llama(architecture: "gemma3")),
+            (
+                "per-layer attention geometry",
+                try SyntheticWeights.llama(
+                    architecture: "gemma4", headDimension: 16,
+                    metadata: [("gemma4.attention.key_length_swa", .integer(8))])
+            ),
+            (
+                "per-layer embeddings",
+                try SyntheticWeights.llama(
+                    architecture: "gemma4", extraTensors: ["per_layer_token_embd.weight"])
+            ),
+            (
+                "key/value cache sharing across layers",
+                try SyntheticWeights.llama(
+                    architecture: "gemma4", layers: 6,
+                    metadata: [("gemma4.attention.shared_kv_layers", .integer(2))])
+            ),
             (
                 "partial RoPE",
                 try SyntheticWeights.llama(
                     headDimension: 16, metadata: [("llama.rope.dimension_count", .integer(8))])
             ),
             (
-                "logit softcapping",
-                try SyntheticWeights.llama(metadata: [("final_logit_softcapping", .float(30))])
+                "attention logit softcapping",
+                try SyntheticWeights.llama(metadata: [("attn_logit_softcapping", .float(50))])
             ),
             (
                 "mixture-of-experts routing",

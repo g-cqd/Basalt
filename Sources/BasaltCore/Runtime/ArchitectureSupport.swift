@@ -22,9 +22,21 @@
 /// a gain, before each sub-block and — when the checkpoint ships the tensor —
 /// after it as well; per-head normalisation of the queries and keys before the
 /// rotation; gated SiLU/GeLU feed-forward; a bias on any of the seven
-/// projections; tied and untied output projections.
+/// projections; tied and untied output projections; Gemma's `sqrt(d)` scale on
+/// the embeddings; a `tanh` softcap on the final logits.
 ///
 /// **What is refused, by name**: see ``refusableFeatures``.
+///
+/// ### A note on the family this file is named after
+/// Gemma used to be refused wholesale, on the grounds that it scales its
+/// embeddings and normalises four times per block. Both of those are now run —
+/// the scale from the family name, the normalisations from the tensors — and a
+/// Gemma 1, 2 or 3 goes through. What refuses a Gemma 3n or a Gemma 4 is three
+/// *different* things, and naming them separately is the point: the local and
+/// global blocks have different head widths, there is a second embedding table
+/// read once per layer, and the last blocks attend over a cache an earlier
+/// block wrote. A single "the gemma family" refusal said none of that and would
+/// have gone on saying none of it after the easy two-thirds were implemented.
 public struct ArchitectureSupport: Sendable, Hashable {
     /// The scaling scheme the checkpoint declared, or the one the caller
     /// supplied.
@@ -50,6 +62,33 @@ public struct ArchitectureSupport: Sendable, Hashable {
     /// means — which reads as vagueness, not as an error.
     public let attentionScale: Float
 
+    /// What the embeddings are multiplied by before the first block, `1` for a
+    /// family that does not scale them.
+    ///
+    /// Gemma multiplies by the square root of the embedding width — around 50
+    /// for a 2560-wide model. **Why dropping it is invisible.** The first thing
+    /// the first block does is normalise, which divides that factor straight
+    /// back out, so every activation downstream is very nearly right and no
+    /// magnitude check fires. What changes is the *residual*: the stream that
+    /// skips the normalisation carries a fiftieth of the weight it should
+    /// against everything attention and the feed-forward add to it, for every
+    /// block. The model still writes English. It is just markedly less itself.
+    ///
+    /// `sqrtf` in fp32, matching llama.cpp rather than the reference
+    /// implementation, which computes the factor in the model's own dtype and
+    /// rounds it to bf16 first. The two differ in the last few bits.
+    public let embeddingScale: Float
+
+    /// The value the final logits are squashed towards, or `nil` for a
+    /// checkpoint that does not cap them.
+    ///
+    /// `cap · tanh(logits / cap)`, applied once after the output projection.
+    /// Not a clamp: it moves every logit, by a different amount each, and it is
+    /// strictly increasing — so it cannot change an argmax and *no greedy test
+    /// can see it*. It changes only the shape of the distribution a sampler
+    /// draws from, which is exactly the kind of term that ships broken.
+    public let finalLogitSoftcap: Float?
+
     /// Every feature this runtime detects and declines to run, in the wording
     /// its refusals use — all of them, and nothing that is not thrown.
     ///
@@ -71,9 +110,11 @@ public struct ArchitectureSupport: Sendable, Hashable {
         [
             "an empty vocabulary",
             "sliding-window attention",
-            "embedding scaling",
+            "per-layer attention geometry",
+            "per-layer embeddings",
+            "key/value cache sharing across layers",
             "partial RoPE",
-            "logit softcapping",
+            "attention logit softcapping",
             "mixture-of-experts routing",
             "layer normalisation with a bias",
             "attention bias",
@@ -118,7 +159,8 @@ public struct ArchitectureSupport: Sendable, Hashable {
         }
 
         try Self.refuseScalarFeatures(
-            metadata: metadata, key: key, family: family.lowercased(), architecture: architecture)
+            metadata: metadata, key: key, family: family.lowercased(), architecture: architecture,
+            weightsCarry: weights.contains)
         try Self.refuseTensorFeatures(in: weights)
         try Self.refuseUndiscoverableBias(in: weights)
 
@@ -135,6 +177,15 @@ public struct ArchitectureSupport: Sendable, Hashable {
         self.scaling = resolved
         self.inverseFrequencies = frequencies
         self.attentionScale = resolved.attentionScale
+        // The family name is the only signal there is. Gemma states nothing
+        // about the scale in its header and ships the same tensors a llama
+        // does, which is exactly why this used to be a refusal.
+        self.embeddingScale =
+            family.lowercased().hasPrefix("gemma")
+            ? Float(architecture.embeddingDimension).squareRoot() : 1
+        self.finalLogitSoftcap =
+            metadata.first(of: [key("final_logit_softcapping"), "final_logit_softcapping"])?
+            .floatValue
     }
 
     // MARK: - Refusals from the header
@@ -144,19 +195,53 @@ public struct ArchitectureSupport: Sendable, Hashable {
     /// - Complexity: O(1).
     private static func refuseScalarFeatures(
         metadata: ModelMetadata, key: (String) -> String, family: String,
-        architecture: ArchitectureMetadata
+        architecture: ArchitectureMetadata, weightsCarry: (String) -> Bool
     ) throws(EngineError) {
-        // Gemma multiplies the embeddings by sqrt(d) before the first block and
-        // normalises four times per layer rather than twice. Both are silent:
-        // the shapes are a llama's, every tensor resolves, and the output is
-        // fluent and wrong.
-        guard !family.hasPrefix("gemma") else {
+        // Gemma's two scalar extras — the sqrt(d) embedding scale and the four
+        // normalisations per block — are implemented, so the family name is no
+        // longer a refusal. What replaces it is narrower and, for a Gemma 3n or
+        // a Gemma 4, load-bearing: those checkpoints vary their *attention
+        // geometry* by layer, and a runtime carrying one head width would run
+        // five sixths of the blocks at the wrong shape.
+        if let localWidth = metadata.first(of: [key("attention.key_length_swa")])?.intValue,
+            localWidth != architecture.headDimension
+        {
             throw EngineError.unsupportedArchitecture(
-                feature: "embedding scaling",
+                feature: "per-layer attention geometry",
                 detail:
-                    "\(architecture.architecture) scales the embeddings by sqrt(embedding "
-                    + "dimension) and normalises four times per block. Both resolve to the same "
-                    + "tensors a llama has, so running it here would be fluent and wrong")
+                    "\(key("attention.key_length_swa")) is \(localWidth) against a head width of "
+                    + "\(architecture.headDimension), so the local and global blocks have "
+                    + "different head widths, different rotary tables and different cache "
+                    + "planes. This runtime carries one of each")
+        }
+
+        // Gemma 3n and Gemma 4 read a second embedding table, one row per token
+        // per layer, and mix it into every block through a gate of its own.
+        // Nothing about the nine tensors a block resolves gives this away, and
+        // dropping it leaves a model that runs and is not the checkpoint.
+        for name in ["per_layer_token_embd.weight", "per_layer_model_proj.weight"]
+        where weightsCarry(name) {
+            throw EngineError.unsupportedArchitecture(
+                feature: "per-layer embeddings",
+                detail:
+                    "\(name) is present: the checkpoint conditions every block on a per-layer "
+                    + "embedding of the token, projected and gated per block. Running the blocks "
+                    + "without it is a different model")
+        }
+
+        // A checkpoint where the last layers reuse an earlier layer's keys and
+        // values. The tensors are usually still in the file, so nothing is
+        // missing — the blocks would simply attend over their own keys instead
+        // of the shared ones, which is fluent and wrong.
+        if let shared = metadata.first(of: [key("attention.shared_kv_layers")])?.intValue,
+            shared > 0
+        {
+            throw EngineError.unsupportedArchitecture(
+                feature: "key/value cache sharing across layers",
+                detail:
+                    "\(key("attention.shared_kv_layers")) is \(shared), so the last \(shared) of "
+                    + "\(architecture.layerCount) blocks attend over a cache an earlier block "
+                    + "wrote. Every block here writes and reads its own")
         }
 
         if let window = metadata.first(of: [key("attention.sliding_window"), "sliding_window"])?
@@ -187,13 +272,22 @@ public struct ArchitectureSupport: Sendable, Hashable {
                 detail: "partial_rotary_factor is \(fraction); this runtime rotates the whole head")
         }
 
-        for name in ["attn_logit_softcapping", "final_logit_softcapping"] {
-            guard metadata.first(of: [key(name), name])?.doubleValue != nil else { continue }
+        // The *final* cap is implemented; see ``finalLogitSoftcap``. The
+        // attention one is not, and is a different term in a different place:
+        // it squashes the scores inside every softmax, which would need a field
+        // on `SoftmaxRequest` that every backend — reference, Metal and the
+        // accelerator's lowering — honours. Until all three do, naming it is
+        // the only honest option, because a cap applied by one backend and not
+        // another is worse than a cap applied by none.
+        if let cap = metadata.first(of: [key("attn_logit_softcapping"), "attn_logit_softcapping"])?
+            .doubleValue
+        {
             throw EngineError.unsupportedArchitecture(
-                feature: "logit softcapping",
+                feature: "attention logit softcapping",
                 detail:
-                    "\(name) squashes the scores through a tanh, which changes every "
-                    + "probability rather than only the extremes")
+                    "attn_logit_softcapping is \(cap), which squashes every attention score "
+                    + "through a tanh before the softmax. That is a term inside the reduction, "
+                    + "not after it, and no softmax in this package carries it")
         }
 
         if architecture.sparsity?.isSparse == true {

@@ -27,10 +27,11 @@ struct HandBuiltModel {
     init(
         width: Int, heads: Int, keyValueHeads: Int, headDimension: Int, feedForward: Int,
         layers: Int = 1, ropeTheta: Float = 10_000, normEpsilon: Float = 1e-5,
-        pairing: RotaryPairing = .interleaved, contextLength: Int = 4096
+        pairing: RotaryPairing = .interleaved, contextLength: Int = 4096,
+        architecture family: String = "handbuilt"
     ) {
         architecture = ArchitectureMetadata(
-            architecture: "handbuilt",
+            architecture: family,
             layerCount: layers,
             embeddingDimension: width,
             feedForwardDimension: feedForward,

@@ -1,3 +1,5 @@
+import func Foundation.tanhf
+
 /// A whole decoder-only transformer: token identifiers in, logits out.
 ///
 /// **Why this exists as a type.** ``TransformerLayer`` is enough to check that
@@ -292,10 +294,17 @@ public struct LanguageModel: Sendable {
                     expected: [architecture.vocabularySize], actual: [token])
             }
             try BlockDequantiser.dequantise(try table.rows(token..<(token + 1)), into: &row)
+            // Gemma's sqrt(d) applied here, where the row is gathered, rather
+            // than folded into the table once at load: the table is mapped, may
+            // be quantised, and is the model's largest tensor — scaling it in
+            // place would mean materialising 2.5 GiB of fp32 to save one
+            // multiply per element per token. See
+            // ``ArchitectureSupport/embeddingScale``.
+            let scale = support.embeddingScale
             row.withSpan(of: Float.self) { values in
                 hidden.withMutableSpan(of: Float.self) { destination in
                     for element in 0..<width {
-                        destination[index * width + element] = values[element]
+                        destination[index * width + element] = values[element] * scale
                     }
                 }
             }
@@ -323,7 +332,32 @@ public struct LanguageModel: Sendable {
         var output = scratch?.take(dataType: .float32, shape: request.outputShape)
             ?? MutableTensor(dataType: .float32, shape: request.outputShape)
         try dispatcher.backend(for: request.descriptor).matrixMultiply(request, into: &output)
+        softcap(&output)
         return output
+    }
+
+    /// Squashes the logits towards the checkpoint's cap, if it declared one.
+    ///
+    /// Host-side and after the projection, rather than as a backend operation,
+    /// because it is two multiplies and a `tanh` over one row of the vocabulary
+    /// and it must happen for *every* backend — including one whose kernel this
+    /// package does not own. Pushing it into ``OperationKind`` would make it a
+    /// term a backend could forget, which is the failure this whole area is
+    /// organised against.
+    ///
+    /// The reciprocal is multiplied rather than the cap divided, matching
+    /// llama.cpp's `ggml_scale(cur, 1/cap)`; at fp32 the two differ in the last
+    /// bit and this package is measured against llama.cpp.
+    ///
+    /// - Complexity: O(*rows* · *vocabulary*), a no-op when uncapped.
+    private func softcap(_ logits: inout MutableTensor) {
+        guard let cap = support.finalLogitSoftcap, cap != 0 else { return }
+        let reciprocal = 1 / cap
+        logits.withMutableSpan(of: Float.self) { values in
+            for index in 0..<values.count {
+                values[index] = cap * tanhf(values[index] * reciprocal)
+            }
+        }
     }
 }
 
