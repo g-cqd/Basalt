@@ -192,6 +192,32 @@ struct MetalMatrixMultiplyTests {
         #expect(worstRelativeError(gpu, reference) < 1e-5)
     }
 
+    /// The GEMM stages its tiles four elements at a time, which needs a run to
+    /// be aligned; where it is not, it falls back to copying one at a time.
+    ///
+    /// **Both paths have to be reached by this suite or only one of them is
+    /// tested**, and the shapes above reach only the wide one: 128, 96 and every
+    /// block-multiple is a multiple of four. Here the inner extent is not, and
+    /// the weight tensor is one that starts three bytes into its backing so a
+    /// vector load of it would be misaligned even when the extent allows. The
+    /// tolerance is fp16's because the fp16 case is the one whose weights are
+    /// wrapped in place and can therefore be misaligned at all.
+    @Test(arguments: [(inner: 30, type: TensorDataType.float32), (30, .float16), (97, .float16)])
+    func `a GEMM stages narrowly when the run will not admit a vector load`(
+        shape: (inner: Int, type: TensorDataType)
+    ) throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let input = try MetalFixtures.tensor(
+            shape: [shape.inner, 33], scheme: .none(.float32), seed: 113)
+        let weights = try MetalFixtures.misalignedTensor(
+            shape: [shape.inner, 70], scheme: .none(shape.type), seed: 127)
+
+        let (gpu, reference) = try compare(
+            input: input, weights: weights, backend: backend)
+        #expect(gpu.count == 33 * 70)
+        #expect(worstRelativeError(gpu, reference) < (shape.type == .float16 ? 5e-3 : 1e-5))
+    }
+
     /// A quantised prefill unpacks once on the device and reuses the result
     /// across every row. It has to reach the same answer as decoding per row.
     @Test(arguments: [QuantisationScheme.q4_K, .q6_K, .q8_0])
