@@ -69,7 +69,8 @@ private struct StubCompiledGraph: CompiledGraph {
     let dispatchOverheadSeconds: Double
 
     func execute(
-        inputs: [String: TensorView], outputs: inout [String: MutableTensor]
+        inputs: [String: TensorView], outputs: inout [String: MutableTensor],
+        cache: (any KeyValueCache)?
     ) throws(EngineError) {}
 }
 

@@ -74,6 +74,15 @@ extension MILLowering {
         case .layerNorm: try emitLayerNorm(node, result, output)
         case .rmsNorm: try emitRMSNorm(node, result, output)
         case .rope: try emitRope(node, result, output)
+        // Refused rather than spelled, for a reason that is about residency
+        // rather than about arithmetic: this node holds a key/value cache and
+        // this backend's boundary streams every value per evaluate. See
+        // ``ANEGraphConstraints/supportedOperations``. The planner never sends
+        // one here — the operation is absent from that set — so this arm exists
+        // to keep the switch exhaustive and to say why if someone compiles a
+        // region by hand.
+        case .attention:
+            throw refusal(ANEGraphConstraints.unsupportedReason(for: .attention))
         }
     }
 

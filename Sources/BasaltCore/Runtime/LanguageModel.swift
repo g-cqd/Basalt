@@ -44,19 +44,28 @@ public struct LanguageModel: Sendable {
     /// What the runtime decided it could honour about this checkpoint.
     public let support: ArchitectureSupport
 
-    private let weights: ModelWeights
-    private let dispatcher: BackendDispatcher
+    let weights: ModelWeights
+    let dispatcher: BackendDispatcher
     private let layers: [TransformerLayer]
 
     /// `[embeddingDimension, vocabularySize]`, one row per token.
-    private let embeddingName: String
+    let embeddingName: String
 
     /// The gain of the normalisation that precedes the head.
-    private let outputNormName: String
+    let outputNormName: String
 
     /// The head's weights — the embedding matrix itself when the model ties
     /// them.
-    private let outputName: String
+    let outputName: String
+
+    /// The whole decode step compiled into one region, or `nil` when the model
+    /// is running one operation at a time.
+    ///
+    /// Set by ``preparingDecode(over:)`` and readable so a caller can say which
+    /// path it got without a profiler. Absent is not a failure: it is the state
+    /// every model is constructed in, and the state a checkpoint or a machine
+    /// that cannot be compiled stays in.
+    public internal(set) var compiledDecoder: CompiledDecoder?
 
     /// Whether the head and the embedding are the same tensor, which is worth
     /// reporting: it halves what a caller must budget for the output projection
@@ -163,6 +172,10 @@ public struct LanguageModel: Sendable {
         self.embeddingName = convention.embedding
         self.outputNormName = convention.norm
         self.outputName = head
+        // Never compiled here: compiling runs a lowering, wires weights, and on
+        // some backends invokes a model compiler, none of which belongs in a
+        // synchronous initialiser. ``preparingDecode(over:)`` is the hook.
+        self.compiledDecoder = nil
     }
 
     /// Checks the head tensor is `vocabularySize` rows of `embeddingDimension`.
@@ -293,21 +306,9 @@ public struct LanguageModel: Sendable {
                 throw EngineError.shapeMismatch(
                     expected: [architecture.vocabularySize], actual: [token])
             }
-            try BlockDequantiser.dequantise(try table.rows(token..<(token + 1)), into: &row)
-            // Gemma's sqrt(d) applied here, where the row is gathered, rather
-            // than folded into the table once at load: the table is mapped, may
-            // be quantised, and is the model's largest tensor — scaling it in
-            // place would mean materialising 2.5 GiB of fp32 to save one
-            // multiply per element per token. See
-            // ``ArchitectureSupport/embeddingScale``.
-            let scale = support.embeddingScale
-            row.withSpan(of: Float.self) { values in
-                hidden.withMutableSpan(of: Float.self) { destination in
-                    for element in 0..<width {
-                        destination[index * width + element] = values[element] * scale
-                    }
-                }
-            }
+            try Self.gather(
+                token: token, from: table, width: width, scale: support.embeddingScale,
+                index: index, into: &hidden, row: &row)
         }
         return hidden
     }
@@ -377,6 +378,13 @@ extension LanguageModel {
         tokens: [Int], positions: [Int], cache: any KeyValueCache,
         scratch: ScratchArena? = nil
     ) throws(EngineError) -> [Float] {
+        // The compiled region is a *decode* region: one token, one submission.
+        // A prefill chunk falls through to the loop below, where 211 round trips
+        // are 4% of the wall time rather than 95%.
+        if tokens.count == 1, let decoder = compiledDecoder, decoder.accepts(cache) {
+            return try decoder.logits(
+                token: tokens[0], position: positions[0], cache: cache)
+        }
         let normalised = try normalisedStates(
             tokens: tokens, positions: positions, cache: cache, scratch: scratch)
         let last = try normalised.view(named: "normalised")

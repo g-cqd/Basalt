@@ -20,14 +20,19 @@ import Metal
 /// packing is decoded inside the loop that consumes it, in registers, so a Q4_K
 /// row costs its 4.5 bits per weight of bandwidth and nothing more.
 ///
-/// **What it does not do.** Normalisation, softmax, rotary embedding and
-/// activation are absent from ``BackendCapabilities/supportedKinds``, so the
-/// dispatcher never routes them here. That is a scope statement, not a
-/// limitation of the device: those are cheap elementwise kernels whose cost at
-/// decode is dominated by the 80 µs submission floor, and shipping them
-/// individually would add four round trips per layer to save arithmetic that was
-/// never the bottleneck. They belong to a fused-region backend, which is the
-/// shape ``ParticipationLevels/compiledSubgraph`` exists to describe.
+/// **What it does not do one operation at a time.** Normalisation, softmax,
+/// rotary embedding and activation are absent from
+/// ``BackendCapabilities/supportedKinds``, so the dispatcher never routes them
+/// here as primitives. That is a scope statement, not a limitation of the
+/// device: those are cheap elementwise kernels whose cost at decode is dominated
+/// by the submission floor — since measured at 145–193 µs per round trip — and
+/// shipping them individually would add four round trips per layer to save
+/// arithmetic that was never the bottleneck.
+///
+/// They exist as *encoders inside a shared command buffer* instead, which is the
+/// second level this backend now participates at: see `MetalGraphBackend.swift`,
+/// where the same 211 kernels a decode step issues cost 0.47 ms as one
+/// submission against 25.9 ms as 211.
 ///
 /// ### Concurrency
 /// A value type over ``MetalContext``, which holds only Metal objects the SDK
@@ -68,7 +73,11 @@ public struct MetalBackend: ComputeBackend, ProbeableBackend {
             // work its quantised kernels exist for.
             affinity: .balanced,
             performance: calibration[Self.backendIdentifier]
-                ?? .unmeasured(provenance: "no Metal sweep on file for this machine"))
+                ?? .unmeasured(provenance: "no Metal sweep on file for this machine"),
+            // Both levels. The primitives above are what prefill wants — 211
+            // round trips are 4% of a compute-bound 795-token pass — and the
+            // compiled region is what decode wants, where the same 211 are 95%.
+            participation: [.perOperation, .compiledSubgraph])
     }
 
     /// Asks the system for a device and compiles every kernel.

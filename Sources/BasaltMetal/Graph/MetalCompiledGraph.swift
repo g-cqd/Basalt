@@ -1,0 +1,201 @@
+import BasaltCore
+import Foundation
+import Metal
+import Synchronization
+
+/// A region compiled onto the GPU, submitted **once** per execution.
+///
+/// **This type is the whole point of the exercise, and it is one line of it.**
+/// `MetalContext.dispatch` does `commit(); waitUntilCompleted()` per operation,
+/// measured at 145–193 µs per round trip against 2–6 µs for the buffer work the
+/// same call performs. A decode step issues 211 matmuls, so that contract spends
+/// 25.9 ms per token on submission for arithmetic whose memory roof is 1.55 ms.
+/// Here every step of the region is encoded onto one `MTLComputeCommandEncoder`,
+/// committed once and waited on once — the arrangement the same probe measured
+/// at 0.47 ms for the same 211 kernels.
+///
+/// **One encoder, not one per step.** A compute encoder created with the default
+/// dispatch type serialises its dispatches with an implicit barrier between
+/// each, which is exactly the dependency a graph in SSA order needs and is free.
+/// Splitting into an encoder per node would add nothing but encoder setup.
+///
+/// ### Concurrency
+/// `Sendable` by way of a `Mutex`, held across the whole submission. That is not
+/// defensive: the region's intermediate buffers are shared, so two concurrent
+/// executions would overwrite each other's activations, and the key/value cache
+/// would receive two appends racing for one slot.
+public final class MetalCompiledGraph: CompiledGraph {
+    public let backend: BackendIdentifier
+    public let coveredNodes: Range<Int>
+
+    /// Measured cost of the one submission this makes.
+    ///
+    /// The number that decides whether compiling was worth it, and here it is
+    /// the thing being removed rather than a property of the hardware: 145–193 µs
+    /// paid once per token instead of once per operation.
+    public let dispatchOverheadSeconds: Double
+
+    /// Bytes of weight held resident, for a caller sizing a budget.
+    public var residentByteCount: Int { program.residentByteCount }
+
+    /// Kernel launches encoded per execution.
+    public var stepCount: Int { program.steps.count }
+
+    let program: MetalGraphProgram
+    let context: MetalContext
+
+    /// Submissions made, and the lock that serialises them.
+    private let submissions = Mutex(0)
+
+    init(
+        program: MetalGraphProgram, context: MetalContext, coveredNodes: Range<Int>,
+        dispatchOverheadSeconds: Double
+    ) {
+        self.program = program
+        self.context = context
+        self.backend = MetalBackend.backendIdentifier
+        self.coveredNodes = coveredNodes
+        self.dispatchOverheadSeconds = dispatchOverheadSeconds
+    }
+
+    /// Whether this region can run over `cache`.
+    ///
+    /// A region with no attention node takes any cache, because it never looks
+    /// at one. A region with attention nodes takes only a
+    /// ``MetalKeyValueCache`` of the right geometry: its kernels address the
+    /// planes directly, which is the residency the whole design turns on, and a
+    /// host cache would have to be copied across per token — the arrangement
+    /// being removed.
+    ///
+    /// - Complexity: O(1).
+    public func accepts(_ cache: any KeyValueCache) -> Bool {
+        guard let requirement = program.cacheRequirement else { return true }
+        guard let device = cache as? MetalKeyValueCache else { return false }
+        return device.shape.layerCount >= requirement.layerCount
+            && device.shape.keyValueHeadCount == requirement.keyValueHeadCount
+            && device.shape.headDimension == requirement.headDimension
+    }
+
+    /// Runs the region: one command buffer, one commit, one wait.
+    ///
+    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` for a missing or
+    ///   mis-sized value, ``EngineError/unsupportedOperation(backend:operation:)``
+    ///   when the queue refuses an encoder or the command buffer reports a
+    ///   failure, or whatever the cache throws when a step will not fit.
+    /// - Complexity: one submission; O(*steps*) host work to encode, and the
+    ///   region's own arithmetic on the device.
+    public func execute(
+        inputs: [String: TensorView], outputs: inout [String: MutableTensor],
+        cache: (any KeyValueCache)?
+    ) throws(EngineError) {
+        var resident: MetalKeyValueCache?
+        if program.cacheRequirement != nil {
+            guard let device = cache as? MetalKeyValueCache, accepts(device) else {
+                throw refusal(
+                    "this region attends over a device-resident cache and was handed "
+                        + "\(cache.map { "\(type(of: $0))" } ?? "none")")
+            }
+            resident = device
+        }
+
+        // The tensors are *moved* out of the dictionary rather than copied out.
+        // `MutableTensor` is copy-on-write, so leaving the dictionary holding a
+        // second reference would make the read-back allocate the logit row once
+        // per token — 196 KB against a budget of half a millisecond.
+        var targets: [MutableTensor] = []
+        targets.reserveCapacity(program.outputs.count)
+        for output in program.outputs {
+            guard let tensor = outputs.removeValue(forKey: output.name) else {
+                throw refusal("no storage supplied for output \(output.name)")
+            }
+            guard tensor.bytes.count == output.byteCount else {
+                throw EngineError.shapeMismatch(
+                    expected: [output.byteCount], actual: [tensor.bytes.count])
+            }
+            targets.append(tensor)
+        }
+
+        let failure = submissions.withLock { count -> EngineError? in
+            count += 1
+            do throws(EngineError) {
+                try stage(inputs)
+                let plans = try plan(over: resident)
+                try submit(plans: plans, cache: resident)
+                for index in targets.indices {
+                    read(program.outputs[index].buffer, into: &targets[index])
+                }
+                // Only now: the bytes are written and the submission succeeded,
+                // so the cache's own bookkeeping can move. A failure above
+                // leaves it exactly where it was, which is what lets a caller
+                // retry rather than reset.
+                if let resident {
+                    for block in program.attentionLayers {
+                        resident.commit(layer: block.layer, tokenCount: block.tokenCount)
+                    }
+                }
+                return nil
+            } catch {
+                return error
+            }
+        }
+        // Put the tensors back before reporting a failure, so a caller that
+        // retries is not handed a dictionary with holes in it.
+        for (index, output) in program.outputs.enumerated() {
+            outputs[output.name] = targets[index]
+        }
+        if let failure { throw failure }
+    }
+
+    // MARK: - The submission
+
+    /// Encodes every step onto one buffer and waits for it.
+    ///
+    /// - Complexity: O(*steps*) on the host.
+    private func submit(
+        plans: [MetalKeyValueCache.AppendPlan?], cache: MetalKeyValueCache?
+    ) throws(EngineError) {
+        guard let commands = context.queue.makeCommandBuffer(),
+            let encoder = commands.makeComputeCommandEncoder()
+        else {
+            throw refusal("the queue refused a command encoder")
+        }
+        for step in program.steps {
+            encode(step, on: encoder, plans: plans, cache: cache)
+        }
+        encoder.endEncoding()
+        commands.commit()
+        commands.waitUntilCompleted()
+        if let error = commands.error {
+            throw refusal("the region failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// The ring parameters every attention node in this region needs, indexed by
+    /// block.
+    ///
+    /// Computed before anything is encoded, because a region encodes all thirty
+    /// blocks before any of them runs and each one's reduction needs the length
+    /// it will have *after* its own append. An array rather than a dictionary
+    /// because it is built and read once per token and the keys are a dense
+    /// range: a hash per block per token is a measurable share of half a
+    /// millisecond.
+    ///
+    /// - Complexity: O(*layers*).
+    private func plan(
+        over cache: MetalKeyValueCache?
+    ) throws(EngineError) -> [MetalKeyValueCache.AppendPlan?] {
+        guard let cache, let requirement = program.cacheRequirement else { return [] }
+        var plans = [MetalKeyValueCache.AppendPlan?](
+            repeating: nil, count: requirement.layerCount)
+        for block in program.attentionLayers where plans[block.layer] == nil {
+            plans[block.layer] = try cache.plan(
+                layer: block.layer, tokenCount: block.tokenCount)
+        }
+        return plans
+    }
+
+    /// - Complexity: O(1).
+    func refusal(_ what: String) -> EngineError {
+        .unsupportedOperation(backend: MetalBackend.backendIdentifier.rawValue, operation: what)
+    }
+}

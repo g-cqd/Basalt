@@ -85,12 +85,17 @@ public final class ANECompiledGraph: CompiledGraph {
     /// to surface 0. ``MILProgram/inputs`` is already in surface order, so the
     /// loop index below *is* the surface index.
     ///
+    /// - Parameter cache: ignored, and always nil in practice. No region this
+    ///   backend compiles contains an ``GraphOperation/attention`` node — the
+    ///   operation is absent from ``ANEGraphConstraints/supportedOperations`` —
+    ///   so nothing here reads a cache.
     /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` for a missing
     ///   or mis-sized value.
     /// - Complexity: one dispatch, plus a conversion pass per edge that is not
     ///   already fp16.
     public func execute(
-        inputs: [String: TensorView], outputs: inout [String: MutableTensor]
+        inputs: [String: TensorView], outputs: inout [String: MutableTensor],
+        cache: (any KeyValueCache)?
     ) throws(EngineError) {
         // The caller's tensors are *moved* out of the dictionary rather than
         // copied out of it. `MutableTensor` is copy-on-write, so leaving the

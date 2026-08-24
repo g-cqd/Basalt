@@ -1,0 +1,139 @@
+import BasaltCore
+import Metal
+
+/// One kernel launch, resolved as far as it can be before the token it runs in.
+///
+/// **Everything that can be decided at compile time is.** A step holds its
+/// pipeline, its buffer bindings and its constant payload already built, so
+/// encoding it costs a `setComputePipelineState`, a handful of `setBuffer`s, one
+/// `setBytes` and a `dispatchThreadgroups` — and nothing else. That matters
+/// because a decode step encodes about 480 of these into one command buffer, so
+/// per-step host work is multiplied by 480 and lands against a budget of half a
+/// millisecond.
+struct MetalGraphStep: Sendable {
+    /// Which kernel, or which family when the choice depends on the cache.
+    enum Kernel: Sendable {
+        case fixed(MetalKernel)
+        /// `kv_append_f16` or `kv_append_f32`, by the cache's element type.
+        case cacheAppend
+        /// `attention_f16` or `attention_f32`, likewise.
+        case attention
+    }
+
+    /// Where one bound buffer comes from.
+    ///
+    /// The cache is named rather than indexed because it arrives per call: one
+    /// compiled region serves every sequence, and a sequence is what a cache is.
+    enum Source: Sendable, Hashable {
+        case buffer(Int)
+        case cacheKeys
+        case cacheValues
+    }
+
+    struct Binding: Sendable, Hashable {
+        let source: Source
+        /// The encoder index the kernel declares it at. Carried rather than
+        /// implied by position, because the constant payload sits between the
+        /// buffers on every kernel here and an implied ordering would put the
+        /// weights where the activations go the first time one changes.
+        let index: Int
+
+        init(_ source: Source, at index: Int = 0) {
+            self.source = source
+            self.index = index
+        }
+
+        /// The same binding at another encoder index.
+        ///
+        /// - Complexity: O(1).
+        func at(_ index: Int) -> Binding { Binding(source, at: index) }
+    }
+
+    /// A weight tensor wrapped in place, and where inside its page-aligned
+    /// buffer it starts.
+    ///
+    /// The offset never reaches `setBuffer(offset:)`. `bytesNoCopy` rounds down
+    /// to a page and a tensor starts wherever the file put it, so the remainder
+    /// is an arbitrary byte count and the encoder's offset has an alignment
+    /// requirement; it is handed to the kernel as a parameter instead, which is
+    /// what every GEMV in this module already takes it as.
+    struct WrappedWeight: Sendable, Hashable {
+        let buffer: Int
+        let offset: Int
+    }
+
+    /// The `setBytes` payload, and the two forms that need ring state the host
+    /// only knows once the token starts.
+    enum Payload: Sendable {
+        case gemv(GEMVParams)
+        case norm(NormParams)
+        case rope(RopeParams)
+        case elementwise(ElementwiseParams)
+        /// `slot`, and nothing else, is filled in per token.
+        case append(CacheParams)
+        /// `length` and `start` are filled in per token.
+        case attention(AttentionParams)
+    }
+
+    let kernel: Kernel
+    let bindings: [Binding]
+    let payload: Payload
+
+    /// The encoder index the payload is set at.
+    let payloadIndex: Int
+
+    /// Threadgroups, in the kernel's own geometry. Two-dimensional only for
+    /// attention, which puts a threadgroup on each (token, query head).
+    let threadgroups: MTLSize
+
+    /// Dynamic threadgroup memory, zero for every kernel that declares its own.
+    let threadgroupMemoryBytes: Int
+
+    /// Which block's cache this step touches, for the two forms that touch one.
+    let layer: Int?
+
+    init(
+        kernel: Kernel, bindings: [Binding], payload: Payload, payloadIndex: Int,
+        threadgroups: MTLSize, threadgroupMemoryBytes: Int = 0, layer: Int? = nil
+    ) {
+        self.kernel = kernel
+        self.bindings = bindings
+        self.payload = payload
+        self.payloadIndex = payloadIndex
+        self.threadgroups = threadgroups
+        self.threadgroupMemoryBytes = threadgroupMemoryBytes
+        self.layer = layer
+    }
+}
+
+/// A device buffer held for the life of a compiled region.
+///
+/// `@unchecked Sendable` for the audited reason ``WeightBufferCache/Wrapped``
+/// gives: `MTLBuffer` is one of the few Metal types the macOS 27 SDK does not
+/// annotate, the allocations here never change after compilation, and their
+/// contents are written by one command buffer at a time — the region holds a
+/// lock across its whole submission.
+struct MetalBufferBox: @unchecked Sendable {
+    let buffer: any MTLBuffer
+
+    /// Retained solely to keep a wrapped tensor's pages mapped, exactly as
+    /// ``WeightBufferCache`` does. Never read.
+    let backing: TensorView?
+
+    init(_ buffer: any MTLBuffer, backing: TensorView? = nil) {
+        self.buffer = buffer
+        self.backing = backing
+    }
+}
+
+/// The geometry a compiled region requires of the cache it is handed.
+///
+/// Checked once, by ``CompiledGraph/accepts(_:)``, rather than per token. A
+/// cache of the wrong shape would not fail loudly — it would read another
+/// block's keys and produce fluent output, which is the failure that takes a day
+/// to find.
+struct MetalCacheRequirement: Sendable, Hashable {
+    let layerCount: Int
+    let keyValueHeadCount: Int
+    let headDimension: Int
+}

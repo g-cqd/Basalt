@@ -157,7 +157,7 @@ let package = Package(
         .target(
             name: "BasaltANE", dependencies: ["BasaltCore", "CBasaltANE"],
             swiftSettings: .strict),
-        // The GPU. `.process` on the two `.metal` files compiles both into a
+        // The GPU. `.process` on the three `.metal` files compiles them into a
         // single `default.metallib` inside the target's resource bundle, which
         // `Bundle.module` finds; `QuantisedDecoders.h` is excluded because it is
         // reached by a quoted `#include` from the file beside it rather than by
@@ -167,7 +167,9 @@ let package = Package(
             name: "BasaltMetal",
             dependencies: ["BasaltCore"],
             exclude: ["QuantisedDecoders.h"],
-            resources: [.process("Dense.metal"), .process("Quantised.metal")],
+            resources: [
+                .process("Dense.metal"), .process("Quantised.metal"), .process("Fused.metal"),
+            ],
             swiftSettings: .strict),
         // The matrix coprocessor's microkernel. C because Swift cannot emit an
         // AMX instruction at all: there is no intrinsic, inline assembly is not

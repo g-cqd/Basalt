@@ -33,6 +33,19 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case dequantiseMLX4 = "dequantise_mlx4"
     case dequantiseMLX8 = "dequantise_mlx8"
 
+    // The kernels a compiled region needs beyond its matrix multiplies. They are
+    // absent from ``BackendCapabilities/supportedKinds`` deliberately: driven one
+    // at a time they would each cost a 145-193 µs round trip to save arithmetic
+    // that was never the bottleneck, and they earn their place only inside a
+    // shared command buffer. See `Fused.metal`.
+    case rmsNorm = "rms_norm"
+    case rope = "rope_apply"
+    case elementwise = "elementwise"
+    case appendCacheFloat16 = "kv_append_f16"
+    case appendCacheFloat32 = "kv_append_f32"
+    case attentionFloat16 = "attention_f16"
+    case attentionFloat32 = "attention_f32"
+
     /// Threads one threadgroup of this kernel runs with.
     ///
     /// Three geometries, and the numbers are load-bearing rather than tuning
@@ -40,7 +53,9 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// a threadgroup, so 256 is `8 * 32` and changing it silently changes which
     /// row a lane reduces. The tiled GEMMs run 128 threads as four simdgroups in
     /// a 2x2 arrangement over a 64x64 tile. The dequantise kernels are flat and
-    /// 256 is simply a good occupancy.
+    /// 256 is simply a good occupancy. The fused kernels are 256 for the first
+    /// reason again: `rms_norm` and the two attention kernels carve threadgroup
+    /// memory by simdgroup and assume eight of them.
     var threadsPerThreadgroup: Int {
         switch self {
         case .gemmFloat16, .gemmFloat32: 128
@@ -202,4 +217,64 @@ struct GEMMParams: Sendable {
     var rows: UInt32
     var columns: UInt32
     var inner: UInt32
+}
+
+/// `NormParams` in `Fused.metal`.
+struct NormParams: Sendable {
+    var rowLength: UInt32
+    var rowCount: UInt32
+    var hasGain: UInt32
+    var epsilon: Float
+}
+
+/// `RopeParams` in `Fused.metal`.
+struct RopeParams: Sendable {
+    var headDimension: UInt32
+    var headCount: UInt32
+    var tokenCount: UInt32
+    var interleaved: UInt32
+}
+
+/// `ElementwiseParams` in `Fused.metal`.
+///
+/// ``mode`` is an index into the kernel's `switch`, not a ``GraphOperation``:
+/// the mapping lives in ``MetalGraphProgram`` where both ends can be read at
+/// once, and a case added on one side without the other fails there rather than
+/// producing the wrong non-linearity.
+struct ElementwiseParams: Sendable {
+    var count: UInt32
+    var mode: UInt32
+
+    /// The pointwise operations one kernel covers.
+    enum Mode: UInt32, Sendable {
+        case add = 0
+        case multiply = 1
+        case subtract = 2
+        case silu = 3
+        case gelu = 4
+        case identity = 5
+    }
+}
+
+/// `CacheParams` in `Fused.metal`.
+struct CacheParams: Sendable {
+    var headCount: UInt32
+    var headDimension: UInt32
+    var capacity: UInt32
+    var slot: UInt32
+    var layer: UInt32
+    var tokenCount: UInt32
+}
+
+/// `AttentionParams` in `Fused.metal`.
+struct AttentionParams: Sendable {
+    var headCount: UInt32
+    var keyValueHeadCount: UInt32
+    var headDimension: UInt32
+    var length: UInt32
+    var tokenCount: UInt32
+    var capacity: UInt32
+    var start: UInt32
+    var layer: UInt32
+    var scale: Float
 }

@@ -91,6 +91,20 @@ public protocol CompiledGraph: Sendable {
     /// accelerator, effectively zero on a CPU backend.
     var dispatchOverheadSeconds: Double { get }
 
+    /// Whether this region can run over `cache`.
+    ///
+    /// Asked once, before a generation, rather than inside a token. A region
+    /// containing an ``GraphOperation/attention`` node reads and writes the
+    /// cache *where it computes*, so it accepts only a cache that lives there —
+    /// and the honest place to discover that is at load, where the caller can
+    /// still build a different one or keep the per-operation path.
+    ///
+    /// Defaults to `true`, which is right for every region with no node that
+    /// touches a cache: those never look at it.
+    ///
+    /// - Complexity: O(1).
+    func accepts(_ cache: any KeyValueCache) -> Bool
+
     /// Runs the region.
     ///
     /// - Parameters:
@@ -99,12 +113,30 @@ public protocol CompiledGraph: Sendable {
     ///     Preallocated rather than returned because this runs once per token
     ///     and an allocation per token is a measurable share of a 3.7 ms
     ///     budget.
+    ///   - cache: the sequence's key/value cache, for a region containing an
+    ///     ``GraphOperation/attention`` node. Passed per call rather than bound
+    ///     at compile because one compiled region serves every sequence, and a
+    ///     sequence is exactly what a cache is.
     /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` when an input
     ///   or output does not match what was compiled.
     /// - Complexity: one dispatch; the arithmetic is the region's.
     func execute(
-        inputs: [String: TensorView], outputs: inout [String: MutableTensor]
+        inputs: [String: TensorView], outputs: inout [String: MutableTensor],
+        cache: (any KeyValueCache)?
     ) throws(EngineError)
+}
+
+extension CompiledGraph {
+    public func accepts(_ cache: any KeyValueCache) -> Bool { true }
+
+    /// Runs a region that reads no cache.
+    ///
+    /// - Complexity: one dispatch.
+    public func execute(
+        inputs: [String: TensorView], outputs: inout [String: MutableTensor]
+    ) throws(EngineError) {
+        try execute(inputs: inputs, outputs: &outputs, cache: nil)
+    }
 }
 
 /// Which levels of participation a backend offers.

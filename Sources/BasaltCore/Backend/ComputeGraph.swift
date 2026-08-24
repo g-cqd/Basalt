@@ -181,6 +181,32 @@ public enum GraphOperation: String, Sendable, Hashable, Codable, CaseIterable {
     /// a fixed permutation with signs, which is a constant matrix, which is a
     /// grouped 1x1 convolution. See ``GraphAttributes/headDimension``.
     case rope
+
+    /// Scaled dot-product attention over a ``KeyValueCache``, with grouped
+    /// queries and causal masking.
+    ///
+    /// Three operands — this step's rotated queries, its keys and its values —
+    /// and two effects that cannot be separated: the keys and values are
+    /// appended to ``GraphAttributes/layerIndex``'s plane of the cache, and the
+    /// queries are then reduced against everything that plane holds. They are
+    /// one node because the cache is *state* rather than a value: an SSA list
+    /// can order two nodes only through a value passing between them, and there
+    /// is no value here to pass. Splitting them would leave the ordering to a
+    /// convention that ``ComputeGraph/validate()`` could not check.
+    ///
+    /// **This is the node that makes a whole decode step one region.** The four
+    /// terms it fuses — score, mask, softmax, weighted sum — were measured as
+    /// 81.5% of a decode step when each was a separate synchronous dispatch, for
+    /// work whose memory roof is under two milliseconds. Fusing them is worth
+    /// nothing on its own (30 layers × a 145–193 µs round trip is 4.4–5.8 ms of
+    /// *new* floor) and worth everything inside a single command buffer, which
+    /// is the only arrangement this operation is meant for.
+    ///
+    /// The cache is not an operand and never becomes one. It is handed to
+    /// ``CompiledGraph/execute(inputs:outputs:cache:)`` per call, because the
+    /// same compiled region serves every sequence and a sequence is exactly what
+    /// a cache is.
+    case attention
 }
 
 /// Per-node parameters, kept in one struct so adding one is not a protocol
@@ -217,10 +243,33 @@ public struct GraphAttributes: Sendable, Hashable {
     /// expresses.
     public var headDimension: Int?
 
+    /// Query heads, for an ``GraphOperation/attention`` node.
+    ///
+    /// Carried rather than derived from the operand's width because the *query*
+    /// and *key* widths differ under grouped-query attention and the node holds
+    /// both; dividing either width by ``headDimension`` gives one of the two
+    /// counts and no way to tell which.
+    public var headCount: Int?
+
+    /// Key/value heads, for an ``GraphOperation/attention`` node.
+    ///
+    /// `headCount / keyValueHeadCount` query heads share each cached plane. One
+    /// for multi-query, equal to ``headCount`` for plain multi-head.
+    public var keyValueHeadCount: Int?
+
+    /// Which block's plane of the cache an ``GraphOperation/attention`` node
+    /// reads and appends to.
+    ///
+    /// A node attribute rather than a property of the region, because a region
+    /// that covers a whole model contains one attention node per block and each
+    /// owns a different slice of the same cache.
+    public var layerIndex: Int?
+
     public init(
         epsilon: Float? = nil, axis: Int? = nil, scale: Float? = nil,
         transposeRight: Bool? = nil, theta: Float? = nil, pairing: RotaryPairing? = nil,
-        headDimension: Int? = nil
+        headDimension: Int? = nil, headCount: Int? = nil, keyValueHeadCount: Int? = nil,
+        layerIndex: Int? = nil
     ) {
         self.epsilon = epsilon
         self.axis = axis
@@ -229,5 +278,8 @@ public struct GraphAttributes: Sendable, Hashable {
         self.theta = theta
         self.pairing = pairing
         self.headDimension = headDimension
+        self.headCount = headCount
+        self.keyValueHeadCount = keyValueHeadCount
+        self.layerIndex = layerIndex
     }
 }

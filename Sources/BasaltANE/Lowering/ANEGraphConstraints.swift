@@ -43,7 +43,7 @@ public enum ANEGraphConstraints {
 
     /// Graph operations this backend can lower.
     ///
-    /// **All of them.** ``GraphOperation/rope`` was the one absence, recorded
+    /// **All but one.** ``GraphOperation/rope`` was the one absence, recorded
     /// here as having no MIL spelling because a composition through
     /// `slice_by_index` was believed impossible. Both halves of that were wrong:
     /// `slice_by_index` compiles, and rope does not need it. `rotate_half` is a
@@ -51,9 +51,22 @@ public enum ANEGraphConstraints {
     /// `[1, C, 1, S]` is the grouped 1x1 convolution the projections already
     /// use. See ``MILLowering/emitRope(_:_:_:)``.
     ///
-    /// So nothing in this set splits a transformer block any more, and what
-    /// limits fusion is the resident-byte ceiling and nothing else.
-    public static let supportedOperations: Set<GraphOperation> = Set(GraphOperation.allCases)
+    /// ``GraphOperation/attention`` is excluded, and not because the arithmetic
+    /// is unreachable — the contraction, the softmax and the weighted sum all
+    /// compile, and ``MILLowering/emitAttention`` already runs them. What is
+    /// missing is the *state*: that node appends to a key/value cache and reduces
+    /// over everything the cache holds, which needs the cache resident on the
+    /// same side of the boundary as the computation. This backend's boundary is
+    /// a set of fp16 surfaces written per evaluate, so a cache handed to it
+    /// would be streamed in and out per token — the exact arrangement whose 1.9x
+    /// penalty is measured at the top of ``ANEGraphBackend``. Excluding it makes
+    /// the planner split around it rather than compile something slower than the
+    /// per-operation path.
+    ///
+    /// Nothing else in this set splits a transformer block, and what limits
+    /// fusion is the resident-byte ceiling and nothing else.
+    public static let supportedOperations: Set<GraphOperation> =
+        Set(GraphOperation.allCases).subtracting([.attention])
 
     /// Why a graph operation outside ``supportedOperations`` cannot be lowered.
     ///
@@ -61,12 +74,20 @@ public enum ANEGraphConstraints {
     /// it sees one is to split the region, and whoever reads the log next wants
     /// to know whether that is permanent or a missing afternoon's work.
     ///
-    /// Currently unreachable, because the set above is every case. It stays
-    /// because ``MILLowering/emit(_:)`` switches exhaustively over
+    /// Reached only for ``GraphOperation/attention``, and by a hand-built region
+    /// rather than by the planner, which reads ``supportedOperations`` first. It
+    /// stays general because ``MILLowering/emit(_:)`` switches exhaustively over
     /// ``GraphOperation``, so a new case is a compile error there and lands here
     /// with a sentence rather than a crash.
     public static func unsupportedReason(for operation: GraphOperation) -> String {
-        "\(operation.rawValue) has no accepted MIL spelling on build \(verifiedBuild)"
+        guard operation == .attention else {
+            return "\(operation.rawValue) has no accepted MIL spelling on build \(verifiedBuild)"
+        }
+        return
+            "attention appends to a key/value cache and reduces over everything the cache holds, "
+            + "so it needs the cache resident where the arithmetic runs. This backend writes every "
+            + "boundary value into an fp16 surface per evaluate, which is the streaming "
+            + "arrangement that measured 5115 GFLOP/s against 9534 for resident constants"
     }
 
     /// MIL spellings that compile **and** evaluate, with what each is for.

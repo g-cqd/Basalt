@@ -177,16 +177,21 @@ struct MILRejectionTests {
         #expect(reason { try MILLowering.lower(graph) }?.contains("must match the activation") == true)
     }
 
-    @Test func `every operation the hardware accepts is in the supported set`() throws {
+    @Test func `every operation this lowering spells is in the supported set`() throws {
         // The two sets are maintained separately — one is what the compiler
         // takes, the other is what this lowering emits — so they are compared
-        // rather than derived from each other. Since rope gained a spelling
-        // there is nothing left outside.
-        for operation in GraphOperation.allCases {
+        // rather than derived from each other. Since rope gained a spelling the
+        // only thing left outside is the node that owns a key/value cache, and
+        // what excludes it is residency rather than any missing MIL op.
+        for operation in GraphOperation.allCases where operation != .attention {
             #expect(
                 ANEGraphConstraints.supportedOperations.contains(operation),
                 "\(operation.rawValue) has a spelling but is not declared supported")
         }
+        #expect(!ANEGraphConstraints.supportedOperations.contains(.attention))
+        #expect(
+            ANEGraphConstraints.unsupportedReason(for: .attention).contains("resident"),
+            "a refusal has to say why, so a reader knows whether it is permanent")
     }
 
     @Test func `an operation given the wrong number of operands is refused`() throws {

@@ -52,11 +52,18 @@ struct ANEGraphBackendTests {
     }
 
     @Test(.enabled(if: ANERuntime.isAvailable))
-    func `it takes every operation a transformer needs, the rotary one included`() throws {
+    func `it takes every operation a transformer needs but the one that holds a cache`() throws {
         let sut = try backend()
-        for operation in GraphOperation.allCases {
+        for operation in GraphOperation.allCases where operation != .attention {
             #expect(sut.supportedOperations.contains(operation))
         }
+        // ``GraphOperation/attention`` appends to a key/value cache and reduces
+        // over everything it holds, so it needs the cache resident where the
+        // arithmetic runs. This backend writes every boundary value into an fp16
+        // surface per evaluate — the streaming arrangement that measured 5115
+        // GFLOP/s against 9534 for resident constants — so it declines rather
+        // than compiling something slower than the per-operation path.
+        #expect(!sut.supportedOperations.contains(.attention))
     }
 
     @Test(.enabled(if: ANERuntime.isAvailable))

@@ -115,6 +115,15 @@ struct ReferenceGraphEvaluator {
             return try operand(0).map { row in [row.reduce(0, +) / Double(row.count)] }
         case .rope:
             return try rotate(operand(0), node: node)
+        case .attention:
+            // Deliberately not evaluated here. This oracle judges regions the
+            // accelerator compiles, and that node is absent from
+            // ``ANEGraphConstraints/supportedOperations`` because it owns a
+            // key/value cache — state, which this evaluator has no notion of.
+            // The GPU's own suite checks it against ``ReferenceBackend`` over a
+            // real cache.
+            throw EngineError.unsupportedOperation(
+                backend: "reference.graph", operation: "attention holds a key/value cache")
         }
     }
 
