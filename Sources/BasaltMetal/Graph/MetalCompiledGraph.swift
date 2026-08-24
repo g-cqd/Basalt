@@ -38,6 +38,14 @@ public final class MetalCompiledGraph: CompiledGraph {
     /// Bytes of weight held resident, for a caller sizing a budget.
     public var residentByteCount: Int { program.residentByteCount }
 
+    /// Bytes of activation buffer this region allocated.
+    ///
+    /// Reported apart from the weights because it is the term that grows with
+    /// the batch: at one position a whole model's intermediates are under two
+    /// megabytes and at five hundred they are hundreds, which is why the buffers
+    /// are pooled at all.
+    public var activationByteCount: Int { program.activationByteCount }
+
     /// Kernel launches encoded per execution.
     public var stepCount: Int { program.steps.count }
 

@@ -6,25 +6,32 @@ import Metal
 /// **This is where the region stops being a description and becomes memory.**
 /// Every weight is wrapped once — zero-copy out of the mapping the loader
 /// produced, wired through ``WeightBufferCache`` so a token never pays the
-/// measured 21 µs per MiB again — every intermediate gets a buffer sized from
-/// its declared shape, and every node becomes a ``MetalGraphStep`` with its
-/// pipeline and constants already chosen. Building this is the expensive part of
-/// compiling and it happens once per model.
+/// measured 21 µs per MiB again — every intermediate gets a buffer, and every
+/// node becomes a ``MetalGraphStep`` with its pipeline and constants already
+/// chosen. Building this is the expensive part of compiling and it happens once
+/// per model and width.
 ///
-/// **Buffers are not reused between values, and that is a deliberate
-/// non-optimisation.** A liveness analysis would let thirty blocks share a
-/// handful of scratch buffers; the whole of a 30-layer 576-wide model's
-/// intermediates is under two megabytes, against 105 MB of weights, so what such
-/// an analysis buys is nothing and what it costs is a class of aliasing bug that
-/// produces fluent output.
+/// **Two pre-passes run over the node list before any of it is emitted**, rather
+/// than decisions being taken per node:
+///
+/// - ``MetalGraphFusion`` decides which adjacent pairs become one kernel. It
+///   changes no arithmetic; it removes about ninety launches from a decode
+///   step's five hundred and forty.
+/// - ``MetalGraphBuilder/planLifetimes(of:)`` decides when an activation buffer
+///   may be reused. Not reusing them was once deliberate, and the measurement
+///   behind it was a decode measurement: 1.9 MB of intermediates against 105 MB
+///   of weights, so a liveness analysis bought nothing and risked a class of
+///   aliasing bug that produces fluent output. The same graph over 512 positions
+///   is 704 MB of intermediates, which is not a rounding error against anything,
+///   and it grows with the prompt while the weights do not.
 struct MetalGraphProgram: Sendable {
     let steps: [MetalGraphStep]
     let buffers: [MetalBufferBox]
 
-    /// Values written per token, with the buffer and byte count each needs.
+    /// Values written per execution, with the buffer and byte count each needs.
     let inputs: [(name: String, buffer: Int, byteCount: Int)]
 
-    /// Values read back per token.
+    /// Values read back per execution.
     let outputs: [(name: String, buffer: Int, byteCount: Int)]
 
     /// Blocks whose attention appends to the cache, in the order they run, with
@@ -38,23 +45,45 @@ struct MetalGraphProgram: Sendable {
     /// What the cache must look like, or `nil` for a region that reads none.
     let cacheRequirement: MetalCacheRequirement?
 
-    /// Bytes of weight this region holds resident, for a caller sizing a budget.
+    /// Bytes of weight this region holds resident — wrapped in place, or
+    /// unpacked once for a batched projection.
     let residentByteCount: Int
+
+    /// Bytes of activation buffer, after recycling. Reported apart from the
+    /// weights because it is the term that grows with the batch.
+    let activationByteCount: Int
 
     /// Resolves `graph` against `context`.
     ///
     /// - Throws: ``EngineError/unsupportedOperation(backend:operation:)`` naming
     ///   the node and what about it could not be lowered — a matmul whose
     ///   weights are not a constant, an attribute a node needs and does not
-    ///   carry, a packing no kernel reads. Every one is a refusal rather than a
-    ///   guess, and the planner reads it as a request to split.
-    /// - Complexity: O(*nodes*), plus one page-table walk per weight tensor.
+    ///   carry, a packing no kernel reads — or
+    ///   ``EngineError/allocationTooLarge(requested:limit:)`` when the region's
+    ///   weights and activations together exceed `residentLimit`. Every one is a
+    ///   refusal rather than a guess, and the planner reads it as a request to
+    ///   split.
+    /// - Complexity: O(*nodes*), plus one page-table walk per weight tensor and
+    ///   one unpack per quantised weight a batched region reads.
     static func build(
-        _ graph: ComputeGraph, context: MetalContext, allocationLimit: Int
+        _ graph: ComputeGraph, context: MetalContext, allocationLimit: Int, residentLimit: Int
     ) throws(EngineError) -> MetalGraphProgram {
-        var builder = MetalGraphBuilder(context: context, allocationLimit: allocationLimit)
+        var builder = MetalGraphBuilder(
+            context: context, allocationLimit: allocationLimit, residentLimit: residentLimit)
+        builder.planLifetimes(of: graph)
         try builder.resolveInputs(of: graph)
-        for node in graph.nodes { try builder.emit(node) }
+        let fusion = MetalGraphFusion(of: graph)
+        for (index, node) in graph.nodes.enumerated() {
+            let action = fusion.actions[index]
+            if action != .folded {
+                let next = index + 1 < graph.nodes.count ? graph.nodes[index + 1] : nil
+                try builder.emit(node, action: action, fused: action == .emit ? nil : next)
+            }
+            // After the emit, never before: a buffer returned first could be
+            // handed straight back as this node's own destination, which would
+            // put its output on top of an operand it is still reading.
+            builder.recycle(after: index)
+        }
         return try builder.finish(graph)
     }
 }

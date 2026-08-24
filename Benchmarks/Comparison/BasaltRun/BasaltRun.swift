@@ -44,85 +44,6 @@ import BasaltText
 import CBasaltMeter
 import Foundation
 
-// MARK: - Arguments
-
-struct Arguments {
-    var modelPath: String = ""
-    var promptPath: String?
-    var promptText: String?
-    var tokens: Int = 64
-    var contextLength: Int?
-    var prefillChunk: Int?
-    var jsonPath: String?
-    var addBeginOfSequence: Bool?
-    var ignoreEndOfSequence = false
-    var measurePrefill = false
-    var backends = "metal,reference"
-    var cacheBudgetBytes = 1 << 31
-    var label = ""
-
-    static func parse(_ argv: [String]) throws -> Arguments {
-        var arguments = Arguments()
-        var index = 0
-        func value(_ flag: String) throws -> String {
-            index += 1
-            guard index < argv.count else { throw Failure("\(flag) needs a value") }
-            return argv[index]
-        }
-        while index < argv.count {
-            switch argv[index] {
-            case "--model", "-m": arguments.modelPath = try value("--model")
-            case "--prompt-file", "-f": arguments.promptPath = try value("--prompt-file")
-            case "--prompt", "-p": arguments.promptText = try value("--prompt")
-            case "--tokens", "-n": arguments.tokens = Int(try value("--tokens")) ?? 64
-            case "--ctx", "-c": arguments.contextLength = Int(try value("--ctx"))
-            case "--prefill-chunk": arguments.prefillChunk = Int(try value("--prefill-chunk"))
-            case "--json": arguments.jsonPath = try value("--json")
-            case "--bos": arguments.addBeginOfSequence = true
-            case "--no-bos": arguments.addBeginOfSequence = false
-            case "--ignore-eos": arguments.ignoreEndOfSequence = true
-            case "--measure-prefill": arguments.measurePrefill = true
-            case "--backends": arguments.backends = try value("--backends")
-            case "--cache-budget": arguments.cacheBudgetBytes = Int(try value("--cache-budget")) ?? (1 << 31)
-            case "--label": arguments.label = try value("--label")
-            case "--help", "-h": throw Failure(usage)
-            default: throw Failure("unknown argument \(argv[index])\n\n\(usage)")
-            }
-            index += 1
-        }
-        guard !arguments.modelPath.isEmpty else { throw Failure("--model is required\n\n\(usage)") }
-        guard arguments.promptPath != nil || arguments.promptText != nil else {
-            throw Failure("--prompt-file or --prompt is required\n\n\(usage)")
-        }
-        return arguments
-    }
-
-    static let usage = """
-        usage: basalt-run --model FILE.gguf (--prompt-file FILE | --prompt TEXT) [options]
-
-          -n, --tokens N        tokens to generate (default 64)
-          -c, --ctx N           KV cache capacity (default: prompt + tokens)
-              --prefill-chunk N tokens per prefill forward pass (default: whole prompt,
-                                which is what makes prefill one measurable phase)
-              --measure-prefill time an isolated prefill on a fresh cache before generating
-              --bos/--no-bos    override the checkpoint's own BOS preference
-              --ignore-eos      keep generating past a terminator, so the token count is fixed
-              --backends LIST   comma-separated from metal,reference,sme (default metal,reference)
-              --cache-budget N  KV cache byte ceiling (default 2 GiB)
-              --json FILE       write the machine-readable record here
-              --label TEXT      free-form tag copied into the record
-
-        Sampling is greedy and cannot be changed. That is the point: greedy output is
-        deterministic, so two engines can be checked for producing the same text before
-        anyone compares how fast they produced it.
-        """
-}
-
-struct Failure: Error, CustomStringConvertible {
-    let description: String
-    init(_ description: String) { self.description = description }
-}
-
 // MARK: - JSON
 
 /// Hand-rolled because the record is flat, the key order is meaningful when a
@@ -274,6 +195,48 @@ struct BasaltRun {
             return try InMemoryKeyValueCache(shape: shape)
         }
 
+        // MARK: Chunking
+
+        // The widths the prompt will actually be fed at. Both the isolated
+        // measurement below and the generation after it walk the prompt in
+        // chunks of this size, which is what makes them the same configuration
+        // as llama.cpp's `-ub` -- and what lets a compiled region be prepared
+        // for each width, since a region resolves its geometry when it is
+        // compiled.
+        let prefillChunk = arguments.prefillChunk ?? max(promptTokens.count, 1)
+        func chunkWidths(of count: Int) -> [Int] {
+            var widths: [Int] = []
+            var covered = 0
+            while covered < count {
+                let end = min(covered + prefillChunk, count)
+                widths.append(end - covered)
+                covered = end
+            }
+            return widths
+        }
+
+        // MARK: Compiled regions
+
+        // Ask for both compiled paths before anything is timed. Without this the
+        // run measures the per-operation path -- one command buffer per
+        // operation, measured at 145-193 us of submission each -- which is not
+        // the path the engine ships. Every decline is reported rather than
+        // swallowed, because a silent decline here reads as the engine simply
+        // being slow.
+        let cache = try makeCache()
+        var (prepared, declinedReason) = await model.preparingDecode(over: cache)
+        if let declinedReason {
+            FileHandle.standardError.write(
+                Data("compiled decode declined: \(declinedReason)\n".utf8))
+        }
+        let prefillDeclines: [String]
+        (prepared, prefillDeclines) = await prepared.preparingPrefill(
+            widths: chunkWidths(of: promptTokens.count), over: cache)
+        for reason in prefillDeclines {
+            FileHandle.standardError.write(
+                Data("compiled prefill declined: \(reason)\n".utf8))
+        }
+
         // MARK: Isolated prefill
 
         // Timed on a fresh cache and thrown away, so it lines up with what
@@ -282,10 +245,16 @@ struct BasaltRun {
         // doubles the prefill work, which matters for the energy figure.
         var prefillSeconds: Double?
         if arguments.measurePrefill {
-            let cache = try makeCache()
+            let scratchCache = try makeCache()
             let start = ContinuousClock.now
-            _ = try model.logitsOfLastPosition(
-                tokens: promptTokens, positions: Array(0..<promptTokens.count), cache: cache)
+            var covered = 0
+            while covered < promptTokens.count {
+                let end = min(covered + prefillChunk, promptTokens.count)
+                _ = try prepared.logitsOfLastPosition(
+                    tokens: Array(promptTokens[covered..<end]),
+                    positions: Array(covered..<end), cache: scratchCache)
+                covered = end
+            }
             prefillSeconds = seconds(ContinuousClock.now - start)
         }
 
@@ -297,22 +266,10 @@ struct BasaltRun {
             penalties: .none,
             seed: 0,
             stopTokens: arguments.ignoreEndOfSequence ? [] : tokenizer.specialTokens.terminators)
-        // One forward pass over the whole prompt, so "time to first token" is
-        // one prefill plus one decode and not an unknown number of chunks.
-        options.prefillChunk = arguments.prefillChunk ?? max(promptTokens.count, 1)
+        // The same chunk the regions above were compiled for, so generation
+        // walks the prompt at the widths that have a region.
+        options.prefillChunk = prefillChunk
 
-        let cache = try makeCache()
-        // Ask for the compiled decode region before generating. Without this
-        // the run measures the per-operation path — one command buffer per
-        // matmul, measured at 145-193 us of submission each against a 1.55 ms
-        // token — which is not the path the engine ships. The reason is
-        // reported rather than swallowed, because a silent decline here reads
-        // as the engine simply being slow.
-        let (prepared, declinedReason) = await model.preparingDecode(over: cache)
-        if let declinedReason {
-            FileHandle.standardError.write(
-                Data("compiled decode declined: \(declinedReason)\n".utf8))
-        }
         let stream = try prepared.stream(prompt: promptTokens, options: options, cache: cache)
 
         let meter = basalt_meter_start()

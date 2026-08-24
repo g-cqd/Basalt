@@ -26,21 +26,31 @@
 ///   backend including ones this package does not own, so it is not a term a
 ///   backend can forget.
 ///
-/// **Prefill stays on the per-operation path**, and that is a measurement rather
-/// than an omission. At 795 tokens the same 211 round trips are 31 ms against
-/// 733 ms of GEMM — 4% — because prefill is compute-bound. A multi-token region
-/// would also need a broadcast for projection biases, which this IR has no node
-/// for; see ``TransformerBlockLowering``.
+/// **Prefill is the same region at a different width, for a different reason.**
+/// It used to be refused above one token, on the ground that submission is only
+/// ~4% of a prefill's wall time so there was nothing to amortise. That was true
+/// and it was the wrong question: the other 96% was ~45% host-side attention
+/// reduction and ~26% norms, rotations and activations on the scalar oracle, and
+/// a region is not a way of *batching* those — it is the only way of getting
+/// them onto the GPU at all. So the same lowering runs at any width, and
+/// ``head`` becomes optional: a prefill wants the logits of one position out of
+/// hundreds, so it ends the region at the normalisation and runs the head over
+/// that single row outside it, exactly as ``LanguageModel/logitsOfLastPosition``
+/// already does. Keeping the head inside would multiply it by the batch — 45
+/// GFLOP of the 214 a 795-token prompt needs, to discard 794 rows of it.
 public enum DecodeGraph {
-    /// Lowers one step of `weights` into a graph.
+    /// Lowers `tokenCount` positions of `weights` into a graph.
     ///
     /// - Parameters:
     ///   - layerCount: blocks to run, counted from the first.
     ///   - outputNorm: the gain of the normalisation before the head.
     ///   - head: the head's weights — the embedding tensor itself when the model
-    ///     ties them. The embedding *table* is deliberately not named here: only
-    ///     one row of it enters a step, and that row is the graph's input.
-    ///   - tokenCount: positions per step. One; see the type's documentation.
+    ///     ties them — or `nil` to end the region at the normalisation and
+    ///     output the residual stream instead. The embedding *table* is
+    ///     deliberately not named here: only the named rows enter a step, and
+    ///     they are the graph's input.
+    ///   - tokenCount: positions per step. One for a decode step; a prompt
+    ///     chunk for a prefill.
     /// - Throws: ``EngineError/unsupportedArchitecture(feature:detail:)`` for a
     ///   term this IR cannot spell, ``EngineError/missingTensor(name:)`` for a
     ///   tensor the checkpoint does not have, or
@@ -49,17 +59,11 @@ public enum DecodeGraph {
     ///   bytes are read: constants are ``TensorView``s over the mapping.
     public static func lower(
         of weights: ModelWeights, support: ArchitectureSupport, layerCount: Int,
-        outputNorm: String, head: String, tokenCount: Int = 1
+        outputNorm: String, head: String?, tokenCount: Int = 1
     ) throws(EngineError) -> ComputeGraph {
         let architecture = weights.architecture
-        guard tokenCount == 1 else {
-            throw EngineError.unsupportedArchitecture(
-                feature: "a compiled region over more than one token",
-                detail:
-                    "this lowering adds a projection bias with an elementwise add, which is exact "
-                    + "only where a bias row and an output row are the same shape. Prefill runs "
-                    + "the per-operation path, where submission is 4% of the wall time rather "
-                    + "than 95%")
+        guard tokenCount >= 1 else {
+            throw EngineError.invalidShape(dimensions: [tokenCount])
         }
         let width = architecture.embeddingDimension
         let tables = DecodeGraphBuilder.RotaryTables.standard
@@ -78,32 +82,43 @@ public enum DecodeGraph {
 
         let normalised = try builder.emit(
             .rmsNorm, [stream, builder.constant(try weights.view(of: outputNorm))],
-            named: "output_norm", shape: [width, tokenCount],
+            named: normalisedName, shape: [width, tokenCount],
             attributes: GraphAttributes(epsilon: architecture.normEpsilon))
-        try builder.emit(
-            .matmul, [normalised, builder.constant(try weights.view(of: head))],
-            named: logitsName, shape: [architecture.vocabularySize, tokenCount],
-            attributes: GraphAttributes(transposeRight: true))
 
+        let output: GraphValue
+        if let head {
+            try builder.emit(
+                .matmul, [normalised, builder.constant(try weights.view(of: head))],
+                named: logitsName, shape: [architecture.vocabularySize, tokenCount],
+                attributes: GraphAttributes(transposeRight: true))
+            output = GraphValue(
+                name: logitsName,
+                shape: try TensorShape([architecture.vocabularySize, tokenCount]),
+                dataType: .float32)
+        } else {
+            output = GraphValue(
+                name: normalised, shape: try TensorShape([width, tokenCount]),
+                dataType: .float32)
+        }
+
+        let kind = head == nil ? "prefill" : "decode"
         let graph = ComputeGraph(
-            name: "decode.\(architecture.architecture).\(layerCount)x\(width)",
-            inputs: inputs,
-            outputs: [
-                GraphValue(
-                    name: logitsName,
-                    shape: try TensorShape([architecture.vocabularySize, tokenCount]),
-                    dataType: .float32)
-            ],
+            name: "\(kind).\(architecture.architecture).\(layerCount)x\(width)@\(tokenCount)",
+            inputs: inputs, outputs: [output],
             constants: builder.constants, nodes: builder.nodes)
         try graph.validate()
         return graph
     }
 
-    /// The residual stream entering the first block: the embedding row, scaled.
+    /// The residual stream entering the first block: the embedding rows, scaled.
     public static let hiddenName = "hidden"
 
-    /// The only value read back per token.
+    /// The only value a decode region reads back.
     public static let logitsName = "logits"
+
+    /// The only value a prefill region reads back: the residual stream after
+    /// every block and the final normalisation, one row per position.
+    public static let normalisedName = "output_norm"
 
     /// Everything supplied per token, in the order a caller should allocate it.
     ///

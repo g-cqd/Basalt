@@ -47,7 +47,18 @@ struct GEMVParams {
     uint unitsPerRow;  // decode units one output row is made of
     uint groupSize;    // MLX only: weights sharing one scale and bias
     uint groupsPerRow; // MLX only: scale-plane groups per output row
+    uint hasResidual;  // whether buffer(6) is a row to add to the product
 };
+
+/// Repeated from `Dense.metal` rather than shared through
+/// `QuantisedDecoders.h`, because that header is about block layouts and this is
+/// about what a projection does with its result. Two `inline` definitions in two
+/// translation units are one function after linking; the reason it is worth
+/// having at all is written where it is first defined.
+inline float add_residual(float total, device const float *residual, uint row,
+                          uint hasResidual) {
+    return hasResidual != 0 ? total + residual[row] : total;
+}
 
 struct DequantiseParams {
     uint unitCount;
@@ -71,6 +82,7 @@ struct DequantiseParams {
         device const float *x [[buffer(1)]],                                        \
         device float *y [[buffer(2)]],                                              \
         constant GEMVParams &p [[buffer(3)]],                                       \
+        device const float *residual [[buffer(6)]],                                 \
         uint group [[threadgroup_position_in_grid]],                                \
         uint simdgroup [[simdgroup_index_in_threadgroup]],                          \
         uint lane [[thread_index_in_simdgroup]]) {                                  \
@@ -81,7 +93,9 @@ struct DequantiseParams {
         DotSink sink{x, 0.0f};                                                      \
         for (uint u = lane; u < p.unitsPerRow; u += 32) { decoder(w, u, sink); }    \
         const float total = simd_sum(sink.total);                                   \
-        if (lane == 0) { y[row] = total; }                                          \
+        if (lane == 0) {                                                            \
+            y[row] = add_residual(total, residual, row, p.hasResidual);             \
+        }                                                                           \
     }
 
 /// Unpacks one ggml packing into fp32, one thread per unit.
@@ -93,6 +107,22 @@ struct DequantiseParams {
         uint unit [[thread_position_in_grid]]) {                                    \
         if (unit >= p.unitCount) { return; }                                        \
         StoreSink sink{out};                                                        \
+        decoder(weightBytes + p.weightOffset, unit, sink);                          \
+    }
+
+/// The same, into fp16, for a compiled prefill region's resident weights.
+///
+/// A second family rather than a widening pass after the fp32 one, because the
+/// intermediate would be the largest allocation in the process — 113 MB for this
+/// model's head alone — and would exist only to be read once and halved.
+#define DEQUANTISE_HALF_KERNEL(name, decoder)                                       \
+    kernel void name(                                                               \
+        device const uchar *weightBytes [[buffer(0)]],                              \
+        device half *out [[buffer(1)]],                                             \
+        constant DequantiseParams &p [[buffer(2)]],                                 \
+        uint unit [[thread_position_in_grid]]) {                                    \
+        if (unit >= p.unitCount) { return; }                                        \
+        HalfStoreSink sink{out};                                                    \
         decoder(weightBytes + p.weightOffset, unit, sink);                          \
     }
 
@@ -114,6 +144,15 @@ DEQUANTISE_KERNEL(dequantise_q4_K, decodeQ4_K)
 DEQUANTISE_KERNEL(dequantise_q5_K, decodeQ5_K)
 DEQUANTISE_KERNEL(dequantise_q6_K, decodeQ6_K)
 
+DEQUANTISE_HALF_KERNEL(dequantise_half_q4_0, decodeQ4_0)
+DEQUANTISE_HALF_KERNEL(dequantise_half_q4_1, decodeQ4_1)
+DEQUANTISE_HALF_KERNEL(dequantise_half_q5_0, decodeQ5_0)
+DEQUANTISE_HALF_KERNEL(dequantise_half_q5_1, decodeQ5_1)
+DEQUANTISE_HALF_KERNEL(dequantise_half_q8_0, decodeQ8_0)
+DEQUANTISE_HALF_KERNEL(dequantise_half_q4_K, decodeQ4_K)
+DEQUANTISE_HALF_KERNEL(dequantise_half_q5_K, decodeQ5_K)
+DEQUANTISE_HALF_KERNEL(dequantise_half_q6_K, decodeQ6_K)
+
 /// MLX needs the two sibling planes as well, so its kernels take three buffers.
 #define GEMV_MLX_KERNEL(name, decoder)                                              \
     kernel void name(                                                               \
@@ -123,6 +162,7 @@ DEQUANTISE_KERNEL(dequantise_q6_K, decodeQ6_K)
         constant GEMVParams &p [[buffer(3)]],                                       \
         device const uchar *scales [[buffer(4)]],                                   \
         device const uchar *biases [[buffer(5)]],                                   \
+        device const float *residual [[buffer(6)]],                                 \
         uint group [[threadgroup_position_in_grid]],                                \
         uint simdgroup [[simdgroup_index_in_threadgroup]],                          \
         uint lane [[thread_index_in_simdgroup]]) {                                  \
@@ -136,7 +176,9 @@ DEQUANTISE_KERNEL(dequantise_q6_K, decodeQ6_K)
             decoder(w, scales, biases, groupBase, p.groupSize, u, sink);            \
         }                                                                           \
         const float total = simd_sum(sink.total);                                   \
-        if (lane == 0) { y[row] = total; }                                          \
+        if (lane == 0) {                                                            \
+            y[row] = add_residual(total, residual, row, p.hasResidual);             \
+        }                                                                           \
     }
 
 #define DEQUANTISE_MLX_KERNEL(name, decoder)                                        \
@@ -153,7 +195,23 @@ DEQUANTISE_KERNEL(dequantise_q6_K, decodeQ6_K)
                 sink);                                                              \
     }
 
+#define DEQUANTISE_MLX_HALF_KERNEL(name, decoder)                                   \
+    kernel void name(                                                               \
+        device const uchar *weightBytes [[buffer(0)]],                              \
+        device half *out [[buffer(1)]],                                             \
+        constant DequantiseParams &p [[buffer(2)]],                                 \
+        device const uchar *scales [[buffer(3)]],                                   \
+        device const uchar *biases [[buffer(4)]],                                   \
+        uint unit [[thread_position_in_grid]]) {                                    \
+        if (unit >= p.unitCount) { return; }                                        \
+        HalfStoreSink sink{out};                                                    \
+        decoder(weightBytes + p.weightOffset, scales, biases, 0, p.groupSize, unit, \
+                sink);                                                              \
+    }
+
 GEMV_MLX_KERNEL(gemv_mlx4, decodeMLX4)
 GEMV_MLX_KERNEL(gemv_mlx8, decodeMLX8)
 DEQUANTISE_MLX_KERNEL(dequantise_mlx4, decodeMLX4)
 DEQUANTISE_MLX_KERNEL(dequantise_mlx8, decodeMLX8)
+DEQUANTISE_MLX_HALF_KERNEL(dequantise_half_mlx4, decodeMLX4)
+DEQUANTISE_MLX_HALF_KERNEL(dequantise_half_mlx8, decodeMLX8)

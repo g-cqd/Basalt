@@ -19,13 +19,24 @@
 /// the same reason. A block quietly missing a normalisation produces fluent text
 /// and there is no test downstream that would notice.
 ///
-/// ### It lowers a decode step, and says so
-/// ``DecodeGraph`` builds this at one token, and three of the terms below only
-/// coincide at one token: a projection bias is `n` values against an `n × tokens`
-/// output, so it is added with an ordinary elementwise ``GraphOperation/add``
-/// rather than a broadcast this IR has no node for. A multi-token region would
-/// need that node. It would also gain nothing — prefill is compute-bound, where
-/// 211 round trips are 4% of the wall time rather than 95%.
+/// ### It lowers any number of positions, and the one term that noticed is named
+/// This used to be a decode-only lowering, refused above one token because a
+/// projection bias is `n` values against an `n × tokens` output and was added
+/// with an ordinary elementwise ``GraphOperation/add`` — exact only where those
+/// two are the same shape, which is only at a decode step. That is now spelled:
+/// the bias add carries ``GraphAttributes/rowLength``, always, so the broadcast
+/// is a stated property of the node rather than a coincidence of widths, and a
+/// backend that cannot honour it refuses rather than reading past the bias.
+///
+/// Everything else here was already width-agnostic. Each node's shape is written
+/// `[width, tokens]` from ``DecodeGraphBuilder/tokenCount``, the rotation tables
+/// are per position by construction, and ``GraphOperation/attention`` masks
+/// causally by a bound on its own loop. The reason a multi-token region is worth
+/// building changed rather than the arithmetic: not to amortise submission —
+/// prefill spends only ~4% of its wall time there — but because the attention
+/// reduction and the elementwise terms were running on the host, at ~45% and
+/// ~26% of a 2.6-second prefill, and a region is what puts them on the GPU at
+/// all.
 struct TransformerBlockLowering {
     /// Which block this is, and therefore which slice of the cache its attention
     /// owns.
@@ -190,8 +201,10 @@ struct TransformerBlockLowering {
     /// The bias is a separate ``GraphOperation/add`` rather than a third operand
     /// on the matmul, because a three-operand matmul would be a new contract for
     /// every graph backend to honour and this is one node against a projection's
-    /// `n · k` multiply-accumulates. It is exact only at one token; see the type's
-    /// own documentation.
+    /// `n · k` multiply-accumulates. The add declares
+    /// ``GraphAttributes/rowLength``, so that "one bias row applied to every
+    /// position" is a property of the node at every width rather than an
+    /// accident of `n == n · 1`.
     ///
     /// - Complexity: O(1) — one node, two with a bias.
     private func project(
@@ -206,7 +219,8 @@ struct TransformerBlockLowering {
         guard let biasName else { return product }
         return try builder.emit(
             .add, [product, builder.constant(try weights.view(of: biasName))],
-            named: "\(output)_biased", shape: [width, tokens])
+            named: "\(output)_biased", shape: [width, tokens],
+            attributes: GraphAttributes(rowLength: width))
     }
 
     /// Normalises each head over its own width, or hands the value back

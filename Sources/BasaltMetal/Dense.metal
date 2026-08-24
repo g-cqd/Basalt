@@ -26,18 +26,37 @@ using namespace metal;
 /// pointer and a mapped tensor starts wherever the file put it. The host rounds
 /// down to the page and passes the remainder here rather than copying a
 /// gigabyte to buy alignment.
+///
+/// Declared with every field rather than the four these kernels read, because
+/// `Quantised.metal` declares the same struct and the host sets it from one
+/// Swift type. A prefix that happened to agree is a layout that breaks the first
+/// time a field is added in the middle, which is exactly what `hasResidual` was.
 struct GEMVParams {
     uint columns;      // k — the reduction length
     uint rowCount;     // n — output features
     uint rowStride;    // bytes between weight rows
     uint weightOffset; // bytes from the buffer's start to weight element 0
+    uint unitsPerRow;  // quantised only: decode units one output row is made of
+    uint groupSize;    // MLX only: weights sharing one scale and bias
+    uint groupsPerRow; // MLX only: scale-plane groups per output row
+    uint hasResidual;  // whether buffer(6) is a row to add to the product
 };
 
-struct GEMMParams {
-    uint rows;    // m
-    uint columns; // n
-    uint inner;   // k
-};
+/// Adds the residual row a fused projection was given, or hands the dot product
+/// back untouched.
+///
+/// **Why a projection adds anything at all.** A transformer block ends
+/// `residual + project(x)`, and a residual add is one pass over `n` floats
+/// against a projection's `n · k` — free arithmetic behind a whole kernel
+/// launch. Inside a compiled region a launch is not free: a decode step encodes
+/// about 540 of them at a measured ~3.1 µs of host encode each, and two of every
+/// block's launches are this add. Folding it into the projection that feeds it
+/// removes sixty of them per token and changes no bit of the result — the sum is
+/// the same two fp32 numbers added in the same order.
+inline float add_residual(float total, device const float *residual, uint row,
+                          uint hasResidual) {
+    return hasResidual != 0 ? total + residual[row] : total;
+}
 
 // ------------------------------------------------------------------ GEMV
 // One simdgroup per output row, eight rows per threadgroup.
@@ -67,6 +86,7 @@ kernel void gemv_f16(
     device const float *x [[buffer(1)]],
     device float *y [[buffer(2)]],
     constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
     uint group [[threadgroup_position_in_grid]],
     uint simdgroup [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
@@ -91,7 +111,7 @@ kernel void gemv_f16(
         total = fma((float)w[c], x[c], total);
     }
     total = simd_sum(total);
-    if (lane == 0) { y[row] = total; }
+    if (lane == 0) { y[row] = add_residual(total, residual, row, p.hasResidual); }
 }
 
 /// `y = W · x` for fp32 weights and fp32 activations.
@@ -100,6 +120,7 @@ kernel void gemv_f32(
     device const float *x [[buffer(1)]],
     device float *y [[buffer(2)]],
     constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
     uint group [[threadgroup_position_in_grid]],
     uint simdgroup [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
@@ -121,184 +142,5 @@ kernel void gemv_f32(
         total = fma(w[c], x[c], total);
     }
     total = simd_sum(total);
-    if (lane == 0) { y[row] = total; }
-}
-
-// ------------------------------------------------------------------ GEMM
-// 64x64 threadgroup tile, 128 threads = 4 simdgroups in a 2x2 arrangement, each
-// owning 32x32 built from 4x4 accumulator fragments. Identical geometry to the
-// probe's `gemm_f16_simd`, so the 1244 GFLOP/s it measured is the number this
-// kernel is held to.
-#define BM 64
-#define BN 64
-#define BK 16
-#define SG 4
-#define TG_THREADS 128
-
-/// Cooperative k-major staging of one tile of an `outer x inner` row-major
-/// operand, zero-filled past the edge.
-#define STAGE_TILE(dst, src, outer0, outerLimit, k0, inner, type)                 \
-    for (uint t = tid; t < BM * BK; t += TG_THREADS) {                            \
-        const uint r = t / BK, c = t % BK;                                        \
-        const uint gr = (outer0) + r, gc = (k0) + c;                              \
-        dst[c][r] = (gr < (outerLimit) && gc < (inner))                           \
-            ? src[(ulong)gr * (inner) + gc] : (type)0;                            \
-    }
-
-/// `C = A · Wᵀ` in fp16, accumulating each 8x8 fragment in fp32.
-///
-/// Mixed precision is the point: the multiplies run on the matrix units at fp16
-/// rate while the sum stays fp32, so a 4096-long reduction does not lose its low
-/// bits. The probe accumulated in fp16 because it only ever checked a relative
-/// error against random data at one shape.
-kernel void gemm_f16(
-    device const half *A [[buffer(0)]],
-    device const uchar *weightBytes [[buffer(1)]],
-    device float *C [[buffer(2)]],
-    constant GEMMParams &p [[buffer(3)]],
-    constant uint &weightOffset [[buffer(4)]],
-    uint2 tg [[threadgroup_position_in_grid]],
-    uint simdgroup [[simdgroup_index_in_threadgroup]],
-    uint tid [[thread_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup half As[BK][BM];
-    threadgroup half Bs[BK][BN];
-    threadgroup float stage[SG][64];
-    device const half *W = (device const half *)(weightBytes + weightOffset);
-
-    simdgroup_float8x8 acc[SG][SG];
-    for (int i = 0; i < SG; ++i) {
-        for (int j = 0; j < SG; ++j) {
-            acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-        }
-    }
-    const uint row0 = tg.y * BM, col0 = tg.x * BN;
-    const uint sgr = simdgroup / 2, sgc = simdgroup % 2;
-
-    for (uint k0 = 0; k0 < p.inner; k0 += BK) {
-        STAGE_TILE(As, A, row0, p.rows, k0, p.inner, half)
-        // Changed from the probe: W is `n` rows of `k`, so this stages exactly
-        // as A does rather than reading B row-major by k.
-        STAGE_TILE(Bs, W, col0, p.columns, k0, p.inner, half)
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-#pragma clang loop unroll(full)
-        for (uint k = 0; k < BK; k += 8) {
-            simdgroup_half8x8 af[SG], bf[SG];
-#pragma clang loop unroll(full)
-            for (int i = 0; i < SG; ++i) {
-                simdgroup_load(af[i], &As[k][sgr * 32 + i * 8], BM, ulong2(0, 0), true);
-            }
-#pragma clang loop unroll(full)
-            for (int j = 0; j < SG; ++j) {
-                simdgroup_load(bf[j], &Bs[k][sgc * 32 + j * 8], BN, ulong2(0, 0), false);
-            }
-#pragma clang loop unroll(full)
-            for (int i = 0; i < SG; ++i) {
-#pragma clang loop unroll(full)
-                for (int j = 0; j < SG; ++j) {
-                    simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
-                }
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-
-    const bool whole = (row0 + BM <= p.rows) && (col0 + BN <= p.columns);
-    for (int i = 0; i < SG; ++i) {
-        for (int j = 0; j < SG; ++j) {
-            const uint r = row0 + sgr * 32 + i * 8;
-            const uint c = col0 + sgc * 32 + j * 8;
-            if (whole) {
-                simdgroup_store(acc[i][j], C + (ulong)r * p.columns + c, p.columns,
-                                ulong2(0, 0), false);
-                continue;
-            }
-            // `simdgroup_store` writes all 64 elements, so an edge tile goes
-            // through threadgroup memory and is copied out under bounds checks.
-            simdgroup_store(acc[i][j], &stage[simdgroup][0], 8, ulong2(0, 0), false);
-            simdgroup_barrier(mem_flags::mem_threadgroup);
-            for (uint t = lane; t < 64; t += 32) {
-                const uint rr = r + t / 8, cc = c + t % 8;
-                if (rr < p.rows && cc < p.columns) {
-                    C[(ulong)rr * p.columns + cc] = stage[simdgroup][t];
-                }
-            }
-            simdgroup_barrier(mem_flags::mem_threadgroup);
-        }
-    }
-}
-
-/// `C = A · Wᵀ` in fp32. Same geometry; the probe measured this arrangement at
-/// 900 GFLOP/s against 1244 for the fp16 one.
-kernel void gemm_f32(
-    device const float *A [[buffer(0)]],
-    device const uchar *weightBytes [[buffer(1)]],
-    device float *C [[buffer(2)]],
-    constant GEMMParams &p [[buffer(3)]],
-    constant uint &weightOffset [[buffer(4)]],
-    uint2 tg [[threadgroup_position_in_grid]],
-    uint simdgroup [[simdgroup_index_in_threadgroup]],
-    uint tid [[thread_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup float As[BK][BM];
-    threadgroup float Bs[BK][BN];
-    threadgroup float stage[SG][64];
-    device const float *W = (device const float *)(weightBytes + weightOffset);
-
-    simdgroup_float8x8 acc[SG][SG];
-    for (int i = 0; i < SG; ++i) {
-        for (int j = 0; j < SG; ++j) {
-            acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-        }
-    }
-    const uint row0 = tg.y * BM, col0 = tg.x * BN;
-    const uint sgr = simdgroup / 2, sgc = simdgroup % 2;
-
-    for (uint k0 = 0; k0 < p.inner; k0 += BK) {
-        STAGE_TILE(As, A, row0, p.rows, k0, p.inner, float)
-        STAGE_TILE(Bs, W, col0, p.columns, k0, p.inner, float)
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-#pragma clang loop unroll(full)
-        for (uint k = 0; k < BK; k += 8) {
-            simdgroup_float8x8 af[SG], bf[SG];
-#pragma clang loop unroll(full)
-            for (int i = 0; i < SG; ++i) {
-                simdgroup_load(af[i], &As[k][sgr * 32 + i * 8], BM, ulong2(0, 0), true);
-            }
-#pragma clang loop unroll(full)
-            for (int j = 0; j < SG; ++j) {
-                simdgroup_load(bf[j], &Bs[k][sgc * 32 + j * 8], BN, ulong2(0, 0), false);
-            }
-#pragma clang loop unroll(full)
-            for (int i = 0; i < SG; ++i) {
-#pragma clang loop unroll(full)
-                for (int j = 0; j < SG; ++j) {
-                    simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
-                }
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-
-    const bool whole = (row0 + BM <= p.rows) && (col0 + BN <= p.columns);
-    for (int i = 0; i < SG; ++i) {
-        for (int j = 0; j < SG; ++j) {
-            const uint r = row0 + sgr * 32 + i * 8;
-            const uint c = col0 + sgc * 32 + j * 8;
-            if (whole) {
-                simdgroup_store(acc[i][j], C + (ulong)r * p.columns + c, p.columns,
-                                ulong2(0, 0), false);
-                continue;
-            }
-            simdgroup_store(acc[i][j], &stage[simdgroup][0], 8, ulong2(0, 0), false);
-            simdgroup_barrier(mem_flags::mem_threadgroup);
-            for (uint t = lane; t < 64; t += 32) {
-                const uint rr = r + t / 8, cc = c + t % 8;
-                if (rr < p.rows && cc < p.columns) {
-                    C[(ulong)rr * p.columns + cc] = stage[simdgroup][t];
-                }
-            }
-            simdgroup_barrier(mem_flags::mem_threadgroup);
-        }
-    }
+    if (lane == 0) { y[row] = add_residual(total, residual, row, p.hasResidual); }
 }

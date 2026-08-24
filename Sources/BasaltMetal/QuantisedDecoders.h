@@ -91,6 +91,23 @@ struct StoreSink {
     }
 };
 
+/// Writes decoded weights out as fp16 — the consumer a compiled prefill region
+/// unpacks into.
+///
+/// Narrowing here rather than at the GEMM is what makes a batched projection
+/// cost 268 MB of resident weights for this model instead of 537, and it loses
+/// nothing the kernel that reads them would have kept: `gemm_f16w_f32a` stages
+/// its weight tile as `half` whatever it was handed. Every `emit4` index is a
+/// multiple of four, so the `half4` store is eight-byte aligned against a device
+/// buffer whose base is aligned far past that.
+struct HalfStoreSink {
+    device half *out;
+    inline void emit(uint index, float weight) { out[index] = (half)weight; }
+    inline void emit4(uint index, float4 weights) {
+        *(device half4 *)(out + index) = half4(weights);
+    }
+};
+
 // ------------------------------------------------------------------ decoders
 
 /// `block_q4_0`: `{ half d; uint8 qs[16]; }`, 18 bytes. One unit is four nibble

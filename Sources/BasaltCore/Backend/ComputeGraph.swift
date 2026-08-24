@@ -265,11 +265,25 @@ public struct GraphAttributes: Sendable, Hashable {
     /// owns a different slice of the same cache.
     public var layerIndex: Int?
 
+    /// Width of a right operand that is *one row*, repeated across every row of
+    /// the left one.
+    ///
+    /// Set on the ``GraphOperation/add`` that applies a projection bias, and set
+    /// **always** — including at one token, where it equals the whole operand
+    /// and changes nothing. That is the point. A bias is `n` values against an
+    /// `n × tokens` output, so the two coincide at a decode step and diverge at
+    /// every other width; a lowering that inferred the broadcast from the
+    /// operand sizes would be silently right at one token and silently wrong the
+    /// first time a region covered two. Carried explicitly so a backend that
+    /// cannot broadcast refuses instead, and so the coincidence is never load
+    /// bearing.
+    public var rowLength: Int?
+
     public init(
         epsilon: Float? = nil, axis: Int? = nil, scale: Float? = nil,
         transposeRight: Bool? = nil, theta: Float? = nil, pairing: RotaryPairing? = nil,
         headDimension: Int? = nil, headCount: Int? = nil, keyValueHeadCount: Int? = nil,
-        layerIndex: Int? = nil
+        layerIndex: Int? = nil, rowLength: Int? = nil
     ) {
         self.epsilon = epsilon
         self.axis = axis
@@ -281,5 +295,6 @@ public struct GraphAttributes: Sendable, Hashable {
         self.headCount = headCount
         self.keyValueHeadCount = keyValueHeadCount
         self.layerIndex = layerIndex
+        self.rowLength = rowLength
     }
 }

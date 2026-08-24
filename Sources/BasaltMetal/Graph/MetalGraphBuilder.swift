@@ -15,6 +15,18 @@ struct MetalGraphBuilder {
     /// them fits in memory and still cannot be one buffer.
     let allocationLimit: Int
 
+    /// Everything one region may hold at once — weights it wrapped, weights it
+    /// unpacked, and activations. Half the device's working set, which is
+    /// ``WeightBufferCache``'s own budget and for the same reason: the other
+    /// half has to hold the key/value cache and everything on the machine that
+    /// is not this backend.
+    ///
+    /// Checked because a batched region's activations scale with the prompt and
+    /// its unpacked weights do not, so the first shape that will not fit is
+    /// found by arithmetic rather than by the allocator returning nil half way
+    /// through a compile.
+    let residentLimit: Int
+
     var buffers: [MetalBufferBox] = []
     var steps: [MetalGraphStep] = []
     var slots: [String: Int] = [:]
@@ -23,39 +35,44 @@ struct MetalGraphBuilder {
     var inputs: [(name: String, buffer: Int, byteCount: Int)] = []
     var attentionLayers: [(layer: Int, tokenCount: Int)] = []
     var requirement: MetalCacheRequirement?
+
+    /// Bytes of weight held resident — wrapped in place, or unpacked for a
+    /// batched projection.
     var residentByteCount = 0
+
+    /// Bytes of activation allocated, which the pool below keeps well under the
+    /// sum of the values' own sizes.
+    var activationByteCount = 0
+
+    /// Buffers whose value is dead and which the next allocation may take.
+    var free: [Int] = []
+
+    /// Values each node is the last to read, filled by ``planLifetimes(of:)``.
+    var deadAfter: [[String]] = []
 
     // MARK: - Buffers
 
-    /// Allocates an fp32 activation buffer for `value` and records its shape.
+    /// Allocates or recycles an fp32 activation buffer for `value`.
     ///
-    /// - Complexity: O(1); the driver zero-fills.
+    /// - Complexity: O(*free buffers*); the driver zero-fills a new one.
     @discardableResult
     mutating func activation(_ value: GraphValue) throws(EngineError) -> Int {
         let bytes = Swift.max(value.shape.elementCount, 1) * TensorDataType.float32.byteWidth
-        guard bytes <= allocationLimit, let buffer = context.emptyBuffer(byteCount: bytes) else {
-            throw EngineError.allocationTooLarge(requested: bytes, limit: allocationLimit)
-        }
-        buffers.append(MetalBufferBox(buffer))
-        slots[value.name] = buffers.count - 1
+        let slot = try take(byteCount: bytes)
+        slots[value.name] = slot
         shapes[value.name] = value.shape
-        return buffers.count - 1
+        return slot
     }
 
-    /// Allocates an fp32 buffer that no graph value names.
+    /// A buffer that no graph value names, for a partial result.
     ///
-    /// For a lowering that needs somewhere to put a partial result — the
-    /// attention split writes one record per chunk, which the combine then reads
-    /// — and which therefore has no ``GraphValue`` to be the output of.
+    /// The attention split writes one record per chunk, which the combine then
+    /// reads; that has no ``GraphValue`` to be the output of, so it has no
+    /// lifetime the graph records either and the caller returns it explicitly.
     ///
-    /// - Complexity: O(1).
+    /// - Complexity: O(*free buffers*).
     mutating func scratch(elements: Int) throws(EngineError) -> Int {
-        let bytes = Swift.max(elements, 1) * TensorDataType.float32.byteWidth
-        guard bytes <= allocationLimit, let buffer = context.emptyBuffer(byteCount: bytes) else {
-            throw EngineError.allocationTooLarge(requested: bytes, limit: allocationLimit)
-        }
-        buffers.append(MetalBufferBox(buffer))
-        return buffers.count - 1
+        try take(byteCount: Swift.max(elements, 1) * TensorDataType.float32.byteWidth)
     }
 
     /// Wraps a weight tensor in place, keeping its pages mapped and wired.
@@ -161,7 +178,7 @@ struct MetalGraphBuilder {
         return MetalGraphProgram(
             steps: steps, buffers: buffers, inputs: inputs, outputs: outputs,
             attentionLayers: attentionLayers, cacheRequirement: requirement,
-            residentByteCount: residentByteCount)
+            residentByteCount: residentByteCount, activationByteCount: activationByteCount)
     }
 
     /// - Complexity: O(1).

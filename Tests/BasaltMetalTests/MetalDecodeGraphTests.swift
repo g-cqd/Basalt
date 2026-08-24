@@ -35,11 +35,18 @@ struct MetalDecodeGraphTests {
 
     /// Builds the same model twice: once over the oracle alone, once over the
     /// GPU with its decode step compiled.
+    ///
+    /// - Parameter prefillWidth: the prompt width to compile a batched region
+    ///   for, so that the comparison below exercises the compiled *prefill* path
+    ///   as well as the compiled decode one. Every caller passes the same number
+    ///   it later hands ``compare(_:prefill:decode:tolerance:)``, because a
+    ///   region is compiled for a width and a mismatch would silently fall back
+    ///   to the per-operation path and test nothing.
     private func setup(
         backend: MetalBackend, storage: QuantisationScheme, layers: Int = 3, heads: Int = 6,
         keyValueHeads: Int = 2, headDimension: Int = 6, feedForward: Int = 14,
         capacity: Int = 24, pairing: RotaryPairing = .interleaved,
-        eviction: KeyValueCacheEviction = .refuse
+        eviction: KeyValueCacheEviction = .refuse, prefillWidth: Int
     ) async throws -> Setup? {
         var fixture = GraphFixtures(
             width: heads * headDimension, heads: heads, keyValueHeads: keyValueHeads,
@@ -59,9 +66,15 @@ struct MetalDecodeGraphTests {
             Issue.record("the decode step did not compile: \(prepared.declined ?? "no reason")")
             return nil
         }
+        let batched = await prepared.model.preparingPrefill(
+            widths: [prefillWidth], over: deviceCache)
+        guard batched.declined.isEmpty else {
+            Issue.record("the prompt chunk did not compile: \(batched.declined)")
+            return nil
+        }
         return Setup(
             reference: try LanguageModel(weights: weights, dispatcher: oracle),
-            compiled: prepared.model,
+            compiled: batched.model,
             hostCache: try InMemoryKeyValueCache(shape: shape),
             deviceCache: deviceCache,
             vocabulary: fixture.architecture.vocabularySize)
@@ -121,7 +134,8 @@ struct MetalDecodeGraphTests {
         storage: QuantisationScheme
     ) async throws {
         guard let backend = MetalFixtures.backend() else { return }
-        guard let setup = try await setup(backend: backend, storage: storage) else { return }
+        guard let setup = try await setup(backend: backend, storage: storage, prefillWidth: 7)
+        else { return }
         // Seven prefill positions then eight decode steps: cache lengths 7
         // through 15, none of them a multiple of four, and a prefill that is not
         // one either.
@@ -135,7 +149,8 @@ struct MetalDecodeGraphTests {
         guard let backend = MetalFixtures.backend() else { return }
         guard
             let setup = try await setup(
-                backend: backend, storage: .none(.float32), pairing: pairing)
+                backend: backend, storage: .none(.float32), pairing: pairing,
+                prefillWidth: 5)
         else { return }
         _ = try compare(setup, prefill: 5, decode: 6, tolerance: 2e-3)
     }
@@ -146,7 +161,7 @@ struct MetalDecodeGraphTests {
         guard
             let setup = try await setup(
                 backend: backend, storage: .none(.float32), layers: 2, heads: 4,
-                keyValueHeads: 1, headDimension: 10, feedForward: 9)
+                keyValueHeads: 1, headDimension: 10, feedForward: 9, prefillWidth: 6)
         else { return }
         _ = try compare(setup, prefill: 6, decode: 7, tolerance: 2e-3)
     }
@@ -157,7 +172,7 @@ struct MetalDecodeGraphTests {
         guard
             let setup = try await setup(
                 backend: backend, storage: .none(.float32), layers: 2, heads: 3,
-                keyValueHeads: 3, headDimension: 8, feedForward: 11)
+                keyValueHeads: 3, headDimension: 8, feedForward: 11, prefillWidth: 3)
         else { return }
         _ = try compare(setup, prefill: 3, decode: 5, tolerance: 2e-3)
     }
@@ -175,7 +190,7 @@ struct MetalDecodeGraphTests {
             let setup = try await setup(
                 backend: backend, storage: .none(.float32), layers: 2, heads: 4,
                 keyValueHeads: 2, headDimension: 8, feedForward: 10, capacity: 12,
-                eviction: .slidingWindow)
+                eviction: .slidingWindow, prefillWidth: 9)
         else { return }
         _ = try compare(setup, prefill: 9, decode: 10, tolerance: 2e-3)
         #expect(setup.deviceCache.evictedCount(ofLayer: 0) > 0, "the ring never wrapped")
@@ -207,13 +222,21 @@ struct MetalDecodeGraphTests {
         #expect(graph.nodes.count == 3 * 16 + 2)
 
         // And what that costs to run, which is the number this whole exercise
-        // is about. A node is not a kernel launch: attention needs three — the
-        // append, the split reduction and the combine — because a dispatch has
-        // no global barrier and only the boundary between two does. So a
-        // three-block model encodes 3 × 18 + 2 launches, all of them into one
-        // command buffer, committed once.
+        // is about. A node is not a kernel launch, in either direction. Attention
+        // needs *three* — the append, the split reduction and the combine —
+        // because a dispatch has no global barrier and only the boundary between
+        // two does, which would make a block eighteen launches. Three of those
+        // eighteen are then folded away by ``MetalGraphFusion``: the activation
+        // and the multiply that gates it become one, and each of the two residual
+        // adds is folded into the projection that feeds it. Fifteen a block, all
+        // encoded into one command buffer, committed once.
+        //
+        // Pinned rather than derived, because the whole point of the fusion is
+        // that this number goes down: at ~3.1 µs of host encode each, the ninety
+        // launches it removes from a thirty-block step are ~0.28 ms of a token
+        // measured at 6.5.
         let compiled = try await backend.compile(graph)
-        #expect((compiled as? MetalCompiledGraph)?.stepCount == 3 * 18 + 2)
+        #expect((compiled as? MetalCompiledGraph)?.stepCount == 3 * 15 + 2)
         #expect(compiled.coveredNodes == 0..<graph.nodes.count)
     }
 
@@ -241,19 +264,66 @@ struct MetalDecodeGraphTests {
     }
 
     @Test
-    func `a region over more than one token is refused by name`() async throws {
+    func `a prompt chunk is one region whose launches do not scale with its width`()
+        async throws
+    {
+        guard let backend = MetalFixtures.backend() else { return }
         var fixture = GraphFixtures(
-            width: 16, heads: 2, keyValueHeads: 2, headDimension: 8, feedForward: 8, layers: 1)
+            width: 16, heads: 2, keyValueHeads: 2, headDimension: 8, feedForward: 8, layers: 3)
         fixture.fill()
         let weights = try fixture.build()
         let support = try ArchitectureSupport(of: weights)
-        // Prefill runs the per-operation path, where 211 round trips are 4% of
-        // the wall time rather than 95%, so a multi-token region would buy
-        // nothing and would need a broadcast this IR has no node for.
-        #expect(throws: EngineError.self) {
-            _ = try DecodeGraph.lower(
-                of: weights, support: support, layerCount: 1,
-                outputNorm: "output_norm.weight", head: "output.weight", tokenCount: 4)
+        // `head: nil` — a prompt wants the logits of its last position only, so
+        // the region stops at the normalisation and the head runs over one row
+        // outside it. Keeping it inside would multiply a 49152-wide projection
+        // by the batch to throw all but one row of it away.
+        let graph = try DecodeGraph.lower(
+            of: weights, support: support, layerCount: 3,
+            outputNorm: "output_norm.weight", head: nil, tokenCount: 12)
+        #expect(graph.outputs.first?.shape.dimensions == [16, 12])
+        let plan = BackendDispatcher(backends: [ReferenceBackend(), backend]).plan(graph)
+        #expect(plan.fallbackNodes.isEmpty, "nodes left to the per-operation path")
+        #expect(plan.dispatchCount == 1, "a whole prompt chunk is one submission")
+
+        // The launch count is a property of the graph, not of the batch: the
+        // same fifteen nodes a block, at any width. What scales with the width
+        // is the threadgroup count inside each launch.
+        let narrow = try await backend.compile(graph)
+        let wide = try await backend.compile(
+            try DecodeGraph.lower(
+                of: weights, support: support, layerCount: 3,
+                outputNorm: "output_norm.weight", head: nil, tokenCount: 64))
+        #expect((narrow as? MetalCompiledGraph)?.stepCount == (wide as? MetalCompiledGraph)?.stepCount)
+    }
+
+    @Test
+    func `a batched region reuses activation buffers instead of one per value`()
+        async throws
+    {
+        guard let backend = MetalFixtures.backend() else { return }
+        var fixture = GraphFixtures(
+            width: 16, heads: 2, keyValueHeads: 2, headDimension: 8, feedForward: 8, layers: 6)
+        fixture.fill()
+        let weights = try fixture.build()
+        let support = try ArchitectureSupport(of: weights)
+        func activationBytes(at width: Int) async throws -> Int {
+            let graph = try DecodeGraph.lower(
+                of: weights, support: support, layerCount: 6,
+                outputNorm: "output_norm.weight", head: nil, tokenCount: width)
+            let compiled = try await backend.compile(graph) as? MetalCompiledGraph
+            return compiled?.activationByteCount ?? 0
         }
+        // Six blocks of fifteen values each, at 16 wide. Without recycling the
+        // total would grow with the layer count; with it the live set is a
+        // handful of buffers, so doubling the *width* at most doubles the bytes
+        // rather than doubling a per-value sum that was already thirty times
+        // larger than it needed to be.
+        let narrow = try await activationBytes(at: 8)
+        let wide = try await activationBytes(at: 16)
+        #expect(narrow > 0)
+        #expect(wide <= narrow * 3, "\(wide) bytes at 16 against \(narrow) at 8")
+        // The graph names 6 · 15 + 1 values; a region that gave each its own
+        // buffer would hold far more than the dozen the live set needs.
+        #expect(wide < 6 * 15 * 16 * 16 * 4, "buffers are not being reused")
     }
 }

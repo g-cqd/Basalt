@@ -66,6 +66,10 @@ struct MetalGraphStep: Sendable {
     /// only knows once the token starts.
     enum Payload: Sendable {
         case gemv(GEMVParams)
+        /// The only form that sets two constants: the tiled GEMM takes its
+        /// shape at ``payloadIndex`` and the weight tensor's byte offset inside
+        /// its page-aligned buffer at the index after it.
+        case gemm(GEMMParams, weightOffset: UInt32)
         case norm(NormParams)
         case rope(RopeParams)
         case elementwise(ElementwiseParams)

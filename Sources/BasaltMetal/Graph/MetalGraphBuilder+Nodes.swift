@@ -9,127 +9,46 @@ import Metal
 /// same discipline applies: every refusal names the node and what about it could
 /// not be lowered, because the planner reads a refusal as a request to split and
 /// whoever reads the log next wants to know whether that is permanent.
+///
+/// **Nothing here reads a token count.** Every node's geometry comes from its
+/// declared shape — a normalisation's `rowCount` from the outer extent, an
+/// elementwise `count` from the element count — so one lowering serves a decode
+/// step and a prompt chunk with no special case. The two places a width was ever
+/// assumed are handled where they are named: a projection, which changes
+/// roofline above one position and is in
+/// ``MetalGraphBuilder/emitMatmul(_:residual:)``, and a broadcast bias, which
+/// arrives as ``GraphAttributes/rowLength`` rather than being inferred from two
+/// operand sizes that only coincide at one token.
 extension MetalGraphBuilder {
     /// Threadgroup width every fused kernel runs at, and the simdgroup count the
     /// attention kernel carves its scratch by.
     static let threadsPerThreadgroup = 256
     static let simdgroupsPerThreadgroup = 8
 
-    /// - Complexity: O(1) steps per node — one, or two for attention.
-    mutating func emit(_ node: GraphNode) throws(EngineError) {
+    /// - Parameters:
+    ///   - action: what ``MetalGraphFusion`` decided about this node.
+    ///   - fused: the node after this one, when that node is being folded into
+    ///     this one's kernel.
+    /// - Complexity: O(1) steps per node — one, or three for attention.
+    mutating func emit(
+        _ node: GraphNode, action: MetalGraphFusion.Action = .emit, fused: GraphNode? = nil
+    ) throws(EngineError) {
         switch node.operation {
-        case .matmul: try emitMatmul(node)
+        case .matmul: try emitMatmul(node, residual: action == .residual ? fused : nil)
         case .rmsNorm: try emitNorm(node)
         case .rope: try emitRope(node)
         case .attention: try emitAttention(node)
         case .add: try emitElementwise(node, .add, operands: 2)
         case .multiply: try emitElementwise(node, .multiply, operands: 2)
         case .subtract: try emitElementwise(node, .subtract, operands: 2)
-        case .silu: try emitElementwise(node, .silu, operands: 1)
-        case .gelu: try emitElementwise(node, .gelu, operands: 1)
+        case .silu: try emitActivation(node, .silu, gated: action == .gate ? fused : nil)
+        case .gelu: try emitActivation(node, .gelu, gated: action == .gate ? fused : nil)
         case .identity: try emitElementwise(node, .identity, operands: 1)
         case .softmax, .layerNorm, .reduceMean, .exponential, .absolute, .relu, .sigmoid, .tanh:
             throw refusal(
                 "\(node.operation.rawValue) \(node.output.name): this backend ships no kernel for "
                     + "it, and claiming one it does not have would make the planner hand over a "
                     + "region it then has to refuse")
-        }
-    }
-
-    // MARK: - Projections
-
-    /// A linear projection, through the GEMV kernel the per-operation path uses.
-    ///
-    /// **The same kernel, byte for byte.** That is the point rather than an
-    /// economy: the 211 projections of a decode step already ran through these
-    /// kernels, so moving them into a compiled region changes when they are
-    /// submitted and nothing about what they compute. Every difference a
-    /// token-identity gate then has to absorb comes from the four fused kernels
-    /// beside this one, not from the matrix multiplies that dominate the
-    /// arithmetic.
-    ///
-    /// - Throws: ``EngineError/unsupportedOperation(backend:operation:)`` for a
-    ///   matmul whose right operand is an activation. Contracting two
-    ///   activations is a real operation — attention is one — but it is not a
-    ///   projection, and it is spelled ``GraphOperation/attention`` here so that
-    ///   it can hold the cache.
-    /// - Complexity: O(1) to encode; O(*n* · *k*) bytes at run.
-    private mutating func emitMatmul(_ node: GraphNode) throws(EngineError) {
-        guard node.inputs.count == 2 else {
-            throw refusal("matmul \(node.output.name) takes two operands")
-        }
-        guard let weights = constants[node.inputs[1]] else {
-            throw refusal(
-                "matmul \(node.output.name): \(node.inputs[1]) is an activation. This backend "
-                    + "lowers a projection against compiled-in weights; a contraction of two "
-                    + "activations is spelled `attention`, which also owns the cache")
-        }
-        guard node.attributes.transposeRight != false else {
-            throw refusal(
-                "matmul \(node.output.name) asks for an untransposed right operand; this engine's "
-                    + "layout contract is C = A · Bᵀ, weights stored n rows of k")
-        }
-        let inputShape = try shape(of: node.inputs[0])
-        let inner = inputShape.leadingDimension
-        guard weights.shape.leadingDimension == inner else {
-            throw EngineError.shapeMismatch(
-                expected: [inner], actual: [weights.shape.leadingDimension])
-        }
-        let rows = inner > 0 ? inputShape.elementCount / inner : 0
-        guard rows == 1 else {
-            throw refusal(
-                "matmul \(node.output.name) has \(rows) rows; a compiled region is a decode step "
-                    + "and prefill runs the per-operation path, where submission is 4% of the "
-                    + "wall time rather than 95%")
-        }
-        let scheme = weights.quantisation
-        guard let kernel = Self.gemvKernel(for: scheme) else {
-            throw EngineError.unsupportedQuantisation("no Metal GEMV reads \(scheme)")
-        }
-        let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
-        let packing = MetalPacking.of(scheme)
-        let blockSize = Swift.max(scheme.blockElementCount, 1)
-        let stride = try MetalBackend.rowStride(of: scheme, inner: inner)
-
-        let activationBinding = try binding(of: node.inputs[0]).at(1)
-        let weightBinding = try wrap(weights)
-        var bindings = [
-            MetalGraphStep.Binding(.buffer(weightBinding.buffer), at: 0), activationBinding,
-        ]
-        if packing?.hasSiblingPlanes == true {
-            guard let scales = weights.scales, let biases = weights.biases else {
-                throw EngineError.unsupportedQuantisation(
-                    "\(weights.descriptor.name) is \(scheme) and has no scale or bias plane")
-            }
-            bindings.append(MetalGraphStep.Binding(.buffer(try upload(scales)), at: 4))
-            bindings.append(MetalGraphStep.Binding(.buffer(try upload(biases)), at: 5))
-        }
-        bindings.append(MetalGraphStep.Binding(.buffer(try activation(node.output)), at: 2))
-        steps.append(
-            MetalGraphStep(
-                kernel: .fixed(kernel), bindings: bindings,
-                payload: .gemv(
-                    GEMVParams(
-                        columns: UInt32(inner), rowCount: UInt32(columns),
-                        rowStride: UInt32(stride), weightOffset: UInt32(weightBinding.offset),
-                        unitsPerRow: UInt32(packing?.unitCount(forElements: inner) ?? inner),
-                        groupSize: UInt32(blockSize),
-                        groupsPerRow: UInt32(inner / blockSize))),
-                payloadIndex: 3,
-                threadgroups: MTLSize(
-                    width: columns.dividedRoundingUp(by: MetalKernel.rowsPerThreadgroup),
-                    height: 1, depth: 1)))
-    }
-
-    /// The GEMV kernel that reads `scheme` directly.
-    ///
-    /// - Complexity: O(1).
-    static func gemvKernel(for scheme: QuantisationScheme) -> MetalKernel? {
-        if let packing = MetalPacking.of(scheme) { return packing.gemv }
-        switch scheme {
-        case .none(.float16): return .gemvFloat16
-        case .none(.float32): return .gemvFloat32
-        default: return nil
         }
     }
 
@@ -177,6 +96,50 @@ extension MetalGraphBuilder {
                 threadgroups: MTLSize(width: rowCount, height: 1, depth: 1)))
     }
 
+    /// An activation, alone or multiplied by the value the node after it gates
+    /// it with.
+    ///
+    /// - Complexity: O(1) to encode.
+    private mutating func emitActivation(
+        _ node: GraphNode, _ mode: ElementwiseParams.Mode, gated: GraphNode?
+    ) throws(EngineError) {
+        guard node.inputs.count == 1 else {
+            throw refusal("\(node.operation.rawValue) \(node.output.name) takes one operand")
+        }
+        guard let gated else { return try emitElementwise(node, mode, operands: 1) }
+        guard let other = gated.inputs.first(where: { $0 != node.output.name }) else {
+            throw EngineError.malformedField(
+                "gate \(gated.output.name) multiplies \(node.output.name) by itself")
+        }
+        let count = gated.output.shape.elementCount
+        guard try elementCount(of: other) == count else {
+            throw EngineError.shapeMismatch(
+                expected: [count], actual: [try elementCount(of: other)])
+        }
+        let left = try binding(of: node.inputs[0]).at(0)
+        let right = try binding(of: other).at(1)
+        let output = try activation(gated.output)
+        steps.append(
+            MetalGraphStep(
+                kernel: .fixed(.elementwise),
+                bindings: [left, right, MetalGraphStep.Binding(.buffer(output), at: 2)],
+                payload: .elementwise(
+                    ElementwiseParams(
+                        count: UInt32(count), mode: Self.gatedMode(of: mode).rawValue,
+                        rowLength: UInt32(count))),
+                payloadIndex: 3,
+                threadgroups: MTLSize(
+                    width: count.dividedRoundingUp(by: Self.threadsPerThreadgroup), height: 1,
+                    depth: 1)))
+    }
+
+    /// The gated counterpart of a pointwise activation.
+    ///
+    /// - Complexity: O(1).
+    private static func gatedMode(of mode: ElementwiseParams.Mode) -> ElementwiseParams.Mode {
+        mode == .gelu ? .geluGated : .siluGated
+    }
+
     /// - Complexity: O(1) to encode.
     private mutating func emitElementwise(
         _ node: GraphNode, _ mode: ElementwiseParams.Mode, operands: Int
@@ -186,16 +149,23 @@ extension MetalGraphBuilder {
                 "\(node.operation.rawValue) \(node.output.name) takes \(operands) operand(s)")
         }
         let count = node.output.shape.elementCount
+        let rowLength = node.attributes.rowLength ?? count
+        guard rowLength > 0, count % rowLength == 0 else {
+            throw refusal(
+                "\(node.operation.rawValue) \(node.output.name): a row operand of \(rowLength) "
+                    + "does not tile \(count) elements")
+        }
         let left = try binding(of: node.inputs[0]).at(0)
         var right = left.at(1)
         if operands == 2 {
             let name = node.inputs[1]
-            // A projection bias arrives as a constant; every other binary
-            // operand is an activation this region already wrote.
+            // A projection bias arrives as a constant, and is the only operand
+            // that may be narrower than the output; every other binary operand
+            // is an activation this region already wrote, at the full width.
             if let view = constants[name] {
-                guard view.elementCount == count else {
+                guard view.elementCount == rowLength else {
                     throw EngineError.shapeMismatch(
-                        expected: [count], actual: [view.elementCount])
+                        expected: [rowLength], actual: [view.elementCount])
                 }
                 right = MetalGraphStep.Binding(.buffer(try materialise(view)), at: 1)
             } else {
@@ -212,7 +182,9 @@ extension MetalGraphBuilder {
                 kernel: .fixed(.elementwise),
                 bindings: [left, right, MetalGraphStep.Binding(.buffer(output), at: 2)],
                 payload: .elementwise(
-                    ElementwiseParams(count: UInt32(count), mode: mode.rawValue)),
+                    ElementwiseParams(
+                        count: UInt32(count), mode: mode.rawValue,
+                        rowLength: UInt32(rowLength))),
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: count.dividedRoundingUp(by: Self.threadsPerThreadgroup), height: 1,
@@ -275,17 +247,5 @@ extension MetalGraphBuilder {
                 threadgroups: MTLSize(
                     width: pairs.dividedRoundingUp(by: Self.threadsPerThreadgroup), height: 1,
                     depth: 1)))
-    }
-
-    /// Uploads bytes that are already in the element type a kernel reads.
-    ///
-    /// - Complexity: O(*n*).
-    private mutating func upload(_ data: Data) throws(EngineError) -> Int {
-        guard let buffer = context.copiedBuffer(data) else {
-            throw refusal("could not upload \(data.count) bytes")
-        }
-        buffers.append(MetalBufferBox(buffer))
-        residentByteCount += data.count
-        return buffers.count - 1
     }
 }

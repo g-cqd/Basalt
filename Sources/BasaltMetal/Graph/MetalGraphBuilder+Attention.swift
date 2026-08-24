@@ -110,7 +110,16 @@ extension MetalGraphBuilder {
                 layer: layer))
 
         let queries = try binding(of: node.inputs[0]).at(0)
-        let chunks = AttentionParams.chunks
+        // **The split exists because a decode step has too few threadgroups, and
+        // a batch does not.** One threadgroup per (position, query head) is nine
+        // of them at one token on a GPU with tens of cores, which is why the
+        // cached positions are cut eight ways there. At 512 positions the same
+        // arrangement is already 4608 threadgroups, so splitting again would
+        // multiply the partials — 512 · 9 · 8 · 66 floats is 9.7 MB per block,
+        // 292 MB across the model — to subdivide work that is not short of
+        // parallelism. The chunk count is therefore a property of the node's own
+        // width rather than a constant.
+        let chunks = tokens == 1 ? AttentionParams.chunks : 1
         // One record of `headDimension + 2` floats per (token, head, chunk): the
         // chunk's weighted sum, then its own maximum and denominator.
         let partials = try scratch(elements: tokens * heads * chunks * (headDimension + 2))
@@ -148,5 +157,12 @@ extension MetalGraphBuilder {
                 payload: .attention(parameters), payloadIndex: 2,
                 threadgroups: MTLSize(width: heads, height: tokens, depth: 1),
                 layer: layer))
+        // The partials have no ``GraphValue`` and so no lifetime the graph
+        // records; they are dead the instant the combine above has read them,
+        // and returned here rather than left to accumulate one per block. At 512
+        // positions that is 36 MB reused instead of 36 MB held thirty times.
+        // Safe because the encoder runs its dispatches in order — see
+        // ``MetalGraphBuilder`` on buffers.
+        give(partials)
     }
 }

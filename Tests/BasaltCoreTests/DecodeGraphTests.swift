@@ -153,14 +153,56 @@ struct DecodeGraphTests {
         }
     }
 
-    @Test func `a region over more than one token is refused`() throws {
+    @Test func `a region over many tokens carries the batch in every shape`() throws {
         let weights = try SyntheticWeights.llama(layers: 1, extraTensors: ["output.weight"])
         let support = try ArchitectureSupport(of: weights)
-        #expect(throws: EngineError.self) {
-            _ = try DecodeGraph.lower(
-                of: weights, support: support, layerCount: 1,
-                outputNorm: "output_norm.weight", head: "output.weight", tokenCount: 2)
+        let graph = try DecodeGraph.lower(
+            of: weights, support: support, layerCount: 1,
+            outputNorm: "output_norm.weight", head: "output.weight", tokenCount: 6)
+        // The outer extent of every activation is the batch. A node that still
+        // said one would read the first position's row for all six, which is a
+        // model that ignores its own prompt and says so nowhere.
+        for value in graph.inputs {
+            #expect(value.shape.dimensions.last == 6, "input \(value.name) is not batched")
         }
+        for node in graph.nodes where node.operation != .rmsNorm {
+            #expect(
+                node.output.shape.elementCount % 6 == 0,
+                "\(node.output.name) does not divide into six positions")
+        }
+    }
+
+    @Test func `a projection bias is a declared broadcast at every width`() throws {
+        // Qwen2 ships q, k and v biases; llama ships none. The bias add is exact
+        // as a plain elementwise add only where a bias row and an output are the
+        // same shape, which is only at one position — so the width it repeats
+        // over is carried on the node rather than inferred from two operand
+        // sizes that happen to agree there.
+        let weights = try SyntheticWeights.llama(
+            layers: 1, extraTensors: ["output.weight", "blk.0.attn_q.bias"])
+        let support = try ArchitectureSupport(of: weights)
+        for tokens in [1, 4] {
+            let graph = try DecodeGraph.lower(
+                of: weights, support: support, layerCount: 1,
+                outputNorm: "output_norm.weight", head: "output.weight", tokenCount: tokens)
+            let biased = graph.nodes.first { $0.output.name.hasSuffix("_biased") }
+            #expect(biased?.attributes.rowLength != nil, "the bias add declares no row width")
+            #expect(biased?.attributes.rowLength == biased?.output.shape.leadingDimension)
+        }
+    }
+
+    @Test func `a prefill region ends at the normalisation`() throws {
+        let weights = try SyntheticWeights.llama(layers: 2, extraTensors: ["output.weight"])
+        let support = try ArchitectureSupport(of: weights)
+        let graph = try DecodeGraph.lower(
+            of: weights, support: support, layerCount: 2,
+            outputNorm: "output_norm.weight", head: nil, tokenCount: 5)
+        #expect(graph.outputs.count == 1)
+        #expect(graph.outputs.first?.name == DecodeGraph.normalisedName)
+        // The head is the one term a prompt does not want batched: it is the
+        // widest projection in the model and 4 of its 5 rows would be discarded.
+        #expect(!graph.constants.keys.contains("output.weight"))
+        #expect(graph.nodes.last?.operation == .rmsNorm)
     }
 
     @Test func `a value emitted twice is refused where it happens`() throws {

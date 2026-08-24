@@ -110,6 +110,7 @@ extension MetalBackend: GraphBackend {
         }
         let context = self.context
         let limit = capabilities.maxAllocationBytes
+        let resident = maximumCompiledConstantBytes
         let coveredNodes = 0..<graph.nodes.count
         let outcome: Result<MetalGraphProgram, EngineError> = await withCheckedContinuation {
             continuation in
@@ -118,7 +119,8 @@ extension MetalBackend: GraphBackend {
                     continuation.resume(
                         returning: .success(
                             try MetalGraphProgram.build(
-                                graph, context: context, allocationLimit: limit)))
+                                graph, context: context, allocationLimit: limit,
+                                residentLimit: resident)))
                 } catch {
                     continuation.resume(returning: .failure(error))
                 }

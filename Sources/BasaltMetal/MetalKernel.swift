@@ -10,6 +10,9 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvFloat32 = "gemv_f32"
     case gemmFloat16 = "gemm_f16"
     case gemmFloat32 = "gemm_f32"
+    /// fp16 weights against fp32 activations. The GEMM a compiled prefill
+    /// region runs; see `Dense.metal`.
+    case gemmFloat16Weights = "gemm_f16w_f32a"
 
     case gemvQ4_0 = "gemv_q4_0"
     case gemvQ4_1 = "gemv_q4_1"
@@ -32,6 +35,20 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case dequantiseQ6_K = "dequantise_q6_K"
     case dequantiseMLX4 = "dequantise_mlx4"
     case dequantiseMLX8 = "dequantise_mlx8"
+
+    // The same decoders writing fp16, for a compiled prefill region's resident
+    // weights. Half the bytes of the fp32 family and the element type
+    // ``gemmFloat16Weights`` reads, so unpacking and consuming agree.
+    case dequantiseHalfQ4_0 = "dequantise_half_q4_0"
+    case dequantiseHalfQ4_1 = "dequantise_half_q4_1"
+    case dequantiseHalfQ5_0 = "dequantise_half_q5_0"
+    case dequantiseHalfQ5_1 = "dequantise_half_q5_1"
+    case dequantiseHalfQ8_0 = "dequantise_half_q8_0"
+    case dequantiseHalfQ4_K = "dequantise_half_q4_K"
+    case dequantiseHalfQ5_K = "dequantise_half_q5_K"
+    case dequantiseHalfQ6_K = "dequantise_half_q6_K"
+    case dequantiseHalfMLX4 = "dequantise_half_mlx4"
+    case dequantiseHalfMLX8 = "dequantise_half_mlx8"
 
     // The kernels a compiled region needs beyond its matrix multiplies. They are
     // absent from ``BackendCapabilities/supportedKinds`` deliberately: driven one
@@ -59,7 +76,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// memory by simdgroup and assume eight of them.
     var threadsPerThreadgroup: Int {
         switch self {
-        case .gemmFloat16, .gemmFloat32: 128
+        case .gemmFloat16, .gemmFloat32, .gemmFloat16Weights: 128
         default: 256
         }
     }
@@ -82,6 +99,11 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
 struct MetalPacking: Sendable {
     let gemv: MetalKernel
     let dequantise: MetalKernel
+
+    /// The same decoder writing fp16, for a compiled prefill region's resident
+    /// weights. Named beside the fp32 one so a packing cannot ship one without
+    /// the other.
+    let dequantiseHalf: MetalKernel
 
     /// Weights one unit of work decodes.
     let weightsPerUnit: Int
@@ -115,34 +137,42 @@ struct MetalPacking: Sendable {
         // Four nibble bytes: four low nibbles and the four high nibbles that are
         // sixteen output positions further on.
         case .q4_0:
-            MetalPacking(gemv: .gemvQ4_0, dequantise: .dequantiseQ4_0, weightsPerUnit: 8,
+            MetalPacking(gemv: .gemvQ4_0, dequantise: .dequantiseQ4_0,
+                dequantiseHalf: .dequantiseHalfQ4_0, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
         case .q4_1:
-            MetalPacking(gemv: .gemvQ4_1, dequantise: .dequantiseQ4_1, weightsPerUnit: 8,
+            MetalPacking(gemv: .gemvQ4_1, dequantise: .dequantiseQ4_1,
+                dequantiseHalf: .dequantiseHalfQ4_1, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
         case .q5_0:
-            MetalPacking(gemv: .gemvQ5_0, dequantise: .dequantiseQ5_0, weightsPerUnit: 8,
+            MetalPacking(gemv: .gemvQ5_0, dequantise: .dequantiseQ5_0,
+                dequantiseHalf: .dequantiseHalfQ5_0, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
         case .q5_1:
-            MetalPacking(gemv: .gemvQ5_1, dequantise: .dequantiseQ5_1, weightsPerUnit: 8,
+            MetalPacking(gemv: .gemvQ5_1, dequantise: .dequantiseQ5_1,
+                dequantiseHalf: .dequantiseHalfQ5_1, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
         // One byte per weight, so four bytes are four weights.
         case .q8_0:
-            MetalPacking(gemv: .gemvQ8_0, dequantise: .dequantiseQ8_0, weightsPerUnit: 4,
+            MetalPacking(gemv: .gemvQ8_0, dequantise: .dequantiseQ8_0,
+                dequantiseHalf: .dequantiseHalfQ8_0, weightsPerUnit: 4,
                 hasSiblingPlanes: false)
         // Four of the 128 nibble bytes, so one simdgroup covers a whole
         // super-block's nibble plane in a single contiguous read.
         case .q4_K:
-            MetalPacking(gemv: .gemvQ4_K, dequantise: .dequantiseQ4_K, weightsPerUnit: 8,
+            MetalPacking(gemv: .gemvQ4_K, dequantise: .dequantiseQ4_K,
+                dequantiseHalf: .dequantiseHalfQ4_K, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
         case .q5_K:
-            MetalPacking(gemv: .gemvQ5_K, dequantise: .dequantiseQ5_K, weightsPerUnit: 8,
+            MetalPacking(gemv: .gemvQ5_K, dequantise: .dequantiseQ5_K,
+                dequantiseHalf: .dequantiseHalfQ5_K, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
         // One interleave position: four outputs at strides of 32 inside a
         // 128-weight half-block. The only decoder whose outputs are not a
         // contiguous run, which is why it alone emits scalars.
         case .q6_K:
-            MetalPacking(gemv: .gemvQ6_K, dequantise: .dequantiseQ6_K, weightsPerUnit: 4,
+            MetalPacking(gemv: .gemvQ6_K, dequantise: .dequantiseQ6_K,
+                dequantiseHalf: .dequantiseHalfQ6_K, weightsPerUnit: 4,
                 hasSiblingPlanes: false)
         case .mlxAffine(let bits, let groupSize):
             switch bits {
@@ -150,10 +180,12 @@ struct MetalPacking: Sendable {
             // size MLX actually writes — 32, 64, 128 — does.
             case 4 where groupSize % 8 == 0:
                 MetalPacking(gemv: .gemvMLX4, dequantise: .dequantiseMLX4,
-                    weightsPerUnit: 8, hasSiblingPlanes: true)
+                    dequantiseHalf: .dequantiseHalfMLX4, weightsPerUnit: 8,
+                    hasSiblingPlanes: true)
             case 8 where groupSize % 4 == 0:
                 MetalPacking(gemv: .gemvMLX8, dequantise: .dequantiseMLX8,
-                    weightsPerUnit: 4, hasSiblingPlanes: true)
+                    dequantiseHalf: .dequantiseHalfMLX8, weightsPerUnit: 4,
+                    hasSiblingPlanes: true)
             default: nil
             }
         // Decoded on the CPU only, for now. `nil` here is the documented way to
@@ -203,6 +235,13 @@ struct GEMVParams: Sendable {
     var unitsPerRow: UInt32
     var groupSize: UInt32
     var groupsPerRow: UInt32
+
+    /// Whether buffer 6 holds a row this projection adds to its product.
+    ///
+    /// Last in the struct rather than beside `rowCount` because `Dense.metal`
+    /// and `Quantised.metal` both declare this layout and a field inserted in
+    /// the middle silently reinterprets every one after it.
+    var hasResidual: UInt32 = 0
 }
 
 /// `DequantiseParams` in the shaders.
@@ -246,7 +285,16 @@ struct ElementwiseParams: Sendable {
     var count: UInt32
     var mode: UInt32
 
+    /// Width of a right operand that is one row applied to every row of the
+    /// left. Equal to ``count`` where nothing is broadcast, which is every node
+    /// of a decode step.
+    var rowLength: UInt32
+
     /// The pointwise operations one kernel covers.
+    ///
+    /// The two gated forms are not ``GraphOperation``s. They are what
+    /// ``MetalGraphFusion`` turns an activation immediately followed by a
+    /// multiply into, which is the shape every gated feed-forward has.
     enum Mode: UInt32, Sendable {
         case add = 0
         case multiply = 1
@@ -254,6 +302,8 @@ struct ElementwiseParams: Sendable {
         case silu = 3
         case gelu = 4
         case identity = 5
+        case siluGated = 6
+        case geluGated = 7
     }
 }
 

@@ -62,6 +62,11 @@ extension MetalCompiledGraph {
         case .gemv(var parameters):
             unsafe encoder.setBytes(
                 &parameters, length: MemoryLayout<GEMVParams>.stride, index: step.payloadIndex)
+        case .gemm(var parameters, var offset):
+            unsafe encoder.setBytes(
+                &parameters, length: MemoryLayout<GEMMParams>.stride, index: step.payloadIndex)
+            unsafe encoder.setBytes(
+                &offset, length: MemoryLayout<UInt32>.stride, index: step.payloadIndex + 1)
         case .norm(var parameters):
             unsafe encoder.setBytes(
                 &parameters, length: MemoryLayout<NormParams>.stride, index: step.payloadIndex)

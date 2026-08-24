@@ -67,6 +67,15 @@ public struct LanguageModel: Sendable {
     /// that cannot be compiled stays in.
     public internal(set) var compiledDecoder: CompiledDecoder?
 
+    /// A compiled region per prompt-chunk width, keyed by the positions it runs.
+    ///
+    /// Keyed rather than singular because a region's geometry is resolved when
+    /// it is compiled, so a 795-token prompt fed in chunks of 512 needs two —
+    /// one at 512 and one at 283. Set by ``preparingPrefill(widths:over:)`` and
+    /// readable for the same reason ``compiledDecoder`` is: a caller should be
+    /// able to say which path it got without a profiler.
+    public internal(set) var compiledPrefills: [Int: CompiledPrefill] = [:]
+
     /// Whether the head and the embedding are the same tensor, which is worth
     /// reporting: it halves what a caller must budget for the output projection
     /// and it is the difference a "missing" `output.weight` actually means.
@@ -258,7 +267,11 @@ public struct LanguageModel: Sendable {
     /// the difference between a chunked prefill costing one GEMM per token and
     /// costing one, and between it allocating 100 MB of logits per chunk and
     /// allocating 200 KB.
-    private func normalisedStates(
+    ///
+    /// Internal rather than private because it is exactly the region a compiled
+    /// prefill replaces, and the fallback beside it has to be the same
+    /// computation: see ``logitsOfLastPosition(tokens:positions:cache:scratch:)``.
+    func normalisedStates(
         tokens: [Int], positions: [Int], cache: any KeyValueCache, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
         guard tokens.count == positions.count, !tokens.isEmpty else {
@@ -325,7 +338,14 @@ public struct LanguageModel: Sendable {
         return output
     }
 
-    private func project(
+    /// The output projection, and the softcap that must follow it whatever ran
+    /// it.
+    ///
+    /// Internal rather than private because a compiled prefill region stops at
+    /// the final normalisation — the head over a whole prompt is 45 GFLOP to
+    /// keep one row of — so the region's caller finishes the step through this,
+    /// which is the same head the per-operation path runs.
+    func project(
         _ input: TensorView, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
         let request = try MatrixMultiplyRequest(
@@ -359,37 +379,5 @@ public struct LanguageModel: Sendable {
                 values[index] = cap * tanhf(values[index] * reciprocal)
             }
         }
-    }
-}
-
-extension LanguageModel {
-    /// The logits of the last position, which is what a plain decode step and
-    /// every prefill chunk want.
-    ///
-    /// The head runs over one row rather than over all of them. For a decode
-    /// step the two are the same thing; for a 512-token prefill chunk the
-    /// difference is 512 output projections against one, and 100 MB of logits
-    /// against 200 KB. That is why a long prompt does not have to be fed to the
-    /// model in one enormous batch to be cheap.
-    ///
-    /// - Complexity: O(*d* · *vocabulary*) on top of the blocks, independent of
-    ///   how many tokens were fed.
-    public func logitsOfLastPosition(
-        tokens: [Int], positions: [Int], cache: any KeyValueCache,
-        scratch: ScratchArena? = nil
-    ) throws(EngineError) -> [Float] {
-        // The compiled region is a *decode* region: one token, one submission.
-        // A prefill chunk falls through to the loop below, where 211 round trips
-        // are 4% of the wall time rather than 95%.
-        if tokens.count == 1, let decoder = compiledDecoder, decoder.accepts(cache) {
-            return try decoder.logits(
-                token: tokens[0], position: positions[0], cache: cache)
-        }
-        let normalised = try normalisedStates(
-            tokens: tokens, positions: positions, cache: cache, scratch: scratch)
-        let last = try normalised.view(named: "normalised")
-            .rows((tokens.count - 1)..<tokens.count)
-        let logits = try project(last, scratch: scratch)
-        return try logits.toFloat32Array()
     }
 }
