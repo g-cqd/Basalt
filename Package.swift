@@ -39,6 +39,12 @@ let package = Package(
         // as a resource and so forces every client that links it to carry a
         // resource bundle. A caller that only wants the loaders should not.
         .library(name: "BasaltMetal", targets: ["BasaltMetal"]),
+        // The CPU matrix coprocessor. Its own product because it carries a C
+        // target full of reserved-encoding assembly that exists on no Apple part
+        // after the M3, and a client targeting only M4-and-later should be able
+        // to leave the whole thing out of its binary rather than link a
+        // coprocessor that was removed from the silicon.
+        .library(name: "BasaltAMX", targets: ["BasaltAMX"]),
     ],
     dependencies: [
         // The standard's benchmark requirement, and the only way to produce the
@@ -147,6 +153,24 @@ let package = Package(
             exclude: ["QuantisedDecoders.h"],
             resources: [.process("Dense.metal"), .process("Quantised.metal")],
             swiftSettings: .strict),
+        // The matrix coprocessor's microkernel. C because Swift cannot emit an
+        // AMX instruction at all: there is no intrinsic, inline assembly is not
+        // a Swift language feature, and the words sit in AArch64 *reserved*
+        // encoding space, so they have to be emitted as `.word` from a C or
+        // assembly translation unit.
+        //
+        // Deliberately no `cSettings`. The reference implementation recommended
+        // `-O2 -mcpu=apple-m1`, and both turned out to be unnecessary here:
+        // SwiftPM already optimises C in release, `_Float16` and the NEON
+        // intrinsics in the packer compile at the default `arm64-apple-macosx27`
+        // baseline, and the AMX words assemble under any `-mcpu` because they are
+        // `.word` literals. Leaving them off matters — `.unsafeFlags` would
+        // disqualify this package from ever being a versioned dependency of
+        // another, which is a large price for a flag that changes nothing.
+        .target(name: "CBasaltAMX"),
+        .target(
+            name: "BasaltAMX", dependencies: ["BasaltCore", "CBasaltAMX"],
+            swiftSettings: .strict),
         // Per-block energy and exact DRAM byte counters, from IOReport. C for
         // the same reason as the bridge: the entry points are exported by
         // `libIOReport.dylib` and declared in no SDK header.
@@ -182,6 +206,18 @@ let package = Package(
         .testTarget(
             name: "BasaltBackendsTests",
             dependencies: ["BasaltBackends", "BasaltCore", "BasaltFormats"],
+            swiftSettings: .strict),
+        // Every new backend's tests depend on ``BasaltBackends`` and not the
+        // target, for the reason ``BasaltANETests`` and ``BasaltMetalTests``
+        // already do: ``ReferenceBackend`` is the acceptance gate, and an oracle
+        // shipped alongside the thing it judges stops being independent evidence.
+        .testTarget(
+            name: "BasaltAMXTests",
+            // `CBasaltAMX` is named directly, unlike every other test target
+            // here, because the 42 self-checks being ported were written against
+            // the C entry points and check things the Swift surface deliberately
+            // hides — the untransposed orientation, the packer on its own.
+            dependencies: ["BasaltAMX", "CBasaltAMX", "BasaltCore", "BasaltBackends"],
             swiftSettings: .strict),
         .testTarget(
             name: "BasaltMetalTests",
