@@ -173,18 +173,122 @@ struct ArchitectureSupportTests {
                     theta: opaque.architecture.ropeTheta))
     }
 
-    @Test func `the refusable list names every feature the suite checks`() {
-        // A cheap guard against the list going stale: it is public, callers show
-        // it to users, and a feature detected but unlisted is a support burden.
-        for feature in [
-            "sliding-window attention", "attention bias", "feed-forward bias",
-            "embedding scaling",
-            "partial RoPE", "logit softcapping", "mixture-of-experts routing",
-            "layer normalisation with a bias",
-        ] {
-            #expect(
-                ArchitectureSupport.refusableFeatures.contains(feature),
-                "\(feature) is refused but not advertised")
+    // MARK: - The list, the throws and the tests
+
+    /// A checkpoint for every refusal this runtime can produce, in the wording
+    /// the refusal uses.
+    ///
+    /// Written out one by one rather than generated, because the point of the
+    /// table is that a human had to name each case: a refusal derived from the
+    /// same expression that throws it proves only that the expression is
+    /// itself.
+    private static func provocations() throws -> [(feature: String, weights: ModelWeights)] {
+        func scheme(_ name: String, _ extra: [(String, MetadataValue)] = []) throws -> ModelWeights
+        {
+            try SyntheticWeights.llama(
+                metadata: [("llama.rope.scaling.type", .string(name))] + extra)
         }
+        return [
+            ("an empty vocabulary", try SyntheticWeights.llama(vocabularySize: 0)),
+            (
+                "sliding-window attention",
+                try SyntheticWeights.llama(
+                    contextLength: 32768,
+                    metadata: [("llama.attention.sliding_window", .integer(4096))])
+            ),
+            ("embedding scaling", try SyntheticWeights.llama(architecture: "gemma3")),
+            (
+                "partial RoPE",
+                try SyntheticWeights.llama(
+                    headDimension: 16, metadata: [("llama.rope.dimension_count", .integer(8))])
+            ),
+            (
+                "logit softcapping",
+                try SyntheticWeights.llama(metadata: [("final_logit_softcapping", .float(30))])
+            ),
+            (
+                "mixture-of-experts routing",
+                try SyntheticWeights.llama(
+                    sparsity: SparseActivation(expertCount: 8, activeExpertCount: 2))
+            ),
+            (
+                "layer normalisation with a bias",
+                try SyntheticWeights.llama(extraTensors: ["blk.0.attn_norm.bias"])
+            ),
+            (
+                "attention bias",
+                try SyntheticWeights.llama(metadata: [("attention_bias", .boolean(true))])
+            ),
+            (
+                "feed-forward bias",
+                try SyntheticWeights.llama(metadata: [("mlp_bias", .boolean(true))])
+            ),
+            // A `rope_scaling` object whose fields did not survive flattening,
+            // and a scheme nobody has heard of, are the same refusal: the type
+            // is unreadable either way.
+            (
+                "RoPE scaling",
+                try SyntheticWeights.llama(
+                    metadata: [("rope_scaling", .array([.float(32), .float(4)]))])
+            ),
+            ("linear RoPE scaling", try scheme("linear")),
+            (
+                "llama3 RoPE scaling",
+                try scheme("llama3", [("llama.rope.scaling.factor", .float(32))])
+            ),
+            (
+                "yarn RoPE scaling", try scheme("yarn", [("llama.rope.scaling.factor", .float(4))])
+            ),
+            ("longrope RoPE scaling", try scheme("longrope")),
+            ("su RoPE scaling", try scheme("su")),
+            ("dynamic RoPE scaling", try scheme("dynamic")),
+            ("mrope RoPE scaling", try scheme("mrope")),
+        ]
+    }
+
+    @Test func `every refusal is advertised and every advertised refusal happens`() throws {
+        // The bookkeeping this suite used to get wrong in both directions. Three
+        // entries of `refusableFeatures` were the RoPE schemes, whose refusals
+        // were built by interpolating a name into a string, so the constant and
+        // the thrown value were never the same expression and neither checked
+        // the other. Two more refusals were thrown and never listed. Set
+        // equality both ways is what makes a rename fail here instead of in a
+        // support thread.
+        var produced: Set<String> = []
+        for (feature, weights) in try Self.provocations() {
+            #expect(refusal(weights) == feature, "\(feature) was not the refusal this produced")
+            produced.insert(feature)
+        }
+        let advertised = Set(ArchitectureSupport.refusableFeatures)
+        #expect(
+            produced.subtracting(advertised).isEmpty,
+            "thrown but not advertised: \(produced.subtracting(advertised).sorted())")
+        #expect(
+            advertised.subtracting(produced).isEmpty,
+            "advertised but never thrown: \(advertised.subtracting(produced).sorted())")
+        #expect(
+            ArchitectureSupport.refusableFeatures.count == advertised.count,
+            "the advertised list repeats itself")
+    }
+
+    @Test func `an unrecognised scheme is refused under the wording the list carries`() throws {
+        // The entry that made the list unenumerable: a feature built from
+        // whatever string the header happened to hold. Anything outside the
+        // named schemes now falls under one advertised wording, with the name
+        // in the detail where it belongs.
+        let weights = try SyntheticWeights.llama(
+            metadata: [("llama.rope.scaling.type", .string("nope"))])
+        #expect(refusal(weights) == "RoPE scaling")
+    }
+
+    @Test func `a header that spells ordinary RoPE "default" is not refused`() throws {
+        // What a recent `transformers` writes for a model that is *not*
+        // stretched. Refusing it as an unknown scheme rejected a checkpoint this
+        // runtime runs exactly right, which is the failure a gate like this makes
+        // in the other direction.
+        let weights = try SyntheticWeights.llama(
+            metadata: [("rope_scaling.rope_type", .string("default"))])
+        #expect(refusal(weights) == nil)
+        #expect(try ArchitectureSupport(of: weights).scaling == .none)
     }
 }

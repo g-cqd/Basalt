@@ -51,24 +51,34 @@ public struct ArchitectureSupport: Sendable, Hashable {
     public let attentionScale: Float
 
     /// Every feature this runtime detects and declines to run, in the wording
-    /// its refusals use.
+    /// its refusals use — all of them, and nothing that is not thrown.
     ///
     /// Public so that a caller can tell a user what an engine build supports
-    /// without discovering it one refused checkpoint at a time, and so that the
-    /// suite can assert the list has not silently shrunk.
-    public static let refusableFeatures: [String] = [
-        "sliding-window attention",
-        "attention bias",
-        "feed-forward bias",
-        "embedding scaling",
-        "partial RoPE",
-        "logit softcapping",
-        "mixture-of-experts routing",
-        "layer normalisation with a bias",
-        "yarn RoPE scaling",
-        "longrope RoPE scaling",
-        "dynamic RoPE scaling",
-    ]
+    /// without discovering it one refused checkpoint at a time.
+    ///
+    /// **Why the equality is enforced rather than intended.** This list drifted
+    /// twice while nobody noticed, in both directions. Three of its entries
+    /// were the RoPE schemes, whose refusals were built by interpolating the
+    /// scheme's name into a string — so the constant and the thrown value were
+    /// never the same expression and a rename of either would not have shown
+    /// up. Two more refusals, `an empty vocabulary` and the bare `RoPE
+    /// scaling` a flattened header produces, were thrown and never listed at
+    /// all. `ArchitectureSupportTests` now pairs every entry here with a
+    /// checkpoint that provokes it and asserts *set equality* both ways, so an
+    /// entry that stops being thrown and a refusal that stops being advertised
+    /// are the same failure.
+    public static let refusableFeatures: [String] =
+        [
+            "an empty vocabulary",
+            "sliding-window attention",
+            "embedding scaling",
+            "partial RoPE",
+            "logit softcapping",
+            "mixture-of-experts routing",
+            "layer normalisation with a bias",
+            "attention bias",
+            "feed-forward bias",
+        ] + RotaryScaling.refusableFeatures
 
     /// Decides whether this runtime can run `weights`, and prepares what it
     /// needs if it can.

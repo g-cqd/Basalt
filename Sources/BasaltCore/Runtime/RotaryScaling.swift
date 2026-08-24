@@ -227,7 +227,14 @@ extension RotaryScaling {
         let factor = metadata.first(of: [key("rope.scaling.factor"), "rope_scaling.factor"])?
             .floatValue
         switch declared?.lowercased() {
-        case nil, "none":
+        case nil, "none", "default":
+            // `default` is what a recent `transformers` writes into
+            // `rope_scaling.rope_type` for a model that is *not* stretched, and
+            // it is spelled neither `none` nor absent. Refusing it as an unknown
+            // scheme — which is what happened before — rejects a checkpoint this
+            // runtime runs exactly right, which is the other half of getting a
+            // gate like this correct.
+            //
             // llama.cpp also writes a bare linear factor under an older key, and
             // a file with that and no type is a linearly scaled model.
             if let linear = metadata[key("rope.scale_linear")]?.floatValue, linear > 0,
@@ -314,15 +321,49 @@ extension RotaryScaling {
                     "rope_scaling.attention_factor", key("rope.scaling.yarn_attn_factor"),
                     key("rope.scaling.attn_factor"),
                 ])?.floatValue)
-        case let other?:
+        case let other? where Self.unimplementedSchemes.contains(other):
             throw EngineError.unsupportedArchitecture(
                 feature: "\(other) RoPE scaling",
                 detail:
-                    "this runtime implements none, linear and llama3. \(other) needs a term the "
-                    + "forward pass does not have — an attention temperature, a factor "
-                    + "recomputed per sequence length, or a table chosen by prompt length — and "
-                    + "approximating it with linear scaling would change what the model means "
-                    + "rather than how fast it runs")
+                    "this runtime implements none, linear, llama3 and yarn. \(other) needs a term "
+                    + "the forward pass does not have — a factor recomputed per sequence length, "
+                    + "a table chosen by prompt length, or a position stream per section of the "
+                    + "head — and approximating it with linear scaling would change what the "
+                    + "model means rather than how fast it runs")
+        case let other?:
+            // Refused under the generic wording rather than under one built from
+            // the string, so that every feature this file can name is a member
+            // of a finite, advertised set. A refusal nobody can enumerate is a
+            // refusal nobody can be warned about.
+            throw EngineError.unsupportedArchitecture(
+                feature: "RoPE scaling",
+                detail:
+                    "the checkpoint declares a `\(other)` scheme, which this runtime does not "
+                    + "recognise. It implements none, linear, llama3 and yarn; supply "
+                    + "RotaryScaling explicitly if \(other) is one of them under another name")
         }
     }
+
+    /// The long-context schemes this runtime knows exist and does not implement.
+    ///
+    /// Named rather than inferred, so that ``refusableFeatures`` is a constant
+    /// a caller can show a user instead of a set discovered one refused
+    /// checkpoint at a time. Anything outside this list is still refused, under
+    /// the generic ``refusableFeatures`` entry `RoPE scaling`.
+    ///
+    /// `su` is Phi-3's spelling of `longrope`; `mrope` is the multimodal variant
+    /// that rotates sections of a head by different position streams.
+    public static let unimplementedSchemes = ["longrope", "su", "dynamic", "mrope"]
+
+    /// Every wording ``init(metadata:family:)`` can refuse with.
+    ///
+    /// Includes the schemes this runtime *does* implement, because a
+    /// declaration whose parameters are missing or nonsensical is refused too:
+    /// a llama3 object that lost `low_freq_factor` and a yarn object that lost
+    /// the window it was trained on are both models this runtime could run and
+    /// cannot read, and defaulting either one would produce a plausible table
+    /// and a model that has quietly lost its sense of distance.
+    public static let refusableFeatures: [String] =
+        ["RoPE scaling", "linear RoPE scaling", "llama3 RoPE scaling", "yarn RoPE scaling"]
+        + unimplementedSchemes.map { "\($0) RoPE scaling" }
 }
