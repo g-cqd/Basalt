@@ -27,7 +27,7 @@ for i in $(seq 1 "$REPS"); do
     run "$B" "/tmp/ab-b-$i.json"
 done
 
-python3 - "$REPS" "$(basename "$A")" "$(basename "$B")" <<'PY'
+python3 - "$REPS" "${LABEL_A:-A}" "${LABEL_B:-B}" <<'PY'
 import json, statistics, sys
 
 reps, names = int(sys.argv[1]), (sys.argv[2], sys.argv[3])
