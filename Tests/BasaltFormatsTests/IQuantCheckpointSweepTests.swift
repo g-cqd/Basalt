@@ -131,4 +131,76 @@ struct IQuantCheckpointSweepTests {
         }
         #expect(folded.count == Self.expected.count, "a packing appeared that ggml never digested")
     }
+
+    /// Not one tensor of the file is opaque any more.
+    ///
+    /// The check the decoders were written for, stated as the loader sees it:
+    /// `IQ2_M` is a recipe, and before this the file had six packings of which
+    /// five had no decoder. A single `.opaque` here means a tensor nobody can
+    /// read, and the model would fail at that tensor rather than at load.
+    @Test func `every tensor in the checkpoint resolves to a packing this build decodes`() throws {
+        let url = try ModelFixtures.require(
+            Self.checkpoint, "the gemma-4 E4B IQ2_M checkpoint this decoder was written for")
+        let weights = try GGUFFormat.load(at: url)
+        #expect(weights.tensorNames.count == 720)
+
+        var opaque: [String] = []
+        for name in weights.tensorNames {
+            if case .opaque = try weights.view(of: name).quantisation { opaque.append(name) }
+        }
+        #expect(opaque.isEmpty, Comment(rawValue: "undecodable: \(opaque.prefix(5))"))
+    }
+
+    /// And the runtime declines to *run* it, naming the first thing it cannot
+    /// express rather than the family it belongs to.
+    ///
+    /// **Why this is a test and not a gap.** The file decodes, every tensor
+    /// resolves, and the shapes are a llama's everywhere a llama has one — so
+    /// a runtime that simply went ahead would produce fluent text. What stops
+    /// it is that the checkpoint's local and global blocks have different head
+    /// widths, 256 against 512, and this runtime carries one. That is the
+    /// refusal the governing rule asks for: the term is named, not ignored.
+    ///
+    /// Pinned against the real header rather than a synthetic one because the
+    /// synthetic fixture is written by the same hand as the check, and the
+    /// point of this one is that a checkpoint nobody designed for the test
+    /// provokes it.
+    @Test func `the runtime refuses the checkpoint by naming what it cannot express`() throws {
+        let url = try ModelFixtures.require(
+            Self.checkpoint, "the gemma-4 E4B IQ2_M checkpoint this decoder was written for")
+        let weights = try GGUFFormat.load(at: url)
+
+        // The header's own numbers, so the refusal below is anchored to them.
+        #expect(weights.architecture.architecture == "gemma4")
+        #expect(weights.architecture.layerCount == 42)
+        #expect(weights.architecture.embeddingDimension == 2560)
+        #expect(weights.metadata["gemma4.attention.key_length"]?.intValue == 512)
+        #expect(weights.metadata["gemma4.attention.key_length_swa"]?.intValue == 256)
+        // The exact shape of the silence. `attention.key_length` is read as
+        // *the* head width, so this runtime would carry 512 for all 42 blocks —
+        // and 35 of them are 256, which the tensors say plainly: `attn_q` is
+        // [2560, 2048] on a local block against [2560, 4096] on a global one,
+        // over eight heads either way.
+        #expect(weights.architecture.headDimension == 512)
+        #expect(try weights.view(of: "blk.0.attn_q.weight").shape.dimensions == [2560, 2048])
+        #expect(try weights.view(of: "blk.5.attn_q.weight").shape.dimensions == [2560, 4096])
+        #expect(weights.metadata["gemma4.attention.shared_kv_layers"]?.intValue == 18)
+        #expect(weights.contains("per_layer_token_embd.weight"))
+
+        do {
+            _ = try ArchitectureSupport(of: weights)
+            Issue.record(
+                """
+                the checkpoint was accepted; five sixths of its blocks would run at the wrong \
+                head width
+                """)
+        } catch {
+            guard case .unsupportedArchitecture(let feature, _) = error else {
+                Issue.record("refused for the wrong kind of reason: \(error)")
+                return
+            }
+            #expect(feature == "per-layer attention geometry")
+            #expect(ArchitectureSupport.refusableFeatures.contains(feature))
+        }
+    }
 }
