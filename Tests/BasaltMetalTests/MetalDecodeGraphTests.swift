@@ -205,6 +205,16 @@ struct MetalDecodeGraphTests {
         // Sixteen nodes a block for the llama shape, plus the final
         // normalisation and the head.
         #expect(graph.nodes.count == 3 * 16 + 2)
+
+        // And what that costs to run, which is the number this whole exercise
+        // is about. A node is not a kernel launch: attention needs three — the
+        // append, the split reduction and the combine — because a dispatch has
+        // no global barrier and only the boundary between two does. So a
+        // three-block model encodes 3 × 18 + 2 launches, all of them into one
+        // command buffer, committed once.
+        let compiled = try await backend.compile(graph)
+        #expect((compiled as? MetalCompiledGraph)?.stepCount == 3 * 18 + 2)
+        #expect(compiled.coveredNodes == 0..<graph.nodes.count)
     }
 
     @Test
