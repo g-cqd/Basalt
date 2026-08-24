@@ -41,6 +41,14 @@ public protocol GraphBackend: ComputeBackend {
     func compile(_ graph: ComputeGraph) async throws(EngineError) -> any CompiledGraph
 }
 
+extension CompiledGraph {
+    /// Zero — reported rather than absent, so a caller need not ask whether a
+    /// backend can answer before asking what the answer is.
+    ///
+    /// - Complexity: O(1).
+    public var averageDeviceSeconds: Double { 0 }
+}
+
 extension GraphBackend {
     /// Whether every node of `graph` is lowerable and its constants fit.
     ///
@@ -90,6 +98,18 @@ public protocol CompiledGraph: Sendable {
     /// The number that decides whether compiling was worth it. 89-116 µs on the
     /// accelerator, effectively zero on a CPU backend.
     var dispatchOverheadSeconds: Double { get }
+
+    /// What the *device's* own clock says this region's executions cost, as a
+    /// mean over the ones it has run, or zero for a backend that cannot say.
+    ///
+    /// **The number that decides what is left to win.** An execution's wall time
+    /// is host encode, plus device execution, plus the round trip that joins
+    /// them, and the three are removed by entirely different means — an indirect
+    /// command buffer takes the first, a better kernel the second. A wall clock
+    /// alone cannot tell them apart, and on a machine that is not idle it cannot
+    /// be trusted to compare two runs either; the *ratio* of these two numbers
+    /// inside one process can.
+    var averageDeviceSeconds: Double { get }
 
     /// Whether this region can run over `cache`.
     ///

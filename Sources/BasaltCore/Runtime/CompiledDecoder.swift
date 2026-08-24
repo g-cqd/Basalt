@@ -39,6 +39,12 @@ public final class CompiledDecoder: Sendable {
     /// Measured cost of the one submission this makes per token.
     public var dispatchOverheadSeconds: Double { compiled.dispatchOverheadSeconds }
 
+    /// What the device's own clock says a token's region costs, averaged.
+    ///
+    /// Against the wall time of ``logits(token:position:cache:)`` this says how
+    /// much of a token is arithmetic and how much is the host describing it.
+    public var averageDeviceSeconds: Double { compiled.averageDeviceSeconds }
+
     private let compiled: any CompiledGraph
     private let weights: ModelWeights
     private let embeddingName: String

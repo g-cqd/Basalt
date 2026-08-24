@@ -14,10 +14,14 @@ import Synchronization
 /// committed once and waited on once — the arrangement the same probe measured
 /// at 0.47 ms for the same 211 kernels.
 ///
-/// **One encoder, not one per step.** A compute encoder created with the default
-/// dispatch type serialises its dispatches with an implicit barrier between
-/// each, which is exactly the dependency a graph in SSA order needs and is free.
-/// Splitting into an encoder per node would add nothing but encoder setup.
+/// **One encoder, not one per step, and a concurrent one.** A compute encoder
+/// created with the default dispatch type serialises its dispatches with an
+/// implicit barrier between each — which is a dependency an SSA list is entitled
+/// to and far more of one than the graph needs. A block's query, key and value
+/// projections read one normalisation and write three different buffers; so do
+/// its gate and up projections. This encoder is concurrent, and the real
+/// dependencies are put back as one `memoryBarrier` per
+/// ``MetalGraphProgram/groups`` entry.
 ///
 /// ### Concurrency
 /// `Sendable` by way of a `Mutex`, held across the whole submission. That is not
@@ -49,11 +53,54 @@ public final class MetalCompiledGraph: CompiledGraph {
     /// Kernel launches encoded per execution.
     public var stepCount: Int { program.steps.count }
 
+    /// Barriers encoded per execution — one fewer than the number of groups.
+    ///
+    /// Readable because it is what the concurrent encoder buys: a serial encoder
+    /// would insert ``stepCount`` of them.
+    public var barrierCount: Int { Swift.max(program.groups.count - 1, 0) }
+
     let program: MetalGraphProgram
     let context: MetalContext
 
-    /// Submissions made, and the lock that serialises them.
-    private let submissions = Mutex(0)
+
+    /// Submissions made, what the GPU spent on them, and the lock that
+    /// serialises them.
+    ///
+    /// **Kept because the difference between these two numbers is the only
+    /// honest way to say what is left to win.** A token's wall time is host
+    /// encode plus GPU execution plus the round trip that joins them, and those
+    /// three are optimised by completely different means — an indirect command
+    /// buffer removes the first, a better kernel the second. Reading the command
+    /// buffer's own `gpuStartTime` and `gpuEndTime` separates them at a cost of
+    /// two property loads per submission, and it is load-independent in the way
+    /// a wall clock on a busy machine is not: both terms are measured in the same
+    /// process over the same work.
+    private let submissions = Mutex(Accounting())
+
+    /// What every submission so far cost.
+    private struct Accounting {
+        var count = 0
+        var gpuSeconds = 0.0
+        var wallSeconds = 0.0
+    }
+
+    /// Submissions this region has made.
+    public var submissionCount: Int { submissions.withLock(\.count) }
+
+    /// Mean GPU time per submission, in seconds, or zero before the first one.
+    ///
+    ///
+    /// The device's own clock, not the host's: what the command buffer reports
+    /// between the moment the GPU started it and the moment it finished, which
+    /// excludes both the host encode before it and the wait after it.
+    public var averageDeviceSeconds: Double {
+        submissions.withLock { $0.count > 0 ? $0.gpuSeconds / Double($0.count) : 0 }
+    }
+
+    /// Mean wall time per submission — encode, execution and the round trip.
+    public var averageSubmissionSeconds: Double {
+        submissions.withLock { $0.count > 0 ? $0.wallSeconds / Double($0.count) : 0 }
+    }
 
     init(
         program: MetalGraphProgram, context: MetalContext, coveredNodes: Range<Int>,
@@ -123,12 +170,17 @@ public final class MetalCompiledGraph: CompiledGraph {
             targets.append(tensor)
         }
 
-        let failure = submissions.withLock { count -> EngineError? in
-            count += 1
+        let failure = submissions.withLock { accounting -> EngineError? in
+            accounting.count += 1
+            let started = ContinuousClock.now
             do throws(EngineError) {
                 try stage(inputs)
                 let plans = try plan(over: resident)
-                try submit(plans: plans, cache: resident)
+                accounting.gpuSeconds += try submit(plans: plans, cache: resident)
+                let elapsed = ContinuousClock.now - started
+                accounting.wallSeconds +=
+                    Double(elapsed.components.seconds)
+                    + Double(elapsed.components.attoseconds) * 1e-18
                 for index in targets.indices {
                     read(program.outputs[index].buffer, into: &targets[index])
                 }
@@ -158,17 +210,29 @@ public final class MetalCompiledGraph: CompiledGraph {
 
     /// Encodes every step onto one buffer and waits for it.
     ///
+    /// - Returns: what the GPU's own clock says the submission took, so a caller
+    ///   can tell host encode from device execution without a profiler.
     /// - Complexity: O(*steps*) on the host.
     private func submit(
         plans: [MetalKeyValueCache.AppendPlan?], cache: MetalKeyValueCache?
-    ) throws(EngineError) {
+    ) throws(EngineError) -> Double {
         guard let commands = context.queue.makeCommandBuffer(),
-            let encoder = commands.makeComputeCommandEncoder()
+            let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
         else {
             throw refusal("the queue refused a command encoder")
         }
-        for step in program.steps {
-            encode(step, on: encoder, plans: plans, cache: cache)
+        // One barrier per group instead of one between every pair of
+        // dispatches. The groups were computed from what each step reads and
+        // writes, over buffer slots rather than value names, so a recycled
+        // buffer is a dependency here exactly as a shared value is. See
+        // ``MetalGraphProgram/groups``.
+        for (position, group) in program.groups.enumerated() {
+            for index in group {
+                encode(program.steps[index], on: encoder, plans: plans, cache: cache)
+            }
+            if position + 1 < program.groups.count {
+                encoder.memoryBarrier(scope: .buffers)
+            }
         }
         encoder.endEncoding()
         commands.commit()
@@ -176,6 +240,7 @@ public final class MetalCompiledGraph: CompiledGraph {
         if let error = commands.error {
             throw refusal("the region failed: \(error.localizedDescription)")
         }
+        return Swift.max(commands.gpuEndTime - commands.gpuStartTime, 0)
     }
 
     /// The ring parameters every attention node in this region needs, indexed by

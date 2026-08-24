@@ -53,6 +53,27 @@ struct MetalGraphProgram: Sendable {
     /// weights because it is the term that grows with the batch.
     let activationByteCount: Int
 
+    /// Runs of steps with no dependency between them, in order.
+    ///
+    /// **A compute encoder created with the default dispatch type puts an
+    /// implicit barrier between every pair of dispatches**, which is exactly what
+    /// an SSA list needs and is free to ask for — and is also far more ordering
+    /// than the graph actually requires. A block's query, key and value
+    /// projections read the same normalisation and write three different
+    /// buffers; so do its gate and up projections. Serialised, each waits for the
+    /// one before it to drain.
+    ///
+    /// So the encoder is created concurrent and the real dependencies are
+    /// restored explicitly: the steps are cut into runs where no member writes
+    /// what another reads or writes, and one `memoryBarrier` separates each run
+    /// from the next.
+    ///
+    /// **Computed over buffer slots rather than value names**, which is not a
+    /// detail: ``MetalGraphBuilder`` recycles a buffer once the value in it is
+    /// dead, so two steps can share storage while sharing no value. A grouping
+    /// that reasoned about names would call those independent and let them race.
+    let groups: [Range<Int>]
+
     /// Resolves `graph` against `context`.
     ///
     /// - Throws: ``EngineError/unsupportedOperation(backend:operation:)`` naming

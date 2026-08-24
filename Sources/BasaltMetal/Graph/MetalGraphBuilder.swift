@@ -178,7 +178,43 @@ struct MetalGraphBuilder {
         return MetalGraphProgram(
             steps: steps, buffers: buffers, inputs: inputs, outputs: outputs,
             attentionLayers: attentionLayers, cacheRequirement: requirement,
-            residentByteCount: residentByteCount, activationByteCount: activationByteCount)
+            residentByteCount: residentByteCount, activationByteCount: activationByteCount,
+            groups: Self.groups(of: steps))
+    }
+
+    /// Cuts `steps` into runs that may be dispatched concurrently.
+    ///
+    /// Greedy and in order: a step joins the run being built unless it conflicts
+    /// with something already in it, and a conflict is the ordinary one — a write
+    /// against a read, a read against a write, or two writes. Greedy rather than
+    /// a critical-path schedule because the steps are already in dependency order
+    /// and reordering them would buy a little more overlap for a great deal more
+    /// that can go wrong; what this removes is the ~450 implicit barriers a
+    /// serial encoder inserts, not the handful the graph genuinely needs.
+    ///
+    /// - Complexity: O(*steps* · *bindings*).
+    static func groups(of steps: [MetalGraphStep]) -> [Range<Int>] {
+        var groups: [Range<Int>] = []
+        var start = 0
+        var reads: Set<MetalGraphStep.Source> = []
+        var writes: Set<MetalGraphStep.Source> = []
+        for (index, step) in steps.enumerated() {
+            let stepWrites = Set(step.writes)
+            let stepReads = Set(step.reads)
+            let conflicts =
+                !stepWrites.isDisjoint(with: reads) || !stepWrites.isDisjoint(with: writes)
+                || !stepReads.isDisjoint(with: writes)
+            if conflicts, index > start {
+                groups.append(start..<index)
+                start = index
+                reads = []
+                writes = []
+            }
+            reads.formUnion(stepReads)
+            writes.formUnion(stepWrites)
+        }
+        if start < steps.count { groups.append(start..<steps.count) }
+        return groups
     }
 
     /// - Complexity: O(1).

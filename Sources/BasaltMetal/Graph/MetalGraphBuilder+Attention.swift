@@ -107,6 +107,7 @@ extension MetalGraphBuilder {
                 threadgroups: MTLSize(
                     width: (tokens * keyWidth).dividedRoundingUp(by: Self.threadsPerThreadgroup),
                     height: 1, depth: 1),
+                writes: [.cacheKeys, .cacheValues],
                 layer: layer))
 
         let queries = try binding(of: node.inputs[0]).at(0)
@@ -143,7 +144,7 @@ extension MetalGraphBuilder {
                 ],
                 payload: .attention(parameters), payloadIndex: 4,
                 threadgroups: MTLSize(width: heads, height: tokens, depth: chunks),
-                threadgroupMemoryBytes: scratchBytes,
+                writes: [.buffer(partials)], threadgroupMemoryBytes: scratchBytes,
                 layer: layer))
 
         let output = try activation(node.output)
@@ -156,7 +157,7 @@ extension MetalGraphBuilder {
                 ],
                 payload: .attention(parameters), payloadIndex: 2,
                 threadgroups: MTLSize(width: heads, height: tokens, depth: 1),
-                layer: layer))
+                writes: [.buffer(output)], layer: layer))
         // The partials have no ``GraphValue`` and so no lifetime the graph
         // records; they are dead the instant the combine above has read them,
         // and returned here rather than left to accumulate one per block. At 512

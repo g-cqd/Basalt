@@ -108,7 +108,8 @@ extension MetalGraphBuilder {
         if hasResidual == 0 { bindings.append(activationBinding.at(6)) }
 
         let written = residual?.output ?? node.output
-        bindings.append(MetalGraphStep.Binding(.buffer(try activation(written)), at: 2))
+        let destination = try activation(written)
+        bindings.append(MetalGraphStep.Binding(.buffer(destination), at: 2))
         steps.append(
             MetalGraphStep(
                 kernel: .fixed(kernel), bindings: bindings,
@@ -123,7 +124,8 @@ extension MetalGraphBuilder {
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: MetalKernel.rowsPerThreadgroup),
-                    height: 1, depth: 1)))
+                    height: 1, depth: 1),
+                writes: [.buffer(destination)]))
     }
 
     /// The operand of a folded residual add that is not the projection's own
@@ -185,7 +187,8 @@ extension MetalGraphBuilder {
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: MetalKernel.tileEdge),
-                    height: rows.dividedRoundingUp(by: MetalKernel.tileEdge), depth: 1)))
+                    height: rows.dividedRoundingUp(by: MetalKernel.tileEdge), depth: 1),
+                writes: [.buffer(output)]))
     }
 
     /// Unpacks a quantised weight matrix into a resident fp16 buffer, once.

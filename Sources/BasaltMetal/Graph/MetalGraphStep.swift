@@ -83,6 +83,19 @@ struct MetalGraphStep: Sendable {
     let bindings: [Binding]
     let payload: Payload
 
+    /// Which of ``bindings`` this step writes to.
+    ///
+    /// **Required, not derived, and that is the point.** It is what
+    /// ``MetalGraphProgram/groups`` reads to decide which launches may run at
+    /// once, and getting it wrong does not fail — it produces a race whose
+    /// output is fluent. There is no convention that could be trusted instead:
+    /// the destination is binding 2 on a projection, binding 3 on a rotation,
+    /// and two of them on a cache append. So every site states it, and a new
+    /// kernel added without stating it does not compile.
+    ///
+    /// Everything in ``bindings`` and not here is a read.
+    let writes: [Source]
+
     /// The encoder index the payload is set at.
     let payloadIndex: Int
 
@@ -98,15 +111,24 @@ struct MetalGraphStep: Sendable {
 
     init(
         kernel: Kernel, bindings: [Binding], payload: Payload, payloadIndex: Int,
-        threadgroups: MTLSize, threadgroupMemoryBytes: Int = 0, layer: Int? = nil
+        threadgroups: MTLSize, writes: [Source], threadgroupMemoryBytes: Int = 0,
+        layer: Int? = nil
     ) {
         self.kernel = kernel
         self.bindings = bindings
         self.payload = payload
         self.payloadIndex = payloadIndex
         self.threadgroups = threadgroups
+        self.writes = writes
         self.threadgroupMemoryBytes = threadgroupMemoryBytes
         self.layer = layer
+    }
+
+    /// The sources this step reads.
+    ///
+    /// - Complexity: O(*bindings*), which is at most six.
+    var reads: [Source] {
+        bindings.map(\.source).filter { source in !writes.contains(source) }
     }
 }
 

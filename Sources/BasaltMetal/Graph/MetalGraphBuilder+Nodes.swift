@@ -93,7 +93,8 @@ extension MetalGraphBuilder {
                         rowLength: UInt32(rowLength), rowCount: UInt32(rowCount),
                         hasGain: hasGain, epsilon: epsilon)),
                 payloadIndex: 3,
-                threadgroups: MTLSize(width: rowCount, height: 1, depth: 1)))
+                threadgroups: MTLSize(width: rowCount, height: 1, depth: 1),
+                writes: [.buffer(output)]))
     }
 
     /// An activation, alone or multiplied by the value the node after it gates
@@ -130,7 +131,8 @@ extension MetalGraphBuilder {
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: count.dividedRoundingUp(by: Self.threadsPerThreadgroup), height: 1,
-                    depth: 1)))
+                    depth: 1),
+                writes: [.buffer(output)]))
     }
 
     /// The gated counterpart of a pointwise activation.
@@ -188,7 +190,8 @@ extension MetalGraphBuilder {
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: count.dividedRoundingUp(by: Self.threadsPerThreadgroup), height: 1,
-                    depth: 1)))
+                    depth: 1),
+                writes: [.buffer(output)]))
     }
 
     // MARK: - Rotation
@@ -246,6 +249,7 @@ extension MetalGraphBuilder {
                 payloadIndex: 4,
                 threadgroups: MTLSize(
                     width: pairs.dividedRoundingUp(by: Self.threadsPerThreadgroup), height: 1,
-                    depth: 1)))
+                    depth: 1),
+                writes: [.buffer(output)]))
     }
 }

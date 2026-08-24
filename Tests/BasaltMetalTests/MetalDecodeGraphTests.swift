@@ -297,6 +297,51 @@ struct MetalDecodeGraphTests {
     }
 
     @Test
+    func `no concurrent group holds two steps that touch the same buffer`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        var fixture = GraphFixtures(
+            width: 24, heads: 4, keyValueHeads: 2, headDimension: 6, feedForward: 10, layers: 3)
+        fixture.fill()
+        let weights = try fixture.build()
+        let support = try ArchitectureSupport(of: weights)
+        let graph = try DecodeGraph.lower(
+            of: weights, support: support, layerCount: 3, outputNorm: "output_norm.weight",
+            head: "output.weight")
+        guard let compiled = try await backend.compile(graph) as? MetalCompiledGraph else {
+            Issue.record("the decode step did not compile")
+            return
+        }
+        let program = compiled.program
+
+        // The invariant the concurrent encoder rests on, checked directly rather
+        // than inferred from output being right: within a group nothing writes
+        // what another step reads or writes. Getting this wrong does not throw —
+        // it races, and a race here produces fluent text.
+        for group in program.groups {
+            var reads: Set<MetalGraphStep.Source> = []
+            var writes: Set<MetalGraphStep.Source> = []
+            for index in group {
+                let step = program.steps[index]
+                let stepWrites = Set(step.writes)
+                #expect(stepWrites.isDisjoint(with: writes), "two writers in one group")
+                #expect(stepWrites.isDisjoint(with: reads), "a write beside a read")
+                #expect(Set(step.reads).isDisjoint(with: writes), "a read beside a write")
+                reads.formUnion(step.reads)
+                writes.formUnion(stepWrites)
+            }
+        }
+        // And the groups cover every step exactly once, in order — a step left
+        // out would simply never run.
+        #expect(program.groups.map(\.count).reduce(0, +) == program.steps.count)
+        #expect(program.groups.first?.lowerBound == 0)
+        #expect(program.groups.last?.upperBound == program.steps.count)
+        // Worth having fewer of them than steps, which is the whole point: a
+        // block's three query/key/value projections read one normalisation and
+        // write three different buffers.
+        #expect(compiled.barrierCount < compiled.stepCount - 1)
+    }
+
+    @Test
     func `a batched region reuses activation buffers instead of one per value`()
         async throws
     {
