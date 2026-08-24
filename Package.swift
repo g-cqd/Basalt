@@ -45,6 +45,11 @@ let package = Package(
         // to leave the whole thing out of its binary rather than link a
         // coprocessor that was removed from the silicon.
         .library(name: "BasaltAMX", targets: ["BasaltAMX"]),
+        // BNNS. Public API throughout, no resources, no private symbols — the
+        // one accelerator backend with nothing to isolate. It is a separate
+        // product only so that a client can pick precisely which frameworks it
+        // links, which is the same reason every other backend is one.
+        .library(name: "BasaltAccelerate", targets: ["BasaltAccelerate"]),
     ],
     dependencies: [
         // The standard's benchmark requirement, and the only way to produce the
@@ -171,6 +176,23 @@ let package = Package(
         .target(
             name: "BasaltAMX", dependencies: ["BasaltCore", "CBasaltAMX"],
             swiftSettings: .strict),
+        // BNNS. `BNNSMatMul` reaches the same coprocessor through public API and
+        // is the only fp16 matrix multiply Accelerate offers: there is no
+        // `cblas_hgemm` in this build's BLAS at all.
+        //
+        // C for a reason that has nothing to do with what the API can express
+        // and everything to do with this package's build settings: `BNNSMatMul`
+        // is deprecated, warnings are errors, and Swift only suppresses a
+        // deprecation inside a declaration that is itself deprecated — so the
+        // suppression would be viral all the way out to the public method. One
+        // translation unit that acknowledges the deprecation where it is true
+        // costs less than marking this package's own API deprecated.
+        .target(
+            name: "CBasaltBNNS",
+            linkerSettings: [.linkedFramework("Accelerate")]),
+        .target(
+            name: "BasaltAccelerate", dependencies: ["BasaltCore", "CBasaltBNNS"],
+            swiftSettings: .strict),
         // Per-block energy and exact DRAM byte counters, from IOReport. C for
         // the same reason as the bridge: the entry points are exported by
         // `libIOReport.dylib` and declared in no SDK header.
@@ -218,6 +240,12 @@ let package = Package(
             // the C entry points and check things the Swift surface deliberately
             // hides — the untransposed orientation, the packer on its own.
             dependencies: ["BasaltAMX", "CBasaltAMX", "BasaltCore", "BasaltBackends"],
+            swiftSettings: .strict),
+        .testTarget(
+            name: "BasaltAccelerateTests",
+            // `CBasaltBNNS` is named directly so the availability probe can be
+            // checked on its own, separately from the backend that wraps it.
+            dependencies: ["BasaltAccelerate", "CBasaltBNNS", "BasaltCore", "BasaltBackends"],
             swiftSettings: .strict),
         .testTarget(
             name: "BasaltMetalTests",
