@@ -23,6 +23,9 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
     case q5_1
     /// llama.cpp `Q8_0`: 32 weights, one fp16 scale, 8 bits each.
     case q8_0
+    /// llama.cpp `Q3_K`: 256 weights at 3 bits — two bits in a packed plane and
+    /// the third in a bitmask — with 6-bit scales under one fp16.
+    case q3_K
     /// llama.cpp `Q4_K`: a 256-weight super-block of eight 32-weight sub-blocks,
     /// each with a 6-bit scale and a 6-bit minimum, under one fp16 pair.
     case q4_K
@@ -32,6 +35,19 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
     /// llama.cpp `Q6_K`: 256 weights at 6 bits, with per-16 int8 scales under
     /// one fp16.
     case q6_K
+
+    /// llama.cpp `IQ2_S`: 256 weights at 2.5 bits, each group of eight being an
+    /// index into a 1024-point lattice plus eight sign bits.
+    case iq2_S
+    /// llama.cpp `IQ3_XXS`: 256 weights at ~3.06 bits, groups of four indexing a
+    /// 256-point lattice with the signs packed seven bits to the group.
+    case iq3_XXS
+    /// llama.cpp `IQ3_S`: 256 weights at ~3.44 bits over a 512-point lattice,
+    /// with a full sign byte per eight weights.
+    case iq3_S
+    /// llama.cpp `IQ4_XS`: 256 weights at ~4.25 bits, each a 4-bit index into
+    /// sixteen non-uniformly spaced levels.
+    case iq4_XS
 
     /// MLX affine quantisation: `bits` per weight, one fp16 scale and one fp16
     /// bias per `groupSize` weights.
@@ -62,7 +78,8 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
         switch self {
         case .none: 1
         case .q4_0, .q4_1, .q5_0, .q5_1, .q8_0: 32
-        case .q4_K, .q5_K, .q6_K: 256
+        case .q3_K, .q4_K, .q5_K, .q6_K: 256
+        case .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS: 256
         case .mlxAffine(_, let groupSize): groupSize
         case .opaque(_, let elements, _): elements
         }
@@ -86,12 +103,24 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
         case .q5_1: 2 + 2 + 4 + 16
         // d(fp16) + 32 int8
         case .q8_0: 2 + 32
+        // 256 high bits + 256 low 2-bit pairs + 12 packed 6-bit scales + d(fp16)
+        case .q3_K: 32 + 64 + 12 + 2
         // d(fp16) + dmin(fp16) + 12 packed 6-bit scale/min pairs + 256 nibbles
         case .q4_K: 2 + 2 + 12 + 128
         // Q4_K plus a 256-bit high plane
         case .q5_K: 2 + 2 + 12 + 32 + 128
         // 256 low nibbles + 256 high 2-bit pairs + 16 int8 scales + d(fp16)
         case .q6_K: 128 + 64 + 16 + 2
+        // d(fp16) + 256 low lattice-index bytes + 8 high-bit pairs + 32 sign
+        // bytes + 8 packed scale nibbles. The sign bytes live inside `qs`,
+        // which is why 64 bytes hold 32 indices and 32 sign bytes.
+        case .iq2_S: 2 + 64 + 8 + 8
+        // d(fp16) + 64 lattice indices + 32 bytes of packed scales and signs
+        case .iq3_XXS: 2 + 96
+        // d(fp16) + 64 lattice indices + 8 high bits + 32 signs + 4 scales
+        case .iq3_S: 2 + 64 + 8 + 32 + 4
+        // d(fp16) + a 16-bit high-scale plane + 4 low-scale bytes + 256 nibbles
+        case .iq4_XS: 2 + 2 + 4 + 128
         // Packed weights only. MLX stores the scale and the bias as *separate
         // tensors* — `layer.weight`, `layer.scales`, `layer.biases` — rather
         // than inside the block the way ggml does, so the block here is the

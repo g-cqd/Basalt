@@ -9,11 +9,15 @@ import BasaltCore
 /// that uses an unimplemented packing for one tensor and a known one for the
 /// rest is then diagnosable rather than opaque.
 ///
-/// The i-quants (`IQ2_XXS` through `IQ4_XS`) are deliberately absent. They
-/// depend on lookup tables of learned lattice points, they are slower to decode
-/// than the K-quants, and their value is at bit rates below 3 — which on a
-/// 16 GiB machine means a model large enough that the KV cache is the binding
-/// constraint anyway.
+/// Four of the i-quants are here and three are not, and the line between them
+/// is which ones a checkpoint on this machine actually contains. `IQ2_S`,
+/// `IQ3_XXS`, `IQ3_S` and `IQ4_XS` are the packings an `IQ2_M` mix is built
+/// from — the label names a *recipe*, not a `ggml_type`, and no type of that
+/// name exists — so a file labelled `IQ2_M` needs all four plus `Q3_K` and
+/// `Q4_K` before a single tensor of it can be read. `IQ2_XXS`, `IQ2_XS` and
+/// `IQ1_S`/`IQ1_M` remain sized-but-undecoded for the same reason the whole
+/// family used to be: nothing here needs them yet, and an unimplemented tag is
+/// diagnosable rather than silent.
 public enum GGMLType: Sendable, Hashable {
     case f32
     case f16
@@ -23,9 +27,14 @@ public enum GGMLType: Sendable, Hashable {
     case q5_0
     case q5_1
     case q8_0
+    case q3_K
     case q4_K
     case q5_K
     case q6_K
+    case iq3_XXS
+    case iq3_S
+    case iq2_S
+    case iq4_XS
 
     /// A tag whose block *size* is known but whose decoding is not
     /// implemented — the i-quants and the odd corners of `ggml.h`.
@@ -50,9 +59,14 @@ public enum GGMLType: Sendable, Hashable {
         case 6: self = .q5_0
         case 7: self = .q5_1
         case 8: self = .q8_0
+        case 11: self = .q3_K
         case 12: self = .q4_K
         case 13: self = .q5_K
         case 14: self = .q6_K
+        case 18: self = .iq3_XXS
+        case 21: self = .iq3_S
+        case 22: self = .iq2_S
+        case 23: self = .iq4_XS
         case 30: self = .bf16
         default:
             if let (name, elements, bytes) = Self.knownSizes[raw] {
@@ -69,23 +83,18 @@ public enum GGMLType: Sendable, Hashable {
     /// offsets stay verifiable, every other tensor stays readable, and the
     /// failure moves to the moment someone asks for that tensor's values.
     ///
-    /// The i-quants are absent by choice, not oversight: they need lookup
-    /// tables of learned lattice points, they decode more slowly than the
-    /// K-quants, and their advantage appears below 3 bits per weight — a rate
-    /// at which, on a 16 GiB machine, the KV cache binds before the weights do.
+    /// The remaining i-quants are absent by choice, not oversight: the two-bit
+    /// pair and the one-bit pair index lattices this build does not carry, and
+    /// no checkpoint here uses them. Sizing them keeps such a file loadable and
+    /// moves the failure to whoever asks for that tensor's values.
     private static let knownSizes: [UInt32: (String, Int, Int)] = [
         9: ("ggml_type 9 (Q8_1)", 32, 36),
         10: ("ggml_type 10 (Q2_K)", 256, 84),
-        11: ("ggml_type 11 (Q3_K)", 256, 110),
         15: ("ggml_type 15 (Q8_K)", 256, 292),
         16: ("ggml_type 16 (IQ2_XXS)", 256, 66),
         17: ("ggml_type 17 (IQ2_XS)", 256, 74),
-        18: ("ggml_type 18 (IQ3_XXS)", 256, 98),
         19: ("ggml_type 19 (IQ1_S)", 256, 50),
         20: ("ggml_type 20 (IQ4_NL)", 32, 18),
-        21: ("ggml_type 21 (IQ3_S)", 256, 110),
-        22: ("ggml_type 22 (IQ2_S)", 256, 82),
-        23: ("ggml_type 23 (IQ4_XS)", 256, 136),
         24: ("ggml_type 24 (I8)", 1, 1),
         25: ("ggml_type 25 (I16)", 1, 2),
         26: ("ggml_type 26 (I32)", 1, 4),
@@ -104,9 +113,14 @@ public enum GGMLType: Sendable, Hashable {
         case .q5_0: 6
         case .q5_1: 7
         case .q8_0: 8
+        case .q3_K: 11
         case .q4_K: 12
         case .q5_K: 13
         case .q6_K: 14
+        case .iq3_XXS: 18
+        case .iq3_S: 21
+        case .iq2_S: 22
+        case .iq4_XS: 23
         case .bf16: 30
         case .known(let tag, _, _, _): tag
         case .unknown(let raw): raw
@@ -128,9 +142,14 @@ public enum GGMLType: Sendable, Hashable {
         case .q5_0: .q5_0
         case .q5_1: .q5_1
         case .q8_0: .q8_0
+        case .q3_K: .q3_K
         case .q4_K: .q4_K
         case .q5_K: .q5_K
         case .q6_K: .q6_K
+        case .iq3_XXS: .iq3_XXS
+        case .iq3_S: .iq3_S
+        case .iq2_S: .iq2_S
+        case .iq4_XS: .iq4_XS
         case .known(_, let name, let elements, let bytes):
             .opaque(name: name, blockElementCount: elements, blockByteCount: bytes)
         case .unknown(let raw):

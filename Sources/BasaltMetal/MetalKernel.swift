@@ -140,6 +140,15 @@ struct MetalPacking: Sendable {
                     weightsPerUnit: 4, hasSiblingPlanes: true)
             default: nil
             }
+        // Decoded on the CPU only, for now. `nil` here is the documented way to
+        // say that: the dispatcher routes these to a backend that unpacks them
+        // rather than failing, so the checkpoint runs. A lattice decoder is a
+        // dependent load per group of weights — a scattered read into an 8 KiB
+        // table, not the contiguous four-byte run the comment above is built
+        // around — so the packing that makes the K-quant kernels fast does not
+        // carry over and a GPU version is its own piece of work, with its own
+        // measurement.
+        case .q3_K, .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS: nil
         case .none, .opaque: nil
         }
     }
