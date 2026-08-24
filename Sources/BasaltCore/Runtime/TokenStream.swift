@@ -155,8 +155,7 @@ public struct TokenStream: AsyncSequence, Sendable {
             // forbids back above negative infinity.
             if let constraint { try constraint.mask(&logits) }
 
-            let token = SamplingPolicy.draw(
-                from: options.policy.distribution(from: logits), using: &generator)
+            let token = options.policy.token(from: logits, using: &generator)
             tokens.append(token)
             emitted += 1
             try constraint?.advance(to: token)
