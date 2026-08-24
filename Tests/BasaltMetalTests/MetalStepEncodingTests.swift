@@ -31,8 +31,12 @@ struct MetalStepEncodingTests {
     /// kernels at different indices and only one of the two collides.
     private static let widths = [1, 24]
 
-    /// The program of a whole step for a llama-shaped model at `tokenCount`.
-    private func steps(layers: Int, tokenCount: Int = 1) async throws -> MetalGraphProgram? {
+    /// The compiled region of a whole step for a llama-shaped model at
+    /// `tokenCount`.
+    ///
+    /// The region rather than its program, because the replay has to say which
+    /// pipeline *object* a step wanted and only the region knows the table.
+    private func region(layers: Int, tokenCount: Int = 1) async throws -> MetalCompiledGraph? {
         guard let backend = MetalFixtures.backend() else { return nil }
         var fixture = GraphFixtures(
             width: 32, heads: 4, keyValueHeads: 2, headDimension: 8, feedForward: 12,
@@ -44,40 +48,80 @@ struct MetalStepEncodingTests {
             of: weights, support: support, layerCount: layers,
             outputNorm: "output_norm.weight",
             head: tokenCount == 1 ? "output.weight" : nil, tokenCount: tokenCount)
-        return (try await backend.compile(graph) as? MetalCompiledGraph)?.program
+        return try await backend.compile(graph) as? MetalCompiledGraph
     }
 
-    /// The bindings step `index` issues.
-    private func encodingBindings(
-        _ program: MetalGraphProgram, _ index: Int
-    ) -> [MetalGraphStep.Binding] {
-        program.encodings[index].bindings
+    /// What ends up in one slot of the encoder's buffer table.
+    ///
+    /// Object identity rather than the ``MetalGraphStep/Source`` that named it,
+    /// because identity is what the kernel actually reads: two sources that
+    /// resolve to the same `MTLBuffer` are the same binding however they were
+    /// spelled, and an encoding that resolved one of them wrongly would compare
+    /// equal on the symbol and differ on the buffer.
+    private enum Bound: Hashable {
+        case buffer(ObjectIdentifier)
+        case keys
+        case values
+        case unresolved
+    }
+
+    /// What the full, unreduced step would leave at its index.
+    private func bound(
+        _ source: MetalGraphStep.Source, in program: MetalGraphProgram
+    ) -> Bound {
+        switch source {
+        case .buffer(let slot):
+            slot < program.buffers.count
+                ? .buffer(ObjectIdentifier(program.buffers[slot].buffer)) : .unresolved
+        case .cacheKeys: .keys
+        case .cacheValues: .values
+        }
+    }
+
+    /// What the reduced encoding actually binds.
+    private func bound(_ binding: MetalStepEncoding.Binding) -> Bound {
+        switch binding.plane {
+        case .keys: .keys
+        case .values: .values
+        case .none: binding.buffer.map { .buffer(ObjectIdentifier($0)) } ?? .unresolved
+        }
     }
 
     @Test(arguments: widths)
     func `replaying the reduced encoding reaches the state the full one would`(
         tokenCount: Int
     ) async throws {
-        guard let program = try await steps(layers: 4, tokenCount: tokenCount) else { return }
-        var reduced: [Int: MetalGraphStep.Source] = [:]
-        var full: [Int: MetalGraphStep.Source] = [:]
-        var selected: MetalGraphStep.Kernel?
-        var scratch: MetalGraphStep.Scratch = .none
+        guard let compiled = try await region(layers: 4, tokenCount: tokenCount) else { return }
+        let program = compiled.program
+        var reduced: [Int: Bound] = [:]
+        var full: [Int: Bound] = [:]
+        var selected: ObjectIdentifier?
+        var scratch: Int?
         for (index, step) in program.steps.enumerated() {
-            for binding in encodingBindings(program, index) { reduced[binding.index] = binding.source }
-            for binding in step.bindings { full[binding.index] = binding.source }
-            if program.encodings[index].selectsPipeline { selected = step.kernel }
-            if program.encodings[index].setsScratch { scratch = step.scratch }
+            let encoding = program.encodings[index]
+            for binding in encoding.bindings { reduced[binding.index] = bound(binding) }
+            for binding in step.bindings { full[binding.index] = bound(binding.source, in: program) }
+            if let pipeline = encoding.pipeline {
+                selected = ObjectIdentifier(pipeline.of(.float16))
+            }
+            if let length = encoding.scratch { scratch = length.float16 }
             // Every buffer this step reads must be bound to what it named, and
             // the pipeline in force must be the one it asked for.
             for binding in step.bindings {
                 #expect(
-                    reduced[binding.index] == binding.source,
+                    reduced[binding.index] == bound(binding.source, in: program),
                     "step \(index) reads a stale binding at index \(binding.index)")
             }
-            #expect(selected == step.kernel, "step \(index) runs under another kernel")
+            let wanted = MetalStepEncoding.variants(of: step.kernel).float16
+            #expect(
+                selected == ObjectIdentifier(compiled.context.pipeline(wanted)),
+                "step \(index) runs under another kernel")
             if step.scratch != .none {
-                #expect(scratch == step.scratch, "step \(index) runs on another scratch length")
+                #expect(
+                    scratch
+                        == MetalStepEncoding.scratchLength(
+                            of: step.scratch, elementBytes: TensorDataType.float16.byteWidth),
+                    "step \(index) runs on another scratch length")
             }
             // And then the constant lands, in the same table, evicting whatever
             // was at its index — on both sides, because both sides set it.
@@ -93,19 +137,19 @@ struct MetalStepEncodingTests {
     func `a region repeats itself, and the repetition is what is removed`(
         tokenCount: Int
     ) async throws {
-        guard let program = try await steps(layers: 4, tokenCount: tokenCount) else { return }
+        guard let compiled = try await region(layers: 4, tokenCount: tokenCount) else { return }
+        let program = compiled.program
         let stated = program.steps.reduce(0) { $0 + $1.bindings.count }
         let issued = program.encodings.reduce(0) { $0 + $1.bindings.count }
-        let pipelines = program.encodings.filter(\.selectsPipeline).count
+        let pipelines = program.encodings.filter { $0.pipeline != nil }.count
         // Worth doing at all: a region that never repeated itself would gain
         // nothing here, and this one does. Measured on the 30-block model this
         // engine is benchmarked against, the reduction is 1657 bindings to 1447
-        // and 452 pipeline selections to 332 — 0.95 ms of host encode a token
-        // to 0.89.
+        // and 452 pipeline selections to 332.
         #expect(issued < stated)
         #expect(pipelines < program.steps.count)
         // And the first step can skip nothing, because nothing precedes it.
         #expect(program.encodings.first?.bindings.count == program.steps.first?.bindings.count)
-        #expect(program.encodings.first?.selectsPipeline == true)
+        #expect(program.encodings.first?.pipeline != nil)
     }
 }

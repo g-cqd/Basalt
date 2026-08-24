@@ -16,6 +16,7 @@ struct Arguments {
     var addBeginOfSequence: Bool?
     var ignoreEndOfSequence = false
     var measurePrefill = false
+    var profileHost = 0
     var backends = "metal,reference"
     var cacheBudgetBytes = 1 << 31
     var label = ""
@@ -41,6 +42,8 @@ struct Arguments {
             case "--no-bos": arguments.addBeginOfSequence = false
             case "--ignore-eos": arguments.ignoreEndOfSequence = true
             case "--measure-prefill": arguments.measurePrefill = true
+            case "--profile-host":
+                arguments.profileHost = Int(try value("--profile-host")) ?? 0
             case "--backends": arguments.backends = try value("--backends")
             case "--cache-budget": arguments.cacheBudgetBytes = Int(try value("--cache-budget")) ?? (1 << 31)
             case "--label": arguments.label = try value("--label")
@@ -64,6 +67,8 @@ struct Arguments {
               --prefill-chunk N tokens per prefill forward pass (default: whole prompt,
                                 which is what makes prefill one measurable phase)
               --measure-prefill time an isolated prefill on a fresh cache before generating
+              --profile-host N  after generating, itemise a decode step's host time over N
+                                further steps (needs N spare positions in the context)
               --bos/--no-bos    override the checkpoint's own BOS preference
               --ignore-eos      keep generating past a terminator, so the token count is fixed
               --backends LIST   comma-separated from metal,reference,sme (default metal,reference)

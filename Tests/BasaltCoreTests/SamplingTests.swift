@@ -164,4 +164,81 @@ struct SamplingTests {
         #expect(sut == logits)
         #expect(!RepetitionPenalties.none.isActive)
     }
+
+    // MARK: - The vectorised argmax
+
+    /// Lengths that exercise every boundary the four-lane loop has: shorter than
+    /// a vector, exactly one, one past one, and a realistic vocabulary with each
+    /// remainder.
+    private static let widths = [0, 1, 3, 4, 5, 7, 8, 49152, 49153, 49154, 49155]
+
+    @Test(arguments: widths)
+    func `the vectorised argmax is the scalar one, index for index`(width: Int) {
+        var generator = SeededGenerator(seed: 0x5EED)
+        // Deliberately coarse: rounding to a few distinct values makes exact
+        // ties common, which is the case the lane reduction has to get right and
+        // which uniform floats would almost never produce.
+        for coarseness in [1, 4, 4096] {
+            let row = (0..<width).map { _ in
+                Float((generator.next() % UInt64(coarseness)).magnitude) - Float(coarseness / 2)
+            }
+            #expect(
+                SamplingPolicy.argmax(row) == SamplingPolicy.scalarArgmax(row),
+                "width \(width), \(coarseness) distinct values")
+        }
+    }
+
+    @Test func `the argmax of a row with no maximum is zero, as the loop's is`() {
+        // A diverged model produces these, and `>` is false against NaN in every
+        // lane — so nothing wins and the answer must still be an index.
+        let allNaN = [Float](repeating: .nan, count: 49152)
+        #expect(SamplingPolicy.argmax(allNaN) == 0)
+        #expect(SamplingPolicy.argmax(allNaN) == SamplingPolicy.scalarArgmax(allNaN))
+
+        // A single finite value among NaNs must still be found, wherever it sits
+        // relative to the vectorised bound.
+        for at in [0, 1, 4, 7, 49151] {
+            var row = allNaN
+            row[at] = 1
+            #expect(SamplingPolicy.argmax(row) == at, "the only number is at \(at)")
+        }
+    }
+
+    @Test func `a tie is broken by the lower index across lanes as within one`() {
+        // 0 and 5 tie: different lanes, and the earlier index must win.
+        var row = [Float](repeating: -1, count: 12)
+        row[0] = 9
+        row[5] = 9
+        #expect(SamplingPolicy.argmax(row) == 0)
+        // 6 and 10 tie: also different lanes, neither of them lane zero.
+        row = [Float](repeating: -1, count: 12)
+        row[10] = 9
+        row[6] = 9
+        #expect(SamplingPolicy.argmax(row) == 6)
+    }
+
+    @Test func `greedy picks the argmax and still advances the random stream`() {
+        var viaToken = SeededGenerator(seed: 7)
+        var viaDraw = SeededGenerator(seed: 7)
+        let chosen = SamplingPolicy.greedy.token(from: logits, using: &viaToken)
+        let drawn = SamplingPolicy.draw(
+            from: SamplingPolicy.greedy.distribution(from: logits), using: &viaDraw)
+        #expect(chosen == drawn, "the short path must choose what the long one chose")
+        // And the two generators must be in the same place afterwards, or a
+        // speculative run and a plain one diverge at the first non-greedy draw.
+        #expect(viaToken.next() == viaDraw.next())
+    }
+
+    @Test(arguments: [Float(0.7), 1.0, 1.6])
+    func `a temperature draw is unchanged by the short path`(temperature: Float) {
+        var viaToken = SeededGenerator(seed: 11)
+        var viaDraw = SeededGenerator(seed: 11)
+        let policy = SamplingPolicy.temperature(temperature)
+        for _ in 0..<32 {
+            #expect(
+                policy.token(from: logits, using: &viaToken)
+                    == SamplingPolicy.draw(
+                        from: policy.distribution(from: logits), using: &viaDraw))
+        }
+    }
 }

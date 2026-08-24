@@ -9,55 +9,61 @@ import Metal
 /// buffers the kernel declares, one small constant, and a threadgroup count that
 /// was computed at compile time.
 extension MetalCompiledGraph {
+    /// The two cache planes and the element type that selects a kernel,
+    /// resolved once for a whole submission.
+    ///
+    /// A cache is a per-call argument, so these are the only three things a step
+    /// cannot have resolved at compile time — and they are the same three for
+    /// every step of one submission. Reading them once turns what was a branch
+    /// and two optional-chained property loads per binding into a register.
+    struct Residency {
+        let keys: (any MTLBuffer)?
+        let values: (any MTLBuffer)?
+        let element: TensorDataType
+        let capacity: UInt32
+
+        init(_ cache: MetalKeyValueCache?) {
+            keys = cache?.planes.keys
+            values = cache?.planes.values
+            element = cache?.elementType ?? .float32
+            capacity = UInt32(cache?.shape.capacity ?? 0)
+        }
+    }
+
     /// Encodes one step.
+    ///
+    /// Reads exactly one array element. Everything it needs — the pipeline
+    /// object, each binding's buffer, the scratch length, the threadgroup
+    /// geometry — was resolved when the region was compiled; see
+    /// ``MetalStepEncoding``.
     ///
     /// - Complexity: O(*bindings*), which is at most six.
     func encode(
         _ index: Int, on encoder: any MTLComputeCommandEncoder,
-        plans: [MetalKeyValueCache.AppendPlan?], cache: MetalKeyValueCache?
+        plans: [MetalKeyValueCache.AppendPlan?], residency: Residency
     ) {
-        let step = program.steps[index]
         let encoding = program.encodings[index]
-        let kernel: MetalKernel
-        switch step.kernel {
-        case .fixed(let named): kernel = named
-        case .cacheAppend:
-            kernel = cache?.elementType == .float32 ? .appendCacheFloat32 : .appendCacheFloat16
-        case .attention:
-            kernel = cache?.elementType == .float32 ? .attentionFloat32 : .attentionFloat16
-        case .attentionFlash:
-            kernel =
-                cache?.elementType == .float32
-                ? .attentionFlashFloat32 : .attentionFlashFloat16
-        }
-        if encoding.selectsPipeline {
-            encoder.setComputePipelineState(context.pipeline(kernel))
+        if let pipeline = encoding.pipeline {
+            encoder.setComputePipelineState(pipeline.of(residency.element))
         }
         for binding in encoding.bindings {
             let buffer: (any MTLBuffer)?
-            switch binding.source {
-            case .buffer(let index): buffer = program.buffers[index].buffer
-            case .cacheKeys: buffer = cache?.planes.keys
-            case .cacheValues: buffer = cache?.planes.values
+            switch binding.plane {
+            case .none: buffer = binding.buffer
+            case .keys: buffer = residency.keys
+            case .values: buffer = residency.values
             }
             guard let buffer else { continue }
             encoder.setBuffer(buffer, offset: 0, index: binding.index)
         }
-        switch encoding.setsScratch ? step.scratch : .none {
-        case .none: break
-        case .fixed(let bytes): encoder.setThreadgroupMemoryLength(bytes, index: 0)
-        case .flash(let headDimension):
-            let layout = FlashAttentionLayout(
-                headDimension: headDimension,
-                elementBytes: (cache?.elementType ?? .float32).byteWidth)
-            encoder.setThreadgroupMemoryLength(layout.byteCount, index: 0)
+        if let scratch = encoding.scratch {
+            encoder.setThreadgroupMemoryLength(
+                residency.element == .float32 ? scratch.float32 : scratch.float16, index: 0)
         }
-        let plan = step.layer.flatMap { $0 < plans.count ? plans[$0] : nil }
-        setPayload(step, on: encoder, plan: plan, cache: cache)
+        let plan = encoding.layer.flatMap { $0 < plans.count ? plans[$0] : nil }
+        setPayload(encoding, on: encoder, plan: plan, capacity: residency.capacity)
         encoder.dispatchThreadgroups(
-            step.threadgroups,
-            threadsPerThreadgroup: MTLSize(
-                width: kernel.threadsPerThreadgroup, height: 1, depth: 1))
+            encoding.threadgroups, threadsPerThreadgroup: encoding.threadsPerThreadgroup)
     }
 
     /// Sets the step's constant, filling in the ring state a token decides.
@@ -69,8 +75,8 @@ extension MetalCompiledGraph {
     ///
     /// - Complexity: O(1).
     private func setPayload(
-        _ step: MetalGraphStep, on encoder: any MTLComputeCommandEncoder,
-        plan: MetalKeyValueCache.AppendPlan?, cache: MetalKeyValueCache?
+        _ step: MetalStepEncoding, on encoder: any MTLComputeCommandEncoder,
+        plan: MetalKeyValueCache.AppendPlan?, capacity: UInt32
     ) {
         switch step.payload {
         case .gemv(var parameters):
@@ -92,12 +98,12 @@ extension MetalCompiledGraph {
                 &parameters, length: MemoryLayout<ElementwiseParams>.stride,
                 index: step.payloadIndex)
         case .append(var parameters):
-            parameters.capacity = UInt32(cache?.shape.capacity ?? 0)
+            parameters.capacity = capacity
             parameters.slot = UInt32(plan?.slot ?? 0)
             unsafe encoder.setBytes(
                 &parameters, length: MemoryLayout<CacheParams>.stride, index: step.payloadIndex)
         case .attention(var parameters):
-            parameters.capacity = UInt32(cache?.shape.capacity ?? 0)
+            parameters.capacity = capacity
             parameters.length = UInt32(plan?.length ?? 0)
             parameters.start = UInt32(plan?.start ?? 0)
             unsafe encoder.setBytes(

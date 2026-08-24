@@ -1,7 +1,8 @@
 import BasaltCore
+import Metal
 
-/// What one step has to say to the encoder, given what the step before it left
-/// said.
+/// Everything one step says to the encoder, resolved as far as a compiled region
+/// can resolve it.
 ///
 /// **A compute encoder is a state machine, and a region says the same thing to
 /// it about six hundred times a token.** A pipeline stays selected until another
@@ -13,28 +14,85 @@ import BasaltCore
 /// index it left.
 ///
 /// The redundancy is decided **when the region is compiled**, not per token,
-/// because the step list and every binding in it are fixed by then. Encoding a
-/// step therefore costs the calls it genuinely changes and no test at all —
-/// which is the same reason ``MetalGraphStep`` resolves its pipeline and its
-/// constants at compile time.
+/// because the step list and every binding in it are fixed by then.
 ///
-/// **The two bindings that arrive per call are still comparable at compile
-/// time**: a cache is supplied per execution, but it is one cache for the whole
-/// submission, so two steps naming ``MetalGraphStep/Source/cacheKeys`` at the
-/// same index bind the same buffer whichever cache arrives. The same holds for
-/// the pipeline: ``MetalGraphStep/Kernel/attention`` resolves by the cache's
-/// element type, and within one submission that is a constant.
-struct MetalStepEncoding: Sendable {
+/// **And so is everything else the encoder needs.** This type began as three
+/// booleans consulted alongside ``MetalGraphStep``, which meant encoding a step
+/// read two arrays and copied a struct holding two more — four retain/release
+/// pairs per step, times five hundred and forty steps, for values that never
+/// change after compilation. It now carries the whole instruction: the pipeline
+/// object itself rather than a key to look it up by, the threadgroup geometry
+/// already built, the scratch length already computed, and each binding's
+/// `MTLBuffer` already resolved. Encoding a step reads one array element and
+/// makes only the calls that step genuinely changes.
+///
+/// **The two things that cannot be resolved at compile time are both constant
+/// within a submission**, which is why they are still resolved once rather than
+/// per step: a cache arrives per call, so ``MetalGraphStep/Source/cacheKeys``
+/// names a buffer instead of holding one, and the pipeline and scratch length of
+/// a cache-touching kernel depend on the cache's element type — so both variants
+/// are held and one branch picks between them.
+///
+/// ### Concurrency
+/// `@unchecked Sendable` for the reason ``MetalBufferBox`` gives: `MTLBuffer`
+/// and `MTLComputePipelineState` are not annotated by the macOS 27 SDK, and
+/// these references are written once at compilation and only ever read
+/// afterwards.
+struct MetalStepEncoding: @unchecked Sendable {
+    /// A buffer binding with its device buffer already found.
+    struct Binding {
+        /// The buffer, or `nil` when it is one of the cache's two planes.
+        let buffer: (any MTLBuffer)?
+        /// Which plane, when ``buffer`` is `nil`.
+        let plane: Plane
+        /// The encoder index the kernel declares it at.
+        let index: Int
+
+        enum Plane { case none, keys, values }
+    }
+
+    /// A kernel resolved to the pipeline objects it can become.
+    ///
+    /// Two, not one, because four of this module's kernels come in an fp16 and
+    /// an fp32 form chosen by the cache — and a cache is a per-call argument.
+    /// Holding both costs two references per step and removes a dictionary
+    /// lookup, hashing a `String`, from three hundred and thirty-two steps a
+    /// token.
+    struct Pipeline {
+        let float32: any MTLComputePipelineState
+        let float16: any MTLComputePipelineState
+
+        /// - Complexity: O(1).
+        func of(_ element: TensorDataType) -> any MTLComputePipelineState {
+            element == .float32 ? float32 : float16
+        }
+    }
+
     /// The bindings that differ from what is already bound at their index.
-    let bindings: [MetalGraphStep.Binding]
+    let bindings: [Binding]
 
-    /// Whether the pipeline differs from the one already selected.
-    let selectsPipeline: Bool
+    /// The pipeline to select, or `nil` when the step before selected the same.
+    let pipeline: Pipeline?
 
-    /// Whether the threadgroup memory length differs from the one already set.
-    let setsScratch: Bool
+    /// Dynamic threadgroup memory to set, by cache element type, or `nil` when
+    /// the step before it set the same length — or when the kernel declares its
+    /// own and never reads this.
+    let scratch: (float32: Int, float16: Int)?
 
-    /// Reduces every step against the state the ones before it leave behind.
+    /// The step's constant, already built.
+    let payload: MetalGraphStep.Payload
+
+    /// The encoder index the payload is set at.
+    let payloadIndex: Int
+
+    /// Which block's cache this step touches, for the two forms that touch one.
+    let layer: Int?
+
+    let threadgroups: MTLSize
+    let threadsPerThreadgroup: MTLSize
+
+    /// Reduces every step against the state the ones before it leave behind, and
+    /// resolves what is left against `context` and `buffers`.
     ///
     /// Order matters and is the encoder's: ``MetalGraphProgram/groups`` are
     /// contiguous ranges taken in order, so the encoding order is exactly the
@@ -53,18 +111,20 @@ struct MetalStepEncoding: Sendable {
     /// at index 3.
     ///
     /// - Complexity: O(*steps* · *bindings*), once per compilation.
-    static func plan(_ steps: [MetalGraphStep]) -> [MetalStepEncoding] {
+    static func plan(
+        _ steps: [MetalGraphStep], context: MetalContext, buffers: [MetalBufferBox]
+    ) -> [MetalStepEncoding] {
         var bound: [Int: MetalGraphStep.Source] = [:]
         var selected: MetalGraphStep.Kernel?
         var scratch: MetalGraphStep.Scratch = .none
         var planned: [MetalStepEncoding] = []
         planned.reserveCapacity(steps.count)
         for step in steps {
-            var changed: [MetalGraphStep.Binding] = []
+            var changed: [Binding] = []
             changed.reserveCapacity(step.bindings.count)
             for binding in step.bindings where bound[binding.index] != binding.source {
                 bound[binding.index] = binding.source
-                changed.append(binding)
+                changed.append(resolve(binding, buffers: buffers))
             }
             for index in step.constantIndices { bound[index] = nil }
             // A step whose scratch is `.none` declares its own threadgroup
@@ -72,12 +132,90 @@ struct MetalStepEncoding: Sendable {
             // it is harmless and is left alone.
             let wantsScratch = step.scratch != .none && step.scratch != scratch
             if wantsScratch { scratch = step.scratch }
+            let kernels = variants(of: step.kernel)
             planned.append(
                 MetalStepEncoding(
-                    bindings: changed, selectsPipeline: selected != step.kernel,
-                    setsScratch: wantsScratch))
+                    bindings: changed,
+                    pipeline: selected == step.kernel
+                        ? nil
+                        : Pipeline(
+                            float32: context.pipeline(kernels.float32),
+                            float16: context.pipeline(kernels.float16)),
+                    scratch: wantsScratch ? lengths(of: step.scratch) : nil,
+                    payload: step.payload, payloadIndex: step.payloadIndex, layer: step.layer,
+                    threadgroups: step.threadgroups,
+                    threadsPerThreadgroup: MTLSize(
+                        width: kernels.float32.threadsPerThreadgroup, height: 1, depth: 1)))
             selected = step.kernel
         }
         return planned
+    }
+
+    /// - Complexity: O(1).
+    private static func resolve(
+        _ binding: MetalGraphStep.Binding, buffers: [MetalBufferBox]
+    ) -> Binding {
+        switch binding.source {
+        case .buffer(let index):
+            return Binding(buffer: buffers[index].buffer, plane: .none, index: binding.index)
+        case .cacheKeys:
+            return Binding(buffer: nil, plane: .keys, index: binding.index)
+        case .cacheValues:
+            return Binding(buffer: nil, plane: .values, index: binding.index)
+        }
+    }
+
+    /// The fp32 and fp16 kernels a step's family resolves to.
+    ///
+    /// A fixed kernel is both, which keeps the branch at encode time uniform
+    /// rather than making it a three-way test.
+    ///
+    /// Not private because the replay test needs to say what pipeline a step
+    /// *wanted*, and a step that skips its selection no longer carries one.
+    ///
+    /// - Complexity: O(1).
+    static func variants(
+        of kernel: MetalGraphStep.Kernel
+    ) -> (float32: MetalKernel, float16: MetalKernel) {
+        switch kernel {
+        case .fixed(let named): (named, named)
+        case .cacheAppend: (.appendCacheFloat32, .appendCacheFloat16)
+        case .attention: (.attentionFloat32, .attentionFloat16)
+        case .attentionFlash: (.attentionFlashFloat32, .attentionFlashFloat16)
+        }
+    }
+
+    /// The threadgroup memory a step needs, by cache element type.
+    ///
+    /// Only the flash kernel's differs between the two: it stores its staged
+    /// query and its softmax weights in the *cache's* element type, because the
+    /// matrix units take both operands of a multiply at one type.
+    ///
+    /// - Complexity: O(1).
+    private static func lengths(
+        of scratch: MetalGraphStep.Scratch
+    ) -> (float32: Int, float16: Int)? {
+        guard scratch != .none else { return nil }
+        return (
+            scratchLength(of: scratch, elementBytes: TensorDataType.float32.byteWidth),
+            scratchLength(of: scratch, elementBytes: TensorDataType.float16.byteWidth)
+        )
+    }
+
+    /// Threadgroup memory `scratch` needs for a cache of this element width.
+    ///
+    /// Not private because the replay test asserts the reduced encoding sets the
+    /// same length the unreduced one would, and a step that skips its
+    /// `setThreadgroupMemoryLength` no longer carries the number.
+    ///
+    /// - Complexity: O(1).
+    static func scratchLength(of scratch: MetalGraphStep.Scratch, elementBytes: Int) -> Int {
+        switch scratch {
+        case .none: 0
+        case .fixed(let bytes): bytes
+        case .flash(let headDimension):
+            FlashAttentionLayout(headDimension: headDimension, elementBytes: elementBytes)
+                .byteCount
+        }
     }
 }

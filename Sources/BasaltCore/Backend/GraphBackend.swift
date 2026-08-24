@@ -47,6 +47,21 @@ extension CompiledGraph {
     ///
     /// - Complexity: O(1).
     public var averageDeviceSeconds: Double { 0 }
+
+    /// Zero, for the same reason ``averageDeviceSeconds`` is.
+    ///
+    /// - Complexity: O(1).
+    public var averageSubmissionSeconds: Double { 0 }
+
+    /// Zero, for the same reason ``averageDeviceSeconds`` is.
+    ///
+    /// - Complexity: O(1).
+    public var averageEncodeSeconds: Double { 0 }
+
+    /// Zero, matching the means it would otherwise qualify.
+    ///
+    /// - Complexity: O(1).
+    public var submissionCount: Int { 0 }
 }
 
 extension GraphBackend {
@@ -110,6 +125,39 @@ public protocol CompiledGraph: Sendable {
     /// be trusted to compare two runs either; the *ratio* of these two numbers
     /// inside one process can.
     var averageDeviceSeconds: Double { get }
+
+    /// What the *host's* clock says one execution costs, from the first byte
+    /// staged to the moment the device reports it done, as a mean.
+    ///
+    /// The other half of the split ``averageDeviceSeconds`` starts. Their
+    /// difference is the host's own contribution — describing the work, handing
+    /// it over, and being told it finished — which is the term an indirect
+    /// command buffer or a cheaper binding removes and a better kernel does not.
+    /// Reported apart from the caller's wall clock because a caller times the
+    /// read-back and the sampler too, and those are removed by different means
+    /// again.
+    ///
+    /// Zero for a backend that cannot say, which is the same answer
+    /// ``averageDeviceSeconds`` gives.
+    var averageSubmissionSeconds: Double { get }
+
+    /// What the host spends *describing* one execution, as a mean.
+    ///
+    /// Contained in ``averageSubmissionSeconds``, and the part of it a caller
+    /// can do something about by encoding differently. The remainder — that mean
+    /// less this and less ``averageDeviceSeconds`` — is the round trip to the
+    /// device and back, which is removed by submitting less often rather than by
+    /// saying less. Zero for a backend that cannot say.
+    var averageEncodeSeconds: Double { get }
+
+    /// How many executions the means above are means *over*.
+    ///
+    /// A mean without its count cannot be differenced, and differencing is what
+    /// a profiler does: to say what one window of executions cost when the
+    /// counters have been running since load, a caller needs both endpoints and
+    /// the number of samples between them. Zero for a backend that does not
+    /// count.
+    var submissionCount: Int { get }
 
     /// Whether this region can run over `cache`.
     ///

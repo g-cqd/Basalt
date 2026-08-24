@@ -82,6 +82,46 @@ public enum SamplingPolicy: Sendable, Hashable {
         }
     }
 
+    /// The token this policy chooses from `logits`.
+    ///
+    /// **Why this exists next to ``distribution(from:)`` rather than on top of
+    /// it.** Greedy decoding does not need a distribution and building one is
+    /// not free: at 49152 entries it allocates and zeroes 192 KiB, writes a
+    /// single 1 into it, and then has ``draw(from:using:)`` walk the zeroes
+    /// looking for it — three passes over the vocabulary and a large allocation,
+    /// per token, to compute an argmax. Measured at 178 µs a token against a
+    /// decode budget where the whole GPU costs 4.3 ms, which made the sampler
+    /// the second largest host term in a decode step.
+    ///
+    /// Speculation still needs the distribution, and asks for it: the acceptance
+    /// test compares the draft's probability of a token against the target's and
+    /// neither is recoverable from a draw. This is the path for callers that
+    /// only want the token.
+    ///
+    /// **One draw is taken from `generator` whatever the policy**, including
+    /// greedy, which does not use it. That is deliberate and load-bearing:
+    /// speculation's correctness argument is that the accepted prefix matches
+    /// what the target alone would have produced *under the same policy and the
+    /// same random stream*, and a greedy step that silently declined to advance
+    /// the stream would put a speculative run and a plain one out of step at the
+    /// first non-greedy draw after it.
+    ///
+    /// - Returns: an index into `logits`, or zero for an empty row.
+    /// - Complexity: O(*vocabulary*), one pass for ``greedy`` and three
+    ///   otherwise.
+    public func token(
+        from logits: [Float], using generator: inout some RandomNumberGenerator
+    ) -> Int {
+        guard !logits.isEmpty else { return 0 }
+        switch self {
+        case .greedy:
+            _ = generator.next()
+            return Self.argmax(logits)
+        case .temperature, .configured:
+            return Self.draw(from: distribution(from: logits), using: &generator)
+        }
+    }
+
     /// The index of the largest value, lowest index winning a tie.
     ///
     /// Public because it is what "the model's answer" means for anyone
@@ -92,8 +132,70 @@ public enum SamplingPolicy: Sendable, Hashable {
     /// bit-identical, and a decoder whose answer then depended on iteration
     /// order would not be reproducible.
     ///
-    /// - Complexity: O(*n*).
+    /// **Four lanes, and the tie rule is what makes that safe.** Lane `j` sees
+    /// indices `j, j+4, j+8, …` and keeps the earliest index attaining *its*
+    /// maximum, because the update test is strictly greater. The global maximum
+    /// is attained in at least one lane, every such lane reports its own
+    /// earliest occurrence, and the reduction takes the smallest index among the
+    /// lanes holding the largest value — which is the earliest occurrence
+    /// overall. So the vectorised answer is the scalar one, index for index, and
+    /// not merely "some maximum".
+    ///
+    /// A row of all-NaN has no maximum. `>` is false against NaN in every lane,
+    /// so nothing updates and the answer is zero — the same answer the scalar
+    /// loop gives, and stated here because it is a real row: a model that
+    /// diverged produces one.
+    ///
+    /// - Complexity: O(*n*), one pass.
     public static func argmax(_ values: [Float]) -> Int {
+        let count = values.count
+        // A row longer than an `Int32` can index has no business in a sampler,
+        // and the lane counters below are `Int32`. Answered by the plain loop
+        // rather than by a trap.
+        guard count > 4, count <= Int(Int32.max) else { return scalarArgmax(values) }
+
+        var largest = SIMD4<Float>(repeating: -.infinity)
+        // `Int32.max` marks "this lane never saw anything above -infinity", so a
+        // row with no maximum reduces to no winner rather than to lane zero.
+        var winner = SIMD4<Int32>(repeating: .max)
+        var lanes = SIMD4<Int32>(0, 1, 2, 3)
+        let vectorised = count & ~3
+        values.withUnsafeBufferPointer { buffer in
+            var index = 0
+            while index < vectorised {
+                let chunk = unsafe SIMD4<Float>(
+                    buffer[index], buffer[index + 1], buffer[index + 2], buffer[index + 3])
+                let better = chunk .> largest
+                largest.replace(with: chunk, where: better)
+                winner.replace(with: lanes, where: better)
+                lanes &+= SIMD4<Int32>(repeating: 4)
+                index += 4
+            }
+        }
+
+        var best = -Float.infinity
+        var at = Int32.max
+        for lane in 0..<4
+        where largest[lane] > best || (largest[lane] == best && winner[lane] < at) {
+            best = largest[lane]
+            at = winner[lane]
+        }
+        // The tail runs after every vectorised index, so the strict `>` keeps an
+        // earlier winner exactly as the scalar loop would.
+        var chosen = at == .max ? 0 : Int(at)
+        var ceiling = at == .max ? -Float.infinity : best
+        for tail in vectorised..<count where values[tail] > ceiling {
+            ceiling = values[tail]
+            chosen = tail
+        }
+        return chosen
+    }
+
+    /// The definition ``argmax(_:)`` is checked against, and its answer for a
+    /// row too short or too long to vectorise.
+    ///
+    /// - Complexity: O(*n*).
+    static func scalarArgmax(_ values: [Float]) -> Int {
         var best = 0
         var largest = -Float.infinity
         for index in 0..<values.count where values[index] > largest {

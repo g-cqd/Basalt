@@ -83,8 +83,7 @@ extension LanguageModel {
                 positions: Array(covered..<tokens.count), cache: cache)
             covered = tokens.count
             forwards += 1
-            let token = SamplingPolicy.draw(
-                from: policy.distribution(from: logits), using: &generator)
+            let token = policy.token(from: logits, using: &generator)
             tokens.append(token)
             emitted.append(token)
             if stopTokens.contains(token) { break }

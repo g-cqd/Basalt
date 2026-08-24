@@ -222,6 +222,10 @@ struct BasaltRun {
 
         let stream = try prepared.stream(prompt: promptTokens, options: options, cache: cache)
 
+        // Read before the first token, so the generation's own submissions can
+        // be differenced out of counters that have been running since load.
+        let costBefore = prepared.compiledDecoder.map(SubmissionCost.init(of:))
+
         let meter = basalt_meter_start()
         let generationStart = ContinuousClock.now
         var iterator = stream.makeAsyncIterator()
@@ -254,6 +258,28 @@ struct BasaltRun {
         case .constraintSatisfied: finish = "constraint_satisfied"
         case .cancelled: finish = "cancelled"
         case nil: finish = "unterminated"
+        }
+
+        // MARK: Host profile
+
+        // After the generation, so it neither perturbs the timings above nor
+        // pays the cold costs they already absorbed.
+        var profile: HostProfile?
+        if arguments.profileHost > 0, let decoder = prepared.compiledDecoder,
+            let costBefore, let last = generated.last
+        {
+            let firstPosition = promptTokens.count + generated.count
+            let room = capacity - firstPosition - 1
+            if room >= arguments.profileHost {
+                profile = try HostProfile.measure(
+                    decoder: decoder, cache: cache, policy: options.policy,
+                    generation: SubmissionCost(of: decoder).since(costBefore), token: last,
+                    firstPosition: firstPosition, iterations: arguments.profileHost)
+            } else {
+                let note = "host profile skipped: \(room) spare positions, "
+                    + "needs \(arguments.profileHost)\n"
+                FileHandle.standardError.write(Data(note.utf8))
+            }
         }
 
         // MARK: Text
@@ -321,6 +347,7 @@ struct BasaltRun {
             "decode_nodes":\(prepared.compiledDecoder?.nodeCount ?? 0),\
             "prefill_device_seconds":\(String(format: "%.9f", prefillDeviceSeconds)),\
             "prefill_widths":[\(prefillWidths)]},
+            "host_profile":\(profile?.json ?? "null"),
             "timing":{"load_seconds":\(String(format: "%.9f", loadSeconds)),\
             "prefill_seconds":\(prefillSeconds.map { String(format: "%.9f", $0) } ?? "null"),\
             "time_to_first_token_seconds":\
