@@ -50,6 +50,17 @@ let package = Package(
         // product only so that a client can pick precisely which frameworks it
         // links, which is the same reason every other backend is one.
         .library(name: "BasaltAccelerate", targets: ["BasaltAccelerate"]),
+        // `MPSMatrixMultiplication`. Public API, but it pulls in
+        // MetalPerformanceShaders, which a caller that only wants the hand-written
+        // kernels in ``BasaltMetal`` has no reason to load.
+        .library(name: "BasaltMPS", targets: ["BasaltMPS"]),
+        // MPSGraph, kept apart from ``BasaltMPS`` for the reason ``BasaltANE`` is
+        // kept apart from everything: it is the only target here that reaches a
+        // private key. Forcing a graph onto the GPU needs
+        // `MPSGraphCompilationDescriptor.allowedComputeDevices`, which is
+        // declared in no SDK header and is set by key-value coding. A client that
+        // must name no private API links ``BasaltMPS`` and not this.
+        .library(name: "BasaltMPSGraph", targets: ["BasaltMPSGraph"]),
     ],
     dependencies: [
         // The standard's benchmark requirement, and the only way to produce the
@@ -193,6 +204,15 @@ let package = Package(
         .target(
             name: "BasaltAccelerate", dependencies: ["BasaltCore", "CBasaltBNNS"],
             swiftSettings: .strict),
+        .target(name: "BasaltMPS", dependencies: ["BasaltCore"], swiftSettings: .strict),
+        // Depends on ``BasaltMPS`` for the device context and the zero-copy
+        // weight wrapper, which are the same VM arithmetic either way. The
+        // separation that matters is the other direction: nothing in
+        // ``BasaltMPS`` names a private symbol, so a client that must stay clean
+        // links that and not this.
+        .target(
+            name: "BasaltMPSGraph", dependencies: ["BasaltCore", "BasaltMPS"],
+            swiftSettings: .strict),
         // Per-block energy and exact DRAM byte counters, from IOReport. C for
         // the same reason as the bridge: the entry points are exported by
         // `libIOReport.dylib` and declared in no SDK header.
@@ -246,6 +266,14 @@ let package = Package(
             // `CBasaltBNNS` is named directly so the availability probe can be
             // checked on its own, separately from the backend that wraps it.
             dependencies: ["BasaltAccelerate", "CBasaltBNNS", "BasaltCore", "BasaltBackends"],
+            swiftSettings: .strict),
+        // One suite for both Metal Performance Shaders backends. They are
+        // separate *targets* so a client can decline the private key, but they
+        // are judged against the same oracle at the same tolerances and share
+        // their fixtures.
+        .testTarget(
+            name: "BasaltMPSTests",
+            dependencies: ["BasaltMPS", "BasaltMPSGraph", "BasaltCore", "BasaltBackends"],
             swiftSettings: .strict),
         .testTarget(
             name: "BasaltMetalTests",
