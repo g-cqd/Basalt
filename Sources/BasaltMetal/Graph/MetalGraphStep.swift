@@ -12,7 +12,7 @@ import Metal
 /// millisecond.
 struct MetalGraphStep: Sendable {
     /// Which kernel, or which family when the choice depends on the cache.
-    enum Kernel: Sendable {
+    enum Kernel: Sendable, Equatable {
         case fixed(MetalKernel)
         /// `kv_append_f16` or `kv_append_f32`, by the cache's element type.
         case cacheAppend
@@ -113,7 +113,7 @@ struct MetalGraphStep: Sendable {
     /// softmax weights in the *cache's* element type — the matrix units take
     /// both operands of a multiply at one type — and a region is compiled once
     /// and handed a cache per call.
-    enum Scratch: Sendable {
+    enum Scratch: Sendable, Equatable {
         /// The kernel declares its own.
         case none
         case fixed(Int)
@@ -147,6 +147,19 @@ struct MetalGraphStep: Sendable {
     /// - Complexity: O(*bindings*), which is at most six.
     var reads: [Source] {
         bindings.map(\.source).filter { source in !writes.contains(source) }
+    }
+
+    /// The argument-table indices this step's constants occupy.
+    ///
+    /// **Spelled out because `setBytes` is a binding.** It does not write to a
+    /// table of its own; it puts a scratch allocation in the buffer table at the
+    /// index it is given, evicting whatever was bound there. Only
+    /// ``Payload/gemm(_:weightOffset:)`` takes two.
+    ///
+    /// - Complexity: O(1).
+    var constantIndices: [Int] {
+        if case .gemm = payload { return [payloadIndex, payloadIndex + 1] }
+        return [payloadIndex]
     }
 }
 

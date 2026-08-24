@@ -176,7 +176,8 @@ struct MetalGraphBuilder {
                 ))
         }
         return MetalGraphProgram(
-            steps: steps, buffers: buffers, inputs: inputs, outputs: outputs,
+            steps: steps, encodings: MetalStepEncoding.plan(steps), buffers: buffers,
+            inputs: inputs, outputs: outputs,
             attentionLayers: attentionLayers, cacheRequirement: requirement,
             residentByteCount: residentByteCount, activationByteCount: activationByteCount,
             groups: Self.groups(of: steps))

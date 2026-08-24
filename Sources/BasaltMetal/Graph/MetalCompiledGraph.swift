@@ -228,7 +228,7 @@ public final class MetalCompiledGraph: CompiledGraph {
         // ``MetalGraphProgram/groups``.
         for (position, group) in program.groups.enumerated() {
             for index in group {
-                encode(program.steps[index], on: encoder, plans: plans, cache: cache)
+                encode(index, on: encoder, plans: plans, cache: cache)
             }
             if position + 1 < program.groups.count {
                 encoder.memoryBarrier(scope: .buffers)

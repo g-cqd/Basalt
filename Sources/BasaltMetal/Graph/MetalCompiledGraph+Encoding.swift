@@ -13,9 +13,11 @@ extension MetalCompiledGraph {
     ///
     /// - Complexity: O(*bindings*), which is at most six.
     func encode(
-        _ step: MetalGraphStep, on encoder: any MTLComputeCommandEncoder,
+        _ index: Int, on encoder: any MTLComputeCommandEncoder,
         plans: [MetalKeyValueCache.AppendPlan?], cache: MetalKeyValueCache?
     ) {
+        let step = program.steps[index]
+        let encoding = program.encodings[index]
         let kernel: MetalKernel
         switch step.kernel {
         case .fixed(let named): kernel = named
@@ -28,8 +30,10 @@ extension MetalCompiledGraph {
                 cache?.elementType == .float32
                 ? .attentionFlashFloat32 : .attentionFlashFloat16
         }
-        encoder.setComputePipelineState(context.pipeline(kernel))
-        for binding in step.bindings {
+        if encoding.selectsPipeline {
+            encoder.setComputePipelineState(context.pipeline(kernel))
+        }
+        for binding in encoding.bindings {
             let buffer: (any MTLBuffer)?
             switch binding.source {
             case .buffer(let index): buffer = program.buffers[index].buffer
@@ -39,7 +43,7 @@ extension MetalCompiledGraph {
             guard let buffer else { continue }
             encoder.setBuffer(buffer, offset: 0, index: binding.index)
         }
-        switch step.scratch {
+        switch encoding.setsScratch ? step.scratch : .none {
         case .none: break
         case .fixed(let bytes): encoder.setThreadgroupMemoryLength(bytes, index: 0)
         case .flash(let headDimension):

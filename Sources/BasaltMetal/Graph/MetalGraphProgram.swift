@@ -26,6 +26,11 @@ import Metal
 ///   and it grows with the prompt while the weights do not.
 struct MetalGraphProgram: Sendable {
     let steps: [MetalGraphStep]
+
+    /// What each step actually has to set, having removed everything the step
+    /// before it already left bound. One entry per ``steps`` entry, in the same
+    /// order — see ``MetalStepEncoding``.
+    let encodings: [MetalStepEncoding]
     let buffers: [MetalBufferBox]
 
     /// Values written per execution, with the buffer and byte count each needs.
