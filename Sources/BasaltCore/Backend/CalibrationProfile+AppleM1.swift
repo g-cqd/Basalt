@@ -68,7 +68,9 @@ extension CalibrationProfile {
 
             // Hand-written register-tiled Metal: the floor of the GPU range,
             // and the reason a naive Metal port of a CPU kernel is a
-            // pessimisation rather than an optimisation.
+            // pessimisation rather than an optimisation. No backend in this
+            // package claims this entry; it is kept because it is the measured
+            // evidence for why ``BasaltMetal`` uses the matrix instructions.
             "gpu.metal.registerTiled": PerformanceProfile(
                 throughputGFLOPS: [.float32: 259.0],
                 achievedBandwidthGBs: 56.6,
@@ -76,13 +78,72 @@ extension CalibrationProfile {
                 provenance: "gpu.m gemm_f32_reg, command-buffer GPU timer, median of 7",
             ),
 
-            // The same GPU, the same shapes, using the matrix instructions:
-            // 4.8x the register-tiled kernel.
+            // ``BasaltMetal``. The GEMM rates are the probe's, from the same
+            // 64x64 `simdgroup_matrix` geometry this backend ships; the
+            // bandwidth and the submission cost are re-measured through the
+            // backend itself, on wall clock around verified output.
+            //
+            // **Why 51.4 and not the 21-36 GB/s the quantised kernels reach.**
+            // This field is a *bandwidth*, and a bandwidth may only be measured
+            // where bandwidth is the limit. Dense fp16 decode is: a size sweep
+            // from 32 to 256 MiB is a straight line at 51.4 GB/s of weight bytes
+            // once the dispatch floor is subtracted, which independently
+            // corroborates the probe's 55-59 GB/s GPU-timer figure. The
+            // quantised kernels reach 21-36 GB/s at 8192x4096, and that is *not*
+            // a bandwidth measurement — they sit at 22-34 picoseconds per weight
+            // whatever the packing, which is a decode-work limit, and recording
+            // it here would label a compute ceiling as a memory one.
+            //
+            // The honest consequence is a gap this three-number model cannot
+            // express: one `throughputGFLOPS` per precision cannot say that
+            // unpacking Q4_K costs more arithmetic per weight than reading fp16,
+            // so a quantised decode step is priced optimistically. The roofline
+            // still gets the *ordering* right, which is what the dispatcher
+            // needs, and the size sweep is recorded below so the next author can
+            // see the shortfall rather than rediscover it.
+            //
+            // What did *not* happen is the oracle's inversion. Fewer bytes still
+            // means less time here: at 8192x4096 Q4_K takes 885 µs against 1676
+            // for the same shape in dense fp16. The CPU oracle has that backwards
+            // — 15 ms in Q4_K against 11 in fp32 — because it materialises a
+            // weight row before multiplying it, and nothing here ever does.
+            //
+            // The submission figure is the soft one: 0.15 ms is the intercept of
+            // a whole synchronous dispatch-and-wait round trip once the weight
+            // wrap is cached, against the probe's 80 µs for the dispatch alone on
+            // a quiet machine. The larger number is recorded because it is what a
+            // caller actually pays, and because at 32 layers it is the term that
+            // decides whether a per-operation GPU backend can carry decode at all
+            // — the same argument the accelerator's 89-116 µs makes below.
+            //
+            // Wrapping the weights is cached rather than repeated, and that is
+            // not a micro-optimisation. `bytesNoCopy` copies nothing but wires
+            // the pages, which measured about 21 µs per MiB: on a 256 MiB tensor
+            // that was 5.5 ms of wiring against 5.5 ms of arithmetic, so half the
+            // time went to being handed weights that had not moved since the last
+            // token. Wrapping once per model instead took the same GEMV from 11.0
+            // to 6.7 ms.
             "gpu.metal.simdgroup": PerformanceProfile(
                 throughputGFLOPS: [.float16: 1244.0, .float32: 900.0],
-                achievedBandwidthGBs: 56.6,
-                submissionOverheadSeconds: 0.000_08,
-                provenance: "gpu.m gemm_f16_simd (simdgroup_matrix 64x64), GPU timer, median of 7",
+                achievedBandwidthGBs: 51.4,
+                submissionOverheadSeconds: 0.000_15,
+                provenance: "BasaltMetal through Benchmarks/MetalBenchmarks, wall clock around "
+                    + "verified output, median of 7 windows of 20; this machine, load average "
+                    + "3.5-5.5 (never idle: a second toolchain built throughout, so every time "
+                    + "here is an upper bound). GEMM from gpu.m gemm_f16_simd, unchanged. "
+                    + "Dense f16 decode GEMV, GB/s of weight bytes: 34 at 4096x4096, 37 at "
+                    + "8192x4096, 39 at 11008x4096, 39 at 16384x8192; the kernel alone, with "
+                    + "the per-call plumbing excluded, is a 51.4 GB/s stream plus a fixed "
+                    + "floor, which corroborates the probe's 55-59 GPU-timer figure. "
+                    + "Quantised decode GEMV at 8192x4096: q8_0 35.5, q5_1 29.8, q5_0 27.9, "
+                    + "q4_1 27.7, q5_K 24.3, q6_K 24.2, q4_0 23.2, q4_K 21.3 GB/s of packed "
+                    + "bytes, i.e. 22-34 ps per weight whatever the packing — a decode-work "
+                    + "limit, not a memory one. **The oracle's inversion is gone**: at "
+                    + "3072x3072 decode, q4_K takes 614 µs against 1063 for fp32 on the same "
+                    + "backend, where the oracle takes 15 ms against 11. Zero-copy itself "
+                    + "costs nothing measurable once cached: weights wrapped from mapped pages "
+                    + "measured 36.3/40.1/42.1/48.8 GB/s against 36.9/40.0/43.1/48.3 for "
+                    + "buffers Metal allocated itself",
             ),
 
             "gpu.mps": PerformanceProfile(

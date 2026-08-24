@@ -1,0 +1,210 @@
+import BasaltBackends
+import BasaltCore
+import Foundation
+import Testing
+
+@testable import BasaltMetal
+
+/// Every kernel against ``ReferenceBackend``, which unpacks the same bytes and
+/// multiplies them in scalar Swift.
+///
+/// **On tolerances.** These are not exact comparisons and must not be. The
+/// oracle accumulates in fp32 straight down a row; the GPU accumulates in fp32
+/// per lane and then reduces across a simdgroup, which is a different summation
+/// order. Reassociating a sum of `k` fp32 terms changes the answer, so the gate
+/// is a relative error against the magnitude of the operands rather than an
+/// equality. The decoders themselves are checked exactly elsewhere, which is
+/// what keeps this looseness from hiding a layout bug.
+@Suite("Metal matrix multiply")
+struct MetalMatrixMultiplyTests {
+    private let oracle = ReferenceBackend()
+
+    /// Runs one request on both backends and returns the pair.
+    private func compare(
+        input: TensorView, weights: TensorView, bias: TensorView? = nil,
+        backend: MetalBackend
+    ) throws -> (gpu: [Float], reference: [Float]) {
+        let request = try MatrixMultiplyRequest(input: input, weights: weights, bias: bias)
+        var gpu = MutableTensor(dataType: .float32, shape: request.outputShape)
+        try backend.matrixMultiply(request, into: &gpu)
+        var reference = MutableTensor(dataType: .float32, shape: request.outputShape)
+        try oracle.matrixMultiply(request, into: &reference)
+        return (try gpu.toFloat32Array(), try reference.toFloat32Array())
+    }
+
+    /// The largest relative difference between two results, scaled by the
+    /// magnitude of the reference so a near-zero output does not report an
+    /// enormous relative error for an absolute difference of nothing.
+    private func worstRelativeError(_ got: [Float], _ want: [Float]) -> Double {
+        var scale = 0.0
+        for value in want { scale = Swift.max(scale, Double(abs(value))) }
+        guard scale > 0 else { return 0 }
+        var worst = 0.0
+        for (a, b) in zip(got, want) {
+            worst = Swift.max(worst, Double(abs(a - b)) / scale)
+        }
+        return worst
+    }
+
+    // MARK: - Decode
+
+    @Test(arguments: MetalFixtures.ggufSchemes)
+    func `a quantised GEMV agrees with the oracle that unpacks the same bytes`(
+        scheme: QuantisationScheme
+    ) throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        // 512 wide against 96 output rows: several super-blocks per row, and a
+        // row count that is not a multiple of the eight rows a threadgroup
+        // covers would be caught by the shape test below.
+        let inner = scheme.blockElementCount * 2 * 4
+        let input = try MetalFixtures.tensor(
+            shape: [inner, 1], scheme: .none(.float32), seed: 31)
+        let weights = try MetalFixtures.tensor(
+            shape: [inner, 96], scheme: scheme, seed: 37)
+
+        let (gpu, reference) = try compare(
+            input: input, weights: weights, backend: backend)
+        #expect(gpu.count == reference.count)
+        #expect(
+            worstRelativeError(gpu, reference) < 1e-5,
+            "\(scheme) GEMV drifted from the oracle")
+    }
+
+    @Test(arguments: MetalFixtures.mlxSchemes)
+    func `an MLX GEMV agrees with the oracle that unpacks the same bytes`(
+        scheme: QuantisationScheme
+    ) throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let inner = scheme.blockElementCount * 8
+        let input = try MetalFixtures.tensor(
+            shape: [inner, 1], scheme: .none(.float32), seed: 41)
+        let weights = try MetalFixtures.tensor(
+            shape: [inner, 40], scheme: scheme, seed: 43)
+
+        let (gpu, reference) = try compare(
+            input: input, weights: weights, backend: backend)
+        #expect(
+            worstRelativeError(gpu, reference) < 1e-5,
+            "\(scheme) GEMV drifted from the oracle")
+    }
+
+    @Test(arguments: [TensorDataType.float32, .float16])
+    func `a dense GEMV agrees with the oracle`(type: TensorDataType) throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let inner = 512
+        let input = try MetalFixtures.tensor(
+            shape: [inner, 1], scheme: .none(.float32), seed: 47)
+        let weights = try MetalFixtures.tensor(
+            shape: [inner, 64], scheme: .none(type), seed: 53)
+
+        let (gpu, reference) = try compare(
+            input: input, weights: weights, backend: backend)
+        #expect(worstRelativeError(gpu, reference) < 1e-5)
+    }
+
+    /// Row counts that are not a multiple of the eight rows one threadgroup
+    /// covers, and reduction lengths that are not a multiple of the four
+    /// elements a lane loads at once. Both are where an off-by-one writes
+    /// somebody else's memory or reads past the end of the last row.
+    @Test(arguments: [1, 7, 8, 9, 17, 63, 65])
+    func `a GEMV whose row count is not a multiple of the threadgroup is right`(
+        rows: Int
+    ) throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        // 256 wide because a Q4_K row must be a whole number of 256-weight
+        // super-blocks; a narrower row is refused at construction, by design.
+        let input = try MetalFixtures.tensor(
+            shape: [256, 1], scheme: .none(.float32), seed: 59)
+        let weights = try MetalFixtures.tensor(
+            shape: [256, rows], scheme: .q4_K, seed: 61)
+
+        let (gpu, reference) = try compare(
+            input: input, weights: weights, backend: backend)
+        #expect(gpu.count == rows)
+        #expect(worstRelativeError(gpu, reference) < 1e-5)
+    }
+
+    @Test(arguments: [4, 12, 36, 100])
+    func `a dense GEMV whose row length is not a multiple of four is right`(
+        inner: Int
+    ) throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let input = try MetalFixtures.tensor(
+            shape: [inner, 1], scheme: .none(.float32), seed: 67)
+        let weights = try MetalFixtures.tensor(
+            shape: [inner, 11], scheme: .none(.float32), seed: 71)
+
+        let (gpu, reference) = try compare(
+            input: input, weights: weights, backend: backend)
+        #expect(worstRelativeError(gpu, reference) < 1e-5)
+    }
+
+    @Test func `a bias is added once per output column`() throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let input = try MetalFixtures.tensor(
+            shape: [64, 1], scheme: .none(.float32), seed: 73)
+        let weights = try MetalFixtures.tensor(
+            shape: [64, 24], scheme: .none(.float32), seed: 79)
+        let bias = try MetalFixtures.tensor(
+            shape: [24], scheme: .none(.float32), seed: 83)
+
+        let (gpu, reference) = try compare(
+            input: input, weights: weights, bias: bias, backend: backend)
+        #expect(worstRelativeError(gpu, reference) < 1e-5)
+    }
+
+    // MARK: - Prefill
+
+    @Test(arguments: [TensorDataType.float32, .float16])
+    func `a dense GEMM agrees with the oracle`(type: TensorDataType) throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let input = try MetalFixtures.tensor(
+            shape: [128, 64], scheme: .none(.float32), seed: 89)
+        let weights = try MetalFixtures.tensor(
+            shape: [128, 128], scheme: .none(type), seed: 97)
+
+        let (gpu, reference) = try compare(
+            input: input, weights: weights, backend: backend)
+        #expect(gpu.count == 64 * 128)
+        // The fp16 path multiplies in fp16 and accumulates in fp32, so it
+        // carries fp16's ~1e-3 relative precision on the operands.
+        let tolerance = type == .float16 ? 5e-3 : 1e-5
+        #expect(worstRelativeError(gpu, reference) < tolerance)
+    }
+
+    /// The probe this kernel came from only ever ran square matrices whose
+    /// extent was a multiple of the 64-wide tile. A 37-token prefill is not, and
+    /// the edge tiles are stored through threadgroup memory rather than with
+    /// `simdgroup_store`, which writes a full 8x8 whatever the caller wants.
+    @Test(arguments: [(3, 5), (37, 70), (64, 64), (65, 129)])
+    func `a GEMM whose tile straddles the edge writes only inside the output`(
+        shape: (rows: Int, columns: Int)
+    ) throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let input = try MetalFixtures.tensor(
+            shape: [96, shape.rows], scheme: .none(.float32), seed: 101)
+        let weights = try MetalFixtures.tensor(
+            shape: [96, shape.columns], scheme: .none(.float32), seed: 103)
+
+        let (gpu, reference) = try compare(
+            input: input, weights: weights, backend: backend)
+        #expect(gpu.count == shape.rows * shape.columns)
+        #expect(worstRelativeError(gpu, reference) < 1e-5)
+    }
+
+    /// A quantised prefill unpacks once on the device and reuses the result
+    /// across every row. It has to reach the same answer as decoding per row.
+    @Test(arguments: [QuantisationScheme.q4_K, .q6_K, .q8_0])
+    func `a quantised GEMM agrees with the oracle`(scheme: QuantisationScheme) throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let inner = scheme.blockElementCount * 2
+        let input = try MetalFixtures.tensor(
+            shape: [inner, 20], scheme: .none(.float32), seed: 107)
+        let weights = try MetalFixtures.tensor(
+            shape: [inner, 48], scheme: scheme, seed: 109)
+
+        let (gpu, reference) = try compare(
+            input: input, weights: weights, backend: backend)
+        #expect(worstRelativeError(gpu, reference) < 1e-5)
+    }
+}

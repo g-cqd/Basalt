@@ -34,6 +34,11 @@ let package = Package(
         // `AppleNeuralEngine.framework` is behind this one name, and a client
         // that must stay clean simply does not link it.
         .library(name: "BasaltANE", targets: ["BasaltANE"]),
+        // Separate again, and for a different reason from ``BasaltANE``: this
+        // one names no private API, but it carries a compiled `default.metallib`
+        // as a resource and so forces every client that links it to carry a
+        // resource bundle. A caller that only wants the loaders should not.
+        .library(name: "BasaltMetal", targets: ["BasaltMetal"]),
     ],
     dependencies: [
         // The standard's benchmark requirement, and the only way to produce the
@@ -130,6 +135,18 @@ let package = Package(
         .target(
             name: "BasaltANE", dependencies: ["BasaltCore", "CBasaltANE"],
             swiftSettings: .strict),
+        // The GPU. `.process` on the two `.metal` files compiles both into a
+        // single `default.metallib` inside the target's resource bundle, which
+        // `Bundle.module` finds; `QuantisedDecoders.h` is excluded because it is
+        // reached by a quoted `#include` from the file beside it rather than by
+        // anything SwiftPM needs to know about, and listing it as a resource
+        // would copy a header into a shipped bundle.
+        .target(
+            name: "BasaltMetal",
+            dependencies: ["BasaltCore"],
+            exclude: ["QuantisedDecoders.h"],
+            resources: [.process("Dense.metal"), .process("Quantised.metal")],
+            swiftSettings: .strict),
         // Per-block energy and exact DRAM byte counters, from IOReport. C for
         // the same reason as the bridge: the entry points are exported by
         // `libIOReport.dylib` and declared in no SDK header.
@@ -166,10 +183,19 @@ let package = Package(
             name: "BasaltBackendsTests",
             dependencies: ["BasaltBackends", "BasaltCore", "BasaltFormats"],
             swiftSettings: .strict),
+        .testTarget(
+            name: "BasaltMetalTests",
+            // `BasaltBackends` is here and not in the target, for the same
+            // reason ``BasaltANETests`` depends on it: every kernel is judged
+            // against ``ReferenceBackend``, and the oracle belongs with the
+            // tests rather than shipped alongside the thing it judges.
+            dependencies: ["BasaltMetal", "BasaltCore", "BasaltBackends"],
+            swiftSettings: .strict),
         .executableTarget(
             name: "BasaltBenchmarks",
             dependencies: [
-                "BasaltBackends", "BasaltCore", "BasaltFormats", "BasaltANE", "CBasaltMeter",
+                "BasaltBackends", "BasaltCore", "BasaltFormats", "BasaltANE", "BasaltMetal",
+                "CBasaltMeter",
                 .product(name: "Benchmark", package: "benchmark"),
             ],
             path: "Benchmarks/BasaltBenchmarks",

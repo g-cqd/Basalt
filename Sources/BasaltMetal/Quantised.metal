@@ -1,0 +1,159 @@
+// Dequantise-in-register kernels: the packings a real backend must read
+// without ever materialising an fp32 weight matrix.
+//
+// **Why this file exists.** The CPU oracle unpacks a weight row into scratch and
+// then multiplies it, and the measured consequence is an inversion: the same
+// 3072x3072 decode GEMV takes 15 ms in Q4_K against 11 ms in fp32, because
+// unpacking costs more than the 3.6x fewer bytes it saves. Materialising the
+// weights is the whole cause. Every kernel here decodes inside the loop that
+// consumes the value, so a Q4_K row costs its 4.5 bits per weight of bandwidth
+// and nothing else.
+//
+// **The layouts are `ggml`'s, byte for byte**, transcribed from
+// `BasaltCore/Tensor/BlockDequantiser.swift` and its `+KQuant` half, which are
+// the reference. Four traps are reproduced deliberately and are the reason a
+// naive port produces fluent garbage rather than a crash:
+//
+//   - Q4_0 splits its nibbles across the block: low nibbles are outputs 0-15 and
+//     high nibbles outputs 16-31. They are *not* interleaved.
+//   - Q6_K interleaves output in strides of 32 across a 128-weight half-block,
+//     with a signed int8 scale per sixteen weights and a -32 bias.
+//   - Every fp16 in these blocks is unaligned. `block_q6_K`'s scale sits at byte
+//     208 of 210 and `block_q4_K`'s `dmin` at byte 2, and a mapped tensor starts
+//     wherever the file put it, so no load here may assume alignment.
+//   - MLX packs low-order-first into 32-bit words with scales and biases in
+//     *sibling tensors*, which is why an MLX 4-bit tensor and a GGUF one cannot
+//     share a kernel even though both are 4-bit.
+//
+// **On the unit of work.** A decoder handles one *unit*, and the units are sized
+// so that lane `l` of a simdgroup touches the bytes immediately after lane
+// `l-1`. That is not a detail. The first version of this file gave each lane a
+// whole block, which is the obvious decomposition and reads correctly — and ran
+// the Q4_K decode GEMV at 10 GB/s against a 55 GB/s roof, because adjacent lanes
+// were then 144 bytes apart and every warp-wide access touched thirty-two
+// different cache lines. Sizing the unit at four packed bytes instead makes one
+// warp-wide access one contiguous run, and lets the activation be read four at a
+// time as well.
+#include <metal_stdlib>
+using namespace metal;
+
+#include "QuantisedDecoders.h"
+
+struct GEMVParams {
+    uint columns;      // k — the reduction length
+    uint rowCount;     // n — output features
+    uint rowStride;    // bytes between weight rows
+    uint weightOffset; // bytes from the buffer's start to weight element 0
+    uint unitsPerRow;  // decode units one output row is made of
+    uint groupSize;    // MLX only: weights sharing one scale and bias
+    uint groupsPerRow; // MLX only: scale-plane groups per output row
+};
+
+struct DequantiseParams {
+    uint unitCount;
+    uint weightOffset;
+    uint groupSize;
+    uint groupsPerRow;
+};
+
+// ------------------------------------------------------------------ kernels
+//
+// Ten packings times two consumers is twenty kernels that differ only in which
+// decoder they name. They are generated rather than written out, so the dispatch
+// skeleton — one simdgroup per output row, eight rows per threadgroup, `simd_sum`
+// and no threadgroup memory — exists once and cannot drift between packings.
+#define ROWS_PER_THREADGROUP 8
+
+/// `y = W · x` for one ggml packing, decoding in registers.
+#define GEMV_KERNEL(name, decoder)                                                  \
+    kernel void name(                                                               \
+        device const uchar *weightBytes [[buffer(0)]],                              \
+        device const float *x [[buffer(1)]],                                        \
+        device float *y [[buffer(2)]],                                              \
+        constant GEMVParams &p [[buffer(3)]],                                       \
+        uint group [[threadgroup_position_in_grid]],                                \
+        uint simdgroup [[simdgroup_index_in_threadgroup]],                          \
+        uint lane [[thread_index_in_simdgroup]]) {                                  \
+        const uint row = group * ROWS_PER_THREADGROUP + simdgroup;                  \
+        if (row >= p.rowCount) { return; }                                          \
+        device const uchar *w =                                                     \
+            weightBytes + p.weightOffset + (ulong)row * p.rowStride;                \
+        DotSink sink{x, 0.0f};                                                      \
+        for (uint u = lane; u < p.unitsPerRow; u += 32) { decoder(w, u, sink); }    \
+        const float total = simd_sum(sink.total);                                   \
+        if (lane == 0) { y[row] = total; }                                          \
+    }
+
+/// Unpacks one ggml packing into fp32, one thread per unit.
+#define DEQUANTISE_KERNEL(name, decoder)                                            \
+    kernel void name(                                                               \
+        device const uchar *weightBytes [[buffer(0)]],                              \
+        device float *out [[buffer(1)]],                                            \
+        constant DequantiseParams &p [[buffer(2)]],                                 \
+        uint unit [[thread_position_in_grid]]) {                                    \
+        if (unit >= p.unitCount) { return; }                                        \
+        StoreSink sink{out};                                                        \
+        decoder(weightBytes + p.weightOffset, unit, sink);                          \
+    }
+
+GEMV_KERNEL(gemv_q4_0, decodeQ4_0)
+GEMV_KERNEL(gemv_q4_1, decodeQ4_1)
+GEMV_KERNEL(gemv_q5_0, decodeQ5_0)
+GEMV_KERNEL(gemv_q5_1, decodeQ5_1)
+GEMV_KERNEL(gemv_q8_0, decodeQ8_0)
+GEMV_KERNEL(gemv_q4_K, decodeQ4_K)
+GEMV_KERNEL(gemv_q5_K, decodeQ5_K)
+GEMV_KERNEL(gemv_q6_K, decodeQ6_K)
+
+DEQUANTISE_KERNEL(dequantise_q4_0, decodeQ4_0)
+DEQUANTISE_KERNEL(dequantise_q4_1, decodeQ4_1)
+DEQUANTISE_KERNEL(dequantise_q5_0, decodeQ5_0)
+DEQUANTISE_KERNEL(dequantise_q5_1, decodeQ5_1)
+DEQUANTISE_KERNEL(dequantise_q8_0, decodeQ8_0)
+DEQUANTISE_KERNEL(dequantise_q4_K, decodeQ4_K)
+DEQUANTISE_KERNEL(dequantise_q5_K, decodeQ5_K)
+DEQUANTISE_KERNEL(dequantise_q6_K, decodeQ6_K)
+
+/// MLX needs the two sibling planes as well, so its kernels take three buffers.
+#define GEMV_MLX_KERNEL(name, decoder)                                              \
+    kernel void name(                                                               \
+        device const uchar *weightBytes [[buffer(0)]],                              \
+        device const float *x [[buffer(1)]],                                        \
+        device float *y [[buffer(2)]],                                              \
+        constant GEMVParams &p [[buffer(3)]],                                       \
+        device const uchar *scales [[buffer(4)]],                                   \
+        device const uchar *biases [[buffer(5)]],                                   \
+        uint group [[threadgroup_position_in_grid]],                                \
+        uint simdgroup [[simdgroup_index_in_threadgroup]],                          \
+        uint lane [[thread_index_in_simdgroup]]) {                                  \
+        const uint row = group * ROWS_PER_THREADGROUP + simdgroup;                  \
+        if (row >= p.rowCount) { return; }                                          \
+        device const uchar *w =                                                     \
+            weightBytes + p.weightOffset + (ulong)row * p.rowStride;                \
+        DotSink sink{x, 0.0f};                                                      \
+        const uint groupBase = row * p.groupsPerRow;                                \
+        for (uint u = lane; u < p.unitsPerRow; u += 32) {                           \
+            decoder(w, scales, biases, groupBase, p.groupSize, u, sink);            \
+        }                                                                           \
+        const float total = simd_sum(sink.total);                                   \
+        if (lane == 0) { y[row] = total; }                                          \
+    }
+
+#define DEQUANTISE_MLX_KERNEL(name, decoder)                                        \
+    kernel void name(                                                               \
+        device const uchar *weightBytes [[buffer(0)]],                              \
+        device float *out [[buffer(1)]],                                            \
+        constant DequantiseParams &p [[buffer(2)]],                                 \
+        device const uchar *scales [[buffer(3)]],                                   \
+        device const uchar *biases [[buffer(4)]],                                   \
+        uint unit [[thread_position_in_grid]]) {                                    \
+        if (unit >= p.unitCount) { return; }                                        \
+        StoreSink sink{out};                                                        \
+        decoder(weightBytes + p.weightOffset, scales, biases, 0, p.groupSize, unit, \
+                sink);                                                              \
+    }
+
+GEMV_MLX_KERNEL(gemv_mlx4, decodeMLX4)
+GEMV_MLX_KERNEL(gemv_mlx8, decodeMLX8)
+DEQUANTISE_MLX_KERNEL(dequantise_mlx4, decodeMLX4)
+DEQUANTISE_MLX_KERNEL(dequantise_mlx8, decodeMLX8)
