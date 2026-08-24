@@ -239,7 +239,17 @@ public final class MetalCompiledGraph: CompiledGraph {
         plans: [MetalKeyValueCache.AppendPlan?], cache: MetalKeyValueCache?
     ) throws(EngineError) -> (device: Double, encode: Double) {
         let encodeStart = ContinuousClock.now
-        guard let commands = context.queue.makeCommandBuffer(),
+        // **Unretained, and the region is exactly the case that is safe.** An
+        // ordinary command buffer retains every resource an encoder names, so a
+        // token that binds a buffer fifteen hundred times pays fifteen hundred
+        // retain/release pairs inside Metal for objects that cannot go anywhere:
+        // every activation and weight buffer is owned by `program` for the life
+        // of the region, and the cache's two planes are owned by the caller
+        // across the whole call. The contract this opts out of is "Metal will
+        // keep your resources alive until the GPU is done"; the reason it can be
+        // opted out of here is that this function does not return until the GPU
+        // is done, and everything it named outlives the function by construction.
+        guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
             let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
         else {
             throw refusal("the queue refused a command encoder")

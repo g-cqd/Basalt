@@ -5,11 +5,11 @@
 // arithmetic intensity near 0.5 and reduces with `simd_sum`; these are
 // compute-bound, tile through threadgroup memory and reduce on the matrix units.
 //
-// **One body and three instantiations, not three kernels.** They differ only in
-// which element type each operand arrives in; everything tuned below — the tile,
-// the staging, the fragment layout — is the same measurement in all three, and
-// three copies of it is three places for the next tuning pass to disagree with
-// itself.
+// **One body and three instantiations, not three kernels.** They differ in which
+// element type each operand arrives in and in how deep a pass down the reduction
+// goes; everything else tuned below — the tile, the staging, the fragment layout
+// — is the same measurement in all three, and three copies of it is three places
+// for the next tuning pass to disagree with itself.
 //
 // **What the tuning is, and what it was worth.** Stripped of its staging, this
 // kernel's fragment loads and matrix multiplies run at 2519 GFLOP/s on this GPU;
@@ -28,18 +28,17 @@
 //      four, or a weight tensor wrapped in place at a byte offset that is not
 //      aligned for a vector load.
 //
-// **The tile is now a parameter, because the remaining gap is a tile question
-// and it cannot be settled by reasoning.** A tile of `BM x BN` stages
-// `(BM + BN) * BK` elements to do `2 * BM * BN * BK` flops, so the staging that
-// costs two thirds of this kernel is amortised over a *ratio* — 64 flops per
-// staged element at 64x64, 128 at 128x128 — and the way to spend less time
-// copying is to copy the same tile for more arithmetic. Against that: a taller
-// tile wastes more of an edge, and a wider one wastes more of a narrow matrix.
-// Both effects are real on this model, whose key and value projections are 192
-// columns wide and whose second prompt chunk is 283 rows tall, and neither can
-// be weighed against the other without measuring. So the geometry is a macro
-// argument and the variants are instantiated side by side; see
-// `MetalGEMMTile.swift` for which one each shape actually gets and why.
+// **The tile is a macro argument, because the remaining gap was a tile question
+// and a tile question cannot be settled by reasoning.** A tile of `BM x BN`
+// stages `(BM + BN) * BK` elements to do `2 * BM * BN * BK` flops, so the
+// staging that costs two thirds of this kernel is amortised over a *ratio* — 64
+// flops per staged element at 64x64, 128 at 128x128 — which says a bigger tile
+// should win. Against that: a taller tile wastes more of an edge and a wider one
+// wastes more of a narrow matrix, and both are real on this model, whose key and
+// value projections are 192 columns wide and whose second prompt chunk is 283
+// rows tall. So five geometries were built and measured. The note above the
+// instantiations at the bottom of this file records what they cost, which one
+// ships, and why the amortisation argument turned out to be wrong here.
 //
 // Two things did not survive contact with this package and are marked at the
 // site:
@@ -259,40 +258,62 @@ struct GEMMParams {
         }                                                                         \
     }
 
+// ---------------------------------------------------------- The instantiations
+//
+// **The sweep, and what it settled.** Five geometries were built and measured
+// end to end on a 795-token prefill of the 30-block model, on the device clock
+// so a busy machine could not move the answer. The tile the kernel already had
+// won on every axis but one:
+//
+//     64x64  k=16   203.7 ms      the geometry this file shipped with
+//     64x128 k=16   226.4 ms      +11%
+//     128x64 k=16   227.4 ms      +12%
+//     128x128 k=16 2297.1 ms      11x, and the reason is register pressure:
+//                                 eight simdgroups owning 32x64 each is 64
+//                                 accumulator registers a lane before the
+//                                 operands, and the kernel spills
+//     64x64  k=32   196.2 ms      -3.7%, and what ships
+//     64x64  k=64   225.0 ms      +10%
+//
+// So the staging-amortisation argument for a wider tile — that `(BM+BN)*BK`
+// elements staged for `2*BM*BN*BK` flops improves with area — **is wrong on this
+// GPU**, and it is worth saying why rather than just recording it. Doubling the
+// tile here doubles the threads too, so the staging per *thread* per flop falls
+// by only a quarter, while the cost of a `threadgroup_barrier` doubles because
+// it now gathers eight simdgroups instead of four, and the threadgroup memory
+// doubles so fewer threadgroups stay resident on a core. The second and third
+// effects are larger than the first.
+//
+// That the barrier is implicated is exactly what the last row tests, and it is
+// the row that pays: `k=32` keeps the tile, the threads and the registers
+// identical and crosses half as many barriers, because a barrier comes once per
+// pass down the reduction and this makes half as many passes. `k=64` gives that
+// back — 17 KiB of threadgroup memory for one tile is enough to cost residency,
+// and the fully unrolled 8-step inner loop is enough to cost registers.
+//
+// The geometry stays a macro argument. Nothing here is dead: it is what let the
+// question be answered by measurement instead of argument, and it is what will
+// let the next shape be answered the same way.
+
 // ------------------------------------------------------------------ 64 x 64
-// The tile every shape used before there was a choice: 128 threads as four
-// simdgroups in a 2x2 arrangement, each owning 32x32 built from 4x4 fragments.
+// 128 threads as four simdgroups in a 2x2 arrangement, each owning 32x32 built
+// from 4x4 accumulator fragments.
 
 /// fp16 throughout. The per-operation path's kernel for an fp16 checkpoint.
+///
+/// Left at a 16-deep reduction: the sweep above was run on the mixed-precision
+/// kernel a compiled region actually uses, and this one was not measured. The
+/// same change is very likely to pay here too, which is not a reason to make it.
 TILED_GEMM(gemm_f16, half, half, half, 8, 64, 64, 16, 2, 2)
 
 /// fp32 throughout, for an fp32 checkpoint and for every packing the
-/// per-operation path unpacks to fp32 before multiplying.
+/// per-operation path unpacks to fp32 before multiplying. Unmeasured, and so
+/// unchanged, for the reason above.
 TILED_GEMM(gemm_f32, float, float, float, 16, 64, 64, 16, 2, 2)
 
 /// fp16 weights against **fp32 activations**, which is what a compiled prefill
 /// region runs: its activations are fp32 by contract and its resident weights
 /// are fp16 by residency. See the note on mixed precision above.
-TILED_GEMM(gemm_f16w_f32a, float, half, half, 8, 64, 64, 16, 2, 2)
-
-// ----------------------------------------------------------------- 64 x 128
-// Twice the columns for the same rows: 256 threads as eight simdgroups in a 2x4
-// arrangement, each owning 32x32 again — so the register cost per lane is
-// unchanged and only the staging amortisation moves, from 64 flops per staged
-// element to 85. The shape it suits is a wide projection whose row count is
-// already a multiple of 64.
-TILED_GEMM(gemm_f16w_f32a_64x128, float, half, half, 8, 64, 128, 16, 2, 4)
-
-// ---------------------------------------------------------------- 128 x 128
-// Four times the tile of the original for four times the registers: eight
-// simdgroups in a 4x2 arrangement, each owning 32x64 built from 4x8 fragments,
-// which is 64 accumulator registers a lane before the operands. 128 flops per
-// staged element, and the reason it is not simply the best is that it needs the
-// output to be at least 128 in both directions before it stops wasting a tile.
-TILED_GEMM(gemm_f16w_f32a_128x128, float, half, half, 8, 128, 128, 16, 4, 2)
-
-// ----------------------------------------------------------------- 128 x 64
-// Twice the rows for the same columns, 256 threads in a 4x2 arrangement. The
-// shape for a tall, narrow projection: this model's key and value matrices are
-// 192 columns, where a 128-wide tile wastes a third of everything it computes.
-TILED_GEMM(gemm_f16w_f32a_128x64, float, half, half, 8, 128, 64, 16, 4, 2)
+///
+/// 32 deep, which is the one thing the sweep moved.
+TILED_GEMM(gemm_f16w_f32a, float, half, half, 8, 64, 64, 32, 2, 2)
