@@ -33,6 +33,76 @@ extension BlockDequantiser {
         return (scale, minimum)
     }
 
+    /// `block_q3_K`: `{ uint8 hmask[32]; uint8 qs[64]; uint8 scales[12];
+    /// half d; }`, 110 bytes.
+    ///
+    /// The only K-quant whose weight is assembled from two *planes* rather than
+    /// from one field: two bits from `qs` and a third from a bitmask, and the
+    /// third bit is subtractive — set means add nothing, clear means subtract
+    /// four. Reading that mask the right way round matters more than usual,
+    /// because inverting it leaves the magnitudes and the scales untouched and
+    /// shifts every weight by one step.
+    ///
+    /// The sixteen 6-bit scales are packed across twelve bytes in a scheme of
+    /// their own, unrelated to ``scaleAndMinimum(_:_:_:)``: four bits in the
+    /// low nibbles of bytes 0-7 and the top two bits gathered from bytes 8-11.
+    /// `ggml` unpacks it with four `uint32` masks, and that is reproduced here
+    /// rather than rewritten byte-wise, so the two can be compared by eye.
+    ///
+    /// - Complexity: O(*n*), one pass.
+    static func dequantiseQ3_K(
+        _ source: RawSpan, into destination: inout MutableSpan<Float>,
+        blocks: Int
+    ) {
+        let lowNibbles: UInt32 = 0x0f0f_0f0f
+        let topPairs: UInt32 = 0x0303_0303
+        for block in 0..<blocks {
+            let base = block * 110
+            let maskBase = base
+            let quantsBase = base + 32
+            let scalesBase = base + 96
+            let d = half(source, base + 108)
+
+            let first = word(source, scalesBase)
+            let second = word(source, scalesBase + 4)
+            let third = word(source, scalesBase + 8)
+            let unpacked: [UInt32] = [
+                (first & lowNibbles) | (((third >> 0) & topPairs) << 4),
+                (second & lowNibbles) | (((third >> 2) & topPairs) << 4),
+                ((first >> 4) & lowNibbles) | (((third >> 4) & topPairs) << 4),
+                ((second >> 4) & lowNibbles) | (((third >> 6) & topPairs) << 4),
+            ]
+            /// The `is`-th 6-bit scale, as `ggml`'s `(const int8_t *)aux` reads it.
+            func scale(_ index: Int) -> Float {
+                let byte = UInt8(truncatingIfNeeded: unpacked[index / 4] >> (8 * (index % 4)))
+                return d * Float(Int(Int8(bitPattern: byte)) - 32)
+            }
+
+            var out = block * 256
+            var scaleIndex = 0
+            var maskBit: UInt8 = 1
+            for half in 0..<2 {
+                var shift: UInt8 = 0
+                for _ in 0..<4 {
+                    for run in 0..<2 {
+                        let dl = scale(scaleIndex)
+                        scaleIndex += 1
+                        for index in 0..<16 {
+                            let position = run * 16 + index
+                            let low = Int(
+                                (byte(source, quantsBase + half * 32 + position) >> shift) & 3)
+                            let high = byte(source, maskBase + position) & maskBit
+                            destination[out] = dl * Float(low - (high != 0 ? 0 : 4))
+                            out += 1
+                        }
+                    }
+                    shift += 2
+                    maskBit <<= 1
+                }
+            }
+        }
+    }
+
     /// `block_q4_K`: `{ half d; half dmin; uint8 scales[12]; uint8 qs[128]; }`,
     /// 144 bytes.
     ///
