@@ -1,0 +1,17 @@
+{
+  "thermal_state": "nominal",
+  "low_power_mode": false,
+  "power_source": "ac",
+  "cpu_speed_limit": "not_recorded",
+  "load_1": 2.167,
+  "load_5": 2.581,
+  "load_15": 2.664,
+  "probe_ns": 18759542,
+  "probe_iterations": 8000000,
+  "probe_reference_ns": 0,
+  "probe_ratio": 0.0,
+  "active_processors": 8,
+  "physical_memory": 17179869184,
+  "machine": "MacBookPro17,1/26A5388g",
+  "recorded_at": "2026-08-24T06:40:52+0200"
+}
