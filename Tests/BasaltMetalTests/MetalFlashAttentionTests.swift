@@ -1,0 +1,286 @@
+import BasaltBackends
+import BasaltCore
+import Foundation
+import Testing
+
+@testable import BasaltMetal
+
+/// The one-dispatch attention a prompt chunk runs, against the same chunk run
+/// one operation at a time through ``ReferenceBackend``.
+///
+/// **The invariant, stated plainly.** Not bit equality, and it could not be:
+/// this kernel contracts on the matrix units, which take both operands of a
+/// multiply at the *cache's* element type, and it folds the softmax into a
+/// running maximum that is revised once per block of 32 cached positions. Both
+/// reassociate the reduction by construction. What is asserted is token
+/// identity — what a greedy generation actually consumes — plus a relative bound
+/// on the logits.
+///
+/// **Two bounds, and the difference between them is a measurement rather than a
+/// margin.** Over an fp32 cache this kernel's operands are the same fp32 the
+/// split reduction reads and the agreement is 2e-3, the same figure
+/// ``MetalDecodeGraphTests`` holds that path to. Over an fp16 cache it is not:
+/// the split reduction keeps the query in fp32 and widens each key as it reads
+/// it, while the matrix units take both operands at one type, so the query is
+/// narrowed to fp16 too and a score loses about eleven bits of its inputs.
+/// Measured on these fixtures that is 2.4e-2 against 1.4e-3 for the same
+/// geometry through the split reduction — a real loss, taken deliberately, and
+/// it is the same one llama.cpp's flash kernel takes for the same reason. The
+/// loose bound is therefore not a numerical check; it is a structural one, wide
+/// enough to admit the arithmetic and far too tight for a mis-masked position or
+/// a plane read at the wrong offset, either of which moves a logit by tens of
+/// percent. The tight bound over fp32 is what actually pins the arithmetic, and
+/// `bench.py verify` — byte-identical greedy output against llama.cpp on six
+/// quantisations — is what pins the consequence.
+///
+/// **What ``MetalDecodeGraphTests`` leaves untested and this covers.** Those
+/// chunks are all narrower than one query tile and all start at ring slot zero,
+/// so three things the kernel does never run there: a grid more than one tile
+/// wide, a chunk whose causal bound is offset by positions already cached, and a
+/// block that stops at the ring's seam.
+@Suite("Flash attention over a prompt chunk")
+struct MetalFlashAttentionTests {
+    /// One model over the oracle and one over the GPU, sharing a checkpoint.
+    private struct Pair {
+        let reference: LanguageModel
+        let compiled: LanguageModel
+        let hostCache: InMemoryKeyValueCache
+        let deviceCache: MetalKeyValueCache
+        let vocabulary: Int
+    }
+
+    /// - Parameter widths: every chunk width a region is compiled for. A width
+    ///   with no region falls back to the per-operation path and would test
+    ///   nothing, so the caller feeds exactly these.
+    private func pair(
+        backend: MetalBackend, heads: Int, keyValueHeads: Int, headDimension: Int,
+        layers: Int = 2, feedForward: Int = 14, capacity: Int,
+        eviction: KeyValueCacheEviction = .refuse, storage: QuantisationScheme = .none(.float16),
+        widths: [Int]
+    ) async throws -> Pair? {
+        var fixture = GraphFixtures(
+            width: heads * headDimension, heads: heads, keyValueHeads: keyValueHeads,
+            headDimension: headDimension, feedForward: feedForward, layers: layers)
+        fixture.fill()
+        let weights = try fixture.build()
+        let shape = try KeyValueCacheShape(
+            architecture: fixture.architecture, capacity: capacity, storage: storage,
+            eviction: eviction, budgetBytes: 1 << 24)
+        let deviceCache = try MetalKeyValueCache(shape: shape, on: backend)
+        let model = try LanguageModel(
+            weights: weights,
+            dispatcher: BackendDispatcher(backends: [ReferenceBackend(), backend]))
+        let prepared = await model.preparingDecode(over: deviceCache)
+        let batched = await prepared.model.preparingPrefill(widths: widths, over: deviceCache)
+        guard batched.declined.isEmpty else {
+            Issue.record("a prompt chunk did not compile: \(batched.declined)")
+            return nil
+        }
+        return Pair(
+            reference: try LanguageModel(
+                weights: weights, dispatcher: BackendDispatcher(backends: [ReferenceBackend()])),
+            compiled: batched.model,
+            hostCache: try InMemoryKeyValueCache(shape: shape),
+            deviceCache: deviceCache,
+            vocabulary: fixture.architecture.vocabularySize)
+    }
+
+    /// Every cache element type this backend stores, so a geometry is exercised
+    /// at both the arithmetic the matrix units end up doing.
+    private static let storages: [QuantisationScheme] = [.none(.float16), .none(.float32)]
+
+    /// What the logits may differ by, given what the kernel's operands are.
+    ///
+    /// See this suite's own documentation: over fp32 this is the split
+    /// reduction's own bound, and over fp16 it is wide enough for a query
+    /// narrowed to eleven bits and nothing else.
+    ///
+    /// - Complexity: O(1).
+    private func tolerance(for storage: QuantisationScheme) -> Float {
+        storage == .none(.float32) ? 2e-3 : 4e-2
+    }
+
+    /// Feeds both models the same chunks and reports the worst disagreement.
+    private func compare(
+        _ pair: Pair, chunks: [Int], tolerance: Float
+    ) throws {
+        var state: UInt64 = 0x2545_F491_4F6C_DD1D
+        var worst: Float = 0
+        var position = 0
+        for width in chunks {
+            let tokens = (0..<width).map { _ -> Int in
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                return Int(state >> 40) % pair.vocabulary
+            }
+            let positions = Array(position..<(position + width))
+            position += width
+            let expected = try pair.reference.logitsOfLastPosition(
+                tokens: tokens, positions: positions, cache: pair.hostCache)
+            let produced = try pair.compiled.logitsOfLastPosition(
+                tokens: tokens, positions: positions, cache: pair.deviceCache)
+            #expect(expected.count == produced.count)
+            for index in expected.indices {
+                worst = Swift.max(
+                    worst,
+                    abs(expected[index] - produced[index]) / Swift.max(abs(expected[index]), 1))
+            }
+            #expect(
+                SamplingPolicy.argmax(expected) == SamplingPolicy.argmax(produced),
+                "chunk at position \(positions.first ?? 0) chose a different token")
+        }
+        #expect(worst <= tolerance, "worst relative logit difference \(worst)")
+    }
+
+    // MARK: - The gate
+
+    @Test(arguments: storages)
+    func `a chunk wider than one query tile is right in every tile`(
+        storage: QuantisationScheme
+    ) async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        // 40 positions is three query tiles, the last of them two thirds empty:
+        // the case where a tile's rows run past the chunk and must contribute
+        // nothing rather than garbage.
+        guard
+            let pair = try await pair(
+                backend: backend, heads: 4, keyValueHeads: 2, headDimension: 16, capacity: 64,
+                storage: storage, widths: [40])
+        else { return }
+        try compare(pair, chunks: [40], tolerance: tolerance(for: storage))
+    }
+
+    @Test(arguments: storages)
+    func `a chunk after a chunk masks against what is already cached`(
+        storage: QuantisationScheme
+    ) async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        // Three chunks of nine. The second and third have a causal bound offset
+        // by everything before them, which is the term a single-chunk fixture
+        // leaves at zero.
+        guard
+            let pair = try await pair(
+                backend: backend, heads: 6, keyValueHeads: 3, headDimension: 8, capacity: 64,
+                storage: storage, widths: [9])
+        else { return }
+        try compare(pair, chunks: [9, 9, 9], tolerance: tolerance(for: storage))
+    }
+
+    @Test(arguments: storages)
+    func `a chunk that crosses the ring seam reads both sides of it`(
+        storage: QuantisationScheme
+    ) async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        // Capacity 20 with four chunks of seven: the ring is full after the
+        // third and the fourth starts at slot 1, so every block of its
+        // reduction stops at the seam and resumes at slot zero. Without the
+        // stop, a block would read one contiguous run across the seam and score
+        // this chunk against the positions its own predecessors evicted.
+        guard
+            let pair = try await pair(
+                backend: backend, heads: 4, keyValueHeads: 1, headDimension: 24, capacity: 20,
+                eviction: .slidingWindow, storage: storage, widths: [7])
+        else { return }
+        try compare(pair, chunks: [7, 7, 7, 7], tolerance: tolerance(for: storage))
+        #expect(pair.deviceCache.evictedCount(ofLayer: 0) > 0, "the ring never wrapped")
+        #expect(
+            pair.deviceCache.evictedCount(ofLayer: 0) == pair.hostCache.evictedCount(ofLayer: 0))
+    }
+
+    @Test(arguments: storages)
+    func `a head that is not a whole number of fragments is scored over the round-up`(
+        storage: QuantisationScheme
+    ) async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        // A head that is not a multiple of a fragment, so the staged query is
+        // zero-filled past its own width and the key plane is read at an offset
+        // that runs into the next position. Those products must vanish.
+        guard
+            let pair = try await pair(
+                backend: backend, heads: 3, keyValueHeads: 3, headDimension: 10, capacity: 48,
+                storage: storage, widths: [20])
+        else { return }
+        try compare(pair, chunks: [20], tolerance: tolerance(for: storage))
+    }
+
+    // MARK: - What it lowers to
+
+    @Test
+    func `a prompt chunk attends in one launch and a decode step in three`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        var fixture = GraphFixtures(
+            width: 32, heads: 4, keyValueHeads: 2, headDimension: 8, feedForward: 12, layers: 3)
+        fixture.fill()
+        let weights = try fixture.build()
+        let support = try ArchitectureSupport(of: weights)
+        func steps(atWidth width: Int, head: String?) async throws -> Int {
+            let graph = try DecodeGraph.lower(
+                of: weights, support: support, layerCount: 3,
+                outputNorm: "output_norm.weight", head: head, tokenCount: width)
+            return (try await backend.compile(graph) as? MetalCompiledGraph)?.stepCount ?? 0
+        }
+        // Sixteen nodes a block for the llama shape. A decode step folds three
+        // of them away — the gated activation and the two residual adds — and
+        // spends three launches on attention, so fifteen a block, plus the final
+        // normalisation and the head. A chunk folds only the gate, because a
+        // residual is folded into a GEMV and not into a GEMM, and spends *two*
+        // on attention: the append, and this kernel. So sixteen a block, plus
+        // the normalisation and no head.
+        //
+        // Pinned rather than derived, because the number this change is about
+        // is the second one: it was eighteen a block before the split reduction
+        // and the combine went.
+        let decode = try await steps(atWidth: 1, head: "output.weight")
+        let chunk = try await steps(atWidth: 24, head: nil)
+        #expect(decode == 3 * 15 + 2)
+        #expect(chunk == 3 * 16 + 1)
+    }
+
+    @Test
+    func `a head too wide for a threadgroup keeps the split reduction`() throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let limit = backend.context.device.maxThreadgroupMemoryLength
+        // The ceiling is a property of the device, so it is found rather than
+        // asserted: what the test pins is that one exists, that it is above
+        // every head dimension in common use, and that the layout is monotone in
+        // the head so the search below is meaningful.
+        let widths = stride(from: 8, through: 1024, by: 8)
+        let admitted = widths.filter { headDimension in
+            FlashAttentionLayout(
+                headDimension: headDimension,
+                elementBytes: TensorDataType.float32.byteWidth
+            ).fits(within: limit)
+        }
+        #expect(admitted.contains(64), "the measured model's head is refused")
+        #expect(admitted.contains(128), "the commonest head is refused")
+        #expect(admitted.last.map { $0 < 1024 } == true, "no head is ever too wide")
+        for headDimension in widths.dropFirst() where admitted.contains(headDimension) {
+            #expect(
+                admitted.contains(headDimension - 8),
+                "\(headDimension) fits but \(headDimension - 8) does not")
+        }
+    }
+
+    @Test
+    func `the cache is allocated with the slack a fragment load overruns into`() throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        var fixture = GraphFixtures(
+            width: 32, heads: 4, keyValueHeads: 2, headDimension: 8, feedForward: 12, layers: 2)
+        fixture.fill()
+        let shape = try KeyValueCacheShape(
+            architecture: fixture.architecture, capacity: 16, storage: .none(.float16),
+            budgetBytes: 1 << 24)
+        let cache = try MetalKeyValueCache(shape: shape, on: backend)
+        let addressed = shape.layerCount * shape.keyValueHeadCount * shape.capacity
+            * shape.headDimension
+        let element = TensorDataType.float16.byteWidth
+        // Seven positions past the last one a block may start at, plus the
+        // round-up of one head to a fragment: what `Flash.metal`'s widest read
+        // reaches past the end of the last plane.
+        #expect(cache.residentByteCount == 2 * (addressed + 7 * 8 + 8) * element)
+        // And zero there, because the weight multiplying it is an exact zero and
+        // zero times a NaN is a NaN.
+        let raw = unsafe UnsafeRawBufferPointer(
+            start: cache.planes.values.contents(), count: cache.planes.values.length)
+        #expect(unsafe raw.allSatisfy { $0 == 0 })
+    }
+}

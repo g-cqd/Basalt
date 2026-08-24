@@ -64,19 +64,29 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case attentionFloat32 = "attention_split_f32"
     case attentionCombine = "attention_combine"
 
+    // The same contraction on the matrix units, for a chunk of positions rather
+    // than one. A different kernel and not a wider dispatch of the two above:
+    // those put a simdgroup on one cached position, which leaves
+    // `simdgroup_matrix` idle. See `Flash.metal`.
+    case attentionFlashFloat16 = "attention_flash_f16"
+    case attentionFlashFloat32 = "attention_flash_f32"
+
     /// Threads one threadgroup of this kernel runs with.
     ///
     /// Three geometries, and the numbers are load-bearing rather than tuning
     /// knobs. Every GEMV puts one simdgroup on one output row and eight rows in
     /// a threadgroup, so 256 is `8 * 32` and changing it silently changes which
     /// row a lane reduces. The tiled GEMMs run 128 threads as four simdgroups in
-    /// a 2x2 arrangement over a 64x64 tile. The dequantise kernels are flat and
-    /// 256 is simply a good occupancy. The fused kernels are 256 for the first
-    /// reason again: `rms_norm` and the two attention kernels carve threadgroup
-    /// memory by simdgroup and assume eight of them.
+    /// a 2x2 arrangement over a 64x64 tile, and the flash attention kernel runs
+    /// 128 as four simdgroups of eight query rows each. The dequantise kernels
+    /// are flat and 256 is simply a good occupancy. The fused kernels are 256
+    /// for the first reason again: `rms_norm` and the two split attention
+    /// kernels carve threadgroup memory by simdgroup and assume eight of them.
     var threadsPerThreadgroup: Int {
         switch self {
         case .gemmFloat16, .gemmFloat32, .gemmFloat16Weights: 128
+        case .attentionFlashFloat16, .attentionFlashFloat32:
+            FlashAttentionLayout.simdgroups * 32
         default: 256
         }
     }

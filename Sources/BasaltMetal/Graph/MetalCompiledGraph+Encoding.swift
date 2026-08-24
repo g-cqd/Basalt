@@ -23,6 +23,10 @@ extension MetalCompiledGraph {
             kernel = cache?.elementType == .float32 ? .appendCacheFloat32 : .appendCacheFloat16
         case .attention:
             kernel = cache?.elementType == .float32 ? .attentionFloat32 : .attentionFloat16
+        case .attentionFlash:
+            kernel =
+                cache?.elementType == .float32
+                ? .attentionFlashFloat32 : .attentionFlashFloat16
         }
         encoder.setComputePipelineState(context.pipeline(kernel))
         for binding in step.bindings {
@@ -35,8 +39,14 @@ extension MetalCompiledGraph {
             guard let buffer else { continue }
             encoder.setBuffer(buffer, offset: 0, index: binding.index)
         }
-        if step.threadgroupMemoryBytes > 0 {
-            encoder.setThreadgroupMemoryLength(step.threadgroupMemoryBytes, index: 0)
+        switch step.scratch {
+        case .none: break
+        case .fixed(let bytes): encoder.setThreadgroupMemoryLength(bytes, index: 0)
+        case .flash(let headDimension):
+            let layout = FlashAttentionLayout(
+                headDimension: headDimension,
+                elementBytes: (cache?.elementType ?? .float32).byteWidth)
+            encoder.setThreadgroupMemoryLength(layout.byteCount, index: 0)
         }
         let plan = step.layer.flatMap { $0 < plans.count ? plans[$0] : nil }
         setPayload(step, on: encoder, plan: plan, cache: cache)

@@ -16,8 +16,11 @@ struct MetalGraphStep: Sendable {
         case fixed(MetalKernel)
         /// `kv_append_f16` or `kv_append_f32`, by the cache's element type.
         case cacheAppend
-        /// `attention_f16` or `attention_f32`, likewise.
+        /// `attention_split_f16` or `attention_split_f32`, likewise.
         case attention
+        /// `attention_flash_f16` or `attention_flash_f32`, likewise. The form a
+        /// chunk of positions takes; see `Flash.metal`.
+        case attentionFlash
     }
 
     /// Where one bound buffer comes from.
@@ -103,15 +106,30 @@ struct MetalGraphStep: Sendable {
     /// attention, which puts a threadgroup on each (token, query head).
     let threadgroups: MTLSize
 
-    /// Dynamic threadgroup memory, zero for every kernel that declares its own.
-    let threadgroupMemoryBytes: Int
+    /// Dynamic threadgroup memory this step's kernel is handed.
+    ///
+    /// Three forms and not a byte count, because one of them cannot be a byte
+    /// count at compile time: `Flash.metal` stores its staged query and its
+    /// softmax weights in the *cache's* element type — the matrix units take
+    /// both operands of a multiply at one type — and a region is compiled once
+    /// and handed a cache per call.
+    enum Scratch: Sendable {
+        /// The kernel declares its own.
+        case none
+        case fixed(Int)
+        /// ``FlashAttentionLayout`` at this head dimension, resolved against the
+        /// cache the call supplies.
+        case flash(headDimension: Int)
+    }
+
+    let scratch: Scratch
 
     /// Which block's cache this step touches, for the two forms that touch one.
     let layer: Int?
 
     init(
         kernel: Kernel, bindings: [Binding], payload: Payload, payloadIndex: Int,
-        threadgroups: MTLSize, writes: [Source], threadgroupMemoryBytes: Int = 0,
+        threadgroups: MTLSize, writes: [Source], scratch: Scratch = .none,
         layer: Int? = nil
     ) {
         self.kernel = kernel
@@ -120,7 +138,7 @@ struct MetalGraphStep: Sendable {
         self.payloadIndex = payloadIndex
         self.threadgroups = threadgroups
         self.writes = writes
-        self.threadgroupMemoryBytes = threadgroupMemoryBytes
+        self.scratch = scratch
         self.layer = layer
     }
 

@@ -269,6 +269,14 @@ struct BasaltRun {
         // prefill from one that quietly fell back.
         let prefillWidths = prepared.compiledPrefills.keys.sorted()
             .map(String.init).joined(separator: ",")
+        // One whole prefill's GPU time. Every region a prompt is fed through
+        // runs once per pass, so the sum of their per-submission means is what
+        // one pass cost the device — and the difference between it and
+        // `prefill_seconds` is what it cost the host, which is the split that
+        // says whether a better kernel or a cheaper encode is the next thing to
+        // do.
+        let prefillDeviceSeconds = prepared.compiledPrefills.values
+            .reduce(0.0) { $0 + $1.averageDeviceSeconds }
         let promptBytes = Array(promptText.utf8).count
         let rejectedPairs = rejected
             .map { "\(JSON.escape($0.key.description)):\(JSON.escape($0.value))" }
@@ -311,6 +319,7 @@ struct BasaltRun {
             "region":{"decode_device_seconds":\
             \(String(format: "%.9f", prepared.compiledDecoder?.averageDeviceSeconds ?? 0)),\
             "decode_nodes":\(prepared.compiledDecoder?.nodeCount ?? 0),\
+            "prefill_device_seconds":\(String(format: "%.9f", prefillDeviceSeconds)),\
             "prefill_widths":[\(prefillWidths)]},
             "timing":{"load_seconds":\(String(format: "%.9f", loadSeconds)),\
             "prefill_seconds":\(prefillSeconds.map { String(format: "%.9f", $0) } ?? "null"),\

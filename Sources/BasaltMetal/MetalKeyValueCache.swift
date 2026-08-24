@@ -75,7 +75,7 @@ public final class MetalKeyValueCache: KeyValueCache {
         }
         let elements = shape.layerCount * shape.keyValueHeadCount * shape.headDimension
             * shape.capacity
-        let planeBytes = element.byteCount(forElements: elements)
+        let planeBytes = element.byteCount(forElements: elements + Self.slack(of: shape))
         let limit = backend.capabilities.maxAllocationBytes
         guard planeBytes <= limit else {
             throw EngineError.allocationTooLarge(requested: planeBytes, limit: limit)
@@ -85,11 +85,38 @@ public final class MetalKeyValueCache: KeyValueCache {
         else {
             throw EngineError.allocationTooLarge(requested: planeBytes, limit: limit)
         }
+        // **Zeroed, and not because a caller could read an unwritten slot.**
+        // `Flash.metal` multiplies the value plane by a weight that is exactly
+        // zero at every masked position, and zero times a NaN is a NaN — so what
+        // a never-written slot happens to contain is the difference between an
+        // attention output and a poisoned one. Metal does not document
+        // `makeBuffer(length:)` as zero-filled, so it is done here, once, rather
+        // than relied upon.
+        unsafe memset(keys.contents(), 0, planeBytes)
+        unsafe memset(values.contents(), 0, planeBytes)
         self.shape = shape
         self.elementType = element
         self.planes = Planes(keys: keys, values: values)
         let zeroes = [Int](repeating: 0, count: shape.layerCount)
         self.state = Mutex(Bookkeeping(nextSlot: zeroes, length: zeroes, evicted: zeroes))
+    }
+
+    /// Elements allocated past the last plane, so a fragment load may overrun.
+    ///
+    /// **`Flash.metal` reads keys and values eight positions at a time, and a
+    /// block that ends mid-fragment reads up to seven positions past its last
+    /// one.** Inside the buffer that lands in the next head's plane, which is
+    /// harmless — the score is masked and the weight is zero. At the very last
+    /// plane it would land outside the allocation, so the allocation is made
+    /// longer instead of the kernel being made to check: a bounds test on every
+    /// fragment load would cost more than these bytes across the whole model.
+    ///
+    /// Seven positions plus the round-up of one head to a fragment, which is
+    /// what the widest column of the last fragment can reach.
+    ///
+    /// - Complexity: O(1).
+    static func slack(of shape: KeyValueCacheShape) -> Int {
+        7 * shape.headDimension + ((shape.headDimension + 7) & ~7)
     }
 
     /// Bytes actually held, so "nothing reallocated" is assertable rather than

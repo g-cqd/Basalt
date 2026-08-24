@@ -48,6 +48,20 @@ public final class CompiledPrefill: Sendable {
     /// Nodes in the compiled region.
     public let nodeCount: Int
 
+    /// What the *device's* own clock says one chunk through this region costs,
+    /// as a mean over the ones it has run.
+    ///
+    /// Forwarded from the region for the reason ``CompiledGraph`` gives: a
+    /// chunk's wall time is host encode plus device execution plus the round
+    /// trip that joins them, those three are removed by entirely different
+    /// means, and a wall clock on a machine that is not idle cannot tell them
+    /// apart. Summed across the regions a prompt is fed through — one per chunk
+    /// width — this is the GPU time of one whole prefill, because every region
+    /// runs once per pass.
+    ///
+    /// - Complexity: O(1).
+    public var averageDeviceSeconds: Double { compiled.averageDeviceSeconds }
+
     private let compiled: any CompiledGraph
     private let weights: ModelWeights
     private let embeddingName: String

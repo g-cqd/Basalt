@@ -16,6 +16,14 @@ import Metal
 /// It stays *one* ``GraphOperation`` because the ordering between them is not
 /// expressible in an SSA list: the thing that passes from the append to the
 /// reduction is the cache, and the cache is state rather than a value.
+///
+/// **A chunk of positions takes two, and it is a different kernel rather than a
+/// wider dispatch of these.** Neither reason for the split survives a batch: a
+/// 512-position chunk is hundreds of threadgroups before anything is cut up, and
+/// a threadgroup that carries its query rows from the first cached position to
+/// the last has nothing to combine. See
+/// ``MetalGraphBuilder/emitFlash(_:queries:heads:headDimension:tokens:keyValueHeads:layer:scale:)``,
+/// which is tried first and which this falls through to when it declines.
 extension MetalGraphBuilder {
     /// - Throws: ``EngineError/unsupportedOperation(backend:operation:)`` for a
     ///   missing attribute or a geometry that disagrees with a previous
@@ -111,6 +119,12 @@ extension MetalGraphBuilder {
                 layer: layer))
 
         let queries = try binding(of: node.inputs[0]).at(0)
+        if try emitFlash(
+            node, queries: queries, heads: heads, headDimension: headDimension, tokens: tokens,
+            keyValueHeads: keyValueHeads, layer: layer, scale: scale)
+        {
+            return
+        }
         // **The split exists because a decode step has too few threadgroups, and
         // a batch does not.** One threadgroup per (position, query head) is nine
         // of them at one token on a GPU with tens of cores, which is why the
@@ -144,7 +158,7 @@ extension MetalGraphBuilder {
                 ],
                 payload: .attention(parameters), payloadIndex: 4,
                 threadgroups: MTLSize(width: heads, height: tokens, depth: chunks),
-                writes: [.buffer(partials)], threadgroupMemoryBytes: scratchBytes,
+                writes: [.buffer(partials)], scratch: .fixed(scratchBytes),
                 layer: layer))
 
         let output = try activation(node.output)

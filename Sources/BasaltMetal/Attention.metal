@@ -12,7 +12,14 @@
 // does. The append has to be complete before any threadgroup of the reduction
 // reads the plane it wrote, and the reduction's chunks have to be complete
 // before they are combined.
+//
+// The reduction here is the *decode* one: one simdgroup per cached position,
+// its 32 lanes on the elements of one dot product, which is the right shape when
+// there is a single query row and the whole thing is a bandwidth problem. A
+// prompt chunk runs `Flash.metal` instead, which contracts the same thing on the
+// matrix units and needs neither the split nor the combine.
 #include <metal_stdlib>
+#include "AttentionParams.h"
 using namespace metal;
 
 /// 256 threads, eight simdgroups of 32 — the same geometry `Fused.metal` uses,
@@ -21,28 +28,6 @@ using namespace metal;
 /// sums, here it carves the reduction's per-simdgroup accumulators.
 #define FUSED_THREADS 256
 #define FUSED_SIMDGROUPS 8
-
-struct CacheParams {
-    uint headCount;     // key/value heads
-    uint headDimension;
-    uint capacity;
-    uint slot;          // ring slot this step's first position goes into
-    uint layer;
-    uint tokenCount;
-};
-
-struct AttentionParams {
-    uint headCount;
-    uint keyValueHeadCount;
-    uint headDimension;
-    uint length;     // positions resident after this step's append
-    uint tokenCount;
-    uint capacity;
-    uint start;      // ring slot of the oldest resident position
-    uint layer;
-    uint chunkCount; // threadgroups the cached positions are split across
-    float scale;
-};
 
 // --------------------------------------------------------------- attention
 

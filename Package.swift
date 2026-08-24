@@ -166,7 +166,7 @@ let package = Package(
         .target(
             name: "BasaltMetal",
             dependencies: ["BasaltCore"],
-            exclude: ["QuantisedDecoders.h"],
+            exclude: ["QuantisedDecoders.h", "AttentionParams.h"],
             resources: [
                 .process("Dense.metal"), .process("Quantised.metal"), .process("Fused.metal"),
             ],
