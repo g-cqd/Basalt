@@ -118,24 +118,6 @@ extension ArchitectureSupport {
                 detail: "partial_rotary_factor is \(fraction); this runtime rotates the whole head")
         }
 
-        // The *final* cap is implemented; see ``finalLogitSoftcap``. The
-        // attention one is not, and is a different term in a different place:
-        // it squashes the scores inside every softmax, which would need a field
-        // on `SoftmaxRequest` that every backend — reference, Metal and the
-        // accelerator's lowering — honours. Until all three do, naming it is
-        // the only honest option, because a cap applied by one backend and not
-        // another is worse than a cap applied by none.
-        if let cap = metadata.first(of: [key("attn_logit_softcapping"), "attn_logit_softcapping"])?
-            .doubleValue
-        {
-            throw EngineError.unsupportedArchitecture(
-                feature: "attention logit softcapping",
-                detail:
-                    "attn_logit_softcapping is \(cap), which squashes every attention score "
-                    + "through a tanh before the softmax. That is a term inside the reduction, "
-                    + "not after it, and no softmax in this package carries it")
-        }
-
         if architecture.sparsity?.isSparse == true {
             throw EngineError.unsupportedArchitecture(
                 feature: "mixture-of-experts routing",

@@ -53,14 +53,23 @@ extension ReferenceBackend {
         }
     }
 
-    /// Row-wise softmax, scaled and optionally causally masked.
+    /// Row-wise softmax, scaled, optionally softcapped and optionally causally
+    /// masked.
     ///
     /// The maximum is subtracted before exponentiating. That is not an
     /// optimisation: attention scores before softmax routinely exceed 88, and
     /// `expf(89)` overflows fp32, so the naive form returns infinity and then
     /// NaN for a prompt of ordinary length.
     ///
-    /// - Complexity: O(*rows* · *rowLength*), three passes per row.
+    /// ``SoftmaxRequest/softcap`` is applied to the *scaled* score and before
+    /// everything else, which is the order both references use and the only one
+    /// that squashes at the magnitude the checkpoint was trained at. The
+    /// subtraction of the maximum still happens afterwards, and is still
+    /// needed: `cap · tanh` bounds the scores at ±`cap`, and a Gemma 2's cap of
+    /// 50 is comfortably past where `expf` overflows.
+    ///
+    /// - Complexity: O(*rows* · *rowLength*), three passes per row, plus one
+    ///   `tanhf` per visible score when the checkpoint caps them.
     public func softmax(
         _ request: SoftmaxRequest, into output: inout MutableTensor
     ) throws(EngineError) {
@@ -73,6 +82,19 @@ extension ReferenceBackend {
         guard rowLength > 0 else { return }
         let scale = request.scale
         let causalOffset = request.causalOffset
+        let cap = request.softcap
+        // The reciprocal is multiplied rather than the cap divided, matching
+        // llama.cpp's `ggml_scale(kq, 1/cap)`; at fp32 the two differ in the
+        // last bit and this package is measured against llama.cpp.
+        let reciprocal = cap.map { 1 / $0 } ?? 1
+
+        /// One score, scaled and squashed — the value the exponential sees.
+        @inline(__always)
+        func score(_ raw: Float) -> Float {
+            let scaled = raw * scale
+            guard let cap else { return scaled }
+            return cap * tanhf(scaled * reciprocal)
+        }
 
         output.withMutableSpan(of: Float.self) { destination in
             for row in 0..<(values.count / rowLength) {
@@ -84,11 +106,11 @@ extension ReferenceBackend {
                 let limit = causalOffset.map { min(rowLength, row + $0 + 1) } ?? rowLength
                 var maximum = -Float.infinity
                 for index in 0..<limit {
-                    maximum = max(maximum, values[base + index] * scale)
+                    maximum = max(maximum, score(values[base + index]))
                 }
                 var total: Float = 0
                 for index in 0..<limit {
-                    let weight = expf(values[base + index] * scale - maximum)
+                    let weight = expf(score(values[base + index]) - maximum)
                     destination[base + index] = weight
                     total += weight
                 }

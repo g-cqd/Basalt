@@ -23,7 +23,8 @@
 /// after it as well; per-head normalisation of the queries and keys before the
 /// rotation; gated SiLU/GeLU feed-forward; a bias on any of the seven
 /// projections; tied and untied output projections; Gemma's `sqrt(d)` scale on
-/// the embeddings; a `tanh` softcap on the final logits.
+/// the embeddings; a `tanh` softcap on the final logits and another on the
+/// attention scores inside every softmax.
 ///
 /// **What is refused, by name**: see ``refusableFeatures``.
 ///
@@ -89,6 +90,25 @@ public struct ArchitectureSupport: Sendable, Hashable {
     /// draws from, which is exactly the kind of term that ships broken.
     public let finalLogitSoftcap: Float?
 
+    /// The value every *attention score* is squashed towards inside the
+    /// softmax, or `nil` for a checkpoint that does not cap them.
+    ///
+    /// One word away from ``finalLogitSoftcap`` and not the same problem. That
+    /// one is a monotone map over a finished logit row, so it changes a sampled
+    /// distribution and nothing else. This one sits between the scores and
+    /// their exponential, where the map is *not* monotone in what comes out:
+    /// squashing the scores compresses the gaps between them unevenly, so the
+    /// attention weights change, so the values that get mixed change, so the
+    /// residual stream changes, so a greedy decode changes. A Gemma 2 run
+    /// without it attends far more sharply than the checkpoint means to,
+    /// everywhere, in every block.
+    ///
+    /// Carried here and handed to ``SoftmaxRequest/softcap`` rather than
+    /// applied by the block, because the term is inside the reduction: there is
+    /// no point in the block's own code where the raw scores exist and the
+    /// softmax has not yet run.
+    public let attentionLogitSoftcap: Float?
+
     /// Every feature this runtime detects and declines to run, in the wording
     /// its refusals use — all of them, and nothing that is not thrown.
     ///
@@ -114,7 +134,6 @@ public struct ArchitectureSupport: Sendable, Hashable {
             "per-layer embeddings",
             "key/value cache sharing across layers",
             "partial RoPE",
-            "attention logit softcapping",
             "mixture-of-experts routing",
             "layer normalisation with a bias",
             "attention bias",
@@ -185,6 +204,9 @@ public struct ArchitectureSupport: Sendable, Hashable {
             ? Float(architecture.embeddingDimension).squareRoot() : 1
         self.finalLogitSoftcap =
             metadata.first(of: [key("final_logit_softcapping"), "final_logit_softcapping"])?
+            .floatValue
+        self.attentionLogitSoftcap =
+            metadata.first(of: [key("attn_logit_softcapping"), "attn_logit_softcapping"])?
             .floatValue
     }
 

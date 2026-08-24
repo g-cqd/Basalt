@@ -25,7 +25,9 @@
 /// the extra terms a checkpoint announces by shipping a tensor for them, which
 /// ``LayerTensorNames`` resolves and this block computes when they are there:
 /// a second normalisation on each sub-block's output, a per-head normalisation
-/// of the queries and keys, a bias on any projection. Everything a checkpoint
+/// of the queries and keys, a bias on any projection — and the two terms the
+/// header announces instead, YaRN's temperature on the attention logits and
+/// Gemma 2's `tanh` cap on them. Everything a checkpoint
 /// might ask for beyond that is refused at construction by
 /// ``ArchitectureSupport``, which is built here when the caller does not supply
 /// one. A block that quietly dropped a term would produce fluent output and
@@ -66,6 +68,10 @@ public struct TransformerLayer: Sendable {
     /// YaRN's attention temperature, and 1 for every other scheme.
     let attentionScale: Float
 
+    /// What the attention scores are squashed towards inside the softmax, and
+    /// `nil` for the checkpoints that do not cap them.
+    let attentionSoftcap: Float?
+
     /// Which block this is, and therefore which slice of the cache it owns.
     let index: Int
 
@@ -93,6 +99,7 @@ public struct TransformerLayer: Sendable {
         self.weights = weights
         self.inverseFrequencies = resolved.inverseFrequencies
         self.attentionScale = resolved.attentionScale
+        self.attentionSoftcap = resolved.attentionLogitSoftcap
         self.index = index
     }
 

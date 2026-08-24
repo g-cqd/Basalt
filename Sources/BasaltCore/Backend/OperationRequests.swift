@@ -116,6 +116,29 @@ public struct SoftmaxRequest: Sendable {
     /// `1/sqrt(headDim)`.
     public let scale: Float
 
+    /// The value the scores are squashed towards, or `nil` for a checkpoint
+    /// that does not cap them.
+    ///
+    /// **The order is the whole of the contract and it is not negotiable.** The
+    /// term is `cap · tanh(scale · x / cap)`: the scale goes on *first*, the cap
+    /// squashes what the scale produced, and the mask and the exponential come
+    /// after. Both references agree — llama.cpp's `build_attn_mha` scales the
+    /// queries, then `ggml_scale`/`ggml_tanh`/`ggml_scale` the scores, then
+    /// `ggml_soft_max_ext` with a unit scale; `transformers`' Gemma2 attention
+    /// multiplies by `self.scaling`, divides by the cap, takes `tanh`,
+    /// multiplies by the cap, adds the causal mask, and only then normalises.
+    /// Capping before the scale is the same three operations in an order that
+    /// squashes at the wrong magnitude, and it produces a distribution that is
+    /// finite, plausible and not the checkpoint's.
+    ///
+    /// Why this is a field on the request rather than a term the caller folds
+    /// into its input: the squash sits *inside* the reduction, between the
+    /// scores and their maximum, so there is nowhere outside a softmax to put
+    /// it. A backend that ignores this field computes an uncapped attention,
+    /// which is fluent and wrong — so it belongs where every implementation of
+    /// ``ComputeBackend/softmax(_:into:)`` has to look at it.
+    public let softcap: Float?
+
     /// When set, position `i` of row `r` is masked out for `i > r + offset`.
     /// This is causal masking expressed without materialising a mask tensor,
     /// which for a 4096-token prefill would be 32 MiB of fp16 that exists only
@@ -126,7 +149,7 @@ public struct SoftmaxRequest: Sendable {
     public let descriptor: OperationDescriptor
 
     public init(
-        input: TensorView, scale: Float = 1, causalOffset: Int? = nil
+        input: TensorView, scale: Float = 1, softcap: Float? = nil, causalOffset: Int? = nil
     ) throws(EngineError) {
         let rowLength = input.shape.leadingDimension
         guard rowLength > 0, input.elementCount % rowLength == 0 else {
@@ -134,6 +157,9 @@ public struct SoftmaxRequest: Sendable {
         }
         self.input = input
         self.scale = scale
+        // A cap of zero is not a cap: `0 · tanh(x/0)` is a NaN, and a header
+        // that states it means "no capping" in every reference that reads one.
+        self.softcap = (softcap ?? 0) != 0 ? softcap : nil
         self.causalOffset = causalOffset
         self.rowLength = rowLength
         self.descriptor = OperationDescriptor(

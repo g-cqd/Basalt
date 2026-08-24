@@ -239,13 +239,23 @@ extension TransformerLayer {
         }
     }
 
+    /// Turns one head's scores into attention weights.
+    ///
+    /// Both of the terms a checkpoint can put on the logits ride on this call
+    /// and neither is visible in its output. `scale` carries YaRN's temperature
+    /// beside the usual `1/sqrt(d)`; ``TransformerLayer/attentionSoftcap``
+    /// carries Gemma 2's `tanh` squash, which the softmax has to apply because
+    /// it belongs between the scores and their maximum and there is nowhere
+    /// else it can go.
+    ///
     /// - Complexity: O(*tokens* · *length*).
     private func weightScores(
         _ scores: MutableTensor, into weighted: inout MutableTensor, scale: Float,
         causalOffset: Int
     ) throws(EngineError) {
         let request = try SoftmaxRequest(
-            input: try scores.view(named: "scores"), scale: scale, causalOffset: causalOffset)
+            input: try scores.view(named: "scores"), scale: scale, softcap: attentionSoftcap,
+            causalOffset: causalOffset)
         try dispatcher.backend(for: request.descriptor).softmax(request, into: &weighted)
     }
 }

@@ -153,6 +153,48 @@ struct DecodeGraphTests {
         }
     }
 
+    @Test func `a cap on the attention scores is refused by the region and run by the block`()
+        throws
+    {
+        // ``GraphOperation/attention`` fuses the score, the mask, the softmax
+        // and the weighted sum into one node, and the only thing
+        // ``GraphAttributes`` says about what happens between a score and its
+        // exponential is the scale. A `softcap` attribute beside it would be
+        // honoured by whichever graph backend was taught about it and ignored by
+        // the others, and a cap applied on one path and not another is worse
+        // than a cap applied on neither: the two paths would disagree about what
+        // the checkpoint means and both would produce fluent text.
+        //
+        // So the region declines, by name, and the model keeps the
+        // per-operation path — which carries the term on
+        // ``SoftmaxRequest/softcap`` and is checked to apply it in
+        // `AttentionSoftcapTests`.
+        let weights = try SyntheticWeights.llama(
+            layers: 2, extraTensors: ["output.weight"],
+            metadata: [("attn_logit_softcapping", .float(50))])
+        let support = try ArchitectureSupport(of: weights)
+        #expect(support.attentionLogitSoftcap == 50, "the checkpoint's cap was not read at all")
+        do {
+            _ = try DecodeGraph.lower(
+                of: weights, support: support, layerCount: 2,
+                outputNorm: "output_norm.weight", head: "output.weight")
+            Issue.record("the region was built and would have dropped the cap")
+        } catch {
+            guard case .unsupportedArchitecture(let feature, _) = error else {
+                Issue.record("lowered and failed for another reason: \(error)")
+                return
+            }
+            #expect(feature == "attention logit softcapping in a compiled region")
+        }
+
+        // And a checkpoint that does not cap still lowers, so the refusal is
+        // about the term and not about the shape of the fixture.
+        let plain = try SyntheticWeights.llama(layers: 2, extraTensors: ["output.weight"])
+        _ = try DecodeGraph.lower(
+            of: plain, support: try ArchitectureSupport(of: plain), layerCount: 2,
+            outputNorm: "output_norm.weight", head: "output.weight")
+    }
+
     @Test func `a region over many tokens carries the batch in every shape`() throws {
         let weights = try SyntheticWeights.llama(layers: 1, extraTensors: ["output.weight"])
         let support = try ArchitectureSupport(of: weights)

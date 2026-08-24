@@ -48,6 +48,20 @@ struct TransformerBlockLowering {
     /// What the checkpoint's RoPE scaling multiplies the attention logits by.
     let attentionScale: Float
 
+    /// What the checkpoint squashes the attention scores towards inside the
+    /// softmax, and `nil` for the checkpoints that do not cap them.
+    ///
+    /// Carried in order to be *refused*, which is the one thing this file can
+    /// do about it honestly. ``GraphOperation/attention`` fuses the score, the
+    /// mask, the softmax and the weighted sum into one node, and the only thing
+    /// ``GraphAttributes`` says about what happens between the score and its
+    /// exponential is ``GraphAttributes/scale``. A new attribute beside it would
+    /// be read by whichever backend was taught about it and silently ignored by
+    /// the rest — and a cap applied by one path and not another is worse than a
+    /// cap applied by none, because the two paths would then disagree about what
+    /// the checkpoint means while both producing fluent text.
+    let attentionSoftcap: Float?
+
     /// Emits this block's nodes into `builder`, reading `input` and returning the
     /// name of its output value.
     ///
@@ -74,6 +88,16 @@ struct TransformerBlockLowering {
         let keyWidth = keyValueHeads * headDimension
         let tokens = builder.tokenCount
         func local(_ suffix: String) -> String { "blk\(index).\(suffix)" }
+
+        if let cap = attentionSoftcap {
+            throw EngineError.unsupportedArchitecture(
+                feature: "attention logit softcapping in a compiled region",
+                detail:
+                    "the checkpoint squashes every attention score through `\(cap) · tanh(x / "
+                    + "\(cap))` before the softmax, and GraphOperation.attention has no attribute "
+                    + "for it. This block runs through the per-operation path instead, where "
+                    + "SoftmaxRequest.softcap carries the term")
+        }
 
         // --- Attention ---
         let normalised = try builder.emit(

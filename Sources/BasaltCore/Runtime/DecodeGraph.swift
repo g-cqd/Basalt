@@ -75,7 +75,8 @@ public enum DecodeGraph {
         for index in 0..<layerCount {
             let lowering = TransformerBlockLowering(
                 index: index, names: try LayerTensorNames(layer: index, in: weights),
-                architecture: architecture, attentionScale: support.attentionScale)
+                architecture: architecture, attentionScale: support.attentionScale,
+                attentionSoftcap: support.attentionLogitSoftcap)
             stream = try lowering.emit(
                 into: &builder, reading: stream, rotary: tables, of: weights)
         }

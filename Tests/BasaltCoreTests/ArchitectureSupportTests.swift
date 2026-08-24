@@ -102,24 +102,38 @@ struct ArchitectureSupportTests {
         #expect(refusal(weights) == "partial RoPE")
     }
 
-    @Test func `a cap on the attention scores is refused, one on the logits is run`() throws {
-        // The two softcappings are one word apart and are not the same problem.
-        // The final one is a `tanh` over a finished logit row and lives in
-        // `LanguageModel`; the attention one is a term *inside* every softmax,
-        // which every backend would have to honour and none does. So one is
-        // carried and the other is named.
-        let capped = try SyntheticWeights.llama(
-            metadata: [("final_logit_softcapping", .float(30))])
-        #expect(refusal(capped) == nil)
-        #expect(try ArchitectureSupport(of: capped).finalLogitSoftcap == 30)
+    @Test func `both of a checkpoint's softcaps are carried, and they are not the same one`()
+        throws
+    {
+        // The two softcappings are one word apart and are not the same term.
+        // The final one is a `tanh` over a finished logit row and is applied by
+        // `LanguageModel` after the head; the attention one is a term *inside*
+        // every softmax and is applied by whichever backend runs the reduction.
+        // A Gemma 2 states both, with different values, so reading either into
+        // the other's field would be a model that runs and is not the
+        // checkpoint.
+        let both = try SyntheticWeights.llama(
+            metadata: [
+                ("final_logit_softcapping", .float(30)), ("attn_logit_softcapping", .float(50)),
+            ])
+        #expect(refusal(both) == nil)
+        let sut = try ArchitectureSupport(of: both)
+        #expect(sut.finalLogitSoftcap == 30)
+        #expect(sut.attentionLogitSoftcap == 50)
+    }
 
-        let attention = try SyntheticWeights.llama(
-            metadata: [("attn_logit_softcapping", .float(50))])
-        #expect(refusal(attention) == "attention logit softcapping")
+    @Test func `a namespaced attention cap is read under the family's own key`() throws {
+        // GGUF namespaces it; a Hugging Face config does not. Both spellings
+        // reach the same field, which is what every other key in this type does.
+        let weights = try SyntheticWeights.llama(
+            architecture: "gemma2", metadata: [("gemma2.attn_logit_softcapping", .float(50))])
+        #expect(try ArchitectureSupport(of: weights).attentionLogitSoftcap == 50)
     }
 
     @Test func `a checkpoint that caps nothing carries no cap`() throws {
-        #expect(try ArchitectureSupport(of: try SyntheticWeights.llama()).finalLogitSoftcap == nil)
+        let sut = try ArchitectureSupport(of: try SyntheticWeights.llama())
+        #expect(sut.finalLogitSoftcap == nil)
+        #expect(sut.attentionLogitSoftcap == nil)
     }
 
     @Test(
@@ -276,10 +290,6 @@ struct ArchitectureSupportTests {
                 "partial RoPE",
                 try SyntheticWeights.llama(
                     headDimension: 16, metadata: [("llama.rope.dimension_count", .integer(8))])
-            ),
-            (
-                "attention logit softcapping",
-                try SyntheticWeights.llama(metadata: [("attn_logit_softcapping", .float(50))])
             ),
             (
                 "mixture-of-experts routing",
