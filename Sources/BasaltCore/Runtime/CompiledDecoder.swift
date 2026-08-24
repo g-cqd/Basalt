@@ -45,6 +45,22 @@ public final class CompiledDecoder: Sendable {
     /// much of a token is arithmetic and how much is the host describing it.
     public var averageDeviceSeconds: Double { compiled.averageDeviceSeconds }
 
+    /// What the host spent on the same submissions — staging, encoding,
+    /// committing and waiting — averaged.
+    ///
+    /// Subtract ``averageDeviceSeconds`` from this and what is left is the cost
+    /// of *describing* a token rather than computing it. That difference is the
+    /// budget an indirect command buffer or a cheaper binding competes for, and
+    /// it is the one number that says whether the next win is in Swift or in a
+    /// kernel.
+    public var averageSubmissionSeconds: Double { compiled.averageSubmissionSeconds }
+
+    /// What the host spends describing one token, averaged.
+    public var averageEncodeSeconds: Double { compiled.averageEncodeSeconds }
+
+    /// Tokens this region has run, which is what the means are means over.
+    public var submissionCount: Int { compiled.submissionCount }
+
     private let compiled: any CompiledGraph
     private let weights: ModelWeights
     private let embeddingName: String

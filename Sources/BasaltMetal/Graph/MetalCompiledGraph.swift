@@ -82,6 +82,14 @@ public final class MetalCompiledGraph: CompiledGraph {
         var count = 0
         var gpuSeconds = 0.0
         var wallSeconds = 0.0
+        /// Host time from the first encoder call to `commit()` returning.
+        ///
+        /// Split out from ``wallSeconds`` because the remainder — the gap
+        /// between committing and the GPU starting, and between the GPU
+        /// finishing and this thread waking — is not encoding and is not
+        /// removed by encoding less. Confusing the two is how a round trip gets
+        /// mistaken for a binding count.
+        var encodeSeconds = 0.0
     }
 
     /// Submissions this region has made.
@@ -100,6 +108,17 @@ public final class MetalCompiledGraph: CompiledGraph {
     /// Mean wall time per submission — encode, execution and the round trip.
     public var averageSubmissionSeconds: Double {
         submissions.withLock { $0.count > 0 ? $0.wallSeconds / Double($0.count) : 0 }
+    }
+
+    /// Mean host time spent *describing* one submission: every encoder call
+    /// this region makes, plus the commit.
+    ///
+    /// The term a cheaper binding or an indirect command buffer competes for.
+    /// What ``averageSubmissionSeconds`` holds beyond this and
+    /// ``averageDeviceSeconds`` is the round trip — commit to GPU start, GPU end
+    /// to this thread waking — which neither of those touches.
+    public var averageEncodeSeconds: Double {
+        submissions.withLock { $0.count > 0 ? $0.encodeSeconds / Double($0.count) : 0 }
     }
 
     init(
@@ -176,7 +195,9 @@ public final class MetalCompiledGraph: CompiledGraph {
             do throws(EngineError) {
                 try stage(inputs)
                 let plans = try plan(over: resident)
-                accounting.gpuSeconds += try submit(plans: plans, cache: resident)
+                let cost = try submit(plans: plans, cache: resident)
+                accounting.gpuSeconds += cost.device
+                accounting.encodeSeconds += cost.encode
                 let elapsed = ContinuousClock.now - started
                 accounting.wallSeconds +=
                     Double(elapsed.components.seconds)
@@ -210,12 +231,14 @@ public final class MetalCompiledGraph: CompiledGraph {
 
     /// Encodes every step onto one buffer and waits for it.
     ///
-    /// - Returns: what the GPU's own clock says the submission took, so a caller
-    ///   can tell host encode from device execution without a profiler.
+    /// - Returns: what the GPU's own clock says the submission took, and what
+    ///   the host spent describing it, so a caller can tell the three terms of a
+    ///   token apart without a profiler.
     /// - Complexity: O(*steps*) on the host.
     private func submit(
         plans: [MetalKeyValueCache.AppendPlan?], cache: MetalKeyValueCache?
-    ) throws(EngineError) -> Double {
+    ) throws(EngineError) -> (device: Double, encode: Double) {
+        let encodeStart = ContinuousClock.now
         guard let commands = context.queue.makeCommandBuffer(),
             let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
         else {
@@ -226,9 +249,10 @@ public final class MetalCompiledGraph: CompiledGraph {
         // writes, over buffer slots rather than value names, so a recycled
         // buffer is a dependency here exactly as a shared value is. See
         // ``MetalGraphProgram/groups``.
+        let residency = Residency(cache)
         for (position, group) in program.groups.enumerated() {
             for index in group {
-                encode(index, on: encoder, plans: plans, cache: cache)
+                encode(index, on: encoder, plans: plans, residency: residency)
             }
             if position + 1 < program.groups.count {
                 encoder.memoryBarrier(scope: .buffers)
@@ -236,11 +260,16 @@ public final class MetalCompiledGraph: CompiledGraph {
         }
         encoder.endEncoding()
         commands.commit()
+        let encoded = ContinuousClock.now - encodeStart
         commands.waitUntilCompleted()
         if let error = commands.error {
             throw refusal("the region failed: \(error.localizedDescription)")
         }
-        return Swift.max(commands.gpuEndTime - commands.gpuStartTime, 0)
+        return (
+            device: Swift.max(commands.gpuEndTime - commands.gpuStartTime, 0),
+            encode: Double(encoded.components.seconds)
+                + Double(encoded.components.attoseconds) * 1e-18
+        )
     }
 
     /// The ring parameters every attention node in this region needs, indexed by
