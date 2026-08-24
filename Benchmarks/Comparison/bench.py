@@ -779,12 +779,18 @@ def measure_idle_baseline(dry_run: bool) -> tuple[dict[str, Any], float]:
         f"({relative_spread * 100:.0f}% of median), range "
         f"{stats['min']:.2f}-{stats['max']:.2f} W"
     )
-    if relative_spread > MAX_IDLE_RELATIVE_SPREAD and not dry_run:
-        raise Refusal(
-            f"idle baseline spread is {relative_spread * 100:.0f}% of its median, over "
-            f"the {MAX_IDLE_RELATIVE_SPREAD * 100:.0f}% limit. The machine is not "
-            f"resting, so there is no baseline to subtract and joules per token "
-            f"cannot be reported honestly."
+    # A noisy baseline disqualifies the *energy* figure and nothing else.
+    # Timing is wall clock and does not subtract this number, so refusing the
+    # whole run here would throw away a valid throughput comparison to protect
+    # a claim the record can simply decline to make. The gates that do govern
+    # timing -- load, the fixed-work probe, thermal state and power source --
+    # have already passed by the time this runs.
+    usable = relative_spread <= MAX_IDLE_RELATIVE_SPREAD
+    if not usable:
+        print(
+            f"  ENERGY UNAVAILABLE: spread is over the "
+            f"{MAX_IDLE_RELATIVE_SPREAD * 100:.0f}% limit, so joules per token are not "
+            f"reported. Timing is unaffected and continues."
         )
 
     return (
@@ -793,9 +799,10 @@ def measure_idle_baseline(dry_run: bool) -> tuple[dict[str, Any], float]:
             "watts": watts,
             "statistics": stats,
             "relative_spread": relative_spread,
+            "baseline_usable": usable,
             "scope": "whole-soc",
         },
-        median_watts,
+        median_watts if usable else None,
     )
 
 
@@ -841,6 +848,17 @@ def energy_summary(
     running". That is the same quantity measured for llama.cpp, which is the
     only reason the two are comparable at all.
     """
+    # No baseline means no honest net figure, and the gross figure alone
+    # systematically favours the faster engine -- it holds the window open for
+    # less time and so is charged less idle. So energy is declined outright
+    # rather than reported in a form that flatters whoever won on time.
+    if idle_watts is None:
+        return {
+            "available": False,
+            "scope": "whole-soc",
+            "declined": "the idle baseline was too noisy to subtract",
+        }
+
     usable = [r for r in warm if r["energy_whole_soc"]["available"]]
     if not usable:
         return {"available": False, "scope": "whole-soc"}
