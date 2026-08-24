@@ -31,14 +31,25 @@
 /// one. A block that quietly dropped a term would produce fluent output and
 /// there is no test downstream that would notice.
 ///
+/// ### The reduction is this block's own, and it is not the oracle's
+/// The two contractions in `TransformerLayer+Attention.swift` used to be
+/// transcribed scalar loops, on the reasoning that a per-operation backend needs
+/// something unfused to be checked against. That reasoning was about the wrong
+/// code: ``ReferenceBackend`` is the oracle, this is not, and profiling a real
+/// 795-token prefill found **93.7% of it inside those loops** — thirty times the
+/// GPU matmuls they were feeding. They are now vectorised, and what checks them
+/// is a dot product written out in the test suite at head widths and cache
+/// lengths no checkpoint on disk exercises.
+///
 /// ### What a compiling backend would do instead
-/// The reductions below are the oracle's own loops, scalar and unfused, because
-/// that is what a per-operation backend can be checked against. A backend that
-/// compiles takes the whole region — score, softmax, weighted sum — as one
-/// ``ComputeGraph``, with the cache among the values it holds resident rather
-/// than streams. Nothing here changes when it arrives: it is a second
+/// A backend that compiles takes the whole region — score, softmax, weighted sum
+/// — as one ``ComputeGraph``, with the cache among the values it holds resident
+/// rather than streams. Nothing here changes when it arrives: it is a second
 /// conformance to ``KeyValueCache`` and a region the planner already knows how
-/// to hand over.
+/// to hand over. On a small model that backend has to earn its place against a
+/// vectorised host reduction now costing about ten milliseconds a token at 795
+/// positions, against a measured 145-193 µs for every synchronous GPU round trip
+/// it would add.
 public struct TransformerLayer: Sendable {
     // The three the attention reduction needs are not `private`, because it
     // lives in `TransformerLayer+Attention.swift` and Swift's `private` does

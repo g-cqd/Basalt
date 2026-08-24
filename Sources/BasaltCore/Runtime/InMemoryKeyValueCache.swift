@@ -304,7 +304,22 @@ public final class InMemoryKeyValueCache: KeyValueCache {
 
     /// Copies one head's plane out in oldest-first order, unwrapping the ring.
     ///
-    /// - Complexity: O(*length* · *headDim*).
+    /// **A ring read is two contiguous runs, and that is the whole of this.**
+    /// The `length` slots from `start` wrap at most once, and both layouts are
+    /// documented above as putting the read's own contraction axis innermost —
+    /// so every element this touches lies in one of two consecutive spans of the
+    /// source and one of two consecutive spans of the destination. The form this
+    /// replaced evaluated a modulo, a `switch` over the plane and two index
+    /// expressions once per *element*: at 795 positions and three key/value
+    /// heads that is 9.2 million times per token per model, for addresses that
+    /// were consecutive all along.
+    ///
+    /// The bytes moved, their order, and the widening applied to each are
+    /// unchanged, so every value produced is bit-for-bit what the element-wise
+    /// form produced. Only the addressing is gone.
+    ///
+    /// - Complexity: O(*length* · *headDim*), as before; two runs for keys and
+    ///   two per element for values, rather than one indexed access per element.
     private func gather<Element: BinaryFloatingPoint>(
         _ tensor: MutableTensor, as: Element.Type, plane: KeyValuePlane,
         layer: Int, head: Int, start: Int, length: Int, into destination: inout MutableTensor
@@ -313,25 +328,38 @@ public final class InMemoryKeyValueCache: KeyValueCache {
         let dimension = shape.headDimension
         let capacity = shape.capacity
         let base = layer * heads + head
+        // Where the ring wraps: `leading` slots from `start`, then the rest from
+        // slot zero. `start` is always inside the ring, so `leading` is at least
+        // one and a read that does not wrap has an empty second run.
+        let leading = Swift.min(length, capacity - start)
+        let trailing = length - leading
         tensor.withSpan(of: Element.self) { source in
             destination.withMutableSpan(of: Float.self) { out in
-                for position in 0..<length {
-                    let slot = (start + position) % capacity
+                switch plane {
+                case .keys:
+                    // `[position][element]` on both sides: a run of positions is
+                    // a run of `run * dimension` elements.
+                    let oldest = (base * capacity + start) * dimension
+                    for index in 0..<(leading * dimension) {
+                        out[index] = Float(source[oldest + index])
+                    }
+                    let wrapped = base * capacity * dimension
+                    let seam = leading * dimension
+                    for index in 0..<(trailing * dimension) {
+                        out[seam + index] = Float(source[wrapped + index])
+                    }
+                case .values:
+                    // `[element][position]` on both sides: contiguous within one
+                    // element, so the split is applied once per element.
                     for element in 0..<dimension {
-                        let (from, to): (Int, Int) =
-                            switch plane {
-                            case .keys:
-                                (
-                                    (base * capacity + slot) * dimension + element,
-                                    position * dimension + element
-                                )
-                            case .values:
-                                (
-                                    (base * dimension + element) * capacity + slot,
-                                    element * length + position
-                                )
-                            }
-                        out[to] = Float(source[from])
+                        let row = (base * dimension + element) * capacity
+                        let column = element * length
+                        for index in 0..<leading {
+                            out[column + index] = Float(source[row + start + index])
+                        }
+                        for index in 0..<trailing {
+                            out[column + leading + index] = Float(source[row + index])
+                        }
                     }
                 }
             }
