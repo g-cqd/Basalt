@@ -216,11 +216,20 @@ struct BasaltRun {
             penalties: .none,
             seed: 0,
             stopTokens: arguments.ignoreEndOfSequence ? [] : tokenizer.specialTokens.terminators)
+        // llama.cpp's `--ignore-eos` implies `--logit-bias EOS-inf`, so the
+        // token is never chosen rather than merely not stopping the run. Matched
+        // here, because a flag that means two things on two engines makes their
+        // outputs incomparable exactly on the prompts where a model would have
+        // stopped — see `SuppressedTokens`.
+        let constraint: (any DecodingConstraint)? =
+            arguments.ignoreEndOfSequence && !tokenizer.specialTokens.terminators.isEmpty
+            ? SuppressedTokens(tokenizer.specialTokens.terminators) : nil
         // The same chunk the regions above were compiled for, so generation
         // walks the prompt at the widths that have a region.
         options.prefillChunk = prefillChunk
 
-        let stream = try prepared.stream(prompt: promptTokens, options: options, cache: cache)
+        let stream = try prepared.stream(
+            prompt: promptTokens, options: options, cache: cache, constraint: constraint)
 
         // Read before the first token, so the generation's own submissions can
         // be differenced out of counters that have been running since load.
@@ -320,6 +329,11 @@ struct BasaltRun {
             "format":\(JSON.escape(weights.format)),
             "sampling":{"policy":"greedy","temperature":0,"top_k":1,"seed":0,\
             "penalties":"none"},
+            "architecture":{"family":\(JSON.escape(model.architecture.architecture)),\
+            "rope_pairing":\(JSON.escape(model.architecture.ropePairing.rawValue)),\
+            "activation":\(JSON.escape(model.architecture.activation.rawValue)),\
+            "key_value_head_count":\(model.architecture.keyValueHeadCount),\
+            "head_dimension":\(model.architecture.headDimension)},
             "config":{"context_capacity":\(capacity),\
             "prefill_chunk":\(options.prefillChunk),\
             "cache_budget_bytes":\(arguments.cacheBudgetBytes),\

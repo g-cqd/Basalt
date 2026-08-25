@@ -7,13 +7,26 @@ import BasaltCore
 /// every lookup is built from `general.architecture` at run time. That is the
 /// whole trick, and it is why this file has no per-architecture branches for
 /// the numbers themselves.
+///
+/// The *conventions* are the exception, and they are the reason ``GGUFFamily``
+/// exists. Two terms a block needs appear nowhere in a GGUF header at all —
+/// which two elements of a head the rotation pairs, and which non-linearity the
+/// feed-forward runs — so both have to be looked up by family, and both are
+/// invisible when the lookup is wrong.
 enum GGUFArchitecture {
     /// Extracts the shape of the model.
     ///
     /// - Throws: ``EngineError/missingMetadata(key:)`` for a key the runtime
-    ///   cannot proceed without. Deliberately strict: a model whose head count
-    ///   is guessed produces attention that is confidently wrong, and there is
-    ///   no downstream check that would notice.
+    ///   cannot proceed without, or
+    ///   ``EngineError/unsupportedArchitecture(feature:detail:)`` for a family
+    ///   whose rotary pairing or feed-forward this runtime cannot decide or
+    ///   cannot express. Deliberately strict in both cases and for one reason:
+    ///   a model whose head count is guessed produces attention that is
+    ///   confidently wrong, a model whose rotary pairing is guessed produces
+    ///   text that is confidently wrong, and there is no downstream check that
+    ///   would notice either.
+    /// - Complexity: O(1) in the number of keys read, plus O(*vocabulary*) if
+    ///   the file states its token list and not its size.
     static func metadata(from metadata: ModelMetadata) throws(EngineError) -> ArchitectureMetadata {
         let family = try metadata.requireString(["general.architecture"])
         func key(_ suffix: String) -> String { "\(family).\(suffix)" }
@@ -52,8 +65,10 @@ enum GGUFArchitecture {
             contextLength: contextLength,
             normEpsilon: normEpsilon,
             ropeTheta: ropeTheta,
-            ropePairing: pairing(for: family),
-            activation: activation(for: family),
+            ropePairing: try pairing(
+                for: family,
+                declaresRotarySections: metadata[key("rope.dimension_sections")] != nil),
+            activation: try activation(for: family),
             // llama.cpp emits no `output.weight` when the model ties them, so
             // the tensor's absence is the signal. The metadata key exists in
             // some converters and is preferred when present.
@@ -92,16 +107,25 @@ enum GGUFArchitecture {
 
     /// The feed-forward non-linearity, which GGUF does not state.
     ///
-    /// Every architecture this engine reads uses SiLU with a gate; GeLU
-    /// belongs to the GPT-2 lineage and to Gemma's older releases. Keyed by
-    /// family rather than assumed, so adding a GeLU model is a line here rather
-    /// than a debugging session.
-    private static func activation(for family: String) -> ActivationFunction {
-        switch family {
-        case "gpt2", "gptneox", "starcoder", "bloom": .gelu
-        case "gemma", "gemma2", "gemma3", "gemma3n", "gemma4", "gemma-embedding": .geluTanh
-        default: .silu
+    /// Delegated to ``GGUFFamily/activation(of:)`` so that adding an
+    /// architecture means deciding this term and the rotary pairing in the same
+    /// place, rather than deciding one and inheriting the other.
+    ///
+    /// - Throws: ``EngineError/unsupportedArchitecture(feature:detail:)`` for a
+    ///   family whose feed-forward is none of the three forms this runtime
+    ///   computes. Refused rather than approximated: a squared ReLU run as a
+    ///   gated SiLU is a checkpoint that loads, runs and means something else.
+    /// - Complexity: O(1).
+    private static func activation(for family: String) throws(EngineError) -> ActivationFunction {
+        guard let activation = GGUFFamily.activation(of: family) else {
+            throw EngineError.unsupportedArchitecture(
+                feature: "feed-forward activation",
+                detail:
+                    "llama.cpp runs \(family) through a non-linearity this runtime has no case "
+                    + "for — a squared ReLU, or the clamped SwiGLU gpt-oss uses. Running the "
+                    + "nearest of SiLU, GeLU and tanh-GeLU instead is a different model")
         }
+        return activation
     }
 
     /// Which elements of a head the rotation pairs, which GGUF also does not
@@ -114,8 +138,7 @@ enum GGUFArchitecture {
     /// query and key weights into the interleaved layout for the llama lineage
     /// and leaves the Hugging Face halved layout alone for the rest, so
     /// `llama_model_rope_type` has two lists and every architecture is in one of
-    /// them. The families below are its `LLAMA_ROPE_TYPE_NEOX` list, spelled
-    /// with the `general.architecture` strings `llama-arch.cpp` gives them.
+    /// them. Both lists live in ``GGUFFamily``.
     ///
     /// **How the old answer hid.** Rotating `(2i, 2i+1)` where the checkpoint
     /// means `(i, i + d/2)` is the identity at position zero and a rounding
@@ -126,27 +149,44 @@ enum GGUFArchitecture {
     /// that reads as an error; it reads as a model with a poor sense of word
     /// order.
     ///
-    /// A family in neither of llama.cpp's lists gets the interleaved layout,
-    /// which is what this file has always assumed and is the one inference left
-    /// here. It is an inference: a family that arrives tomorrow and belongs in
-    /// the other list will be fluent and wrong, exactly as Gemma was.
+    /// **The fall-through is gone.** It used to be interleaved, which is what
+    /// this file had always assumed, and it was the one inference left here.
+    /// Twenty families in llama.cpp's halved list were missing from the set that
+    /// replaced the original mistake and would have inherited that inference
+    /// silently — so a family this loader has not been taught is now a refusal
+    /// rather than a guess.
     ///
+    /// - Throws: ``EngineError/unsupportedArchitecture(feature:detail:)`` for a
+    ///   family whose rotation is undecided, sectioned, or absent.
     /// - Complexity: O(1).
-    private static func pairing(for family: String) -> RotaryPairing {
-        halvedFamilies.contains(family) ? .halved : .interleaved
+    private static func pairing(
+        for family: String, declaresRotarySections: Bool
+    ) throws(EngineError) -> RotaryPairing {
+        switch GGUFFamily.rotation(of: family, declaresRotarySections: declaresRotarySections) {
+        case .interleaved: return .interleaved
+        case .halved: return .halved
+        case .sectioned:
+            throw EngineError.unsupportedArchitecture(
+                feature: "sectioned rotary positions",
+                detail:
+                    "llama.cpp rotates \(family) with m-RoPE: the position is split into "
+                    + "sections and each turns a different slice of the head. This runtime "
+                    + "carries one position per token and one series per head")
+        case .absent:
+            throw EngineError.unsupportedArchitecture(
+                feature: "an architecture that is not rotated",
+                detail:
+                    "llama.cpp applies no rotation to \(family) — it carries position as a "
+                    + "learned embedding, as an attention bias, or in a recurrent state. "
+                    + "Rotating it at all is the error")
+        case .undecided:
+            throw EngineError.unsupportedArchitecture(
+                feature: "rotary pairing",
+                detail:
+                    "\(family) is in neither of llama.cpp's rotary lists, so which two elements "
+                    + "of a head its converter paired is not known. Both answers load, run and "
+                    + "produce fluent text, and only one of them is the checkpoint — so this "
+                    + "runtime declines to pick rather than shipping the wrong one quietly")
+        }
     }
-
-    /// llama.cpp's `LLAMA_ROPE_TYPE_NEOX` architectures, by GGUF name.
-    private static let halvedFamilies: Set<String> = [
-        "falcon", "falcon-h1", "grok", "dbrx", "bert", "nomic-bert", "nomic-bert-moe",
-        "jina-bert-v3", "modern-bert", "eurobert", "neo-bert",
-        "stablelm", "bitnet", "jais2",
-        "qwen", "qwen2", "qwen2moe", "qwen2vl", "qwen3", "qwen3moe", "qwen3next", "qwen3vl",
-        "qwen3vlmoe", "qwen35", "qwen35moe", "dream", "llada-moe", "rnd1",
-        "olmo2", "olmoe", "phi2", "phi3", "phimoe", "plamo", "plamo2", "plamo3",
-        "gemma", "gemma2", "gemma3", "gemma3n", "gemma4", "gemma4-assistant", "gemma-embedding",
-        "starcoder2", "openelm", "gptneox", "codeshell", "orion", "nemotron",
-        "exaone", "exaone4", "exaone-moe", "minicpm3", "bailingmoe2", "dots1", "hunyuan-moe",
-        "openai-moe", "glm4", "glm4moe",
-    ]
 }

@@ -20,13 +20,24 @@ rather than a caveat someone remembers to write down.
      that was rejected and why, so a future reader can tell which engine
      actually ran.
 
-Three rules that are easy to get wrong and are enforced here rather than
+Four rules that are easy to get wrong and are enforced here rather than
 documented:
 
   * **Correctness gates speed.** `verify` runs first and compares greedy output
     byte-for-byte. Two engines that produce different text are not comparable at
     any speed, and a harness that reports tokens/sec for divergent output is
     reporting a number about nothing.
+  * **A record states its own coverage.** `verify` used to print six MATCH lines
+    that a reader would naturally take as "Basalt is correct". They meant
+    "Basalt is correct on ONE architecture at six quantisations", and the
+    difference was not academic: the rotary pairing is chosen from the family
+    name, so varying only the quantisation exercises one branch of that choice
+    and inherits the other. The other branch was wrong for the entire life of
+    the project -- every Gemma, Qwen, Phi, Falcon, StableLM, OLMo-2 and
+    Starcoder2 checkpoint was rotated the llama way -- and no number of
+    quantisations could have found it. So the record now names which
+    architectures ran, which rotary pairing each exercised, which families were
+    refused and for what, and which files were left out and why.
   * **Median and IQR, never mean and standard deviation.** Thermal throttling
     and scheduler interference both truncate at the fast end and have no bound
     at the slow end, so the distribution is skewed right. A mean of a
@@ -86,11 +97,23 @@ MODELS = Path("/tmp/basalt-models")
 RESULTS = HERE / "results"
 CALIBRATION_FILE = RESULTS / "calibration.json"
 
-# The six SmolLM2 quantisations on disk. TinyLlama Q2_K is deliberately absent:
-# Basalt refuses ggml_type 10, so it cannot be part of a comparison. That
-# exclusion is recorded in correctness.json rather than left implicit, because
-# "wins on every model tested" means something very different when the set of
-# models tested is the set the winner happens to support.
+# Six quantisations of SmolLM2 and two other architectures.
+#
+# The six were the whole set for the life of the project, and six MATCH lines
+# read as "Basalt is correct" when they meant "Basalt is correct on ONE
+# architecture at six quantisations". That gap hid a real bug: the loader
+# rotated every checkpoint in consecutive pairs, which is right for the llama
+# lineage SmolLM2 belongs to and wrong for Gemma, Qwen, Phi, Falcon, StableLM,
+# OLMo-2 and Starcoder2 -- and wrong invisibly, because the two pairings agree
+# to first order in the angle. Adding a second quantisation could never have
+# found it. Adding a second architecture did.
+#
+# Qwen2.5 and Qwen3 are here because `qwen2` and `qwen3` are the largest
+# families on the other side of that decision after Gemma, and because they are
+# structurally unlike each other as well as unlike SmolLM2: Qwen2.5 carries
+# biases on all three attention projections, Qwen3 carries none and normalises
+# queries and keys per head at a stated head width that is not the embedding
+# width over the head count.
 DEFAULT_MODELS = [
     "SmolLM2-135M-Instruct-Q4_0.gguf",
     "SmolLM2-135M-Instruct-Q4_K_M.gguf",
@@ -98,7 +121,50 @@ DEFAULT_MODELS = [
     "SmolLM2-135M-Instruct-Q6_K.gguf",
     "SmolLM2-135M-Instruct-Q8_0.gguf",
     "SmolLM2-135M-Instruct-f16.gguf",
+    "qwen2.5-0.5b-instruct-q8_0.gguf",
+    "Qwen3-0.6B-Q8_0.gguf",
 ]
+
+# Files on this machine that are deliberately NOT in the default set, and why.
+#
+# Written down rather than simply omitted. A comparison whose model list is the
+# list the winner happens to do well on is a comparison about nothing, and the
+# only defence is to state what was left out at the same volume as what was put
+# in. Every one of these is reachable with `--models` and every one of them is
+# reported in the coverage block whether or not it was run.
+EXCLUDED_MODELS = {
+    "TinyLlama-1.1B-Chat-v1.0.Q2_K.gguf": (
+        "Basalt refuses ggml_type 10 (Q2_K). A quantisation gap, not an "
+        "architecture gap: the same checkpoint at Q4_K_M decodes "
+        "token-identically to llama.cpp."
+    ),
+    "tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf": (
+        "Diverges as TEXT for two reasons that are both the tokeniser. Its "
+        "SentencePiece splits this prompt into 892 pieces where llama.cpp "
+        "splits it into 889, and Basalt's decoder drops the leading space of "
+        "the first generated piece where llama.cpp keeps it. The architecture "
+        "is verified instead by ArchitectureCheckpointTests, which feeds "
+        "llama.cpp's identifiers straight in and gets llama.cpp's identifiers "
+        "back, all 24 of them."
+    ),
+    "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf": (
+        "Basalt's tokeniser refuses the `dbrx` pre-tokeniser its header names, "
+        "so no text comparison can start. Past that it is refused again, for "
+        "the architecture: OLMo-2 normalises after each sub-block rather than "
+        "before and ships no `attn_norm.weight`. Both refusals are correct."
+    ),
+    "gemma-2b-it-q4_k_m.gguf": (
+        "Verified at the IDENTIFIER level by GemmaCheckpointTests and excluded "
+        "from the text comparison, which it fails on one character. Basalt's "
+        "SentencePiece decoder strips the leading space of the first generated "
+        "piece -- correct at the start of a document, where the space is an "
+        "encoding artefact, and wrong for a continuation, where it is the "
+        "model's own token. llama.cpp keeps it. That is a divergence in how "
+        "identical tokens are RENDERED, and it is invisible on every "
+        "byte-level-BPE model in the default set, which is why six MATCH lines "
+        "never surfaced it."
+    ),
+}
 
 # --------------------------------------------------------------------------
 # The gate.
@@ -309,8 +375,15 @@ def provenance(models: list[Path]) -> dict[str, Any]:
 
 
 def quantisation_of(path: Path) -> str:
-    match = re.search(r"(f16|F16|Q\d[_A-Za-z0-9]*|IQ\d[_A-Za-z0-9]*)", path.name)
-    return match.group(1) if match else "unknown"
+    # Case-insensitive, and normalised upward. Repositories disagree about the
+    # spelling -- `SmolLM2-...-Q8_0.gguf` against `qwen2.5-...-q8_0.gguf` -- and
+    # a case-sensitive pattern reported the second as "unknown", which made the
+    # coverage block claim less than the run had actually covered.
+    match = re.search(r"(f16|bf16|q\d[_a-z0-9]*|iq\d[_a-z0-9]*)", path.name, re.IGNORECASE)
+    if not match:
+        return "unknown"
+    found = match.group(1)
+    return found.lower() if found.lower() in ("f16", "bf16") else found.upper()
 
 
 # --------------------------------------------------------------------------
@@ -509,6 +582,12 @@ def run_basalt(cell: Cell, energy_json: Path | None) -> dict[str, Any]:
         "engine": "basalt",
         "argv": argv,
         "text": record["generated"]["text"],
+        # The two terms GGUF does not state and the loader decides from the
+        # family name. Surfaced so that `verify` can say which *architectures*
+        # it covered rather than only which files, which is the difference
+        # between "Basalt is correct" and "Basalt is correct on one
+        # architecture at six quantisations".
+        "architecture": record.get("architecture", {}),
         "generated_tokens": record["generated"]["tokens"],
         "generated_byte_count": record["generated"]["byte_count"],
         "prompt_tokens": record["prompt"]["tokens"],
@@ -566,6 +645,80 @@ def normalise_completion(full_output: str, prompt_text: str) -> tuple[str, bool]
     if text.endswith(LLAMA_CLI_EPILOGUE):
         return text[: -len(LLAMA_CLI_EPILOGUE)], True
     return text, False
+
+
+def architecture_coverage(findings: list[dict[str, Any]]) -> dict[str, Any]:
+    """What this run actually covered, in the terms that decide correctness.
+
+    **Why the record has to say this itself.** Six MATCH lines are read as
+    "Basalt is correct". They meant "Basalt is correct on one architecture at
+    six quantisations", and the difference was load-bearing: the rotary pairing
+    is chosen per *family*, so a matrix that varies only the quantisation
+    exercises exactly one of the two branches and cannot tell you the other one
+    is wired backwards. It was, for the life of the project.
+
+    So the coverage block names the axis the file list obscures. Which
+    architectures ran; which rotary pairing each of them exercised; whether both
+    pairings were exercised at all; which families were refused and by which
+    refusal. A reader who wants to know whether a claim generalises can see the
+    shape of the evidence instead of counting filenames.
+    """
+    architectures: dict[str, dict[str, Any]] = {}
+    for finding in findings:
+        shape = finding.get("basalt_architecture") or {}
+        family = shape.get("family")
+        if not family:
+            continue
+        entry = architectures.setdefault(
+            family,
+            {
+                "rope_pairing": shape.get("rope_pairing"),
+                "activation": shape.get("activation"),
+                "files": [],
+                "quantisations": [],
+                "matched": 0,
+                "diverged": 0,
+            },
+        )
+        entry["files"].append(finding["model"])
+        entry["quantisations"].append(finding["quantisation"])
+        entry["matched" if finding.get("generated_text_match") else "diverged"] += 1
+        # A family whose two files disagree about the pairing is a loader that
+        # decided it from something other than the family, which is a different
+        # bug from any this block is about and has to be visible.
+        if entry["rope_pairing"] != shape.get("rope_pairing"):
+            entry["rope_pairing"] = "INCONSISTENT"
+
+    by_pairing: dict[str, list[str]] = {}
+    for family, entry in architectures.items():
+        by_pairing.setdefault(entry["rope_pairing"] or "unknown", []).append(family)
+
+    verified = {f for f, e in architectures.items() if e["matched"] and not e["diverged"]}
+    missing = sorted({"interleaved", "halved"} - set(by_pairing))
+    return {
+        "architectures": architectures,
+        "architecture_count": len(architectures),
+        "families_verified": sorted(verified),
+        "rope_pairings_exercised": {k: sorted(v) for k, v in sorted(by_pairing.items())},
+        "rope_pairings_not_exercised": missing,
+        "both_rope_pairings_exercised": not missing,
+        "refused": [
+            {"model": f["model"], "refusal": f.get("basalt_refusal")}
+            for f in findings
+            if f.get("basalt_supported") is False
+        ],
+        "excluded_from_default_set": EXCLUDED_MODELS,
+        "note": (
+            "The rotary pairing is decided from the family name and is stated "
+            "nowhere in a GGUF file, so it is the term a quantisation sweep "
+            "cannot reach. `rope_pairings_exercised` is therefore the number to "
+            "read before quoting any correctness claim: a run that exercised "
+            "one of them has tested one branch of that decision and inherited "
+            "the other. A refusal is a result and is listed as one -- Basalt "
+            "declining a family it cannot compute is the correct outcome, and "
+            "is not the same as that family being untested."
+        ),
+    }
 
 
 def command_verify(args: argparse.Namespace) -> int:
@@ -655,6 +808,10 @@ def command_verify(args: argparse.Namespace) -> int:
             "model": model.name,
             "quantisation": quantisation_of(model),
             "basalt_supported": True,
+            # The family and the two conventions decided from it. Recorded per
+            # finding rather than only in the summary so that a reader can see
+            # which architecture each MATCH line is a MATCH *for*.
+            "basalt_architecture": basalt["architecture"],
             "prompt_tokens_match": prompt_match,
             "basalt_prompt_tokens": basalt_prompt_ids,
             "llamacpp_prompt_tokens_with_bos": llama_prompt_ids,
@@ -674,8 +831,12 @@ def command_verify(args: argparse.Namespace) -> int:
         }
         findings.append(finding)
 
+        shape = basalt["architecture"]
         status = "MATCH" if text_match else "DIVERGES"
-        print(f"  {status:9} {model.name}")
+        print(
+            f"  {status:9} {model.name}  [{shape.get('family', '?')}, "
+            f"rope {shape.get('rope_pairing', '?')}, {shape.get('activation', '?')}]"
+        )
         print(
             f"            prompt tokens: basalt {len(basalt_prompt_ids)} "
             f"({basalt['prompt_byte_count']} bytes) vs llama.cpp "
@@ -719,12 +880,40 @@ def command_verify(args: argparse.Namespace) -> int:
                     "restricted to Basalt's supported subset, which is a "
                     "narrower claim than it appears."
                 ),
+                # The axis the file list hides. See architecture_coverage().
+                "coverage": architecture_coverage(findings),
                 "findings": findings,
             },
             indent=2,
         )
     )
     print(f"\n  written: {out}")
+
+    # The coverage block, printed rather than left in the JSON. A reader who
+    # takes away "six MATCH lines, so Basalt is correct" has read the run
+    # exactly backwards, and the only fix that works is for the run to say what
+    # it covered as loudly as it says what passed.
+    coverage = architecture_coverage(findings)
+    print(f"\n  COVERAGE: {coverage['architecture_count']} architecture(s)")
+    for family, entry in sorted(coverage["architectures"].items()):
+        print(
+            f"    {family:10} rope {entry['rope_pairing']:12} {entry['activation']:9} "
+            f"{entry['matched']} match / {entry['diverged']} diverge"
+            f"   [{', '.join(entry['quantisations'])}]"
+        )
+    for pairing, families in coverage["rope_pairings_exercised"].items():
+        print(f"    rotary {pairing:12} exercised by: {', '.join(families)}")
+    if coverage["rope_pairings_not_exercised"]:
+        print(
+            f"    NOT EXERCISED: {', '.join(coverage['rope_pairings_not_exercised'])} rotation. "
+            f"That branch of the loader is untested by this run."
+        )
+    for refusal in coverage["refused"]:
+        print(f"    REFUSED  {refusal['model']}: {refusal['refusal']}")
+    print("    not in the default set, and why:")
+    for name, why in sorted(EXCLUDED_MODELS.items()):
+        print(f"      {name}: {why.split('.')[0]}.")
+
     if coverage_gaps:
         print(f"\n  Basalt could not load {len(coverage_gaps)}: {', '.join(coverage_gaps)}")
         print("  llama.cpp loads these. The comparison runs on Basalt's subset.")
@@ -1191,11 +1380,26 @@ CAVEATS = [
     "the prefill identically. Neither engine's default was accepted: llama.cpp "
     "defaults to -b 2048 -ub 512 with flash attention 'auto', Basalt to a "
     "single whole-prompt pass. Both are pinned in cells[].config.",
-    "Only one model family was compared. Basalt cannot load the TinyLlama Q2_K "
-    "fixture, so every cell here is SmolLM2-135M. A 135M model does not stress "
-    "memory bandwidth the way a 7B model does, and per-token fixed overhead "
-    "dominates at this size. These results do not generalise across model "
-    "scales, and 'beats all known backends' is not supported by one 135M model.",
+    "Read correctness.json's `coverage` block before quoting any correctness "
+    "claim from this file. Which MODELS ran is in the filenames; which "
+    "ARCHITECTURES ran is not, and the architecture is what decides the rotary "
+    "pairing and the feed-forward non-linearity. A sweep that varies only the "
+    "quantisation exercises one branch of that decision and silently inherits "
+    "the other -- which is exactly how this project ran every checkpoint in "
+    "consecutive-pair rotation for its whole life while six MATCH lines said "
+    "it was correct.",
+    "These cells are small models: 135M, 0.5B and 0.6B. A model this size does "
+    "not stress memory bandwidth the way a 7B does, and per-token fixed "
+    "overhead dominates. The results do not generalise across model SCALES "
+    "even where they now span several architectures, and 'beats all known "
+    "backends' is not supported by anything under a billion parameters.",
+    "`--ignore-eos` had to be made to mean the same thing on both sides before "
+    "any model whose greedy answer reaches end-of-sequence could be compared. "
+    "llama.cpp's flag implies `--logit-bias EOS-inf`, i.e. the token is never "
+    "chosen; BasaltRun's meant only 'do not stop', so the same run emitted "
+    "end-of-sequence and then repeated it. On SmolLM2 at this prompt length "
+    "that never came up. On a gemma-2b-it it turned two engines that agreed "
+    "into a DIVERGES with 64 <eos> on one side.",
     "Basalt's isolated prefill is measured on a fresh cache immediately before "
     "the generation run, so it pays first-touch allocation that the in-stream "
     "prefill does not. It has been observed LONGER than the whole "
