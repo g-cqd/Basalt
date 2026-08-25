@@ -31,14 +31,45 @@ import Metal
 /// value names: two steps that share a recycled buffer have a real dependency
 /// that no value name records.
 extension MetalGraphBuilder {
-    /// Records, for every value, the index of the last node that reads it.
+    /// Records, for every value, the node after which its buffer may be reused.
     ///
     /// Graph inputs and outputs are deliberately absent: an input is written by
     /// ``MetalCompiledGraph/stage(_:)`` before the first node runs and an output
     /// is read after the last one, so neither has a lifetime a node bounds.
     ///
+    /// ### Not the last reader: the end of the last reader's *run*
+    ///
+    /// **Freeing on the last reader is correct and costs a barrier.** The
+    /// dispatches do not run in order — the encoder is concurrent, and
+    /// ``MetalGraphProgram/groups`` restores only the ordering the graph
+    /// actually needs. So a buffer handed back the instant its last reader is
+    /// emitted can be taken by the very next node, and that node then *writes*
+    /// what its neighbour *reads*. That is a genuine write-after-read, the
+    /// grouping is right to see it, and the barrier it inserts is one the graph
+    /// never asked for.
+    ///
+    /// It is not hypothetical. A block's two rotations are independent — one
+    /// turns the queries, the other the keys — and they were being separated by
+    /// exactly this: the key rotation's destination was the buffer the query
+    /// rotation was reading, freed one node earlier.
+    ///
+    /// So a value's buffer is released at the end of the *run* its last reader
+    /// belongs to, where a run is cut the way `groups` cuts one but over value
+    /// names, which no recycling can perturb. Within a run every step is then
+    /// free to be co-dispatched, and across runs there is a barrier anyway, so
+    /// the buffer costs nothing to hold that long.
+    ///
+    /// The cost is bounded and small: a run is a handful of nodes, so this
+    /// holds at most a few more buffers live at once than the last-reader rule
+    /// did — against a pool whose reason for existing is the 704 MB a 512-wide
+    /// prompt reaches.
+    ///
+    /// - Parameter fusion: which nodes will be emitted as one kernel, so that a
+    ///   folded pair is not cut apart by a dependency that never reaches a
+    ///   dispatch. Over-cutting here is safe — it only frees a buffer sooner
+    ///   than it had to — but it is also the whole point being given away.
     /// - Complexity: O(*nodes* · *operands*).
-    mutating func planLifetimes(of graph: ComputeGraph) {
+    mutating func planLifetimes(of graph: ComputeGraph, fusion: MetalGraphFusion) {
         var last: [String: Int] = [:]
         for (index, node) in graph.nodes.enumerated() {
             for operand in node.inputs { last[operand] = index }
@@ -46,6 +77,7 @@ extension MetalGraphBuilder {
         for value in graph.inputs { last.removeValue(forKey: value.name) }
         for value in graph.outputs { last.removeValue(forKey: value.name) }
 
+        let runEnd = Self.runEnds(of: graph, fusion: fusion)
         // Held as one array per node rather than as the dictionary, so the order
         // buffers return to the pool is the order the nodes run in. A dictionary
         // walk would make the assignment depend on hash order, and a region that
@@ -54,9 +86,39 @@ extension MetalGraphBuilder {
         var dead = [[String]](repeating: [], count: graph.nodes.count)
         for name in last.keys.sorted() {
             guard let index = last[name] else { continue }
-            dead[index].append(name)
+            dead[runEnd[index]].append(name)
         }
         deadAfter = dead
+    }
+
+    /// For each node, the last node of the run it belongs to.
+    ///
+    /// The same greedy cut ``MetalGraphBuilder/groups(of:)`` makes, one level
+    /// up: over the graph's value names rather than over the buffer slots they
+    /// land in. At this level a conflict can only be read-after-write — the
+    /// graph is in SSA form, so no two nodes write the same name and no node
+    /// writes a name an earlier one read — which is exactly the ordering the
+    /// region genuinely requires.
+    ///
+    /// A node the fusion folds into its predecessor is not a cut: the two become
+    /// one dispatch, and the value passing between them never reaches a buffer.
+    ///
+    /// - Complexity: O(*nodes* · *operands*).
+    private static func runEnds(of graph: ComputeGraph, fusion: MetalGraphFusion) -> [Int] {
+        var ends = [Int](repeating: 0, count: graph.nodes.count)
+        var start = 0
+        var written: Set<String> = []
+        for (index, node) in graph.nodes.enumerated() {
+            let folded = fusion.actions[index] == .folded
+            if !folded, index > start, node.inputs.contains(where: written.contains) {
+                for earlier in start..<index { ends[earlier] = index - 1 }
+                start = index
+                written = []
+            }
+            written.insert(node.output.name)
+        }
+        for earlier in start..<graph.nodes.count { ends[earlier] = graph.nodes.count - 1 }
+        return ends
     }
 
     /// A buffer of at least `byteCount`, recycled where one is free.

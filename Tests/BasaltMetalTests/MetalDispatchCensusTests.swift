@@ -144,7 +144,7 @@ struct MetalDispatchCensusTests {
     static let decodeSteps = 452
     /// Groups those fall into — and therefore ``MetalCompiledGraph/barrierCount``
     /// plus one.
-    static let decodeGroups = 362
+    static let decodeGroups = 332
     /// Launches a thirty-layer prompt chunk encodes.
     ///
     /// Thirty more than a decode step and two fewer per block than the naive
@@ -154,5 +154,5 @@ struct MetalDispatchCensusTests {
     /// kernel, which is one launch where the split form is two.
     static let prefillSteps = 482
     /// Groups those fall into.
-    static let prefillGroups = 392
+    static let prefillGroups = 362
 }

@@ -103,9 +103,12 @@ struct MetalGraphProgram: Sendable {
     ) throws(EngineError) -> MetalGraphProgram {
         var builder = MetalGraphBuilder(
             context: context, allocationLimit: allocationLimit, residentLimit: residentLimit)
-        builder.planLifetimes(of: graph)
-        try builder.resolveInputs(of: graph)
+        // The fusion is decided first because the lifetimes depend on it: a
+        // folded pair is one dispatch, so the value between them is not a
+        // dependency any barrier has to express.
         let fusion = MetalGraphFusion(of: graph)
+        builder.planLifetimes(of: graph, fusion: fusion)
+        try builder.resolveInputs(of: graph)
         for (index, node) in graph.nodes.enumerated() {
             let action = fusion.actions[index]
             if action != .folded {
