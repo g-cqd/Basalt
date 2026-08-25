@@ -92,65 +92,6 @@ kernel void rms_norm(
     }
 }
 
-/// `a + b`, written out, and then that sum normalised — one launch for what a
-/// residual and the normalisation after it would otherwise take two.
-///
-/// **Both results are stored because both are read.** A block's residual stream
-/// feeds the normalisation in front of the next sub-block *and* the addition at
-/// the end of it, so the sum is a value the region genuinely needs and not an
-/// intermediate this could keep in registers. What is saved is the launch and
-/// the pass: the unfused pair reads `a` and `b`, writes the sum, then reads the
-/// sum twice more and writes the normalised row — five passes over the row
-/// against this kernel's three.
-///
-/// **The arithmetic is the unfused arithmetic, in the same order.** The sum is
-/// one fp32 add per element, exactly what `elementwise` in add mode computes;
-/// the reduction below is the same `fma` chain over the same values in the same
-/// order as `rms_norm`; and the scaling reads the stored sum rather than a
-/// re-added copy, so there is no second rounding of anything. This kernel is
-/// bit-identical to the two it replaces, which is why it needs no tolerance
-/// argument.
-///
-/// The second loop reads `sum_out` at exactly the indices the thread wrote in
-/// the first, with the same `tid`-strided walk, so no barrier stands between
-/// them: a thread reads only its own stores.
-kernel void rms_norm_residual(
-    device const float *a [[buffer(0)]],
-    device const float *gain [[buffer(1)]],
-    device float *y [[buffer(2)]],
-    constant NormParams &p [[buffer(3)]],
-    device const float *b [[buffer(4)]],
-    device float *sum_out [[buffer(5)]],
-    uint row [[threadgroup_position_in_grid]],
-    uint tid [[thread_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]],
-    uint sg [[simdgroup_index_in_threadgroup]]) {
-    if (row >= p.rowCount) { return; }
-    threadgroup float partial[FUSED_SIMDGROUPS];
-    const ulong base = (ulong)row * p.rowLength;
-    device const float *left = a + base;
-    device const float *right = b + base;
-    device float *added = sum_out + base;
-    device float *destination = y + base;
-
-    float sum = 0.0f;
-    for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {
-        const float value = left[i] + right[i];
-        added[i] = value;
-        sum = fma(value, value, sum);
-    }
-    sum = simd_sum(sum);
-    if (lane == 0) { partial[sg] = sum; }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    float total = 0.0f;
-    for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) { total += partial[s]; }
-
-    const float scale = 1.0f / sqrt(total / (float)p.rowLength + p.epsilon);
-    for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {
-        destination[i] = (left[i] + right[i]) * scale * (p.hasGain != 0 ? gain[i] : 1.0f);
-    }
-}
-
 // ------------------------------------------------------------------- rotary
 
 /// `x·cos + rotate_half(x)·sin`, one thread per rotated pair.

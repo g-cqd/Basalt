@@ -39,16 +39,6 @@ struct MetalGraphFusion {
         /// Emit it as a projection that adds the residual the *next* node adds,
         /// producing that node's output.
         case residual
-        /// Emit it as a residual add whose sum the *next* node normalises,
-        /// producing both that sum and the normalised row.
-        ///
-        /// The one fold here whose intermediate survives. A block's residual
-        /// stream has two readers — the normalisation in front of the next
-        /// sub-block and the addition at the end of it — so unlike a gate or a
-        /// projection's residual, the value between the pair is one the region
-        /// genuinely needs. The kernel writes it. What is removed is the launch
-        /// and two of the five passes over the row, not a value.
-        case residualNorm
         /// Already emitted, as the second half of the node before it.
         case folded
     }
@@ -71,23 +61,12 @@ struct MetalGraphFusion {
         while index + 1 < graph.nodes.count {
             let node = graph.nodes[index]
             let next = graph.nodes[index + 1]
-            guard next.inputs.contains(node.output.name) else {
-                index += 1
-                continue
-            }
-            // Checked before the single-reader rule below, because it is the one
-            // fold that does not need it: this pair's intermediate is stored, so
-            // a second reader is served exactly as it was.
-            if Self.isResidualNorm(node, next, graph: graph) {
-                actions[index] = .residualNorm
-                actions[index + 1] = .folded
-                index += 2
-                continue
-            }
             // The produced value must be read exactly once, by the node being
             // folded into it. Anything else — a second reader, a value the
             // region hands back — and the intermediate has to exist.
-            guard readers[node.output.name] == 1 else {
+            guard readers[node.output.name] == 1,
+                next.inputs.contains(node.output.name)
+            else {
                 index += 1
                 continue
             }
@@ -117,38 +96,6 @@ struct MetalGraphFusion {
         let other = next.inputs.first { $0 != node.output.name }
         guard let other, graph.constants[other] == nil else { return false }
         return next.output.shape.elementCount == node.output.shape.elementCount
-    }
-
-    /// Whether `node` is a residual add whose sum the next node normalises.
-    ///
-    /// **This is prefill's fold**, and it is the counterpart of
-    /// ``isResidual(_:_:graph:)`` rather than a competitor: at one position a
-    /// residual is folded backwards into the projection that produced it, and
-    /// above one position that projection is a tiled GEMM whose store goes
-    /// through threadgroup memory at the edges. So the add stays, and it is
-    /// folded *forwards* into the normalisation instead — which is a flat
-    /// kernel at every width and does not care.
-    ///
-    /// A bias add is excluded by ``GraphAttributes/rowLength``, as everywhere
-    /// else here: its right operand is one row broadcast over the batch, and
-    /// this kernel adds two values of the same extent.
-    ///
-    /// - Complexity: O(1).
-    private static func isResidualNorm(
-        _ node: GraphNode, _ next: GraphNode, graph: ComputeGraph
-    ) -> Bool {
-        guard node.operation == .add, node.inputs.count == 2,
-            node.attributes.rowLength == nil
-        else { return false }
-        for operand in node.inputs where graph.constants[operand] != nil { return false }
-        guard next.operation == .rmsNorm, next.inputs.first == node.output.name,
-            next.attributes.epsilon != nil
-        else { return false }
-        // One kernel, one geometry: the sum it stores and the row it normalises
-        // are the same elements walked the same way, so the two shapes have to
-        // agree in both extents and not merely in their product.
-        return next.output.shape.elementCount == node.output.shape.elementCount
-            && next.output.shape.leadingDimension == node.output.shape.leadingDimension
     }
 
     /// Whether `node` is a projection whose only consumer adds a residual to it.

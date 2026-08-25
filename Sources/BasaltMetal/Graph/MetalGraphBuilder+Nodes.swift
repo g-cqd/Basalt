@@ -38,12 +38,7 @@ extension MetalGraphBuilder {
         case .rmsNorm: try emitNorm(node)
         case .rope: try emitRope(node)
         case .attention: try emitAttention(node)
-        case .add:
-            if action == .residualNorm, let fused {
-                try emitResidualNorm(node, normalisedBy: fused)
-            } else {
-                try emitElementwise(node, .add, operands: 2)
-            }
+        case .add: try emitElementwise(node, .add, operands: 2)
         case .multiply: try emitElementwise(node, .multiply, operands: 2)
         case .subtract: try emitElementwise(node, .subtract, operands: 2)
         case .silu: try emitActivation(node, .silu, gated: action == .gate ? fused : nil)
@@ -100,65 +95,6 @@ extension MetalGraphBuilder {
                 payloadIndex: 3,
                 threadgroups: MTLSize(width: rowCount, height: 1, depth: 1),
                 writes: [.buffer(output)]))
-    }
-
-    /// A residual add and the normalisation that reads its sum, as one launch.
-    ///
-    /// Both destinations are allocated and both are declared in ``writes``: the
-    /// sum is a value the graph names and later reads, and a step that writes a
-    /// buffer without saying so is a race whose output is fluent. See
-    /// ``MetalGraphStep/writes``.
-    ///
-    /// - Parameter normalisedBy: the `rmsNorm` node folded into this one.
-    /// - Complexity: O(1) to encode; one materialised gain.
-    private mutating func emitResidualNorm(
-        _ node: GraphNode, normalisedBy norm: GraphNode
-    ) throws(EngineError) {
-        guard let epsilon = norm.attributes.epsilon else {
-            throw refusal(
-                "rmsNorm \(norm.output.name) has no epsilon. 1e-5 and 1e-6 give visibly "
-                    + "different logits, so it is never defaulted")
-        }
-        let rowLength = norm.output.shape.leadingDimension
-        guard rowLength > 0 else {
-            throw EngineError.invalidShape(dimensions: norm.output.shape.dimensions)
-        }
-        let left = try binding(of: node.inputs[0]).at(0)
-        let right = try binding(of: node.inputs[1]).at(4)
-        var gain = left.at(1)
-        var hasGain: UInt32 = 0
-        if norm.inputs.count == 2 {
-            guard let view = constants[norm.inputs[1]] else {
-                throw refusal("rmsNorm \(norm.output.name): the gain must be a constant")
-            }
-            guard view.elementCount == rowLength else {
-                throw EngineError.shapeMismatch(
-                    expected: [rowLength], actual: [view.elementCount])
-            }
-            gain = MetalGraphStep.Binding(.buffer(try materialise(view)), at: 1)
-            hasGain = 1
-        }
-        // The sum first, because it is the earlier value: allocating in graph
-        // order keeps the pool's assignment reproducible between two runs of the
-        // same compiler.
-        let sum = try activation(node.output)
-        let normalised = try activation(norm.output)
-        steps.append(
-            MetalGraphStep(
-                kernel: .fixed(.rmsNormResidual),
-                bindings: [
-                    left, gain, MetalGraphStep.Binding(.buffer(normalised), at: 2), right,
-                    MetalGraphStep.Binding(.buffer(sum), at: 5),
-                ],
-                payload: .norm(
-                    NormParams(
-                        rowLength: UInt32(rowLength),
-                        rowCount: UInt32(norm.output.shape.elementCount / rowLength),
-                        hasGain: hasGain, epsilon: epsilon)),
-                payloadIndex: 3,
-                threadgroups: MTLSize(
-                    width: norm.output.shape.elementCount / rowLength, height: 1, depth: 1),
-                writes: [.buffer(sum), .buffer(normalised)]))
     }
 
     /// An activation, alone or multiplied by the value the node after it gates

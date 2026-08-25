@@ -65,9 +65,6 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     // that was never the bottleneck, and they earn their place only inside a
     // shared command buffer. See `Fused.metal`.
     case rmsNorm = "rms_norm"
-    /// A residual add and the normalisation that reads it, in one launch. See
-    /// ``MetalGraphFusion/Action/residualNorm``.
-    case rmsNormResidual = "rms_norm_residual"
     case rope = "rope_apply"
     case elementwise = "elementwise"
     case appendCacheFloat16 = "kv_append_f16"
