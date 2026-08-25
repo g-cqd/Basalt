@@ -26,6 +26,19 @@ enum ModelFixtures {
         ["Q4_0", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0", "f16"]
     }
 
+    /// A real Gemma, for the terms no llama-shaped checkpoint exercises.
+    ///
+    /// Gemma 1 rather than a later one because it is the only member of the
+    /// family this runtime does not refuse: Gemma 2 and Gemma 3 attend over a
+    /// sliding window, which is named and declined, and the Gemma 4 on this
+    /// machine varies its head width by layer. What a Gemma 1 does exercise and
+    /// nothing else here does is the `sqrt(d)` embedding scale, the
+    /// tanh-approximated GeLU, the halved rotary pairing and multi-query
+    /// attention at a head width of 256.
+    static var gemma: URL {
+        directory.appendingPathComponent("gemma-2b-it-q4_k_m.gguf")
+    }
+
     /// An MLX 4-bit export, in the Hugging Face cache layout.
     static var mlxDirectory: URL? {
         let cache = FileManager.default.homeDirectoryForCurrentUser
