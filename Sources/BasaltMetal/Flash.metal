@@ -34,10 +34,33 @@
 // through, which is exactly the sharing that is free.
 //
 // Two simdgroups and not four, and the reason is what the scratch costs. A
-// threadgroup's accumulators, staged query and score block are all proportional
-// to the query rows it owns, so four simdgroups is twice the threadgroup memory
-// for the same work — which both lowers how many threadgroups a core can hold
-// resident and puts a 128-wide head over the 32 KiB a threadgroup may have.
+// threadgroup's staged query and score block are proportional to the query rows
+// it owns, so four simdgroups is twice the threadgroup memory for the same work
+// — and threadgroup memory is what bounds residency here. On a 32 KiB core a
+// 64-wide head leaves room for five of these threadgroups at two simdgroups, and
+// only three at four; 5 x 64 threads beats 3 x 128.
+//
+// **The output accumulator is not in that scratch, and moving it out is the one
+// thing this kernel's specialisation buys.** It was the largest of the four
+// blocks — sixteen rows of `width + 4` floats, 4352 bytes at a 64-wide head
+// against 10112 for the whole thing — and every key block spent sixteen fragment
+// round trips through it, eight loads and eight stores, to do thirty-two
+// multiplies. It now lives in registers: `FLASH_HEAD` is a function constant, so
+// the fragment count is fixed when the pipeline is built, so the array of
+// `simdgroup_float8x8` holding it can be indexed by constants and stay where it
+// is put. The scratch falls to 5760 bytes, the round trips go, and the two
+// things that a register accumulator genuinely cannot do element-wise — the
+// online softmax's rescale and the final normalisation, both per row — are done
+// as a diagonal matrix and through a staged copy respectively, because a
+// fragment's lane mapping is not a documented thing to index by.
+//
+// Measured on a 795-token prefill of the 30-block model, on the device clock.
+// This kernel's own share of it — total device time minus the same build with
+// the kernel's body removed — fell from 33.2 ms to 23.5, which is 692 GFLOP/s to
+// 978 over the 23.0 GFLOP of fragments it issues. Alternating the two whole
+// builds in the same minutes puts the prefill at 191.1 ms of device time against
+// 179.4, and the 2 ms between that 11.7 and this 9.7 is what a subtraction
+// across two sessions costs; the direct comparison is the one to believe.
 #include <metal_stdlib>
 #include <metal_simdgroup_matrix>
 #include "AttentionParams.h"
@@ -70,6 +93,45 @@ using namespace metal;
 /// fp32 case, which the fragment loads want.
 #define FLASH_BLOCK_STRIDE (FLASH_KEYS + 4)
 
+/// Output fragments one simdgroup may keep in registers.
+///
+/// **Sixteen, and the number is a measurement of the register file rather than a
+/// preference.** A probe specialised this kernel's accumulator at every width and
+/// read `maxTotalThreadsPerThreadgroup` back from the pipeline, which falls as
+/// registers per thread rise. It falls monotonically — 1024 at four fragments,
+/// 832 at eight, 576 at twelve, 448 at sixteen — and then stops: eighteen
+/// fragments report the same 448 and twenty, twenty-four and thirty-two all
+/// report 384. A cost that stops rising with the demand is the compiler
+/// spilling rather than allocating, so sixteen is the last width where the
+/// accumulator is genuinely in registers. A wider head keeps the threadgroup
+/// form below, which is correct at every width and only slower.
+#define FLASH_MAX_FRAGMENTS 16
+
+/// The head dimension this pipeline was specialised for.
+///
+/// **Specialised because the accumulator cannot be a register array otherwise.**
+/// A `simdgroup_matrix` array is only in registers if every index into it is a
+/// compile-time constant, which needs a compile-time count, which needs the head
+/// dimension. MSL will not let a function constant *size* an array — that is a
+/// constant expression and a function constant is not one — but it will fold a
+/// loop bound derived from one, and a fully unrolled loop over a fixed-size array
+/// leaves the elements past the bound dead. So the array is declared at the
+/// ceiling above and the loops stop at ``FLASH_FRAGMENTS``.
+///
+/// **Zero means "not specialised", and it is a value rather than an absence.**
+/// A function constant that is merely left undefined cannot be read at all, not
+/// even behind `is_function_constant_defined` in another constant's initialiser,
+/// and a pipeline built without one is refused outright. So ``MetalContext``
+/// passes zero for the pipeline it builds eagerly, which takes the head from its
+/// parameters and keeps the threadgroup accumulator below — the arrangement this
+/// kernel had before it was specialised at all.
+constant uint FLASH_HEAD [[function_constant(0)]];
+constant bool FLASH_SPECIALISED = FLASH_HEAD != 0;
+constant uint FLASH_WIDTH = ((FLASH_SPECIALISED ? FLASH_HEAD : 8u) + 7) & ~7u;
+constant uint FLASH_FRAGMENTS = FLASH_WIDTH / 8;
+constant bool FLASH_IN_REGISTERS =
+    FLASH_SPECIALISED && FLASH_FRAGMENTS <= FLASH_MAX_FRAGMENTS;
+
 /// One prompt chunk's attention, one query tile per threadgroup.
 ///
 /// `type` is the cache's element type; the staged query and the softmax weights
@@ -96,7 +158,10 @@ using namespace metal;
         uint lane [[thread_index_in_simdgroup]],                                    \
         uint sg [[simdgroup_index_in_threadgroup]]) {                               \
         const uint head = tg.y;                                                     \
-        const uint hd = p.headDimension;                                            \
+        /* Compile-time whenever the pipeline was specialised, which is what     */ \
+        /* strength-reduces every plane address below as well as sizing the      */ \
+        /* accumulator. */                                                          \
+        const uint hd = FLASH_SPECIALISED ? FLASH_HEAD : p.headDimension;           \
         /* The head rounded up to a fragment. A head that is not a multiple of  */  \
         /* eight is scored over the round-up: the staged query is zero-filled   */  \
         /* past its own width, so the extra elements contribute nothing however */  \
@@ -108,14 +173,19 @@ using namespace metal;
         const uint row0 = tg.x * FLASH_TILE + sg * FLASH_ROWS;                      \
         if (head >= p.headCount || row0 >= p.tokenCount) { return; }                \
                                                                                     \
+        /* The output block is absent from the scratch when it lives in         */  \
+        /* registers, which is the largest of the four and the reason the       */  \
+        /* specialisation is worth its machinery: 16 rows of `width + 4` floats */  \
+        /* against a 32 KiB ceiling decides how many threadgroups a core holds. */  \
+        const uint outputSlots =                                                    \
+            FLASH_IN_REGISTERS ? 0u : FLASH_SIMDGROUPS * FLASH_ROWS * outStride;    \
         threadgroup float *outputs =                                                \
             scratch + (ulong)sg * FLASH_ROWS * outStride;                           \
         threadgroup float *scores =                                                 \
-            scratch + (ulong)FLASH_SIMDGROUPS * FLASH_ROWS * outStride              \
+            scratch + outputSlots                                                   \
             + (ulong)sg * FLASH_ROWS * FLASH_BLOCK_STRIDE;                          \
-        threadgroup type *staged = (threadgroup type *)(scratch                     \
-            + (ulong)FLASH_SIMDGROUPS * FLASH_ROWS                                  \
-                * (outStride + FLASH_BLOCK_STRIDE));                                \
+        threadgroup type *staged = (threadgroup type *)(scratch + outputSlots       \
+            + (ulong)FLASH_SIMDGROUPS * FLASH_ROWS * FLASH_BLOCK_STRIDE);           \
         threadgroup type *stagedQuery =                                             \
             staged + (ulong)sg * FLASH_ROWS * queryStride;                          \
         threadgroup type *blockWeights =                                            \
@@ -129,6 +199,16 @@ using namespace metal;
         const uint segment = lane % 4;                                              \
         const uint query = row0 + row;                                              \
                                                                                     \
+        /* The register accumulator, declared at the ceiling and used up to     */  \
+        /* ``FLASH_FRAGMENTS``. Dead in the threadgroup form, where the loops   */  \
+        /* below never run and the array never escapes. */                          \
+        simdgroup_float8x8 accumulators[FLASH_MAX_FRAGMENTS];                       \
+        if (FLASH_IN_REGISTERS) {                                                   \
+            _Pragma("clang loop unroll(full)")                                      \
+            for (uint i = 0; i < FLASH_FRAGMENTS; ++i) {                            \
+                accumulators[i] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);  \
+            }                                                                       \
+        }                                                                           \
         for (uint i = lane; i < FLASH_ROWS * width; i += 32) {                      \
             const uint r = i / width, e = i - r * width;                            \
             const uint source = row0 + r;                                           \
@@ -136,7 +216,7 @@ using namespace metal;
                 (e < hd && source < p.tokenCount)                                   \
                 ? (type)queries[((ulong)source * p.headCount + head) * hd + e]      \
                 : (type)0;                                                          \
-            outputs[r * outStride + e] = 0.0f;                                      \
+            if (!FLASH_IN_REGISTERS) { outputs[r * outStride + e] = 0.0f; }         \
         }                                                                           \
         simdgroup_barrier(mem_flags::mem_threadgroup);                              \
                                                                                     \
@@ -218,8 +298,33 @@ using namespace metal;
             /* blocks the maximum stops moving — so it is skipped when no row   */  \
             /* of this simdgroup moved it. */                                       \
             if (simd_min(rescale) < 1.0f) {                                         \
-                for (uint e = segment; e < width; e += 4) {                         \
-                    outputs[row * outStride + e] *= rescale;                        \
+                if (FLASH_IN_REGISTERS) {                                           \
+                    /* A fragment's lane mapping is not a documented thing to  */   \
+                    /* index by, so a per-row scale cannot be applied element  */   \
+                    /* by element the way a threadgroup array admits. It is    */   \
+                    /* applied as a matrix instead: `diag(rescale) · O` scales */   \
+                    /* row `r` by `rescale[r]`, which is the same arithmetic   */   \
+                    /* through the units already multiplying. The score block  */   \
+                    /* is the staging area, and it is free — the softmax above */   \
+                    /* has read every score it will read. */                        \
+                    for (uint t = lane; t < 64; t += 32) {                          \
+                        const uint r = t / 8, c = t - r * 8;                        \
+                        scores[r * FLASH_BLOCK_STRIDE + c] =                        \
+                            r == c ? simd_shuffle(rescale, 4 * r) : 0.0f;           \
+                    }                                                               \
+                    simdgroup_barrier(mem_flags::mem_threadgroup);                  \
+                    simdgroup_float8x8 diagonal;                                    \
+                    simdgroup_load(diagonal, scores, FLASH_BLOCK_STRIDE);           \
+                    _Pragma("clang loop unroll(full)")                              \
+                    for (uint i = 0; i < FLASH_FRAGMENTS; ++i) {                    \
+                        simdgroup_float8x8 scaled;                                  \
+                        simdgroup_multiply(scaled, diagonal, accumulators[i]);      \
+                        accumulators[i] = scaled;                                   \
+                    }                                                               \
+                } else {                                                            \
+                    for (uint e = segment; e < width; e += 4) {                     \
+                        outputs[row * outStride + e] *= rescale;                    \
+                    }                                                               \
                 }                                                                   \
             }                                                                       \
             simdgroup_barrier(mem_flags::mem_threadgroup);                          \
@@ -231,23 +336,63 @@ using namespace metal;
                 simdgroup_load(                                                     \
                     weights[j], blockWeights + j * 8, FLASH_BLOCK_STRIDE);          \
             }                                                                       \
-            for (uint v = 0; v < width; v += 8) {                                   \
-                simdgroup_float8x8 accumulator;                                     \
-                simdgroup_load(accumulator, outputs + v, outStride);                \
-                for (uint j = 0; j < FLASH_KEY_FRAGMENTS; ++j) {                    \
-                    simdgroup_matrix<type, 8, 8> value;                             \
-                    simdgroup_load(value, values + (ulong)(j * 8) * hd + v, hd);    \
-                    simdgroup_multiply_accumulate(                                  \
-                        accumulator, weights[j], value, accumulator);               \
+            if (FLASH_IN_REGISTERS) {                                               \
+                /* The whole reason for the specialisation: sixteen fragment   */   \
+                /* round trips through threadgroup memory per key block become */   \
+                /* nothing at all, and the multiplies read a register. */           \
+                _Pragma("clang loop unroll(full)")                                  \
+                for (uint i = 0; i < FLASH_FRAGMENTS; ++i) {                        \
+                    for (uint j = 0; j < FLASH_KEY_FRAGMENTS; ++j) {                \
+                        simdgroup_matrix<type, 8, 8> value;                         \
+                        simdgroup_load(                                             \
+                            value, values + (ulong)(j * 8) * hd + i * 8, hd);       \
+                        simdgroup_multiply_accumulate(                              \
+                            accumulators[i], weights[j], value, accumulators[i]);   \
+                    }                                                               \
                 }                                                                   \
-                simdgroup_store(accumulator, outputs + v, outStride);               \
+            } else {                                                                \
+                for (uint v = 0; v < width; v += 8) {                               \
+                    simdgroup_float8x8 accumulator;                                 \
+                    simdgroup_load(accumulator, outputs + v, outStride);            \
+                    for (uint j = 0; j < FLASH_KEY_FRAGMENTS; ++j) {                \
+                        simdgroup_matrix<type, 8, 8> value;                         \
+                        simdgroup_load(value, values + (ulong)(j * 8) * hd + v, hd);\
+                        simdgroup_multiply_accumulate(                              \
+                            accumulator, weights[j], value, accumulator);           \
+                    }                                                               \
+                    simdgroup_store(accumulator, outputs + v, outStride);           \
+                }                                                                   \
             }                                                                       \
             simdgroup_barrier(mem_flags::mem_threadgroup);                          \
             at += count;                                                            \
         }                                                                           \
                                                                                     \
-        if (query >= p.tokenCount) { return; }                                      \
         const float normaliser = runningSum > 0.0f ? 1.0f / runningSum : 0.0f;      \
+        if (FLASH_IN_REGISTERS) {                                                   \
+            /* A fragment is stored through the score block and copied out from */  \
+            /* there, for the same reason the rescale is a matrix: the lane      */ \
+            /* mapping is not indexable. Once per threadgroup rather than once   */ \
+            /* per key block, and it is what carries the bounds — a tile whose   */ \
+            /* rows run past the chunk, and a head that is not a whole number of */ \
+            /* fragments, both write nothing here rather than off the end. */       \
+            _Pragma("clang loop unroll(full)")                                      \
+            for (uint i = 0; i < FLASH_FRAGMENTS; ++i) {                            \
+                simdgroup_barrier(mem_flags::mem_threadgroup);                      \
+                simdgroup_store(accumulators[i], scores, FLASH_BLOCK_STRIDE);       \
+                simdgroup_barrier(mem_flags::mem_threadgroup);                      \
+                for (uint t = lane; t < 64; t += 32) {                              \
+                    const uint r = t / 8, c = t - r * 8;                            \
+                    const uint destination = row0 + r, e = i * 8 + c;               \
+                    const float scale = simd_shuffle(normaliser, 4 * r);            \
+                    if (destination < p.tokenCount && e < hd) {                     \
+                        out[((ulong)destination * p.headCount + head) * hd + e] =   \
+                            scores[r * FLASH_BLOCK_STRIDE + c] * scale;             \
+                    }                                                               \
+                }                                                                   \
+            }                                                                       \
+            return;                                                                 \
+        }                                                                           \
+        if (query >= p.tokenCount) { return; }                                      \
         device float *destination =                                                 \
             out + ((ulong)query * p.headCount + head) * hd;                         \
         for (uint e = segment; e < hd; e += 4) {                                    \

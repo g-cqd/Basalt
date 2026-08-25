@@ -18,9 +18,16 @@ struct MetalGraphStep: Sendable {
         case cacheAppend
         /// `attention_split_f16` or `attention_split_f32`, likewise.
         case attention
-        /// `attention_flash_f16` or `attention_flash_f32`, likewise. The form a
-        /// chunk of positions takes; see `Flash.metal`.
-        case attentionFlash
+        /// `attention_flash_f16` or `attention_flash_f32`, likewise, and
+        /// specialised on the head dimension besides. The form a chunk of
+        /// positions takes; see `Flash.metal`.
+        ///
+        /// The head is carried because it selects a *pipeline* here and not only
+        /// a constant: the kernel's accumulator lives in registers, which needs
+        /// its fragment count fixed at compile time. Two attention nodes of
+        /// different head widths in one region would therefore be two pipelines,
+        /// which is why this case is not equal to another of a different width.
+        case attentionFlash(headDimension: Int)
     }
 
     /// Where one bound buffer comes from.

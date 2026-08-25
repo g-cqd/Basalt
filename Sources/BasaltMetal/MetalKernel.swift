@@ -91,6 +91,16 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
         }
     }
 
+    /// Whether this kernel's pipeline depends on the head dimension.
+    ///
+    /// Only the flash pair. Their output accumulator is a register array, which
+    /// needs a compile-time fragment count, which is the head — so they are the
+    /// two kernels a *model* rather than the library decides the code of. See
+    /// ``FlashPipelineCache``.
+    var specialisesOnHeadDimension: Bool {
+        self == .attentionFlashFloat16 || self == .attentionFlashFloat32
+    }
+
     /// Output rows one threadgroup covers, for the GEMV geometry.
     static let rowsPerThreadgroup = 8
 

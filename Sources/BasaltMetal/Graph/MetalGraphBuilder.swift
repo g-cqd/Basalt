@@ -1,4 +1,5 @@
 import BasaltCore
+import Foundation
 import Metal
 
 /// Resolves a graph's values into device buffers, one node at a time.
@@ -175,10 +176,30 @@ struct MetalGraphBuilder {
                     byteCount: value.shape.elementCount * TensorDataType.float32.byteWidth
                 ))
         }
+        var table = MetalConstantTable()
+        var dynamic: [MetalCompiledGraph.DynamicPayload] = []
+        for step in steps {
+            let offset = table.append(step.payload)
+            switch step.payload {
+            case .append, .attention:
+                guard let layer = step.layer else { continue }
+                dynamic.append(
+                    MetalCompiledGraph.DynamicPayload(
+                        offset: offset, payload: step.payload, layer: layer))
+            default: continue
+            }
+        }
+        guard let constants = context.copiedBuffer(Data(table.bytes)) else {
+            throw refusal("could not upload this region's \(table.bytes.count) bytes of constants")
+        }
+        let activationByteCount = activationByteCount + table.bytes.count
         return MetalGraphProgram(
             steps: steps,
-            encodings: MetalStepEncoding.plan(steps, context: context, buffers: buffers),
+            encodings: MetalStepEncoding.plan(
+                steps, context: context, buffers: buffers, constants: table.offsets),
             buffers: buffers,
+            constants: MetalBufferBox(constants),
+            dynamicPayloads: dynamic,
             inputs: inputs, outputs: outputs,
             attentionLayers: attentionLayers, cacheRequirement: requirement,
             residentByteCount: residentByteCount, activationByteCount: activationByteCount,

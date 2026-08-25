@@ -35,6 +35,14 @@ struct FlashAttentionLayout: Sendable, Hashable {
     /// start on eight different banks.
     static let blockStride = keysPerBlock + 4
 
+    /// Output fragments a simdgroup may hold in registers. `FLASH_MAX_FRAGMENTS`.
+    ///
+    /// Sixteen, measured rather than chosen: specialising the kernel at every
+    /// width and reading `maxTotalThreadsPerThreadgroup` back shows the cost per
+    /// thread rising to sixteen fragments and then flattening, which is the
+    /// compiler spilling instead of allocating. See `Flash.metal`.
+    static let maxRegisterFragments = 16
+
     /// The head, rounded up to a `simdgroup_matrix` fragment.
     let width: Int
 
@@ -43,6 +51,17 @@ struct FlashAttentionLayout: Sendable, Hashable {
 
     /// Row stride of the staged query, in cache elements.
     let queryStride: Int
+
+    /// Whether the kernel keeps its output accumulator in registers, which is
+    /// what decides ``byteCount``.
+    ///
+    /// **The two ends of this have to agree exactly and neither can check the
+    /// other**, so the rule is one expression here and the same one expression in
+    /// the shader: a head of `width / 8` fragments accumulates in registers when
+    /// that is at most ``maxRegisterFragments``. Sized wrongly, the last
+    /// simdgroup writes off the end of an allocation the driver does not
+    /// diagnose.
+    let accumulatesInRegisters: Bool
 
     /// Bytes of threadgroup memory one threadgroup needs.
     let byteCount: Int
@@ -58,18 +77,27 @@ struct FlashAttentionLayout: Sendable, Hashable {
         self.width = width
         self.outputStride = width + 4
         self.queryStride = width + 8
+        let inRegisters = width / 8 <= Self.maxRegisterFragments
+        self.accumulatesInRegisters = inRegisters
         let slots = Self.simdgroups * Self.rowsPerSimdgroup
         self.byteCount =
             slots
-            * ((outputStride + Self.blockStride) * MemoryLayout<Float>.stride
+            * (((inRegisters ? 0 : outputStride) + Self.blockStride)
+                * MemoryLayout<Float>.stride
                 + (queryStride + Self.blockStride) * elementBytes)
     }
 
     /// Whether a threadgroup's scratch fits in `limit` bytes.
     ///
-    /// The one reason the flash path is declined. Above roughly a 128-wide head
-    /// on a 32 KiB device the four accumulators no longer fit, and the caller
-    /// keeps the split reduction — which is correct at every shape, only slower.
+    /// One of the two reasons the flash path is declined — the other being a
+    /// pipeline the device will not specialise. Past a 208-wide head on a 32 KiB
+    /// device the blocks no longer fit and the caller keeps the split reduction,
+    /// which is correct at every shape and only slower.
+    ///
+    /// Not monotone-looking but monotone: the register form drops the largest of
+    /// the four blocks, so a 128-wide head needs 13 KiB where a 136-wide one
+    /// needs 23. The step is upward, which is what the search in
+    /// ``MetalFlashAttentionTests`` relies on.
     ///
     /// - Complexity: O(1).
     func fits(within limit: Int) -> Bool { byteCount <= limit }
