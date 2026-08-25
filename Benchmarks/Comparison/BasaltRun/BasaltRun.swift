@@ -377,6 +377,11 @@ struct BasaltRun {
             "finish_reason":\(JSON.escape(finish))},
             "region":{"decode_device_seconds":\
             \(String(format: "%.9f", prepared.compiledDecoder?.averageDeviceSeconds ?? 0)),\
+            "decode_encode_seconds":\
+            \(String(format: "%.9f", prepared.compiledDecoder?.averageEncodeSeconds ?? 0)),\
+            "decode_submission_seconds":\
+            \(String(format: "%.9f", prepared.compiledDecoder?.averageSubmissionSeconds ?? 0)),\
+            "decode_chained_steps":\(prepared.compiledDecoder?.chainedSteps ?? 0),\
             "decode_nodes":\(prepared.compiledDecoder?.nodeCount ?? 0),\
             "prefill_device_seconds":\(String(format: "%.9f", prefillDeviceSeconds)),\
             "prefill_widths":[\(prefillWidths)]},
