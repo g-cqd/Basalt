@@ -222,7 +222,9 @@ extension MetalBackend {
                 return
             }
             weightOffset = offset
-            let kernel = family.kernel(inner: shape.inner, weightOffset: Int(offset))
+            let kernel = family.kernel(
+                inner: shape.inner, weightOffset: Int(offset), rows: shape.rows,
+                columns: shape.columns)
             failure = context.dispatch(kernel, tilesWide: tilesWide, tilesHigh: tilesHigh) {
                 encoder in
                 encoder.setBuffer(a, offset: 0, index: 0)

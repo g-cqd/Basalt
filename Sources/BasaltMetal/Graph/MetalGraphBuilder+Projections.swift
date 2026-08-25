@@ -172,7 +172,8 @@ extension MetalGraphBuilder {
             family = .float16Weights
             weightBuffer = try unpackedHalf(weights)
         }
-        let kernel = family.kernel(inner: inner, weightOffset: Int(weightOffset))
+        let kernel = family.kernel(
+            inner: inner, weightOffset: Int(weightOffset), rows: rows, columns: columns)
 
         let source = try binding(of: node.inputs[0]).at(0)
         let output = try activation(node.output)

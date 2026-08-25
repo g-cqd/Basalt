@@ -38,12 +38,25 @@
 /// elements a step.
 #define STEPS4(outer, bk, threads) ((outer) * (bk) / 4 / (threads))
 #define STEPS1(outer, bk, threads) ((outer) * (bk) / (threads))
+#define STEPS4X(outer, bk, threads) STEPS4(outer, bk, threads)
 #define STEPS(per, outer, bk, threads) BASALT_CAT(STEPS, per)(outer, bk, threads)
 
 /// What a thread holds one step in, at `per` elements a step.
 #define REG4(tile) tile##4
 #define REG1(tile) tile
+#define REG4X(tile) tile##4
 #define REG(per, tile) BASALT_CAT(REG, per)(tile)
+
+/// Whether this threadgroup's tile lies wholly inside the output.
+///
+/// A *test* for the two staging widths that may straddle an edge, and the
+/// constant `true` for the one the host only dispatches over exact tiles --
+/// which is what deletes the epilogue's bounds-checked copy rather than merely
+/// not taking it.
+#define WHOLE4(bm, bn) ((row0 + (bm) <= p.rows) && (col0 + (bn) <= p.columns))
+#define WHOLE1(bm, bn) WHOLE4(bm, bn)
+#define WHOLE4X(bm, bn) true
+#define WHOLE(per, bm, bn) BASALT_CAT(WHOLE, per)(bm, bn)
 
 /// Reads one k-block of a row-major `outer x inner` operand into registers.
 ///
@@ -115,6 +128,37 @@
             into += (lanes / 8) * ((bk) / 8) * 64;                                \
         }                                                                         \
     }
+
+/// The same four elements a step, for an operand this threadgroup cannot run
+/// off the end of.
+///
+/// **Every test in ``PREFETCH4`` is gone, and none of them was free.** The
+/// conditional there guards a *device load*, so it cannot be lowered to a load
+/// and a select — that would read memory the kernel was not given — and what it
+/// compiles to instead is a predicated or branched load for each of the eight
+/// runs a thread stages per k-block. Which is work no dispatch over exact tiles
+/// needs: the caller has already established that this threadgroup's rows and
+/// columns are all inside the operand and that the reduction is a whole number
+/// of k-blocks deep, so every address this loop forms is one it may read.
+///
+/// The guarantee is the host's, and it is stated in one place:
+/// ``TiledGEMM/kernel(inner:weightOffset:rows:columns:)``.
+#define PREFETCH4X(reg, src, outer0, outerLimit, k0, inner, tile, source, outer, bk, threads) \
+    {                                                                             \
+        const uint lanes = (threads) / ((bk) / 4);                                \
+        const uint c = (tid % ((bk) / 4)) * 4;                                    \
+        ulong from = (ulong)((outer0) + tid / ((bk) / 4)) * (inner) + (k0) + c;   \
+        _Pragma("clang loop unroll(full)")                                        \
+        for (uint s = 0; s < STEPS4(outer, bk, threads); ++s) {                   \
+            reg[s] = (tile##4)(*(device const source##4 *)((src) + from));        \
+            from += (ulong)lanes * (inner);                                       \
+        }                                                                         \
+    }
+
+/// The deposit does not change: a tile that was staged without a bounds test
+/// still lands in threadgroup memory the same way, and the zero-filling the test
+/// used to do was never the deposit's business.
+#define DEPOSIT4X(...) DEPOSIT4(__VA_ARGS__)
 
 /// The same, one element a step.
 ///

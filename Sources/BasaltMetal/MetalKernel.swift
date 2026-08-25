@@ -23,6 +23,14 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemmFloat32Narrow = "gemm_f32_narrow"
     case gemmFloat16WeightsNarrow = "gemm_f16w_f32a_narrow"
 
+    /// The mixed-precision GEMM with the staging's bounds tests compiled away,
+    /// for a shape whose tiles all lie wholly inside both operands.
+    ///
+    /// A third kernel for the same reason there is a second: the test guards a
+    /// device load and so costs a predicated load rather than a select, eight of
+    /// them per thread per k-block. See `Tiled.metal`.
+    case gemmFloat16WeightsExact = "gemm_f16w_f32a_exact"
+
     case gemvQ4_0 = "gemv_q4_0"
     case gemvQ4_1 = "gemv_q4_1"
     case gemvQ5_0 = "gemv_q5_0"
@@ -113,7 +121,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     var threadsPerThreadgroup: Int {
         switch self {
         case .gemmFloat16, .gemmFloat32, .gemmFloat16Weights,
-            .gemmFloat16Narrow, .gemmFloat32Narrow, .gemmFloat16WeightsNarrow: 128
+            .gemmFloat16Narrow, .gemmFloat32Narrow, .gemmFloat16WeightsNarrow,
+            .gemmFloat16WeightsExact: 128
         case .attentionFlashFloat16, .attentionFlashFloat32:
             FlashAttentionLayout.simdgroups * 32
         default: 256
@@ -182,23 +191,49 @@ enum TiledGEMM: Sendable {
         }
     }
 
-    /// The kernel for a projection of inner extent `inner` whose weights begin
-    /// `weightOffset` bytes into their buffer.
+    /// The unchecked twin, and how deep a pass down the reduction it takes.
     ///
-    /// A vector load needs a run of four elements beginning on a boundary, and
-    /// both halves of that are decided here. The inner extent must be a multiple
-    /// of four, so that every row of both operands starts where the one before
-    /// ended without straddling; and a weight tensor wrapped in place at an
-    /// arbitrary offset must itself begin on a boundary for its element type.
-    /// The activation side needs no offset test — it is always a whole buffer,
-    /// and an `MTLBuffer`'s contents are page-aligned.
+    /// Only the family a compiled region runs has one. The per-operation path's
+    /// two dispatch a single GEMM per call at whatever shape the caller brought,
+    /// so a third pipeline each would be two more translations every process
+    /// loading this backend pays for and almost nothing would reach.
+    private var exact: (kernel: MetalKernel, reductionBlock: Int)? {
+        switch self {
+        case .float16Weights: (.gemmFloat16WeightsExact, 32)
+        case .float16, .float32: nil
+        }
+    }
+
+    /// The kernel for a projection of `rows` positions by `columns` output
+    /// features and inner extent `inner`, whose weights begin `weightOffset`
+    /// bytes into their buffer.
     ///
-    /// Anything that fails either test takes the one-at-a-time twin, which is
-    /// correct at every shape and slower.
+    /// **The staging width.** A vector load needs a run of four elements
+    /// beginning on a boundary, and both halves of that are decided here. The
+    /// inner extent must be a multiple of four, so that every row of both
+    /// operands starts where the one before ended without straddling; and a
+    /// weight tensor wrapped in place at an arbitrary offset must itself begin on
+    /// a boundary for its element type. The activation side needs no offset test
+    /// — it is always a whole buffer, and an `MTLBuffer`'s contents are
+    /// page-aligned. Anything that fails either test takes the one-at-a-time
+    /// twin, which is correct at every shape and slower.
+    ///
+    /// **And whether the tiles have an edge at all.** The unchecked twin reads
+    /// every address its staging loop forms, so this is the one place that
+    /// promises it will form none the operands do not have: both extents a whole
+    /// number of tiles, and the reduction a whole number of k-blocks. All three
+    /// are needed and none implies another — a 512x576 projection over a
+    /// reduction of 570 would stage four elements past the end of a row on its
+    /// last k-block, and past the end of the *buffer* on its last row.
     ///
     /// - Complexity: O(1).
-    func kernel(inner: Int, weightOffset: Int) -> MetalKernel {
+    func kernel(inner: Int, weightOffset: Int, rows: Int, columns: Int) -> MetalKernel {
         let wide = inner % 4 == 0 && weightOffset % weightVectorBytes == 0
+        if wide, let exact, rows % MetalKernel.tileEdge == 0,
+            columns % MetalKernel.tileEdge == 0, inner % exact.reductionBlock == 0
+        {
+            return exact.kernel
+        }
         switch self {
         case .float16: return wide ? .gemmFloat16 : .gemmFloat16Narrow
         case .float32: return wide ? .gemmFloat32 : .gemmFloat32Narrow
