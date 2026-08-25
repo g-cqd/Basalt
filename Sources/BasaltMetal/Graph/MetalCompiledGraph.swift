@@ -231,6 +231,44 @@ public final class MetalCompiledGraph: CompiledGraph {
 
     /// Encodes every step onto one buffer and waits for it.
     ///
+    /// ### The indirect command buffer, built twice and reverted twice
+    ///
+    /// **The blocker that was reported for years is not one.** An indirect
+    /// compute command *can* be given dynamic threadgroup memory on macOS 27:
+    /// `setThreadgroupMemoryLength(_:at:)` is marked unavailable by the Swift
+    /// overlay, which reads like a missing feature and is a *rename* —
+    /// `setThreadgroupMemoryLength(_:index:)` is there and works. A whole decode
+    /// region was written into an ICB on that basis, byte-identical to llama.cpp
+    /// on all six quantisations, and it removes what it promises: host time per
+    /// token 1.301 ms to 0.567.
+    ///
+    /// **It costs more than that on the device, and the reason is the barrier.**
+    /// Alternating the two builds put a decode step's GPU time at 3.738 ms
+    /// against 5.038. The pipeline flag every ICB kernel needs accounts for
+    /// almost none of it — `supportIndirectCommandBuffers` alone, with no ICB
+    /// anywhere, measured 3.716 ms against 3.761, about 1.2%. Running the *same*
+    /// indirect build with its barriers omitted — wrong, and run only to price
+    /// them — measured 2.923 ms against 4.794. So the dispatches themselves are
+    /// cheaper through an ICB than through this encoder; it is stating the
+    /// graph's ordering that is dear.
+    ///
+    /// **And there is no cheap way to state it.** An indirect command's
+    /// `setBarrier` waits for every prior command to *complete*, where
+    /// `memoryBarrier(scope:)` only orders memory — about 5.2 µs against 2.3.
+    /// Moving the ordering back onto the encoder, one `executeCommandsInBuffer`
+    /// per group with a `memoryBarrier` between, costs the same again: an
+    /// execution range has its own fixed cost, about 5.8 µs. Either way this
+    /// region pays it 361 times, because a decode step's 452 launches fall into
+    /// 362 groups — the graph is four fifths serial, and what the concurrent
+    /// encoder buys is 90 removed barriers rather than a flat command stream.
+    ///
+    /// The ICB becomes worth rebuilding when that number falls. Nothing else
+    /// about it needs solving: the constants are already in a buffer, residency
+    /// is one `MTLResidencySet` handed to the command buffer, and an argument a
+    /// kernel declares but a step does not bind — a GEMV's absent residual at
+    /// index 6 — only needs a placeholder buffer, since an index no step names
+    /// is an index no kernel reads.
+    ///
     /// - Returns: what the GPU's own clock says the submission took, and what
     ///   the host spent describing it, so a caller can tell the three terms of a
     ///   token apart without a profiler.
