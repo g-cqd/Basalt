@@ -322,11 +322,24 @@ TILED_GEMM(gemm_f16w_f32a_narrow, float, half, half, 64, 64, 32, 2, 2, 1)
 /// away for the shapes that do not need it is the same trade the `_narrow` twin
 /// already makes, one step further along.
 ///
-/// **The shapes that reach it are most of a prefill's.** A model's projections
-/// are 64-aligned in both extents far more often than not — this one's are 576,
-/// 192 and 1536 wide over reductions of 576 and 1536 — so the only thing that
-/// usually decides is the chunk width, and the benchmark's first chunk of 512
-/// takes it while its 283-row remainder does not. The host decides in
-/// ``TiledGEMM/kernel(inner:weightOffset:rows:columns:)``, which is also where
-/// the guarantee this kernel runs on is written down.
+/// **The shapes that reach it are every prefill projection of an aligned model.**
+/// A model's output widths and reductions are 64-aligned far more often than not
+/// — this one's are 576, 192 and 1536 wide over reductions of 576 and 1536 — and
+/// the one extent that is genuinely arbitrary, the number of positions in the
+/// chunk, is made a multiple of 64 by the allocator rather than by the kernel:
+/// see ``MetalGraphBuilder/activationBytes(of:)``. A threadgroup covers 64
+/// positions whether or not the chunk has them, so the padded rows are arithmetic
+/// that was happening anyway and the padding buys the room to store it. The host
+/// decides in ``TiledGEMM/kernel(inner:weightOffset:rows:columns:)``, which is
+/// also where the guarantee this kernel runs on is written down.
+///
+/// The two chunks of the benchmark's 795-token prompt, timed alone on the device
+/// clock over the projections' dispatches only:
+///
+///     chunk    checked            unchecked
+///     512      67.99 ms  1599     60.80 ms  1788 GFLOP/s
+///     283      44.96 ms  1337     40.86 ms  1663 GFLOP/s   (padded to 320 rows)
+///
+/// and 172-175 ms of whole prefill to 161-164 across every checkpoint the
+/// comparison runs, alternated against the binary built before this pass.
 TILED_GEMM(gemm_f16w_f32a_exact, float, half, half, 64, 64, 32, 2, 2, 4X)
