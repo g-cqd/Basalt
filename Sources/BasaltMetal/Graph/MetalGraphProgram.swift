@@ -33,6 +33,13 @@ struct MetalGraphProgram: Sendable {
     let encodings: [MetalStepEncoding]
     let buffers: [MetalBufferBox]
 
+    /// Every step's constant, written once. See ``MetalConstantTable``.
+    let constants: MetalBufferBox
+
+    /// The slots of that table a token rewrites: an append's ring slot and a
+    /// reduction's visible length, and nothing else.
+    let dynamicPayloads: [MetalCompiledGraph.DynamicPayload]
+
     /// Values written per execution, with the buffer and byte count each needs.
     let inputs: [(name: String, buffer: Int, byteCount: Int)]
 

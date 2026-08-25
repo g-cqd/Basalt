@@ -51,6 +51,18 @@ struct MetalStepEncoding: @unchecked Sendable {
         enum Plane { case none, keys, values }
     }
 
+    /// What stands at one argument-table index while the reduction walks the
+    /// steps.
+    ///
+    /// A buffer named by the graph, or the constant table at a byte offset. One
+    /// type rather than two pieces of state because the two genuinely occupy the
+    /// same table and evict each other, and a reduction that modelled them apart
+    /// would let a constant survive a buffer bound over it.
+    enum Occupant: Hashable {
+        case source(MetalGraphStep.Source)
+        case constant(Int)
+    }
+
     /// A kernel resolved to the pipeline objects it can become.
     ///
     /// Two, not one, because four of this module's kernels come in an fp16 and
@@ -79,14 +91,27 @@ struct MetalStepEncoding: @unchecked Sendable {
     /// own and never reads this.
     let scratch: (float32: Int, float16: Int)?
 
-    /// The step's constant, already built.
-    let payload: MetalGraphStep.Payload
+    /// Where this step's constant is in the table, and how the encoder gets it
+    /// there. One entry, or two for the tiled GEMM.
+    let constants: [Constant]
 
-    /// The encoder index the payload is set at.
-    let payloadIndex: Int
-
-    /// Which block's cache this step touches, for the two forms that touch one.
-    let layer: Int?
+    /// One constant, as a place in ``MetalGraphProgram/constants`` rather than
+    /// as bytes to copy.
+    ///
+    /// **The cheapest form of this is a `setBufferOffset` and that is the point.**
+    /// Every step used to hand the driver forty bytes with `setBytes`, which
+    /// takes a scratch allocation and copies; four hundred and fifty times a
+    /// token. The whole table is written when the region is compiled, so a step
+    /// that finds it already bound at its index moves one word.
+    struct Constant {
+        /// Byte offset into the table.
+        let offset: Int
+        /// The argument-table index the kernel declares it at.
+        let index: Int
+        /// Whether the table has to be *bound* at ``index``, or is already there
+        /// and only the offset moves.
+        let rebind: Bool
+    }
 
     let threadgroups: MTLSize
     let threadsPerThreadgroup: MTLSize
@@ -99,34 +124,53 @@ struct MetalStepEncoding: @unchecked Sendable {
     /// step order. A `memoryBarrier` between two groups orders memory and
     /// changes no binding, which is what makes state carry across one.
     ///
-    /// **A constant is a binding.** `setBytes` does not write somewhere else —
-    /// it puts a scratch allocation in the *same* argument table at the index it
-    /// is given, so a payload evicts whatever buffer was bound there. The
-    /// indices genuinely collide across kernels: a GEMV's constant goes to index
-    /// 3 and the attention reduction's partials buffer is bound at index 3, and
-    /// both run thirty times a token. Modelling the constant as a binding that
-    /// arrives every step is what makes this reduction safe, and leaving it out
-    /// is a race whose output is fluent — thirty blocks deep, the second
-    /// attention node of a region reads whatever the projection before it left
-    /// at index 3.
+    /// **A constant is a binding**, and it always was: `setBytes` did not write
+    /// somewhere else, it put a scratch allocation in the *same* argument table
+    /// at the index it was given, so a payload evicted whatever buffer was bound
+    /// there. The indices genuinely collide across kernels: a GEMV's constant
+    /// goes to index 3 and the attention reduction's partials buffer is bound at
+    /// index 3, and both run thirty times a token. Leaving that out of the
+    /// reduction is a race whose output is fluent — thirty blocks deep, the
+    /// second attention node of a region reads whatever the projection before it
+    /// left at index 3.
+    ///
+    /// It is now a binding in the plainer sense too, so the reduction is one
+    /// rule rather than two: ``Occupant`` says what stands at an index, and a
+    /// step emits a call only when what it wants is not already there. The
+    /// collision is caught by the same comparison as everything else, and the
+    /// *offset* is part of what is compared — two steps sharing the table at one
+    /// index and reading different slots of it are as different as two buffers.
     ///
     /// - Complexity: O(*steps* · *bindings*), once per compilation.
     static func plan(
-        _ steps: [MetalGraphStep], context: MetalContext, buffers: [MetalBufferBox]
+        _ steps: [MetalGraphStep], context: MetalContext, buffers: [MetalBufferBox],
+        constants: [Int]
     ) -> [MetalStepEncoding] {
-        var bound: [Int: MetalGraphStep.Source] = [:]
+        var bound: [Int: Occupant] = [:]
         var selected: MetalGraphStep.Kernel?
         var scratch: MetalGraphStep.Scratch = .none
         var planned: [MetalStepEncoding] = []
         planned.reserveCapacity(steps.count)
-        for step in steps {
+        for (index, step) in steps.enumerated() {
             var changed: [Binding] = []
             changed.reserveCapacity(step.bindings.count)
-            for binding in step.bindings where bound[binding.index] != binding.source {
-                bound[binding.index] = binding.source
+            for binding in step.bindings where bound[binding.index] != .source(binding.source) {
+                bound[binding.index] = .source(binding.source)
                 changed.append(resolve(binding, buffers: buffers))
             }
-            for index in step.constantIndices { bound[index] = nil }
+            var slots: [Constant] = []
+            let base = index < constants.count ? constants[index] : 0
+            for (which, at) in step.constantIndices.enumerated() {
+                let offset = base + which * MetalConstantTable.stride
+                let standing = bound[at]
+                guard standing != .constant(offset) else { continue }
+                if case .constant = standing {
+                    slots.append(Constant(offset: offset, index: at, rebind: false))
+                } else {
+                    slots.append(Constant(offset: offset, index: at, rebind: true))
+                }
+                bound[at] = .constant(offset)
+            }
             // A step whose scratch is `.none` declares its own threadgroup
             // memory and never reads the dynamic length, so a stale one behind
             // it is harmless and is left alone.
@@ -140,7 +184,7 @@ struct MetalStepEncoding: @unchecked Sendable {
                         ? nil
                         : pipelines(of: step.kernel, context: context),
                     scratch: wantsScratch ? lengths(of: step.scratch) : nil,
-                    payload: step.payload, payloadIndex: step.payloadIndex, layer: step.layer,
+                    constants: slots,
                     threadgroups: step.threadgroups,
                     threadsPerThreadgroup: MTLSize(
                         width: kernels.float32.threadsPerThreadgroup, height: 1, depth: 1)))

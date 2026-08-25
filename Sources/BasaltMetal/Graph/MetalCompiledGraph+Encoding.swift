@@ -33,14 +33,15 @@ extension MetalCompiledGraph {
     /// Encodes one step.
     ///
     /// Reads exactly one array element. Everything it needs — the pipeline
-    /// object, each binding's buffer, the scratch length, the threadgroup
-    /// geometry — was resolved when the region was compiled; see
-    /// ``MetalStepEncoding``.
+    /// object, each binding's buffer, the scratch length, where its constant
+    /// lives, the threadgroup geometry — was resolved when the region was
+    /// compiled; see ``MetalStepEncoding``. The ring state a token decides was
+    /// written into the constant table by ``patch(plans:capacity:)`` before any
+    /// of this ran.
     ///
     /// - Complexity: O(*bindings*), which is at most six.
     func encode(
-        _ index: Int, on encoder: any MTLComputeCommandEncoder,
-        plans: [MetalKeyValueCache.AppendPlan?], residency: Residency
+        _ index: Int, on encoder: any MTLComputeCommandEncoder, residency: Residency
     ) {
         let encoding = program.encodings[index]
         if let pipeline = encoding.pipeline {
@@ -60,56 +61,16 @@ extension MetalCompiledGraph {
             encoder.setThreadgroupMemoryLength(
                 residency.element == .float32 ? scratch.float32 : scratch.float16, index: 0)
         }
-        let plan = encoding.layer.flatMap { $0 < plans.count ? plans[$0] : nil }
-        setPayload(encoding, on: encoder, plan: plan, capacity: residency.capacity)
+        for constant in encoding.constants {
+            if constant.rebind {
+                encoder.setBuffer(
+                    program.constants.buffer, offset: constant.offset, index: constant.index)
+            } else {
+                encoder.setBufferOffset(constant.offset, index: constant.index)
+            }
+        }
         encoder.dispatchThreadgroups(
             encoding.threadgroups, threadsPerThreadgroup: encoding.threadsPerThreadgroup)
-    }
-
-    /// Sets the step's constant, filling in the ring state a token decides.
-    ///
-    /// The two cache-touching forms are the only ones that are not fully
-    /// resolved at compile: `capacity` is the cache's, and `slot`, `length` and
-    /// `start` are where this token's position lands in the ring and what the
-    /// reduction after it can see.
-    ///
-    /// - Complexity: O(1).
-    private func setPayload(
-        _ step: MetalStepEncoding, on encoder: any MTLComputeCommandEncoder,
-        plan: MetalKeyValueCache.AppendPlan?, capacity: UInt32
-    ) {
-        switch step.payload {
-        case .gemv(var parameters):
-            unsafe encoder.setBytes(
-                &parameters, length: MemoryLayout<GEMVParams>.stride, index: step.payloadIndex)
-        case .gemm(var parameters, var offset):
-            unsafe encoder.setBytes(
-                &parameters, length: MemoryLayout<GEMMParams>.stride, index: step.payloadIndex)
-            unsafe encoder.setBytes(
-                &offset, length: MemoryLayout<UInt32>.stride, index: step.payloadIndex + 1)
-        case .norm(var parameters):
-            unsafe encoder.setBytes(
-                &parameters, length: MemoryLayout<NormParams>.stride, index: step.payloadIndex)
-        case .rope(var parameters):
-            unsafe encoder.setBytes(
-                &parameters, length: MemoryLayout<RopeParams>.stride, index: step.payloadIndex)
-        case .elementwise(var parameters):
-            unsafe encoder.setBytes(
-                &parameters, length: MemoryLayout<ElementwiseParams>.stride,
-                index: step.payloadIndex)
-        case .append(var parameters):
-            parameters.capacity = capacity
-            parameters.slot = UInt32(plan?.slot ?? 0)
-            unsafe encoder.setBytes(
-                &parameters, length: MemoryLayout<CacheParams>.stride, index: step.payloadIndex)
-        case .attention(var parameters):
-            parameters.capacity = capacity
-            parameters.length = UInt32(plan?.length ?? 0)
-            parameters.start = UInt32(plan?.start ?? 0)
-            unsafe encoder.setBytes(
-                &parameters, length: MemoryLayout<AttentionParams>.stride,
-                index: step.payloadIndex)
-        }
     }
 
     // MARK: - The boundary

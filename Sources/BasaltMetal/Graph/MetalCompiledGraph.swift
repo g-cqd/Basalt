@@ -239,6 +239,10 @@ public final class MetalCompiledGraph: CompiledGraph {
         plans: [MetalKeyValueCache.AppendPlan?], cache: MetalKeyValueCache?
     ) throws(EngineError) -> (device: Double, encode: Double) {
         let encodeStart = ContinuousClock.now
+        // Before the encoder exists, because the constants a token decides live
+        // in a buffer the whole region reads rather than in a call each step
+        // makes. See ``MetalConstantTable``.
+        patch(plans: plans, capacity: UInt32(cache?.shape.capacity ?? 0))
         // **Unretained, and the region is exactly the case that is safe.** An
         // ordinary command buffer retains every resource an encoder names, so a
         // token that binds a buffer fifteen hundred times pays fifteen hundred
@@ -262,7 +266,7 @@ public final class MetalCompiledGraph: CompiledGraph {
         let residency = Residency(cache)
         for (position, group) in program.groups.enumerated() {
             for index in group {
-                encode(index, on: encoder, plans: plans, residency: residency)
+                encode(index, on: encoder, residency: residency)
             }
             if position + 1 < program.groups.count {
                 encoder.memoryBarrier(scope: .buffers)

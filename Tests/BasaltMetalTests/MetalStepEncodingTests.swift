@@ -62,6 +62,17 @@ struct MetalStepEncodingTests {
         case buffer(ObjectIdentifier)
         case keys
         case values
+        /// The constant table, at this byte offset.
+        ///
+        /// **The offset is part of the identity and that is the whole point of
+        /// carrying it.** A constant is now a real binding into a shared buffer,
+        /// so a step that leaves the table bound at index 3 and a step that
+        /// wants a different slot of it are *not* in the same state — and a
+        /// reduction that compared only the buffer would skip the
+        /// `setBufferOffset` and run a projection against another projection's
+        /// shape. That is the same collision `setBytes` had at index 3, in the
+        /// form the new scheme takes it.
+        case constant(Int)
         case unresolved
     }
 
@@ -116,6 +127,15 @@ struct MetalStepEncodingTests {
     ) async throws {
         guard let compiled = try await region(layers: 4, tokenCount: tokenCount) else { return }
         let program = compiled.program
+        // Where each step's constant belongs, rebuilt here rather than read off
+        // the encodings, so the reduction is checked against a table and not
+        // against itself.
+        var table = MetalConstantTable()
+        for step in program.steps { table.append(step.payload) }
+        func slot(_ step: Int, _ which: Int) -> Bound {
+            .constant(table.offsets[step] + which * MetalConstantTable.stride)
+        }
+
         var reduced: [Int: Bound] = [:]
         var full: [Int: Bound] = [:]
         var selected: ObjectIdentifier?
@@ -123,17 +143,27 @@ struct MetalStepEncodingTests {
         for (index, step) in program.steps.enumerated() {
             let encoding = program.encodings[index]
             for binding in encoding.bindings { reduced[binding.index] = bound(binding) }
+            for constant in encoding.constants {
+                reduced[constant.index] = .constant(constant.offset)
+            }
             for binding in step.bindings { full[binding.index] = bound(binding.source, in: program) }
+            for (which, at) in step.constantIndices.enumerated() { full[at] = slot(index, which) }
             if let pipeline = encoding.pipeline {
                 selected = ObjectIdentifier(pipeline.of(.float16))
             }
             if let length = encoding.scratch { scratch = length.float16 }
-            // Every buffer this step reads must be bound to what it named, and
-            // the pipeline in force must be the one it asked for.
+            // Every buffer this step reads must be bound to what it named, its
+            // constant must be the slot it belongs to, and the pipeline in force
+            // must be the one it asked for.
             for binding in step.bindings {
                 #expect(
                     reduced[binding.index] == bound(binding.source, in: program),
                     "step \(index) reads a stale binding at index \(binding.index)")
+            }
+            for (which, at) in step.constantIndices.enumerated() {
+                #expect(
+                    reduced[at] == slot(index, which),
+                    "step \(index) reads a stale constant at index \(at)")
             }
             #expect(
                 selected == wanted(step.kernel, in: compiled),
@@ -145,14 +175,44 @@ struct MetalStepEncodingTests {
                             of: step.scratch, elementBytes: TensorDataType.float16.byteWidth),
                     "step \(index) runs on another scratch length")
             }
-            // And then the constant lands, in the same table, evicting whatever
-            // was at its index — on both sides, because both sides set it.
-            for at in step.constantIndices {
-                reduced[at] = nil
-                full[at] = nil
-            }
             #expect(reduced == full, "step \(index) leaves the encoder in another state")
         }
+    }
+
+    @Test(arguments: widths)
+    func `two steps sharing a constant index do not share its slot`(
+        tokenCount: Int
+    ) async throws {
+        // **The collision this forecloses has happened.** A GEMV's constant goes
+        // to argument index 3 and the attention reduction's partials buffer is
+        // bound at index 3, and both run once a block. When the constant was
+        // `setBytes` the hazard was that the reduction inherited a projection's
+        // bytes; now that it is an offset into a shared table the hazard is the
+        // same shape — a step skipping its `setBufferOffset` because the *buffer*
+        // at its index is already right. So: every index that ever carries a
+        // constant must be handed a fresh offset whenever the step before it put
+        // something else there, and no two steps whose payloads differ may be
+        // given the same slot.
+        guard let compiled = try await region(layers: 4, tokenCount: tokenCount) else { return }
+        let program = compiled.program
+        var table = MetalConstantTable()
+        for step in program.steps { table.append(step.payload) }
+        var byOffset: [Int: [UInt8]] = [:]
+        for (index, step) in program.steps.enumerated() {
+            let bytes = MetalConstantTable.encode(step.payload)
+            if let existing = byOffset[table.offsets[index]] {
+                #expect(existing == bytes, "step \(index) shares a slot with another payload")
+            }
+            byOffset[table.offsets[index]] = bytes
+        }
+        // And a constant index that a buffer binding also uses is genuinely
+        // shared, so the reduction above is doing work rather than passing
+        // vacuously.
+        let constantIndices = Set(program.steps.flatMap(\.constantIndices))
+        let bufferIndices = Set(program.steps.flatMap { $0.bindings.map(\.index) })
+        #expect(
+            !constantIndices.isDisjoint(with: bufferIndices),
+            "no index carries both a constant and a buffer; the replay proves nothing")
     }
 
     @Test(arguments: widths)
