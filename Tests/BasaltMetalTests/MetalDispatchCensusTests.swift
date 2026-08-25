@@ -1,0 +1,158 @@
+import BasaltBackends
+import BasaltCore
+import Foundation
+import Testing
+
+@testable import BasaltMetal
+
+/// How many kernel launches a region encodes, and how many *groups* those fall
+/// into.
+///
+/// **The group count is the number this suite exists to pin, and it is an exact
+/// integer.** A region's wall time has three terms — host encode, GPU execution,
+/// and the round trip that joins them — and only the first two are separable
+/// without a profiler. But the *structure* underneath the first one is countable
+/// with no clock at all: ``MetalCompiledGraph/stepCount`` is dispatches encoded
+/// and ``MetalCompiledGraph/barrierCount`` is one fewer than
+/// ``MetalGraphProgram/groups``. Both are decided at compile time, both are
+/// reproducible on a throttled machine at four in the morning, and both are what
+/// a fusion is actually spending: an indirect command buffer's `setBarrier`
+/// measured ~5.2 µs and this region pays one per group boundary, so the group
+/// count is the coefficient on the term that made the ICB not worth having.
+///
+/// **Why the census is taken at three layers and reported at thirty.** Every
+/// count here is affine in the layer count — `blocks · perBlock + head` — because
+/// a region is a stack of identical blocks with a normalisation and a projection
+/// after it. So the two coefficients are recovered from any two depths, and this
+/// suite takes three and four and checks that the difference is constant. That
+/// makes a 30-layer figure a *derivation* rather than a measurement, which
+/// matters because a 30-layer fp32 fixture is 425 MB of temporary file and this
+/// suite would then take minutes to say something arithmetic.
+///
+/// The geometry is otherwise SmolLM2-135M's — 9 query heads over 3 key/value
+/// heads, 64 wide, a 576-wide residual stream and a 1536-wide feed-forward —
+/// because that is the model `bench.py`'s default set is mostly made of and the
+/// counts this suite reports are quoted against its numbers.
+@Suite("Dispatch and group census")
+struct MetalDispatchCensusTests {
+    /// What one compiled region encodes.
+    struct Census: Equatable, CustomStringConvertible {
+        /// Kernel launches per execution.
+        let steps: Int
+        /// Runs of launches with no dependency inside them; one `memoryBarrier`
+        /// separates each from the next.
+        let groups: Int
+
+        var description: String { "\(steps) steps in \(groups) groups" }
+    }
+
+    /// SmolLM2-135M's block geometry, at whatever depth is asked for.
+    ///
+    /// - Complexity: O(*weights*) — one temporary file written and mapped.
+    private func region(
+        backend: MetalBackend, layers: Int, tokenCount: Int,
+        width: Int = 576, heads: Int = 9, keyValueHeads: Int = 3, headDimension: Int = 64,
+        feedForward: Int = 1536
+    ) throws -> Census {
+        var fixture = GraphFixtures(
+            width: width, heads: heads, keyValueHeads: keyValueHeads,
+            headDimension: headDimension, feedForward: feedForward, layers: layers,
+            pairing: .interleaved)
+        fixture.fill()
+        let weights = try fixture.build()
+        let model = try LanguageModel(
+            weights: weights, dispatcher: BackendDispatcher(backends: [ReferenceBackend(), backend]))
+        // Named rather than read off the model: the two properties that carry
+        // them are internal to `BasaltCore`, and these are the names
+        // ``GraphFixtures`` writes — the llama convention, which is what
+        // SmolLM2 ships.
+        let graph = try DecodeGraph.lower(
+            of: weights, support: model.support, layerCount: layers,
+            outputNorm: "output_norm.weight", head: "output.weight", tokenCount: tokenCount)
+        let program = try MetalGraphProgram.build(
+            graph, context: backend.context, allocationLimit: Int.max, residentLimit: Int.max)
+        return Census(steps: program.steps.count, groups: program.groups.count)
+    }
+
+    /// The per-block and per-region coefficients, recovered from two depths.
+    ///
+    /// - Complexity: two compilations.
+    private func coefficients(
+        backend: MetalBackend, tokenCount: Int
+    ) throws -> (perBlock: Census, head: Census) {
+        let three = try region(backend: backend, layers: 3, tokenCount: tokenCount)
+        let four = try region(backend: backend, layers: 4, tokenCount: tokenCount)
+        let perBlock = Census(
+            steps: four.steps - three.steps, groups: four.groups - three.groups)
+        let head = Census(
+            steps: three.steps - 3 * perBlock.steps, groups: three.groups - 3 * perBlock.groups)
+        return (perBlock, head)
+    }
+
+    /// The census is affine in the depth, so a thirty-layer figure may be
+    /// derived from a three-layer one.
+    ///
+    /// Asserted rather than assumed: a lowering that emitted a different node for
+    /// the first block — a rotation table built once, a residual that has no
+    /// predecessor to add — would make every derived figure below wrong, and it
+    /// would do it silently.
+    @Test("the census is affine in the layer count")
+    func censusIsAffineInDepth() throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        for tokenCount in [1, 8] {
+            let (perBlock, head) = try coefficients(backend: backend, tokenCount: tokenCount)
+            let five = try region(backend: backend, layers: 5, tokenCount: tokenCount)
+            #expect(five.steps == 5 * perBlock.steps + head.steps)
+            #expect(five.groups == 5 * perBlock.groups + head.groups)
+        }
+    }
+
+    /// What a decode step costs in launches and in barriers, at the depth the
+    /// benchmark runs.
+    ///
+    /// **Pinned so that a fusion has to move it.** The numbers on the right are
+    /// the ones the ICB post-mortem in ``MetalCompiledGraph`` was written
+    /// against; a change to either is a change to the term that decided the ICB
+    /// was not worth having, and it should be deliberate.
+    @Test("a thirty-layer decode step's launches and groups")
+    func decodeCensus() throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let (perBlock, head) = try coefficients(backend: backend, tokenCount: 1)
+        let derived = Census(
+            steps: 30 * perBlock.steps + head.steps,
+            groups: 30 * perBlock.groups + head.groups)
+        print("[census] decode  per-block \(perBlock) | head \(head) | 30 layers: \(derived)")
+        #expect(derived.steps == MetalDispatchCensusTests.decodeSteps)
+        #expect(derived.groups == MetalDispatchCensusTests.decodeGroups)
+    }
+
+    /// The same for a prompt chunk, where the residual fold is declined and the
+    /// arithmetic per launch is hundreds of times larger.
+    @Test("a thirty-layer prompt chunk's launches and groups")
+    func prefillCensus() throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let (perBlock, head) = try coefficients(backend: backend, tokenCount: 8)
+        let derived = Census(
+            steps: 30 * perBlock.steps + head.steps,
+            groups: 30 * perBlock.groups + head.groups)
+        print("[census] prefill per-block \(perBlock) | head \(head) | 30 layers: \(derived)")
+        #expect(derived.steps == MetalDispatchCensusTests.prefillSteps)
+        #expect(derived.groups == MetalDispatchCensusTests.prefillGroups)
+    }
+
+    /// Launches a thirty-layer decode step encodes.
+    static let decodeSteps = 452
+    /// Groups those fall into — and therefore ``MetalCompiledGraph/barrierCount``
+    /// plus one.
+    static let decodeGroups = 362
+    /// Launches a thirty-layer prompt chunk encodes.
+    ///
+    /// Thirty more than a decode step and two fewer per block than the naive
+    /// sum, for two reasons that pull opposite ways: a chunk declines both
+    /// residual folds — ``MetalGraphFusion`` takes them only at one position,
+    /// where the projection is a GEMV — and it takes the *flash* attention
+    /// kernel, which is one launch where the split form is two.
+    static let prefillSteps = 482
+    /// Groups those fall into.
+    static let prefillGroups = 392
+}
