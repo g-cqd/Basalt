@@ -66,6 +66,24 @@ public enum DecodeGraph {
             throw EngineError.invalidShape(dimensions: [tokenCount])
         }
         let width = architecture.embeddingDimension
+        // Four tables for the whole region, filled once per step from one
+        // frequency series — which is only the same computation the blocks do
+        // when every block turns by that series. A Gemma 3 gives its local
+        // blocks a base of 10 000 and its global blocks 1 000 000, so a shared
+        // table would rotate five sixths of the stack by a wavelength a hundred
+        // times too long. Declined rather than solved here: solving it means
+        // four tables per distinct base and a `rope` node that says which pair
+        // it reads, and until that exists the per-operation path is the one that
+        // computes the checkpoint.
+        guard !support.rotary.variesByLayer else {
+            throw EngineError.unsupportedArchitecture(
+                feature: "per-layer rotary bases in a compiled region",
+                detail:
+                    "the checkpoint turns its local blocks by \(support.rotary.localBase ?? 0) and "
+                    + "its global blocks by \(support.rotary.globalBase), and a region shares one "
+                    + "set of rotation tables across every block. This model runs through the "
+                    + "per-operation path, where each block carries its own series")
+        }
         let tables = DecodeGraphBuilder.RotaryTables.standard
         let inputs = try inputValues(of: architecture, tokenCount: tokenCount)
         var builder = DecodeGraphBuilder(

@@ -17,8 +17,10 @@
 /// is worth more than a gap anywhere else in the package.
 ///
 /// **What is implemented**: RoPE with no scaling, with linear scaling, with
-/// llama3's frequency correction, and with llama.cpp's precomputed per-pair
-/// multipliers; grouped-query and multi-query attention; RMS normalisation with
+/// llama3's frequency correction, with YaRN's ramp and temperature, with
+/// llama.cpp's precomputed per-pair multipliers, and with a second base for the
+/// blocks a checkpoint says attend locally; grouped-query and multi-query
+/// attention; RMS normalisation with
 /// a gain, before each sub-block and — when the checkpoint ships the tensor —
 /// after it as well; per-head normalisation of the queries and keys before the
 /// rotation; gated SiLU/GeLU feed-forward; a bias on any of the seven
@@ -50,7 +52,15 @@ public struct ArchitectureSupport: Sendable, Hashable {
     /// is a `powf` — measured as the dominant scalar cost of the rotation — and
     /// because it is the only place a scaling scheme can be applied without the
     /// kernel knowing one exists.
+    ///
+    /// This is the series the blocks that attend over the whole cache turn by,
+    /// which for every family but Gemma 3's is every block. Ask ``rotary``
+    /// rather than this when the block is known.
     public let inverseFrequencies: [Float]
+
+    /// The series each block turns by, which for the Gemma 3 family is two
+    /// series and a pattern rather than one series.
+    public let rotary: LayerRotaryFrequencies
 
     /// What the checkpoint's scaling scheme multiplies the attention logits by,
     /// `1` for every scheme that has no such term.
@@ -134,6 +144,7 @@ public struct ArchitectureSupport: Sendable, Hashable {
             "per-layer embeddings",
             "key/value cache sharing across layers",
             "partial RoPE",
+            "per-layer rotary bases",
             "mixture-of-experts routing",
             "layer normalisation with a bias",
             "attention bias",
@@ -195,6 +206,9 @@ public struct ArchitectureSupport: Sendable, Hashable {
 
         self.scaling = resolved
         self.inverseFrequencies = frequencies
+        self.rotary = try LayerRotaryFrequencies(
+            frequencies: frequencies, metadata: metadata, key: key, architecture: architecture,
+            scaling: resolved)
         self.attentionScale = resolved.attentionScale
         // The family name is the only signal there is. Gemma states nothing
         // about the scale in its header and ships the same tensors a llama

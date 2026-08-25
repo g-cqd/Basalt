@@ -61,8 +61,19 @@ public struct TransformerLayer: Sendable {
     private let names: LayerTensorNames
     private let weights: ModelWeights
 
-    /// The frequency series this model rotates by, resolved once.
+    /// The frequency series *this block* rotates by, resolved once.
+    ///
+    /// This block's rather than the model's, because Gemma 3 and Gemma 4 give
+    /// their local blocks a base of 10 000 and their global blocks 1 000 000.
+    /// The series is picked out of ``ArchitectureSupport/rotary`` at
+    /// construction, so the per-token path still reads one array and knows
+    /// nothing about patterns.
     private let inverseFrequencies: [Float]
+
+    /// The base ``inverseFrequencies`` was derived from, carried so that the
+    /// request states the same rotation twice rather than a table from one base
+    /// and a fallback from another.
+    private let ropeTheta: Float
 
     /// What the checkpoint's RoPE scaling multiplies the attention logits by —
     /// YaRN's attention temperature, and 1 for every other scheme.
@@ -97,7 +108,8 @@ public struct TransformerLayer: Sendable {
         self.architecture = weights.architecture
         self.names = try LayerTensorNames(layer: index, in: weights)
         self.weights = weights
-        self.inverseFrequencies = resolved.inverseFrequencies
+        self.inverseFrequencies = resolved.rotary.table(ofLayer: index)
+        self.ropeTheta = resolved.rotary.base(ofLayer: index)
         self.attentionScale = resolved.attentionScale
         self.attentionSoftcap = resolved.attentionLogitSoftcap
         self.index = index
@@ -337,7 +349,7 @@ public struct TransformerLayer: Sendable {
         let shape = input.shape
         let request = try RotaryRequest(
             input: try input.view(), headDimension: dim, headCount: heads,
-            positions: positions, theta: architecture.ropeTheta,
+            positions: positions, theta: ropeTheta,
             pairing: architecture.ropePairing, inverseFrequencies: inverseFrequencies)
         var output = scratch?.take(dataType: .float32, shape: shape)
             ?? MutableTensor(dataType: .float32, shape: shape)

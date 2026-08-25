@@ -292,6 +292,12 @@ struct ArchitectureSupportTests {
                     headDimension: 16, metadata: [("llama.rope.dimension_count", .integer(8))])
             ),
             (
+                "per-layer rotary bases",
+                try SyntheticWeights.llama(
+                    architecture: "gemma3", ropeTheta: 1_000_000,
+                    metadata: [("gemma3.rope.freq_base_swa", .float(10_000))])
+            ),
+            (
                 "mixture-of-experts routing",
                 try SyntheticWeights.llama(
                     sparsity: SparseActivation(expertCount: 8, activeExpertCount: 2))
