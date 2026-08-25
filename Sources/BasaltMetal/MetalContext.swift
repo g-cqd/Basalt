@@ -26,6 +26,10 @@ struct MetalContext: Sendable {
     /// once.
     private let pipelines: [MetalKernel: any MTLComputePipelineState]
 
+    /// The two kernels whose pipeline depends on the *model* rather than only on
+    /// the library, filled when a region is compiled. See ``FlashPipelineCache``.
+    let flashPipelines: FlashPipelineCache
+
     /// Bytes that may be resident at once. 13.00 GiB on the machine this engine
     /// was measured on.
     let workingSetBytes: Int
@@ -59,11 +63,25 @@ struct MetalContext: Sendable {
                 "no default.metallib in \(Bundle.module.bundlePath): "
                     + "\(error.localizedDescription)")
         }
+        let flashPipelines = FlashPipelineCache(library: library, device: device)
         var pipelines: [MetalKernel: any MTLComputePipelineState] = [:]
         pipelines.reserveCapacity(MetalKernel.allCases.count)
         for kernel in MetalKernel.allCases {
             guard let function = library.makeFunction(name: kernel.rawValue) else {
                 return .failure("default.metallib has no kernel named \(kernel.rawValue)")
+            }
+            // A kernel with a function constant is refused a pipeline until the
+            // constant has a value, so the eager entry for one is built at the
+            // head dimension that means "unspecialised". It is what the fallback
+            // in ``MetalStepEncoding`` names, and building it here keeps this
+            // loop's promise: every kernel in the library is known to compile on
+            // this machine before a token asks for one.
+            guard !kernel.specialisesOnHeadDimension else {
+                guard let generic = flashPipelines.pipeline(kernel, headDimension: 0) else {
+                    return .failure("pipeline for \(kernel.rawValue) failed to specialise")
+                }
+                pipelines[kernel] = generic
+                continue
             }
             do {
                 pipelines[kernel] = try device.makeComputePipelineState(function: function)
@@ -91,6 +109,7 @@ struct MetalContext: Sendable {
                 // everything on this machine that is not this backend.
                 weightBuffers: WeightBufferCache(budgetBytes: workingSet / 2),
                 pipelines: pipelines,
+                flashPipelines: flashPipelines,
                 workingSetBytes: workingSet,
                 allocationBytes: device.maxBufferLength))
     }

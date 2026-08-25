@@ -138,9 +138,7 @@ struct MetalStepEncoding: @unchecked Sendable {
                     bindings: changed,
                     pipeline: selected == step.kernel
                         ? nil
-                        : Pipeline(
-                            float32: context.pipeline(kernels.float32),
-                            float16: context.pipeline(kernels.float16)),
+                        : pipelines(of: step.kernel, context: context),
                     scratch: wantsScratch ? lengths(of: step.scratch) : nil,
                     payload: step.payload, payloadIndex: step.payloadIndex, layer: step.layer,
                     threadgroups: step.threadgroups,
@@ -163,6 +161,31 @@ struct MetalStepEncoding: @unchecked Sendable {
         case .cacheValues:
             return Binding(buffer: nil, plane: .values, index: binding.index)
         }
+    }
+
+    /// The two pipeline objects a step's kernel resolves to.
+    ///
+    /// Everything but the flash kernel comes from the table ``MetalContext``
+    /// filled at probe time. That one is specialised on the head dimension, and
+    /// a specialisation that was refused falls back to the unspecialised
+    /// pipeline — which is correct and takes the threadgroup accumulator, and
+    /// which ``MetalGraphBuilder/emitFlash(_:queries:heads:headDimension:tokens:keyValueHeads:layer:scale:)``
+    /// has already declined to emit, so reaching it means the region was built
+    /// against a different context than it is encoded on.
+    ///
+    /// - Complexity: O(1) once the cache is warm.
+    private static func pipelines(
+        of kernel: MetalGraphStep.Kernel, context: MetalContext
+    ) -> Pipeline {
+        if case .attentionFlash(let headDimension) = kernel,
+            let specialised = context.flashPipelines.pair(headDimension: headDimension)
+        {
+            return specialised
+        }
+        let kernels = variants(of: kernel)
+        return Pipeline(
+            float32: context.pipeline(kernels.float32),
+            float16: context.pipeline(kernels.float16))
     }
 
     /// The fp32 and fp16 kernels a step's family resolves to.

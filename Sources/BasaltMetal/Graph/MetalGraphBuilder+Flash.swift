@@ -40,6 +40,15 @@ extension MetalGraphBuilder {
         let layout = FlashAttentionLayout(
             headDimension: headDimension, elementBytes: TensorDataType.float32.byteWidth)
         guard layout.fits(within: context.device.maxThreadgroupMemoryLength) else { return false }
+        // Specialised here rather than where the step is encoded, because the
+        // scratch this step will be handed is computed from a layout that
+        // assumes the specialised kernel ran. A pipeline the device refuses
+        // would leave the two disagreeing by the size of the accumulator, which
+        // is the failure the driver does not diagnose — so a refusal declines
+        // the whole path instead, and the split reduction runs.
+        guard context.flashPipelines.pair(headDimension: headDimension) != nil else {
+            return false
+        }
 
         let output = try activation(node.output)
         let parameters = AttentionParams(
@@ -48,7 +57,7 @@ extension MetalGraphBuilder {
             capacity: 0, start: 0, layer: UInt32(layer), chunkCount: 1, scale: scale)
         steps.append(
             MetalGraphStep(
-                kernel: .attentionFlash,
+                kernel: .attentionFlash(headDimension: headDimension),
                 bindings: [
                     queries, MetalGraphStep.Binding(.cacheKeys, at: 1),
                     MetalGraphStep.Binding(.cacheValues, at: 2),

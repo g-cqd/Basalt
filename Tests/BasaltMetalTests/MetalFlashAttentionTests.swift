@@ -202,6 +202,32 @@ struct MetalFlashAttentionTests {
         try compare(pair, chunks: [20], tolerance: tolerance(for: storage))
     }
 
+    @Test(arguments: storages)
+    func `a head past the register ceiling still attends in one launch`(
+        storage: QuantisationScheme
+    ) async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        // **The one fixture that runs the threadgroup accumulator, and the only
+        // check that the two languages agree about which form runs.** A head of
+        // 136 is seventeen fragments, one past what fits in registers, so the
+        // shader keeps its output in threadgroup memory — and the encoder has to
+        // have allocated the block it keeps it in. If the host's rule and the
+        // shader's rule ever part company, this is the shape where the scratch
+        // is short by a whole accumulator and the last simdgroup writes off the
+        // end of it, which the driver does not diagnose and every narrower
+        // fixture would sail past.
+        #expect(
+            !FlashAttentionLayout(
+                headDimension: 136, elementBytes: TensorDataType.float32.byteWidth
+            ).accumulatesInRegisters)
+        guard
+            let pair = try await pair(
+                backend: backend, heads: 2, keyValueHeads: 1, headDimension: 136, capacity: 48,
+                storage: storage, widths: [20])
+        else { return }
+        try compare(pair, chunks: [20], tolerance: tolerance(for: storage))
+    }
+
     // MARK: - What it lowers to
 
     @Test
@@ -258,6 +284,87 @@ struct MetalFlashAttentionTests {
                 admitted.contains(headDimension - 8),
                 "\(headDimension) fits but \(headDimension - 8) does not")
         }
+    }
+
+    // MARK: - What the specialisation buys, and what it must not get wrong
+
+    @Test
+    func `a specialised region runs a pipeline the library alone cannot build`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        var fixture = GraphFixtures(
+            width: 64, heads: 4, keyValueHeads: 2, headDimension: 16, feedForward: 12, layers: 2)
+        fixture.fill()
+        let weights = try fixture.build()
+        let graph = try DecodeGraph.lower(
+            of: weights, support: try ArchitectureSupport(of: weights), layerCount: 2,
+            outputNorm: "output_norm.weight", head: nil, tokenCount: 24)
+        guard let region = try await backend.compile(graph) as? MetalCompiledGraph else {
+            Issue.record("the chunk did not compile to a Metal region")
+            return
+        }
+        let context = region.context
+        let generic = ObjectIdentifier(context.pipeline(.attentionFlashFloat16))
+        var found = 0
+        for (step, encoding) in zip(region.program.steps, region.program.encodings) {
+            guard case .attentionFlash(let headDimension) = step.kernel else { continue }
+            found += 1
+            #expect(headDimension == 16, "the step did not carry the head it was built for")
+            guard let pipeline = encoding.pipeline else { continue }
+            // The whole point of the specialisation: the head is compiled in,
+            // so the object cannot be the one the library builds without it.
+            #expect(
+                ObjectIdentifier(pipeline.float16) != generic,
+                "a flash step selected the unspecialised kernel")
+        }
+        #expect(found == 2, "the region has no flash step to check")
+    }
+
+    @Test
+    func `the scratch a step is handed is the scratch its kernel carves`() throws {
+        // **The failure this forecloses is silent.** The kernel cuts its blocks
+        // out of one `threadgroup float *` and the encoder says how long that
+        // is; a byte short and the last simdgroup writes off the end of the
+        // allocation, which the driver does not diagnose. The two now disagree
+        // about one whole block — the output accumulator, present in the
+        // threadgroup form and absent in the register one — so the rule that
+        // decides which form runs has to be the same expression on both sides.
+        for headDimension in stride(from: 8, through: 256, by: 8) {
+            let fragments = ((headDimension + 7) & ~7) / 8
+            let layout = FlashAttentionLayout(
+                headDimension: headDimension, elementBytes: TensorDataType.float16.byteWidth)
+            #expect(
+                layout.accumulatesInRegisters
+                    == (fragments <= FlashAttentionLayout.maxRegisterFragments),
+                "head \(headDimension) disagrees with the shader's own rule")
+            let slots = FlashAttentionLayout.simdgroups * FlashAttentionLayout.rowsPerSimdgroup
+            // Re-derived from the kernel's four blocks rather than from the
+            // initialiser, so an arithmetic slip in one is not copied into both.
+            let scores = slots * FlashAttentionLayout.blockStride * MemoryLayout<Float>.stride
+            let staged =
+                slots * (layout.queryStride + FlashAttentionLayout.blockStride)
+                * TensorDataType.float16.byteWidth
+            let outputs =
+                layout.accumulatesInRegisters
+                ? 0 : slots * layout.outputStride * MemoryLayout<Float>.stride
+            #expect(layout.byteCount == outputs + scores + staged, "head \(headDimension)")
+        }
+    }
+
+    @Test
+    func `dropping the accumulator leaves room for more threadgroups on a core`() throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let limit = backend.context.device.maxThreadgroupMemoryLength
+        // The measured model's head, on the element type its cache stores.
+        let layout = FlashAttentionLayout(
+            headDimension: 64, elementBytes: TensorDataType.float16.byteWidth)
+        #expect(layout.accumulatesInRegisters)
+        // What the same head cost before the accumulator moved: one more block
+        // of `slots * outputStride` floats.
+        let slots = FlashAttentionLayout.simdgroups * FlashAttentionLayout.rowsPerSimdgroup
+        let previous = layout.byteCount + slots * layout.outputStride * MemoryLayout<Float>.stride
+        #expect(
+            limit / layout.byteCount > limit / previous,
+            "the smaller scratch buys no extra resident threadgroup, which was the point")
     }
 
     @Test

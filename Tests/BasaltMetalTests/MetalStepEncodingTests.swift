@@ -87,6 +87,29 @@ struct MetalStepEncodingTests {
         }
     }
 
+    /// The pipeline a step asks for, said without going through the resolution
+    /// the reduction is built on.
+    ///
+    /// Stated independently on purpose: what this suite checks is that a step
+    /// which *skips* its `setComputePipelineState` finds the one it wanted
+    /// already selected, and reading both sides out of the same helper would
+    /// make that a tautology. The flash kernel is the only one whose pipeline is
+    /// not the library's — it is specialised on the head dimension, so the head
+    /// is what names it.
+    ///
+    /// - Complexity: O(1).
+    private func wanted(
+        _ kernel: MetalGraphStep.Kernel, in region: MetalCompiledGraph
+    ) -> ObjectIdentifier {
+        if case .attentionFlash(let headDimension) = kernel,
+            let specialised = region.context.flashPipelines.pair(headDimension: headDimension)
+        {
+            return ObjectIdentifier(specialised.float16)
+        }
+        return ObjectIdentifier(
+            region.context.pipeline(MetalStepEncoding.variants(of: kernel).float16))
+    }
+
     @Test(arguments: widths)
     func `replaying the reduced encoding reaches the state the full one would`(
         tokenCount: Int
@@ -112,9 +135,8 @@ struct MetalStepEncodingTests {
                     reduced[binding.index] == bound(binding.source, in: program),
                     "step \(index) reads a stale binding at index \(binding.index)")
             }
-            let wanted = MetalStepEncoding.variants(of: step.kernel).float16
             #expect(
-                selected == ObjectIdentifier(compiled.context.pipeline(wanted)),
+                selected == wanted(step.kernel, in: compiled),
                 "step \(index) runs under another kernel")
             if step.scratch != .none {
                 #expect(
