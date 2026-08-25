@@ -25,27 +25,28 @@ public struct TokenStreamDecoder: Sendable {
     /// always a prefix of one incomplete scalar.
     private var pending: [UInt8]
 
-    /// Whether the space ``TextTokenizer/prefixesSpace`` describes is still to
-    /// be taken off the front.
-    private var stripsPrefixSpace: Bool
+    /// llama.cpp's `remove_space`, unspent until the first token arrives.
+    private var prefixSpace: PrefixSpaceBudget
 
     /// - Parameters:
     ///   - skippingControlTokens: Whether markup such as `<|im_end|>` is
     ///     dropped rather than emitted as text.
-    ///   - continuingSequence: Whether these tokens continue text that has
-    ///     already been decoded. `false` — the default — decodes from the
-    ///     start of a sequence and agrees with
-    ///     ``TextTokenizer/decode(_:skippingControlTokens:)``, which includes
-    ///     removing the space a SentencePiece vocabulary put in front. Pass
-    ///     `true` to resume after a decode that already stripped it.
+    ///   - position: Where in a document these tokens begin. `.documentStart` —
+    ///     the default — takes the leading space a SentencePiece vocabulary put
+    ///     in front, exactly as `llama_detokenize` does, and agrees token for
+    ///     token with ``TextTokenizer/decode(_:skippingControlTokens:from:)``
+    ///     given the same argument. Pass ``DecodingPosition/continuation`` for
+    ///     tokens the model generated after a prompt, which is what llama.cpp's
+    ///     own streaming path does and what a chat reply always is.
     public init(
         tokenizer: any TextTokenizer,
         skippingControlTokens: Bool = true,
-        continuingSequence: Bool = false
+        from position: DecodingPosition = .documentStart
     ) {
         self.tokenizer = tokenizer
         self.skipsControlTokens = skippingControlTokens
-        stripsPrefixSpace = tokenizer.prefixesSpace && !continuingSequence
+        prefixSpace = PrefixSpaceBudget(
+            position, vocabularyPrefixesSpace: tokenizer.prefixesSpace)
         pending = []
         pending.reserveCapacity(8)
     }
@@ -54,18 +55,19 @@ public struct TokenStreamDecoder: Sendable {
     ///
     /// Returns the empty string when the token only extended a character that
     /// is still unfinished, which is normal and not an error. Every byte handed
-    /// in comes back out exactly once, in order, across the whole stream.
+    /// in comes back out exactly once, in order, across the whole stream —
+    /// bar the one leading space ``DecodingPosition/documentStart`` removes.
     ///
     /// - Complexity: O(*n*) in the token's bytes.
     public mutating func consume(_ identifier: Int) -> String {
-        if skipsControlTokens, tokenizer.specialTokens.control.contains(identifier) {
-            return ""
-        }
-        tokenizer.appendBytes(of: identifier, to: &pending)
-        if stripsPrefixSpace, !pending.isEmpty {
-            if pending[0] == 0x20 { pending.removeFirst() }
-            stripsPrefixSpace = false
-        }
+        let dropped = skipsControlTokens && tokenizer.specialTokens.control.contains(identifier)
+        if !dropped { tokenizer.appendBytes(of: identifier, to: &pending) }
+        // Spent here rather than after the guard, so that a suppressed control
+        // token at the head of the run consumes the allowance instead of moving
+        // it onto the piece behind it. That is llama.cpp's ordering; see
+        // ``DecodingPosition/documentStart``.
+        prefixSpace.spend(on: &pending)
+        guard !dropped else { return "" }
         let boundary = Self.completePrefixLength(of: pending)
         guard boundary > 0 else { return "" }
         let text = String(decoding: pending[..<boundary], as: UTF8.self)

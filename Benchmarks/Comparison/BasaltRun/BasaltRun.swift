@@ -293,7 +293,13 @@ struct BasaltRun {
 
         // MARK: Text
 
-        let generatedText = tokenizer.decode(generated, skippingControlTokens: false)
+        // `.continuation`, because `generated` follows the prompt. llama.cpp
+        // prints these tokens with `common_token_to_piece(..., lstrip = 0)`, so
+        // it keeps the leading space of the first generated piece; decoding
+        // them as a document start would eat it and diverge as text on every
+        // SentencePiece vocabulary while the ids stayed identical.
+        let generatedText = tokenizer.decode(
+            generated, skippingControlTokens: false, from: .continuation)
         var generatedBytes: [UInt8] = []
         for token in generated { tokenizer.appendBytes(of: token, to: &generatedBytes) }
 
