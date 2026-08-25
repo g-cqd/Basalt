@@ -185,6 +185,18 @@ extension MetalGraphBuilder {
 
         let source = try binding(of: node.inputs[0]).at(0)
         let output = try activation(node.output)
+        // **The one thing this kernel cannot be allowed to be wrong about.** It
+        // stages and stores whole 64-row tiles, and the unchecked twin does so
+        // without testing, so the two buffers must have room for `padded` rows
+        // and not for `rows`. They do, because ``activationBytes(of:)`` rounds
+        // the same axis this rounds — but the two agree only while a value's
+        // leading extent is its feature width and its element count is that many
+        // positions of it, which is a convention of the *lowering* and not of
+        // anything here. So it is checked rather than assumed: a shape that
+        // stopped agreeing would otherwise write past an activation and produce
+        // a fluent wrong answer.
+        try roomForPaddedRows(source.source, rows: padded, width: inner, of: node.output.name)
+        try roomForPaddedRows(.buffer(output), rows: padded, width: columns, of: node.output.name)
         steps.append(
             MetalGraphStep(
                 kernel: .fixed(kernel),
@@ -201,6 +213,25 @@ extension MetalGraphBuilder {
                     width: columns.dividedRoundingUp(by: MetalKernel.tileEdge),
                     height: padded.dividedRoundingUp(by: MetalKernel.tileEdge), depth: 1),
                 writes: [.buffer(output)]))
+    }
+
+    /// Refuses a projection whose operand has no room for the padded rows its
+    /// tiles cover.
+    ///
+    /// - Throws: ``EngineError/allocationTooLarge(requested:limit:)`` naming the
+    ///   projection, which the planner reads as a request to split — so a shape
+    ///   this rule does not fit falls back to the per-operation path rather than
+    ///   corrupting a neighbouring activation.
+    /// - Complexity: O(1).
+    private func roomForPaddedRows(
+        _ source: MetalGraphStep.Source, rows: Int, width: Int, of projection: String
+    ) throws(EngineError) {
+        guard case .buffer(let slot) = source, slot < buffers.count else { return }
+        let needed = rows * width * TensorDataType.float32.byteWidth
+        guard buffers[slot].buffer.length >= needed else {
+            throw EngineError.allocationTooLarge(
+                requested: needed, limit: buffers[slot].buffer.length)
+        }
     }
 
     /// Unpacks a quantised weight matrix into a resident fp16 buffer, once.
