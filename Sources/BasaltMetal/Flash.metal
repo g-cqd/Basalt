@@ -140,12 +140,14 @@ constant bool FLASH_IN_REGISTERS =
 /// contraction in fp16 loses its low bits, and the whole point of this engine is
 /// that its greedy output matches llama.cpp's.
 ///
-/// Reads seven rows past the last cached position at a block that ends mid
-/// fragment, and past the last plane at the end of the buffer — see
-/// ``MetalKeyValueCache``, which allocates the slack and zeroes it. Those rows
-/// are masked out of the score and multiplied by a zero weight, so what they
-/// contain does not reach the output; that they are *finite* does matter, since
-/// zero times a NaN is a NaN.
+/// Reads a whole `FLASH_KEYS` block from every block's first slot, however few
+/// of those positions `count` lets it score — the two fragment loops below have
+/// compile-time extents and do not consult `count` — so it reads up to
+/// `FLASH_KEYS - 1` positions past its last one, and past the last plane at the
+/// end of the buffer. See ``MetalKeyValueCache``, which allocates that much
+/// slack and zeroes it. Those rows are masked out of the score and multiplied by
+/// a zero weight, so what they contain does not reach the output; that they are
+/// *finite* does matter, since zero times a NaN is a NaN.
 #define FLASH_ATTENTION_KERNEL(name, type)                                          \
     kernel void name(                                                               \
         device const float *queries [[buffer(0)]],                                  \
@@ -237,7 +239,9 @@ constant bool FLASH_IN_REGISTERS =
         uint at = 0;                                                                \
         while (at < upto) {                                                         \
             /* A block never straddles the ring's seam, so the fragment loads  */   \
-            /* below address one contiguous run of positions. */                    \
+            /* below address one contiguous run of positions -- but they read  */   \
+            /* all FLASH_KEYS of it whatever `count` says, which is why the    */   \
+            /* cache allocates a whole block of slack past its last plane. */       \
             const uint slot = (p.start + at) % p.capacity;                          \
             const uint count =                                                      \
                 min(min((uint)FLASH_KEYS, upto - at), p.capacity - slot);           \

@@ -186,6 +186,59 @@ struct MetalFlashAttentionTests {
             pair.deviceCache.evictedCount(ofLayer: 0) == pair.hostCache.evictedCount(ofLayer: 0))
     }
 
+    /// **A block reads its whole width whatever the mask says, and the ring's
+    /// last slot is where that runs out of buffer.**
+    ///
+    /// This is the failure the suite's own seam fixture was already provoking
+    /// and could not name. `Flash.metal` clamps `count` at the seam, but `count`
+    /// reaches only the softmax: both fragment loops run all
+    /// `keysPerBlock / 8` fragments unconditionally, so a block starting at
+    /// `slot` reads `slot ..< slot + keysPerBlock` however few of those it is
+    /// allowed to score. Past the last plane that is off the end of the
+    /// allocation, and what it finds there is whatever the allocator last left
+    /// in the page — zeroes on a fresh page, and on a recycled one a bit pattern
+    /// that is a NaN about one time in sixteen per element. A zero weight times
+    /// a NaN is a NaN, so the accumulator is poisoned, the logits are poisoned,
+    /// and the argmax moves. That is a test that fails only sometimes and points
+    /// at the wrong thing when it does.
+    ///
+    /// Re-derived from the kernel's own indexing rather than from
+    /// ``MetalKeyValueCache/slack(of:)``, so an arithmetic slip in one is not
+    /// copied into both — the same discipline
+    /// `the scratch a step is handed is the scratch its kernel carves` applies
+    /// to the threadgroup allocation, and for the same reason: neither the
+    /// driver nor any narrower fixture diagnoses the short read.
+    @Test
+    func `a block at the ring's last slot addresses nothing past the allocation`() throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        for headDimension in stride(from: 8, through: 256, by: 8) {
+            var fixture = GraphFixtures(
+                width: 4 * headDimension, heads: 4, keyValueHeads: 1,
+                headDimension: headDimension, feedForward: 12, layers: 2)
+            fixture.fill()
+            let capacity = 20
+            let shape = try KeyValueCacheShape(
+                architecture: fixture.architecture, capacity: capacity,
+                storage: .none(.float16), eviction: .slidingWindow, budgetBytes: 1 << 26)
+            let cache = try MetalKeyValueCache(shape: shape, on: backend)
+            // What `Flash.metal` indexes, spelled the way the kernel spells it.
+            // A block based at `keyStore + plane + slot * hd` loads fragment `j`
+            // at `(j * 8) * hd + e` and reaches seven rows and seven columns
+            // into it, over `FLASH_KEY_FRAGMENTS = keysPerBlock / 8` fragments
+            // and `e` up to `width - 8`. None of that consults `count`.
+            let width = (headDimension + 7) & ~7
+            let planes = shape.layerCount * shape.keyValueHeadCount
+            let lastBase = (planes - 1) * capacity * headDimension + (capacity - 1) * headDimension
+            let furthest =
+                lastBase + (FlashAttentionLayout.keysPerBlock - 8) * headDimension
+                + (width - 8) + 7 * headDimension + 7
+            let elements = cache.residentByteCount / 2 / TensorDataType.float16.byteWidth
+            #expect(
+                elements > furthest,
+                "head \(headDimension): allocates \(elements) a plane, addresses \(furthest)")
+        }
+    }
+
     @Test(arguments: storages)
     func `a head that is not a whole number of fragments is scored over the round-up`(
         storage: QuantisationScheme
@@ -244,21 +297,29 @@ struct MetalFlashAttentionTests {
                 outputNorm: "output_norm.weight", head: head, tokenCount: width)
             return (try await backend.compile(graph) as? MetalCompiledGraph)?.stepCount ?? 0
         }
-        // Sixteen nodes a block for the llama shape. A decode step folds three
-        // of them away — the gated activation and the two residual adds — and
-        // spends three launches on attention, so fifteen a block, plus the final
-        // normalisation and the head. A chunk folds only the gate, because a
-        // residual is folded into a GEMV and not into a GEMM, and spends *two*
-        // on attention: the append, and this kernel. So sixteen a block, plus
-        // the normalisation and no head.
+        // Sixteen nodes a block for the llama shape, and the two paths fold a
+        // different three of them.
         //
-        // Pinned rather than derived, because the number this change is about
-        // is the second one: it was eighteen a block before the split reduction
-        // and the combine went.
+        // A decode step folds the gated activation and both residual adds
+        // *backwards* into the GEMVs that produce them — thirteen nodes — and
+        // spends three launches on attention where the graph has one node, so
+        // fifteen a block, plus the final normalisation and the head.
+        //
+        // A chunk cannot take those two folds: a residual is folded into a GEMV
+        // and not into a GEMM. It folds the gate, and it folds both residuals
+        // *forwards* into the normalisations that read them instead — also
+        // thirteen nodes — and spends *two* launches on attention, the append
+        // and this kernel. So fourteen a block, plus the normalisation and no
+        // head.
+        //
+        // Pinned rather than derived, and cross-checked: ``MetalDispatchCensusTests``
+        // reaches the same two coefficients by differencing two depths, so a
+        // lowering change that moved only one of them would fail there as well
+        // as here.
         let decode = try await steps(atWidth: 1, head: "output.weight")
         let chunk = try await steps(atWidth: 24, head: nil)
         #expect(decode == 3 * 15 + 2)
-        #expect(chunk == 3 * 16 + 1)
+        #expect(chunk == 3 * 14 + 1)
     }
 
     @Test
@@ -380,10 +441,14 @@ struct MetalFlashAttentionTests {
         let addressed = shape.layerCount * shape.keyValueHeadCount * shape.capacity
             * shape.headDimension
         let element = TensorDataType.float16.byteWidth
-        // Seven positions past the last one a block may start at, plus the
-        // round-up of one head to a fragment: what `Flash.metal`'s widest read
-        // reaches past the end of the last plane.
-        #expect(cache.residentByteCount == 2 * (addressed + 7 * 8 + 8) * element)
+        // A whole block's width past the last slot a block may start at, less
+        // the one position that slot already owns, plus the round-up of one head
+        // to a fragment: what `Flash.metal`'s widest read reaches past the end
+        // of the last plane. The block is read in full whatever the mask allows,
+        // so it is `keysPerBlock` here and not the seven a single fragment
+        // overruns by.
+        let slack = (FlashAttentionLayout.keysPerBlock - 2) * 8 + 8
+        #expect(cache.residentByteCount == 2 * (addressed + slack) * element)
         // And zero there, because the weight multiplying it is an exact zero and
         // zero times a NaN is a NaN.
         let raw = unsafe UnsafeRawBufferPointer(

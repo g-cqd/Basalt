@@ -103,20 +103,40 @@ public final class MetalKeyValueCache: KeyValueCache {
 
     /// Elements allocated past the last plane, so a fragment load may overrun.
     ///
-    /// **`Flash.metal` reads keys and values eight positions at a time, and a
-    /// block that ends mid-fragment reads up to seven positions past its last
-    /// one.** Inside the buffer that lands in the next head's plane, which is
-    /// harmless — the score is masked and the weight is zero. At the very last
+    /// **`Flash.metal` reads a whole block of ``FlashAttentionLayout/keysPerBlock``
+    /// positions whatever `count` says, and that is the number this has to be
+    /// sized for.** The kernel clamps `count` at the ring's seam and at the
+    /// causal bound, but `count` only reaches the *mask*: both fragment loops
+    /// run all four `simdgroup_matrix` fragments unconditionally, because a
+    /// runtime bound would spill the fragment arrays out of registers and undo
+    /// the point of the specialisation. So a block starting at `slot` reads
+    /// positions `slot ..< slot + keysPerBlock` regardless, and a block at the
+    /// last slot of the ring reads `keysPerBlock - 1` positions past it.
+    ///
+    /// Inside the buffer that lands in the next head's plane, which is harmless
+    /// — the score is masked and the weight is exactly zero. At the very last
     /// plane it would land outside the allocation, so the allocation is made
     /// longer instead of the kernel being made to check: a bounds test on every
     /// fragment load would cost more than these bytes across the whole model.
     ///
-    /// Seven positions plus the round-up of one head to a fragment, which is
-    /// what the widest column of the last fragment can reach.
+    /// **It was sized at seven positions and that was too few by twenty-three.**
+    /// Seven is what a block that ends mid-*fragment* overruns; the loops run
+    /// four fragments, not one. The shortfall only reads out of bounds when a
+    /// block starts within `keysPerBlock` of the ring's end, which needs a
+    /// wrapped ring — so it was invisible to every fixture that never evicted,
+    /// and where it did fire it read whatever the allocator had left in the rest
+    /// of the page. A zero page produces the right answer and a recycled one
+    /// produces a NaN, which is a test that fails only sometimes.
+    ///
+    /// Derived rather than written down: the furthest element a block addresses
+    /// is `(keysPerBlock - 1) · headDimension + width - 1` from its own base,
+    /// the base of the last slot sits `headDimension` elements before the end of
+    /// the addressed region, and the difference is what has to be there.
     ///
     /// - Complexity: O(1).
     static func slack(of shape: KeyValueCacheShape) -> Int {
-        7 * shape.headDimension + ((shape.headDimension + 7) & ~7)
+        let width = (shape.headDimension + 7) & ~7
+        return (FlashAttentionLayout.keysPerBlock - 2) * shape.headDimension + width
     }
 
     /// Bytes actually held, so "nothing reallocated" is assertable rather than
