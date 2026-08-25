@@ -146,10 +146,18 @@ extension MetalGraphBuilder {
 
     /// The tiled `simdgroup_matrix` GEMM over a 64x64 output tile.
     ///
+    /// **The rows it is told about are the padded ones**, which is the whole
+    /// point of ``MetalGraphBuilder/activationBytes(of:)``: a threadgroup covers
+    /// 64 positions whether or not the chunk has them, so this is the difference
+    /// between a kernel that computes 320 rows and discards 37 under a bounds test
+    /// per staged load, and one that computes 320 rows and writes them into room
+    /// that was allocated for them. The dispatch is the same size either way.
+    ///
     /// - Complexity: O(1) to encode; O(*m* · *n* · *k*) arithmetic at run.
     private mutating func emitGEMM(
         _ node: GraphNode, weights: TensorView, inner: Int, rows: Int
     ) throws(EngineError) {
+        let padded = Self.paddedPositions(rows)
         let scheme = weights.quantisation
         let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
         let family: TiledGEMM
@@ -173,7 +181,7 @@ extension MetalGraphBuilder {
             weightBuffer = try unpackedHalf(weights)
         }
         let kernel = family.kernel(
-            inner: inner, weightOffset: Int(weightOffset), rows: rows, columns: columns)
+            inner: inner, weightOffset: Int(weightOffset), rows: padded, columns: columns)
 
         let source = try binding(of: node.inputs[0]).at(0)
         let output = try activation(node.output)
@@ -186,12 +194,12 @@ extension MetalGraphBuilder {
                 ],
                 payload: .gemm(
                     GEMMParams(
-                        rows: UInt32(rows), columns: UInt32(columns), inner: UInt32(inner)),
+                        rows: UInt32(padded), columns: UInt32(columns), inner: UInt32(inner)),
                     weightOffset: weightOffset),
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: MetalKernel.tileEdge),
-                    height: rows.dividedRoundingUp(by: MetalKernel.tileEdge), depth: 1),
+                    height: padded.dividedRoundingUp(by: MetalKernel.tileEdge), depth: 1),
                 writes: [.buffer(output)]))
     }
 
