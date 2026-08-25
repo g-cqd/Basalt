@@ -122,7 +122,11 @@ extension MetalGraphFusion {
     ///
     /// What it buys is a launch and a value: `u` stops being written and stops
     /// being read, which at a prompt chunk is two passes over
-    /// `feedForwardDimension · positions` floats per block.
+    /// `feedForwardDimension · positions` floats per block. Measured on the
+    /// benchmark's 512-row chunk of SmolLM2-135M Q4_K_M, on AC power: the
+    /// feed-forward's projections and the multiply together take 83.6 ms
+    /// unfolded and 79.2 ms folded, and the 795-token prefill 164.2 ms against
+    /// 154.7 — with the narrowing below, which is worth about a fifth of that.
     ///
     /// **Exact.** The projection already accumulates in fp32 and already stored
     /// `u` from that accumulator without rounding, so `act(g) · acc` multiplies

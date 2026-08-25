@@ -37,61 +37,54 @@
 // a gelu-gated feed-forward by name, and the pairwise gate fold still removes
 // that multiply's launch as it always did.
 //
-// **How the gate reaches the accumulator.** An accumulator fragment is a
-// `simdgroup_float8x8` whose elements are spread across the simdgroup's lanes by
-// a mapping this language does not specify. It does not need to be specified:
-// the gate is loaded into a fragment *of the same type* covering the same eight
-// by eight output positions, so slot `i` of lane `l` names the same output
-// element in both. Multiplying them slot by slot through `thread_elements()` is
-// therefore an elementwise product of the two tiles whatever the mapping is.
+// **How the gate reaches the accumulator, and the two ways it must not.**
 //
-// **`thread_elements()` returns a reference here, not a pointer, and binding it
-// with `auto` silently copies.** The Metal spec describes a `thread vec<T, 2> *`;
-// this toolchain (32023, SDK MacOSX27) returns `thread storage_type &`, which
-// `auto` deduces as a *value*. The result compiles, runs, and discards every
-// write — the epilogue becomes an exact no-op, which is not a wrong answer but
-// an unmodified one, and it is invisible to anything that does not compare
-// against a gated reference. So the reference is spelled out rather than
-// deduced, and `MetalGatedGEMMTests` compares this epilogue against the
-// elementwise kernel it replaces rather than against a host re-derivation.
+// The obvious way is to load the gate into a fragment of the same type and
+// multiply the two slot by slot through `thread_elements()`, which needs no
+// knowledge of how a matrix is spread over a simdgroup's lanes. It is correct —
+// it was built, and it agreed with the elementwise kernel to the bit — and it is
+// **unusable in this toolchain**, for a reason that is worth writing down
+// because nothing about it is visible in a correctness test:
 //
-// The edge path needs none of that. It already copies out element by element
-// under a bounds test, so the gate is read at the same index and multiplied
-// there — which is also what keeps a gated dispatch safe on a shape whose tiles
-// straddle the operand, where a fragment load of the gate would read memory the
-// kernel was not given.
+//   1. `thread_elements()` here returns `thread storage_type &`, not the
+//      `thread vec<T, 2> *` the specification describes. Bound with `auto` that
+//      deduces a *value*, so every write lands in a copy and the epilogue
+//      becomes an exact no-op — a kernel that returns its input unmodified,
+//      which reads as success against anything but a gated reference.
+//   2. `storage_type` is spelled `vec<T, Cols * Rows>` — the matrix's
+//      sixty-four elements rather than a lane's two — so a loop bounded by
+//      `sizeof` runs 64 activations a fragment instead of 2.
+//   3. And taking a `thread` reference *into* `acc[i][j]` is what actually
+//      costs: the accumulator array becomes address-taken and leaves the
+//      registers it has to live in. On this kernel that is not a margin. The
+//      prefill's 210 projections, on the same 512-row chunk of the same model,
+//      all on AC power: **60.8 ms and 1789 GFLOP/s ungated, 168.7 ms and
+//      644 GFLOP/s with a `thread_elements()` epilogue** — for an epilogue that
+//      touches 32 numbers a lane against a k-loop of eighteen iterations.
+//
+// So the gate is applied where the accumulator is *already* leaving the
+// registers: the copy-out through threadgroup memory that the edge path uses.
+// `simdgroup_store` writes all sixty-four elements of a fragment whatever the
+// caller wants, so a tile that straddles an operand already goes that way; a
+// gated kernel simply always does, and reads its gate at the same index it
+// writes. Nothing is address-taken, `acc` stays where it is, and what the
+// epilogue costs is one store and one load of threadgroup memory per fragment.
 #define GATE_PARAM0
 #define GATE_PARAM1 device const float *G [[buffer(5)]],
 #define GATE_PARAM(g) BASALT_CAT(GATE_PARAM, g)
 
-#define GATE_WHOLE0(acc, r, c, cols)
-#define GATE_WHOLE1(acc, r, c, cols)                                              \
-    {                                                                             \
-        simdgroup_float8x8 gateTile;                                              \
-        simdgroup_load(gateTile, G + (ulong)(r) * (cols) + (c), (cols),           \
-                       ulong2(0, 0), false);                                      \
-        thread simdgroup_float8x8::storage_type &accSlots =                       \
-            (acc).thread_elements();                                              \
-        thread simdgroup_float8x8::storage_type &gateSlots =                      \
-            gateTile.thread_elements();                                           \
-        _Pragma("clang loop unroll(full)")                                        \
-        for (uint slot = 0; slot < GATE_SLOTS; ++slot) {                          \
-            accSlots[slot] = silu_of(gateSlots[slot]) * accSlots[slot];           \
-        }                                                                         \
-    }
-#define GATE_WHOLE(g, ...) BASALT_CAT(GATE_WHOLE, g)(__VA_ARGS__)
-
-/// Slots of an 8x8 fragment one lane holds.
+/// Whether a kernel may take the fast store at all.
 ///
-/// Read off the type rather than assumed to be two: `thread_elements()` here
-/// hands back the fragment's whole `storage_type`, and how much of it belongs to
-/// a lane is the compiler's business. Scaling every slot is correct at any
-/// answer, because the gate fragment is laid out identically.
-#define GATE_SLOTS (sizeof(simdgroup_float8x8::storage_type) / sizeof(float))
+/// `false` for the gated twins, which is what routes every one of their
+/// fragments through the copy-out below rather than through `simdgroup_store`
+/// straight to `C`. The bounds test that path carries is a compare and a select
+/// on a *store* — not the predicated device *load* the staging's test would be —
+/// so a gated kernel over exact tiles pays for it and nothing else.
+#define GATE_WHOLEABLE0 true
+#define GATE_WHOLEABLE1 false
+#define GATE_WHOLEABLE(g) BASALT_CAT(GATE_WHOLEABLE, g)
 
-/// The same product for a tile that straddles an operand's edge, where the
-/// accumulator is already being copied out one element at a time under a bounds
-/// test and the gate is simply read at the same index.
+/// The gate for one output element, or the element untouched.
 #define GATE_EDGE0(v, rr, cc, cols) (v)
 #define GATE_EDGE1(v, rr, cc, cols)                                               \
     (silu_of(G[(ulong)(rr) * (cols) + (cc)]) * (v))

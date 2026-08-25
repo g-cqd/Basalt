@@ -15,6 +15,14 @@ import BasaltCore
 /// operands, and four fewer conversions per thread per k-block in the staging
 /// loop — which is where the measurements in `Tiled.metal` say the time goes.
 ///
+/// **What it is worth, measured rather than argued.** The benchmark's 512-row
+/// chunk of SmolLM2-135M Q4_K_M, its 210 projections timed alone on the device
+/// clock, alternated on AC power: 61.2 ms and 1776 GFLOP/s wide, 60.1 ms and
+/// 1808 GFLOP/s narrow. Under two percent, which is the honest size of it — the
+/// operand was already being read from cache and the conversion was already
+/// cheap. It is here because it is *free*: the bits that reach the matrix units
+/// are the bits that reached them before.
+///
 /// ### The claim is checked against the graph, never assumed
 ///
 /// "The normalisations are read only by projections" is true of the llama shape

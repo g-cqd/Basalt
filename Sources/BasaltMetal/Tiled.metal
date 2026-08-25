@@ -170,13 +170,12 @@ struct GEMMParams {
         /* Past this barrier nothing reads `As` again, which is what lets the */  \
         /* edge path below borrow it. Constant-true in the exact kernel, which */ \
         /* deletes that path rather than merely not taking it. */                 \
-        const bool whole = WHOLE(per, bm, bn);                                    \
+        const bool whole = WHOLE(per, bm, bn) && GATE_WHOLEABLE(gate);            \
         for (uint i = 0; i < rowFragments; ++i) {                                 \
             for (uint j = 0; j < columnFragments; ++j) {                          \
                 const uint r = row0 + mine * ((bm) / (sgr)) + i * 8;              \
                 const uint c = col0 + minc * ((bn) / (sgc)) + j * 8;              \
                 if (whole) {                                                      \
-                    GATE_WHOLE(gate, acc[i][j], r, c, p.columns)                  \
                     simdgroup_store(                                              \
                         acc[i][j], C + (ulong)r * p.columns + c, p.columns,       \
                         ulong2(0, 0), false);                                     \
