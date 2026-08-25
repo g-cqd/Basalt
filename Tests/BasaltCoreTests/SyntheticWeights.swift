@@ -28,6 +28,10 @@ enum SyntheticWeights {
     ///   - architecture: the family name, which prefixes every GGUF key.
     ///   - layers: how many blocks to name.
     ///   - extraTensors: names to add on top of the nine per block.
+    ///   - withoutTensors: names to take *away* from the nine. The only way to
+    ///     build a checkpoint that is shaped unlike a llama rather than shaped
+    ///     like one with extras, which is what a post-normalised family is: it
+    ///     is defined by the tensor it does not ship.
     ///   - metadata: header keys to add.
     static func llama(
         architecture: String = "llama",
@@ -39,6 +43,7 @@ enum SyntheticWeights {
         tiesWordEmbeddings: Bool = false,
         sparsity: SparseActivation? = nil,
         extraTensors: [String] = [],
+        withoutTensors: Set<String> = [],
         metadata: [(String, MetadataValue)] = []
     ) throws -> ModelWeights {
         guard let file = backing else { throw SyntheticFixtureError.unavailable }
@@ -53,6 +58,7 @@ enum SyntheticWeights {
                 "blk.\(layer).ffn_down.weight",
             ]
         }
+        names.removeAll(where: withoutTensors.contains)
         names += extraTensors
 
         var placements: [TensorPlacement] = []

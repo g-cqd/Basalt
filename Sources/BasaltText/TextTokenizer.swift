@@ -32,8 +32,12 @@ public protocol TextTokenizer: Sendable {
     /// and off for Gemma. It exists so that a word is spelled the same at the
     /// start of a sentence as in the middle, and it means the bytes a sequence
     /// decodes to have one more space at the front than the text that produced
-    /// them. Decoding takes it back off; see
-    /// ``decode(_:skippingControlTokens:)``.
+    /// them. Decoding takes it back off *at the start of a document and nowhere
+    /// else*; see ``DecodingPosition`` and
+    /// ``decode(_:skippingControlTokens:from:)``.
+    ///
+    /// llama.cpp's `add_space_prefix`, and it gates the removal there for the
+    /// same reason: a vocabulary that never adds a space has none to take back.
     var prefixesSpace: Bool { get }
 
     /// Turns text into ids.
@@ -84,37 +88,51 @@ extension TextTokenizer {
     /// decoder that improves its input cannot round-trip and a caller cannot
     /// tell which of its characters survived.
     ///
-    /// The single exception is ``prefixesSpace``, whose leading space this
-    /// takes back off. That is not tidying: the space was added by *encoding*
-    /// and is not in the caller's text, so leaving it in is what would break
-    /// the round trip. `transformers` removes it the same way, with a `Strip`
-    /// stage at the end of the decoder.
+    /// The single exception is ``prefixesSpace``, and only at
+    /// ``DecodingPosition/documentStart``: the space the *encoder* put in front
+    /// comes back off. That is not tidying — the space is not in the caller's
+    /// text, so leaving it in is what would break the round trip — and it is
+    /// spent on the first token of the run and no other, which is llama.cpp's
+    /// `remove_space` exactly. `transformers` removes it the same way, with a
+    /// `Strip` stage at the end of the decoder.
     ///
-    /// - Parameter skippingControlTokens: Whether markup ids are dropped.
+    /// - Parameters:
+    ///   - skippingControlTokens: Whether markup ids are dropped.
+    ///   - position: Where in a document `identifiers` begins.
+    ///     ``DecodingPosition/continuation`` for anything the model generated
+    ///     after a prompt. Whatever is passed here, this and
+    ///     ``streamDecoder(skippingControlTokens:from:)`` produce the same text
+    ///     for the same ids.
     /// - Complexity: O(*n*) in the tokens' bytes.
     public func decode(
-        _ identifiers: some Sequence<Int>, skippingControlTokens: Bool = false
+        _ identifiers: some Sequence<Int>, skippingControlTokens: Bool = false,
+        from position: DecodingPosition = .documentStart
     ) -> String {
         var bytes: [UInt8] = []
         bytes.reserveCapacity(identifiers.underestimatedCount * 8)
         let control = specialTokens.control
+        var prefixSpace = PrefixSpaceBudget(position, vocabularyPrefixesSpace: prefixesSpace)
         for identifier in identifiers {
-            if skippingControlTokens, control.contains(identifier) { continue }
-            appendBytes(of: identifier, to: &bytes)
+            let dropped = skippingControlTokens && control.contains(identifier)
+            if !dropped { appendBytes(of: identifier, to: &bytes) }
+            // Before any later token can contribute, so the allowance can only
+            // ever reach the run's first piece — and is spent even when that
+            // piece was suppressed. See ``DecodingPosition/documentStart``.
+            prefixSpace.spend(on: &bytes)
         }
-        if prefixesSpace, bytes.first == 0x20 { bytes.removeFirst() }
         return String(decoding: bytes, as: UTF8.self)
     }
 
     /// A decoder that emits text as tokens arrive, never mid-character.
     ///
+    /// - Parameter position: Where in a document the stream begins;
+    ///   ``DecodingPosition/continuation`` for a reply that follows a prompt.
     /// - Complexity: O(1).
     public func streamDecoder(
-        skippingControlTokens: Bool = true, continuingSequence: Bool = false
+        skippingControlTokens: Bool = true, from position: DecodingPosition = .documentStart
     ) -> TokenStreamDecoder {
         TokenStreamDecoder(
-            tokenizer: self, skippingControlTokens: skippingControlTokens,
-            continuingSequence: continuingSequence)
+            tokenizer: self, skippingControlTokens: skippingControlTokens, from: position)
     }
 
     /// Renders a conversation and turns it into ids.

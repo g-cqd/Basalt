@@ -139,30 +139,36 @@ EXCLUDED_MODELS = {
         "token-identically to llama.cpp."
     ),
     "tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf": (
-        "Diverges as TEXT for two reasons that are both the tokeniser. Its "
-        "SentencePiece splits this prompt into 892 pieces where llama.cpp "
-        "splits it into 889, and Basalt's decoder drops the leading space of "
-        "the first generated piece where llama.cpp keeps it. The architecture "
-        "is verified instead by ArchitectureCheckpointTests, which feeds "
-        "llama.cpp's identifiers straight in and gets llama.cpp's identifiers "
-        "back, all 24 of them."
+        "Diverges as TEXT because its SentencePiece splits this prompt into "
+        "892 pieces where llama.cpp splits it into 889. The second reason it "
+        "used to diverge -- Basalt's decoder dropping the leading space of the "
+        "first generated piece -- is fixed; see `gemma-2b-it-q4_k_m.gguf` "
+        "below. The architecture is verified instead by "
+        "ArchitectureCheckpointTests, which feeds llama.cpp's identifiers "
+        "straight in and gets llama.cpp's identifiers back, all 24 of them."
     ),
     "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf": (
         "Basalt's tokeniser refuses the `dbrx` pre-tokeniser its header names, "
         "so no text comparison can start. Past that it is refused again, for "
         "the architecture: OLMo-2 normalises after each sub-block rather than "
-        "before and ships no `attn_norm.weight`. Both refusals are correct."
+        "before and ships no `attn_norm.weight`. Both refusals are correct, "
+        "and the second is now a NAMED refusal at the gate -- "
+        "`normalisation after the sub-block instead of before` -- rather than a "
+        "`missingTensor` thrown from the first forward pass."
     ),
     "gemma-2b-it-q4_k_m.gguf": (
-        "Verified at the IDENTIFIER level by GemmaCheckpointTests and excluded "
-        "from the text comparison, which it fails on one character. Basalt's "
-        "SentencePiece decoder strips the leading space of the first generated "
-        "piece -- correct at the start of a document, where the space is an "
-        "encoding artefact, and wrong for a continuation, where it is the "
-        "model's own token. llama.cpp keeps it. That is a divergence in how "
-        "identical tokens are RENDERED, and it is invisible on every "
-        "byte-level-BPE model in the default set, which is why six MATCH lines "
-        "never surfaced it."
+        "Verified at the IDENTIFIER level by GemmaCheckpointTests. It used to "
+        "fail the text comparison on one character: Basalt's SentencePiece "
+        "decoder stripped the leading space of the first generated piece -- "
+        "correct at the start of a document, where the space is an encoding "
+        "artefact, and wrong for a continuation, where it is the model's own "
+        "token. llama.cpp keeps it, because its incremental path passes "
+        "`lstrip = 0`. That divergence was in how identical tokens are "
+        "RENDERED, it was invisible on every byte-level-BPE model in the "
+        "default set, and it is why six MATCH lines never surfaced it. Fixed: "
+        "`DecodingPosition` makes the caller say whether a run starts a "
+        "document or resumes one, and the harness decodes generated tokens as "
+        "the continuation they are."
     ),
 }
 

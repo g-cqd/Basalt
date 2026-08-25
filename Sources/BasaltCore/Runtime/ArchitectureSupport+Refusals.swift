@@ -173,6 +173,96 @@ extension ArchitectureSupport {
         }
     }
 
+    /// Refuses a checkpoint that normalises *after* each sub-block instead of
+    /// before it.
+    ///
+    /// **The shape.** This runtime runs `x + norm_post(f(norm_pre(x)))`, with
+    /// `norm_post` optional — that is Gemma 2, Gemma 3 and the llama shape that
+    /// drops the second term. OLMo-2 runs `x + norm_post(f(x))`: it keeps the
+    /// post-normalisations and ships **no** `attn_norm.weight` at all. So does
+    /// EXAONE 4. Reading llama.cpp's `models/olmo2.cpp` at `c060ca9`, its
+    /// `load_arch_tensors` creates `attn_q_norm`, `attn_k_norm`,
+    /// `attn_post_norm` and `ffn_post_norm` and neither `attn_norm` nor
+    /// `ffn_norm`.
+    ///
+    /// **Why the tensor is the announcement here too.** llama.cpp reads no key
+    /// for the placement: `llama_model_olmo2::load_arch_hparams` reads the RMS
+    /// epsilon and the sliding-window keys and nothing else, so a GGUF header
+    /// says where its normalisations sit only by `general.architecture`. A
+    /// refusal keyed on that string would name one family and miss EXAONE 4 —
+    /// which is in this loader's rotary tables today — and every family after
+    /// it. Presence names all of them: a block that carries a post-normalisation
+    /// gain and no pre-normalisation gain is post-normalised, whatever it calls
+    /// itself.
+    ///
+    /// **Why it is a refusal and not a `missingTensor`.** Both are failures, but
+    /// only one of them says what is wrong. Running the blocks without the
+    /// pre-normalisation is not "a tensor was absent", it is a different
+    /// arithmetic — and running them *with* the post-normalisation moved to the
+    /// front would be fluent, finite, and not the checkpoint.
+    ///
+    /// - Complexity: O(*layers*) dictionary lookups.
+    static func refusePostNormalisation(in weights: ModelWeights) throws(EngineError) {
+        for layer in 0..<weights.architecture.layerCount {
+            guard let names = try? LayerTensorNames(layer: layer, in: weights) else { continue }
+            guard let post = names.attentionPostNorm ?? names.feedForwardPostNorm else { continue }
+            guard !weights.contains(names.attentionNorm) else { continue }
+            throw EngineError.unsupportedArchitecture(
+                feature: "normalisation after the sub-block instead of before",
+                detail:
+                    "\(post) is present and \(names.attentionNorm) is not, so block \(layer) "
+                    + "normalises its sub-block outputs on the way back to the residual stream "
+                    + "and its inputs not at all. This runtime normalises before the sub-block "
+                    + "and optionally after it; there is nowhere to put a block that only does "
+                    + "the second")
+        }
+    }
+
+    /// Refuses a checkpoint that does not contain a tensor its blocks resolved.
+    ///
+    /// **The failure this closes, and its shape.** ``LayerTensorNames`` picks a
+    /// naming convention from one lookup — the query projection — and then
+    /// *derives* the other eight. Every one of them is a name the block will ask
+    /// for on its first token, and until now nothing checked that the file held
+    /// it. A checkpoint whose blocks are shaped even slightly differently
+    /// therefore loaded clean, passed every refusal above, built a decode graph,
+    /// and threw ``EngineError/missingTensor(name:)`` from the middle of the
+    /// first forward pass.
+    ///
+    /// It is not one architecture. Cross-referencing the families this loader
+    /// gives a rotation to against llama.cpp's `src/models/*.cpp` at `c060ca9`
+    /// finds the class: `falcon`, `phi2`, `command-r`, `cohere2`, `plamo` and
+    /// `dbrx` build no `ffn_norm` because attention and the feed-forward run in
+    /// parallel off one normalisation; `olmo` normalises with no gain at all;
+    /// `bert`, `nomic-bert`, `jina-bert-v3` and `talkie` are shaped differently
+    /// again. Some of those trip an earlier refusal for an unrelated reason on
+    /// any real checkpoint — `dbrx` ships a router — and that is exactly why a
+    /// per-family list is the wrong instrument: it would have to be right about
+    /// which refusal fires first.
+    ///
+    /// **Why this one is not `unsupportedArchitecture`.** It cannot name a
+    /// feature, because it has not identified one — it knows only that the file
+    /// does not contain what the block is about to ask for. Naming the tensor is
+    /// the whole of what it honestly knows, and moving that from the first
+    /// forward pass to the gate is the whole of what it is for. Anything in this
+    /// class that *is* nameable belongs in a refusal above, which is where
+    /// ``refusePostNormalisation(in:)`` came from.
+    ///
+    /// Runs last, so a checkpoint with a named shape is refused by that name
+    /// rather than by whichever of its tensors happens to be missing.
+    ///
+    /// - Throws: ``EngineError/missingTensor(name:)`` naming the first required
+    ///   tensor, in the first block, that the file does not hold.
+    /// - Complexity: O(*layers*) dictionary lookups.
+    static func refuseUnresolvableTensors(in weights: ModelWeights) throws(EngineError) {
+        for layer in 0..<weights.architecture.layerCount {
+            let names = try LayerTensorNames(layer: layer, in: weights)
+            for name in names.required where !weights.contains(name) {
+                throw EngineError.missingTensor(name: name)
+            }
+        }
+    }
+
     /// Refuses a header that promises a bias the blocks do not carry.
     ///
     /// The biases are implemented, so a bias *tensor* is no longer a refusal —

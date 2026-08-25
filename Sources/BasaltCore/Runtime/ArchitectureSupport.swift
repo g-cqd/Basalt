@@ -147,6 +147,7 @@ public struct ArchitectureSupport: Sendable, Hashable {
             "per-layer rotary bases",
             "mixture-of-experts routing",
             "layer normalisation with a bias",
+            "normalisation after the sub-block instead of before",
             "attention bias",
             "feed-forward bias",
         ] + RotaryScaling.refusableFeatures
@@ -163,9 +164,11 @@ public struct ArchitectureSupport: Sendable, Hashable {
     ///     `rope_scaling` object: the runtime refuses to guess, and this is how
     ///     a caller that *knows* tells it.
     /// - Throws: ``EngineError/unsupportedArchitecture(feature:detail:)`` naming
-    ///   the first feature found that this runtime cannot express, or
+    ///   the first feature found that this runtime cannot express,
     ///   ``EngineError/invalidShape(dimensions:)`` for a head width RoPE cannot
-    ///   rotate.
+    ///   rotate, or ``EngineError/missingTensor(name:)`` for a tensor a block
+    ///   will read and the file does not hold — which is refused here rather
+    ///   than discovered on the first forward pass.
     /// - Complexity: O(*layers*) dictionary lookups plus O(*headDimension*)
     ///   arithmetic. No tensor bytes are read unless the checkpoint carries
     ///   precomputed rotary multipliers, which are one row.
@@ -193,6 +196,10 @@ public struct ArchitectureSupport: Sendable, Hashable {
             weightsCarry: weights.contains)
         try Self.refuseTensorFeatures(in: weights)
         try Self.refuseUndiscoverableBias(in: weights)
+        try Self.refusePostNormalisation(in: weights)
+        // Last, so that a checkpoint whose shape has a name is refused under it
+        // rather than under whichever of its tensors is missing.
+        try Self.refuseUnresolvableTensors(in: weights)
 
         let resolved: RotaryScaling
         if let scaling {

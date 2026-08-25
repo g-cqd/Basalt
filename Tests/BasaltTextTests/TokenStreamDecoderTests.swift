@@ -102,7 +102,80 @@ struct TokenStreamDecoderTests {
         #expect(keeping.consume(0) + keeping.consume(1) == "hi<|im_end|>")
     }
 
+    // MARK: - The leading space
+
+    @Test func `a continuation keeps the leading space a document start removes`() {
+        // The whole bug, in four lines. Identical ids, and the only difference
+        // is what the caller says about where the run begins. llama.cpp prints
+        // generated tokens with `lstrip = 0` and keeps the space; a chat reply
+        // is always a continuation, so keeping it is the case that ships.
+        let tokenizer = VocabularyStub(
+            pieces: [Array(" Hello".utf8), Array(" world".utf8)], prefixesSpace: true)
+
+        var start = tokenizer.streamDecoder(from: .documentStart)
+        #expect(start.consume(contentsOf: [0, 1]) + start.finish() == "Hello world")
+
+        var resumed = tokenizer.streamDecoder(from: .continuation)
+        #expect(resumed.consume(contentsOf: [0, 1]) + resumed.finish() == " Hello world")
+    }
+
+    @Test func `only the first piece can lose a space, and only one of them`() {
+        // `lstrip` in llama.cpp is a bool widened to a count: at most one 0x20,
+        // and only from the token the budget was spent on. A vocabulary whose
+        // first piece is two spaces keeps the second.
+        let tokenizer = VocabularyStub(
+            pieces: [Array("  a".utf8), Array(" b".utf8)], prefixesSpace: true)
+        #expect(tokenizer.decode([0, 1]) == " a b")
+    }
+
+    @Test func `a vocabulary that prefixes no space loses nothing at either position`() {
+        // The other half. A byte-level alphabet spells its own spaces, so there
+        // is no encoding artefact to take back and a decoder that took one
+        // anyway would eat the model's first word.
+        let tokenizer = VocabularyStub(pieces: [Array(" hi".utf8)], prefixesSpace: false)
+        #expect(tokenizer.decode([0], from: .documentStart) == " hi")
+        #expect(tokenizer.decode([0], from: .continuation) == " hi")
+    }
+
+    @Test func `a suppressed control token at the head spends the allowance`() {
+        // llama.cpp's `detokenize` clears `remove_space` after the first
+        // `token_to_piece` whatever it returned, and its `remove_special`
+        // branch makes the same choice out loud: dropping a leading BOS sets
+        // `remove_space = false` rather than moving the budget to the piece
+        // behind it. The space after a special token is one the tokenizer would
+        // also have inserted mid-document, so it belongs to the text.
+        let tokenizer = VocabularyStub(
+            pieces: [Array("<s>".utf8), Array(" Hello".utf8)], control: [0], prefixesSpace: true)
+        #expect(tokenizer.decode([0, 1], skippingControlTokens: true) == " Hello")
+        // And with the marker kept, the budget lands on `<s>`, which has no
+        // space to give — so the same text comes out with the marker in front.
+        #expect(tokenizer.decode([0, 1], skippingControlTokens: false) == "<s> Hello")
+    }
+
     // MARK: - Agreement with the whole-sequence decoder
+
+    @Test(arguments: [DecodingPosition.documentStart, .continuation], [true, false])
+    func `the two decoders agree wherever the run begins`(
+        position: DecodingPosition, skipping: Bool
+    ) {
+        // The requirement that makes this fix real: one of these paths is what
+        // the app sees and the other is what the tests check, so a rule that
+        // lived in two places would be a rule that held in one.
+        let tokenizer = VocabularyStub(
+            pieces: [
+                Array("<s>".utf8), Array(" Mixed ".utf8), [0xE6, 0x97], [0xA5],
+                Array(" tail".utf8),
+            ],
+            control: [0], prefixesSpace: true)
+        let identifiers = Array(0..<tokenizer.vocabularySize)
+        var decoder = tokenizer.streamDecoder(skippingControlTokens: skipping, from: position)
+        let streamed = decoder.consume(contentsOf: identifiers) + decoder.finish()
+        #expect(
+            streamed
+                == tokenizer.decode(
+                    identifiers, skippingControlTokens: skipping, from: position))
+    }
+
 
     @Test func `streaming and decoding the whole sequence agree`() {
         let text = "Mixed 日本語 and 😀 and plain ASCII, twice: 日本語 😀"

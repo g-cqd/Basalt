@@ -211,14 +211,26 @@ public struct LayerTensorNames: Sendable, Hashable {
         throw EngineError.missingTensor(name: "blk.\(index).attn_q.weight")
     }
 
-    /// Every name this block resolved, for a caller that wants to check they
-    /// all exist before starting. Optional terms appear only when the
-    /// checkpoint ships them.
-    public var all: [String] {
+    /// The nine this block reads on every token, whatever the checkpoint is.
+    ///
+    /// Resolved by *convention* rather than by presence — only ``query`` is
+    /// looked up before a convention is chosen — so a name here is a name the
+    /// block will ask for and not necessarily one the file contains. That gap
+    /// is what ``ArchitectureSupport`` closes at the gate; before it did, a
+    /// post-normalised checkpoint loaded, resolved, and died on its first
+    /// forward pass naming a tensor it was never going to have.
+    public var required: [String] {
         [
             attentionNorm, query, key, value, attentionOutput,
             feedForwardNorm, gate, up, down,
         ]
+    }
+
+    /// Every name this block resolved, for a caller that wants to check they
+    /// all exist before starting. Optional terms appear only when the
+    /// checkpoint ships them, so they are present by construction.
+    public var all: [String] {
+        required
             + [
                 attentionPostNorm, feedForwardPostNorm, queryNorm, keyNorm, queryBias, keyBias,
                 valueBias, attentionOutputBias, gateBias, upBias, downBias,
