@@ -132,6 +132,16 @@ extension MetalBackend {
                     encoder.setBuffer(planes.scales, offset: 0, index: 4)
                     encoder.setBuffer(planes.biases, offset: 0, index: 5)
                 }
+                // This path never folds a residual — `hasResidual` stays zero and
+                // no kernel here reads the pointer — but every GEMV kernel
+                // declares one, and an argument a kernel declares and a dispatch
+                // leaves empty fails Metal's validation layer. The activation is
+                // the cheapest thing to point it at, which is what a compiled
+                // region does for the same reason. See
+                // ``MetalKernel/gemvPlaceholderBufferIndices``.
+                for index in MetalKernel.gemvPlaceholderBufferIndices {
+                    encoder.setBuffer(x, offset: 0, index: index)
+                }
             }
             guard failure == nil else { return }
             produced = unsafe Data(bytes: y.contents(), count: outputBytes)
@@ -186,7 +196,7 @@ extension MetalBackend {
         // against 900 for the fp32 one on this GPU. Everything else — fp32
         // weights, and every packing once unpacked — takes the fp32 path.
         let useHalf = scheme == .none(.float16)
-        let kernel: MetalKernel = useHalf ? .gemmFloat16 : .gemmFloat32
+        let family: TiledGEMM = useHalf ? .float16 : .float32
         let activations =
             useHalf
             ? try Self.activationFloat16(request.input)
@@ -212,6 +222,7 @@ extension MetalBackend {
                 return
             }
             weightOffset = offset
+            let kernel = family.kernel(inner: shape.inner, weightOffset: Int(offset))
             failure = context.dispatch(kernel, tilesWide: tilesWide, tilesHigh: tilesHigh) {
                 encoder in
                 encoder.setBuffer(a, offset: 0, index: 0)

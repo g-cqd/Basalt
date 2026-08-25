@@ -1,0 +1,133 @@
+// The argument structs the kernels read, laid out by hand rather than shared
+// through a bridging header because the package compiles its shaders as SwiftPM
+// resources. Every field is checked against the shader by the tests that
+// dispatch it, which would fail on any disagreement.
+//
+// Split from `MetalKernel.swift`, which names the kernels and chooses between
+// them; this file says what they are handed.
+
+/// `GEMVParams` in the shaders, field for field.
+///
+/// `unitsPerRow` is computed here rather than in the shader so that one dispatch
+/// skeleton serves every packing: the kernel loops to a number it is handed and
+/// never needs to know that Q4_K's unit is eight weights and Q6_K's is four.
+struct GEMVParams: Sendable {
+    var columns: UInt32
+    var rowCount: UInt32
+    var rowStride: UInt32
+    var weightOffset: UInt32
+    var unitsPerRow: UInt32
+    var groupSize: UInt32
+    var groupsPerRow: UInt32
+
+    /// Whether buffer 6 holds a row this projection adds to its product.
+    ///
+    /// Last in the struct rather than beside `rowCount` because `Dense.metal`
+    /// and `Quantised.metal` both declare this layout and a field inserted in
+    /// the middle silently reinterprets every one after it.
+    ///
+    /// **Zero does not mean the buffer may be left unbound.** Every GEMV kernel
+    /// declares buffer 6 whether or not this is set, and an argument a kernel
+    /// declares and a dispatch does not bind fails Metal's validation layer even
+    /// though no result changes. See ``MetalKernel/gemvPlaceholderBufferIndices``.
+    var hasResidual: UInt32 = 0
+}
+
+/// `DequantiseParams` in the shaders.
+struct DequantiseParams: Sendable {
+    var unitCount: UInt32
+    var weightOffset: UInt32
+    var groupSize: UInt32
+    var groupsPerRow: UInt32
+}
+
+/// `GEMMParams` in the shaders.
+struct GEMMParams: Sendable {
+    var rows: UInt32
+    var columns: UInt32
+    var inner: UInt32
+}
+
+/// `NormParams` in `Fused.metal`.
+struct NormParams: Sendable {
+    var rowLength: UInt32
+    var rowCount: UInt32
+    var hasGain: UInt32
+    var epsilon: Float
+}
+
+/// `RopeParams` in `Fused.metal`.
+struct RopeParams: Sendable {
+    var headDimension: UInt32
+    var headCount: UInt32
+    var tokenCount: UInt32
+    var interleaved: UInt32
+}
+
+/// `ElementwiseParams` in `Fused.metal`.
+///
+/// ``mode`` is an index into the kernel's `switch`, not a ``GraphOperation``:
+/// the mapping lives in ``MetalGraphProgram`` where both ends can be read at
+/// once, and a case added on one side without the other fails there rather than
+/// producing the wrong non-linearity.
+struct ElementwiseParams: Sendable {
+    var count: UInt32
+    var mode: UInt32
+
+    /// Width of a right operand that is one row applied to every row of the
+    /// left. Equal to ``count`` where nothing is broadcast, which is every node
+    /// of a decode step.
+    var rowLength: UInt32
+
+    /// The pointwise operations one kernel covers.
+    ///
+    /// The two gated forms are not ``GraphOperation``s. They are what
+    /// ``MetalGraphFusion`` turns an activation immediately followed by a
+    /// multiply into, which is the shape every gated feed-forward has.
+    enum Mode: UInt32, Sendable {
+        case add = 0
+        case multiply = 1
+        case subtract = 2
+        case silu = 3
+        case gelu = 4
+        case identity = 5
+        case siluGated = 6
+        case geluGated = 7
+    }
+}
+
+/// `CacheParams` in `Fused.metal`.
+struct CacheParams: Sendable {
+    var headCount: UInt32
+    var headDimension: UInt32
+    var capacity: UInt32
+    var slot: UInt32
+    var layer: UInt32
+    var tokenCount: UInt32
+}
+
+/// `AttentionParams` in `Fused.metal`.
+struct AttentionParams: Sendable {
+    var headCount: UInt32
+    var keyValueHeadCount: UInt32
+    var headDimension: UInt32
+    var length: UInt32
+    var tokenCount: UInt32
+    var capacity: UInt32
+    var start: UInt32
+    var layer: UInt32
+    var chunkCount: UInt32
+    var scale: Float
+
+    /// Threadgroups the cached positions are split across.
+    ///
+    /// **Eight, fixed, and the number is a measurement rather than a guess.** A
+    /// decode step has one token, so one threadgroup per query head is nine of
+    /// them for this model — on a GPU with tens of cores, and the reduction
+    /// measured 8 GB/s against a 68 GB/s roof at that shape, which is latency,
+    /// not bandwidth. Eight chunks makes it 72 threadgroups. It is fixed rather
+    /// than chosen per token because the grid is resolved when the region is
+    /// compiled, and an empty chunk costs one threadgroup that reads its
+    /// parameters and returns.
+    static let chunks = 8
+}
