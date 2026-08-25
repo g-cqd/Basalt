@@ -60,6 +60,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -355,6 +356,45 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def stale_binary() -> str | None:
+    """Whether `BasaltRun` predates the source it is supposed to have been built
+    from.
+
+    Compares the executable's mtime against the newest file under `Sources`,
+    `Package.swift` and this directory's own `BasaltRun/`. A rebuild relinks and
+    so always moves the mtime forward; an edited source that was never rebuilt
+    does not. Deliberately one-directional -- it cannot tell a *correct* build
+    from a lucky one, only an obviously stale build from a plausible one, which
+    is the failure that actually happened.
+    """
+    if not BASALT_RUN.exists():
+        return f"{BASALT_RUN} does not exist; run build.sh"
+    built = BASALT_RUN.stat().st_mtime
+    newest, newest_path = 0.0, None
+    roots = [BASALT_ROOT / "Sources", HERE / "BasaltRun", BASALT_ROOT / "Package.swift"]
+    for root in roots:
+        if root.is_file():
+            candidates = [root]
+        elif root.is_dir():
+            candidates = [p for p in root.rglob("*") if p.is_file()]
+        else:
+            continue
+        for path in candidates:
+            stamp = path.stat().st_mtime
+            if stamp > newest:
+                newest, newest_path = stamp, path
+    if newest > built:
+        return (
+            f"{BASALT_RUN.name} was built at "
+            f"{datetime.datetime.fromtimestamp(built).isoformat(timespec='seconds')} "
+            f"but {newest_path} changed at "
+            f"{datetime.datetime.fromtimestamp(newest).isoformat(timespec='seconds')}. "
+            "The record would name a commit the binary was not built from. "
+            "Rebuild: swift build -c release --product BasaltRun"
+        )
+    return None
+
+
 def provenance(models: list[Path]) -> dict[str, Any]:
     build_flags = "unknown"
     cache = Path("/tmp/llamacpp/build/CMakeCache.txt")
@@ -376,6 +416,23 @@ def provenance(models: list[Path]) -> dict[str, Any]:
     return {
         "harness_sha256": sha256(Path(__file__)),
         "basalt_commit": git_commit(BASALT_ROOT),
+        # **The commit above describes the source tree, not the binary, and this
+        # harness does not build.** A `measure` run stamps whatever
+        # `git rev-parse` says while executing whatever `.build/release` happens
+        # to hold, and nothing made those agree. That is not hypothetical: a
+        # stored table once carried a decode figure a whole millisecond a token
+        # away from a `headtohead.sh` record taken hours earlier, and the entire
+        # difference was that the two ran different binaries -- the faster one
+        # built from a working tree that is in no commit, so it cannot be
+        # rebuilt and its number cannot be attributed to anything. So the binary
+        # is fingerprinted too, and `stale_binary` refuses when it is older than
+        # the source it is supposed to be.
+        "basalt_run_sha256": sha256(BASALT_RUN) if BASALT_RUN.exists() else None,
+        "basalt_run_built_at": (
+            datetime.datetime.fromtimestamp(BASALT_RUN.stat().st_mtime).isoformat()
+            if BASALT_RUN.exists()
+            else None
+        ),
         "llamacpp_commit": git_commit(LLAMA_SRC),
         "llamacpp_build_flags": build_flags,
         "os": {
@@ -753,8 +810,15 @@ def command_verify(args: argparse.Namespace) -> int:
     Correctness does not depend on how busy the machine is, so unlike `measure`
     this deliberately does NOT gate on load. A wrong answer is wrong at any
     load average.
+
+    It does gate on a stale binary, for the same reason `measure` does and with
+    more at stake: `measure` refuses to run at all unless a `verify` record
+    already covers this configuration, so a correctness claim stamped against a
+    commit that did not produce it is the one lie the whole protocol rests on.
     """
     RESULTS.mkdir(exist_ok=True)
+    if stale := stale_binary():
+        raise Refusal(stale)
     prompt_file = Path(args.prompt)
     prompt_text = prompt_file.read_text()
     models = [MODELS / name for name in args.models]
@@ -1224,6 +1288,11 @@ def measure_cell(
 def command_measure(args: argparse.Namespace) -> int:
     RESULTS.mkdir(exist_ok=True)
     calibration = load_calibration()
+
+    # Before anything else, and before the machine gate: a stale binary makes
+    # every number below an answer about a tree nobody can name.
+    if stale := stale_binary():
+        raise Refusal(stale)
 
     if args.repetitions < MIN_REPETITIONS:
         raise Refusal(
