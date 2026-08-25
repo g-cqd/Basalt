@@ -209,23 +209,28 @@ public final class MetalKeyValueCache: KeyValueCache {
         let length: Int
     }
 
+    /// - Parameter prior: positions this submission has already *planned* into
+    ///   the ring but not yet committed, which is what a chained decode has: N
+    ///   steps are encoded before any of them runs, so step *k*'s append lands
+    ///   `k` positions past where the bookkeeping still says the ring is.
     /// - Throws: ``EngineError/cacheCapacityExceeded(requested:capacity:)`` when
     ///   the step will not fit and the policy forbids evicting.
     /// - Complexity: O(1).
-    func plan(layer: Int, tokenCount: Int) throws(EngineError) -> AppendPlan {
+    func plan(layer: Int, tokenCount: Int, after prior: Int = 0) throws(EngineError) -> AppendPlan {
         try validate(layer: layer, head: 0)
-        guard tokenCount > 0, tokenCount <= shape.capacity else {
+        guard tokenCount > 0, tokenCount <= shape.capacity, prior >= 0 else {
             throw EngineError.cacheCapacityExceeded(
-                requested: tokenCount, capacity: shape.capacity)
+                requested: tokenCount + Swift.max(prior, 0), capacity: shape.capacity)
         }
         let outcome: Result<AppendPlan, EngineError> = state.withLock { book in
-            let resident = book.length[layer]
-            if shape.eviction == .refuse, resident + tokenCount > shape.capacity {
+            let written = book.length[layer] + prior
+            if shape.eviction == .refuse, written + tokenCount > shape.capacity {
                 return .failure(
                     .cacheCapacityExceeded(
-                        requested: resident + tokenCount, capacity: shape.capacity))
+                        requested: written + tokenCount, capacity: shape.capacity))
             }
-            let slot = book.nextSlot[layer]
+            let resident = Swift.min(written, shape.capacity)
+            let slot = (book.nextSlot[layer] + prior) % shape.capacity
             let after = (slot + tokenCount) % shape.capacity
             let length = Swift.min(resident + tokenCount, shape.capacity)
             return .success(

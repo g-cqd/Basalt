@@ -75,10 +75,19 @@ public final class MetalCompiledGraph: CompiledGraph {
     /// two property loads per submission, and it is load-independent in the way
     /// a wall clock on a busy machine is not: both terms are measured in the same
     /// process over the same work.
-    private let submissions = Mutex(Accounting())
+    let submissions = Mutex(Accounting())
+
+    /// N decode steps wired end to end on the device, once a caller has asked
+    /// for them. `nil` until then, and on every backend that cannot.
+    ///
+    /// Held apart from ``program`` because it is not a property of the region:
+    /// the same compiled region serves a chained greedy generation and an
+    /// unchained penalised one, and only the first has this. See
+    /// ``MetalDecodeChain``.
+    let chained = Mutex<MetalDecodeChain?>(nil)
 
     /// What every submission so far cost.
-    private struct Accounting {
+    struct Accounting {
         var count = 0
         var gpuSeconds = 0.0
         var wallSeconds = 0.0

@@ -54,6 +54,28 @@ public struct GenerationOptions: Sendable {
     /// cancellation is noticed during a prefill.
     public var prefillChunk: Int
 
+    /// How many decode steps to compute per submission.
+    ///
+    /// **What this buys, and what it costs.** A submission's round trip —
+    /// commit to GPU start, GPU end to the calling thread waking — was measured
+    /// at ~460 µs on this machine against a device time of 4.05 ms, and it is
+    /// paid once per submission whatever is in one. Computing eight steps in one
+    /// submission pays it once for eight tokens rather than eight times. The
+    /// cost is granularity: the tokens still arrive one per `next()`, but they
+    /// are *computed* in batches, so a cancellation is noticed at the end of a
+    /// batch rather than at the end of a step.
+    ///
+    /// **One is not merely equivalent to the old behaviour, it is the old code.**
+    /// Chaining is a different path, taken only when this is above one and only
+    /// when nothing the host used to do to a logit row could change the answer:
+    /// greedy policy, neutral penalties, an invariant constraint or none, and a
+    /// checkpoint that does not softcap. Everything else decodes one step at a
+    /// time exactly as it did.
+    ///
+    /// The effective width is this and no more than what the decoder was
+    /// prepared for — see ``LanguageModel/preparingDecode(over:chaining:)``.
+    public var decodeBatch: Int
+
     public init(
         maximumTokens: Int,
         policy: SamplingPolicy = .greedy,
@@ -61,8 +83,10 @@ public struct GenerationOptions: Sendable {
         seed: UInt64 = 0,
         stopTokens: Set<Int> = [],
         stopSequences: [[Int]] = [],
-        prefillChunk: Int = 256
+        prefillChunk: Int = 256,
+        decodeBatch: Int = 8
     ) {
+        self.decodeBatch = Swift.max(decodeBatch, 1)
         self.maximumTokens = maximumTokens
         self.policy = policy
         self.penalties = penalties

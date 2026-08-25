@@ -61,15 +61,15 @@ public final class CompiledDecoder: Sendable {
     /// Tokens this region has run, which is what the means are means over.
     public var submissionCount: Int { compiled.submissionCount }
 
-    private let compiled: any CompiledGraph
-    private let weights: ModelWeights
-    private let embeddingName: String
-    private let architecture: ArchitectureMetadata
-    private let support: ArchitectureSupport
-    private let state: Mutex<Staging>
+    let compiled: any CompiledGraph
+    let weights: ModelWeights
+    let embeddingName: String
+    let architecture: ArchitectureMetadata
+    let support: ArchitectureSupport
+    let state: Mutex<Staging>
 
     /// Everything a token writes into, allocated once.
-    private struct Staging: ~Copyable {
+    struct Staging: ~Copyable {
         var hidden: MutableTensor
         /// One embedding row, widened out of whatever packing the table holds.
         var row: MutableTensor
@@ -81,6 +81,28 @@ public final class CompiledDecoder: Sendable {
         /// place: a second reference to a copy-on-write `MutableTensor` would
         /// make the region's first write allocate 196 KB per token.
         var outputs: [String: MutableTensor]
+
+        /// Positions the four tables below hold, or zero before a chain has been
+        /// asked for.
+        ///
+        /// **Held beside the single-step tables rather than replacing them.** The
+        /// unchained path is still what a non-greedy, penalised or constrained
+        /// run takes, and it must cost exactly what it cost before — so it keeps
+        /// its own tables at their own width, and these start as empty
+        /// allocations that a model which never chains never grows.
+        var chainSteps = 0
+
+        /// The rotation tables a chained submission stages, at ``chainSteps``
+        /// positions rather than one.
+        ///
+        /// Four stored properties rather than one optional struct, and the
+        /// reason is copy-on-write: lifting them out of the lock to fill them
+        /// would put a second reference on each, and the fill would then
+        /// allocate the whole table again every batch.
+        var chainQueryCosine: MutableTensor
+        var chainQuerySine: MutableTensor
+        var chainKeyCosine: MutableTensor
+        var chainKeySine: MutableTensor
     }
 
     /// - Parameters:
@@ -116,7 +138,11 @@ public final class CompiledDecoder: Sendable {
                 keyCosine: try buffer(keyWidth), keySine: try buffer(keyWidth),
                 outputs: [
                     DecodeGraph.logitsName: try buffer(architecture.vocabularySize)
-                ]))
+                ],
+                // Empty until a chain is prepared, so a decoder that never
+                // chains allocates nothing for one.
+                chainQueryCosine: try buffer(0), chainQuerySine: try buffer(0),
+                chainKeyCosine: try buffer(0), chainKeySine: try buffer(0)))
     }
 
     /// Whether this region can run over `cache`.

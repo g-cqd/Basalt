@@ -92,6 +92,29 @@ public struct TokenStream: AsyncSequence, Sendable {
         private var pending: FinishReason?
         private var finished = false
 
+        /// Tokens one chained submission produced and this iterator has not
+        /// handed out yet, and how many of them it has.
+        ///
+        /// **Held rather than yielded together, and that is the contract.** A
+        /// caller renders as it reads; the stream promises one token per
+        /// `next()` and goes on promising it. What chaining changes is when the
+        /// tokens are *computed*, not when they are delivered — eight steps at
+        /// ~5 ms is 40 ms of granularity against a screen that redraws at 16.
+        private var buffered: [Int] = []
+        private var delivered = 0
+
+        /// Tokens the submission made by *this* call produced, or zero when the
+        /// call returned one that an earlier submission had already computed.
+        ///
+        /// **Readable because a wall clock per `next()` stops meaning what it
+        /// meant.** With one submission per token the two coincide and a caller
+        /// timing `next()` is timing a token. With eight, one call pays for
+        /// eight and seven pay for an array read, so a median over those calls
+        /// reports the array read — which is not a decode step, and is not
+        /// comparable to an engine that decodes one at a time. A caller that
+        /// wants a per-token figure divides its own measurement by this.
+        public private(set) var batchTokens = 0
+
         init(
             model: LanguageModel, cache: any KeyValueCache, tokens: [Int],
             options: GenerationOptions, constraint: (any DecodingConstraint)?,
@@ -119,7 +142,11 @@ public struct TokenStream: AsyncSequence, Sendable {
             isolation actor: isolated (any Actor)? = #isolation
         ) async throws(EngineError) -> Int? {
             if finished { return nil }
-            if let pending { return conclude(pending) }
+            // The reason is taken only once the batch that discovered it has
+            // been handed over. A run that stops half way through a chained
+            // submission still owes the caller every token up to the one that
+            // stopped it, and concluding here would swallow them.
+            if buffered.isEmpty, let pending { return conclude(pending) }
             // Unconditionally, before the work rather than after it. A decode
             // step is synchronous from end to end, so without this a whole
             // generation could run without ever suspending — which starves
@@ -130,7 +157,13 @@ public struct TokenStream: AsyncSequence, Sendable {
             // makes the non-suspending quantum exactly one token.
             await Task.yield()
             if Task.isCancelled { return conclude(.cancelled) }
+            // Before the budget test and before any work: these were computed by
+            // a submission that has already happened, and the budget was
+            // enforced on the batch when it was sized.
+            batchTokens = 0
+            if let token = dequeue() { return token }
             guard emitted < options.maximumTokens else { return conclude(.budgetReached) }
+            if try runBatch() { return dequeue() }
 
             // Feed whatever the cache has not seen. On the first call that is
             // the whole prompt, a chunk at a time; afterwards it is the single
@@ -158,6 +191,7 @@ public struct TokenStream: AsyncSequence, Sendable {
             let token = options.policy.token(from: logits, using: &generator)
             tokens.append(token)
             emitted += 1
+            batchTokens = 1
             try constraint?.advance(to: token)
 
             // The token is delivered whatever ends the run, and the reason is
@@ -170,7 +204,7 @@ public struct TokenStream: AsyncSequence, Sendable {
                 pending = .constraintSatisfied
             } else if options.stopTokens.contains(token) {
                 pending = .stopToken(token)
-            } else if let matched = matchedStopSequence() {
+            } else if let matched = matchedStopSequence(within: tokens.count, emitted: emitted) {
                 pending = .stopSequence(matched)
             } else if emitted >= options.maximumTokens {
                 pending = .budgetReached
@@ -178,16 +212,137 @@ public struct TokenStream: AsyncSequence, Sendable {
             return token
         }
 
-        /// The stop sequence the emitted tail ends with, if any.
+        /// The stop sequence the first `count` tokens end with, if any.
         ///
+        /// - Parameter emitted: how many of those are the model's rather than
+        ///   the prompt's, so a prompt that happens to end with a stop sequence
+        ///   does not stop a generation before it starts.
         /// - Complexity: O(Σ sequence lengths), which is a handful of
         ///   comparisons against a few short arrays.
-        private func matchedStopSequence() -> [Int]? {
+        private func matchedStopSequence(within count: Int, emitted: Int) -> [Int]? {
             for sequence in options.stopSequences
-            where !sequence.isEmpty && sequence.count <= emitted {
-                if Array(tokens.suffix(sequence.count)) == sequence { return sequence }
+            where !sequence.isEmpty && sequence.count <= emitted && sequence.count <= count {
+                if Array(tokens[(count - sequence.count)..<count]) == sequence { return sequence }
             }
             return nil
+        }
+
+        /// The next token a chained submission already computed.
+        ///
+        /// ``emitted`` moves here rather than when the batch lands, so that the
+        /// budget, the stop-sequence window and ``FinishReason/budgetReached``
+        /// all count what the caller has actually been handed.
+        ///
+        /// - Complexity: O(1) amortised.
+        private mutating func dequeue() -> Int? {
+            guard delivered < buffered.count else { return nil }
+            let token = buffered[delivered]
+            delivered += 1
+            emitted += 1
+            if delivered == buffered.count {
+                buffered = []
+                delivered = 0
+            }
+            return token
+        }
+
+        /// Computes up to ``GenerationOptions/decodeBatch`` decode steps in one
+        /// submission, and buffers what a one-at-a-time run would have kept.
+        ///
+        /// **Every condition here is about whether the device's argmax is the
+        /// host's.** A chained step chooses its token before the host has seen
+        /// the row it chose from, so everything the host used to do to that row
+        /// has to be provably unable to change the answer: greedy, no penalties,
+        /// and a constraint that is a fixed forbidden set or none at all.
+        /// Anything else falls through to the path below, which is the code it
+        /// always was.
+        ///
+        /// - Returns: `false` when there is no chained path to take.
+        /// - Throws: whatever the region throws.
+        /// - Complexity: one submission of up to `decodeBatch` forward passes.
+        private mutating func runBatch() throws(EngineError) -> Bool {
+            guard options.decodeBatch > 1, covered >= 1, covered == tokens.count - 1,
+                options.policy == .greedy, !options.penalties.isActive,
+                let decoder = model.compiledDecoder, decoder.chainedSteps >= 1
+            else { return false }
+            let forbidden: [Int]
+            if let constraint {
+                guard let fixed = constraint.invariantlyForbidden, !constraint.isComplete,
+                    fixed.count <= decoder.chainedForbiddenCapacity
+                else { return false }
+                forbidden = fixed.sorted()
+            } else {
+                forbidden = []
+            }
+            // A batch cannot be wound back past what it wrote, so under a policy
+            // that refuses to evict it is sized to what will fit.
+            let room =
+                cache.shape.eviction == .refuse
+                ? cache.shape.capacity - cache.length(ofLayer: 0)
+                : Int.max
+            let steps = Swift.min(
+                decoder.chainedSteps, options.decodeBatch, options.maximumTokens - emitted,
+                room)
+            guard steps >= 1 else { return false }
+
+            let produced = try decoder.chained(
+                firstToken: tokens[covered], firstPosition: covered, steps: steps,
+                forbidding: forbidden, cache: cache)
+            covered += steps
+            tokens.append(contentsOf: produced)
+            try trim(steps)
+            batchTokens = buffered.count
+            return true
+        }
+
+        /// Keeps the batch up to and including its first stopping token, and
+        /// winds the cache back over everything after it.
+        ///
+        /// **What this preserves is which tokens are produced.** A batch is
+        /// generated before any of it can be checked, so a stop token half way
+        /// through leaves positions in the cache that a run stopping there would
+        /// never have written. Truncation removes them from the newest end,
+        /// which is exactly the state the one-at-a-time path leaves behind — so
+        /// the two agree on the emitted tokens *and* on what a caller may do
+        /// with the cache afterwards.
+        ///
+        /// - Throws: whatever the cache or the constraint throws.
+        /// - Complexity: O(`steps` · Σ stop-sequence lengths).
+        private mutating func trim(_ steps: Int) throws(EngineError) {
+            let first = tokens.count - steps
+            var kept = steps
+            var reason: FinishReason?
+            for offset in 0..<steps {
+                let token = tokens[first + offset]
+                let count = emitted + offset + 1
+                if options.stopTokens.contains(token) {
+                    reason = .stopToken(token)
+                } else if let matched = matchedStopSequence(
+                    within: first + offset + 1, emitted: count)
+                {
+                    reason = .stopSequence(matched)
+                } else if count >= options.maximumTokens {
+                    reason = .budgetReached
+                }
+                if reason != nil {
+                    kept = offset + 1
+                    break
+                }
+            }
+            let dropped = steps - kept
+            if dropped > 0 {
+                tokens.removeLast(dropped)
+                covered -= dropped
+                try cache.truncate(toLength: cache.length(ofLayer: 0) - dropped)
+            }
+            // A constraint that got this far declared itself invariant, so this
+            // changes nothing — it is called because the protocol says a token
+            // that was emitted was advanced past, and a constraint that later
+            // stops being invariant should not silently miss them.
+            for token in tokens[first...] { try constraint?.advance(to: token) }
+            buffered = Array(tokens[first...])
+            delivered = 0
+            pending = reason
         }
 
         private mutating func conclude(_ reason: FinishReason) -> Int? {
@@ -196,73 +351,5 @@ public struct TokenStream: AsyncSequence, Sendable {
             arena.drain()
             return nil
         }
-    }
-}
-
-/// Why a generation ended, readable once it has.
-///
-/// A reference type because the stream is a value and the reason is discovered
-/// by whoever iterates it — a caller holding the stream and a caller holding the
-/// iterator have to see the same answer. `Mutex` rather than an actor because
-/// reading it is a load and an actor hop to do that would be the most expensive
-/// thing in the loop.
-public final class GenerationOutcome: Sendable {
-    private let state = Mutex<FinishReason?>(nil)
-
-    init() {}
-
-    /// `nil` while the generation is still running.
-    public var reason: FinishReason? { state.withLock { $0 } }
-
-    /// Records the first reason and ignores any later one, so a stream that is
-    /// cancelled after it already finished still reports why it finished.
-    func record(_ reason: FinishReason) {
-        state.withLock { if $0 == nil { $0 = reason } }
-    }
-}
-
-extension LanguageModel {
-    /// Starts a generation, delivered as tokens arrive.
-    ///
-    /// - Parameters:
-    ///   - prompt: tokens to condition on, at least one. There is no
-    ///     distribution to sample from before something has been run.
-    ///   - options: budget, policy, penalties, seed, stopping.
-    ///   - cache: this sequence's cache, covering every block. Reused across
-    ///     steps, which is the whole reason decode is bandwidth-bound rather
-    ///     than quadratic.
-    ///   - constraint: what the sampler is allowed to choose at each step, or
-    ///     `nil` for a free generation.
-    ///   - arena: where intermediates come from. One per generation by default,
-    ///     so the buffers a token allocates are the buffers the next token
-    ///     reuses; share one across generations to reuse across them too.
-    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` for an empty
-    ///   prompt, a prompt longer than the cache can hold, or a cache that does
-    ///   not cover the model.
-    /// - Complexity: `ceil(prompt / prefillChunk)` forward passes before the
-    ///   first token and one per token after it.
-    public func stream(
-        prompt: [Int],
-        options: GenerationOptions,
-        cache: any KeyValueCache,
-        constraint: (any DecodingConstraint)? = nil,
-        arena: ScratchArena = ScratchArena()
-    ) throws(EngineError) -> TokenStream {
-        guard !prompt.isEmpty else {
-            throw EngineError.shapeMismatch(expected: [1], actual: [0])
-        }
-        guard cache.shape.layerCount >= layerCount else {
-            throw EngineError.shapeMismatch(
-                expected: [layerCount], actual: [cache.shape.layerCount])
-        }
-        // Refused here rather than discovered part-way through the prompt, when
-        // the cache is already half written and the caller has already waited.
-        if cache.shape.eviction == .refuse, prompt.count > cache.shape.capacity {
-            throw EngineError.cacheCapacityExceeded(
-                requested: prompt.count, capacity: cache.shape.capacity)
-        }
-        return TokenStream(
-            model: self, cache: cache, prompt: prompt, options: options,
-            constraint: constraint, arena: arena)
     }
 }

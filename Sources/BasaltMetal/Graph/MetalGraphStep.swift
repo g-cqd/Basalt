@@ -87,6 +87,14 @@ struct MetalGraphStep: Sendable {
         case append(CacheParams)
         /// `length` and `start` are filled in per token.
         case attention(AttentionParams)
+
+        // The two payloads no lowering emits. They belong to ``MetalDecodeChain``,
+        // which joins one decode step to the next on the device, and they are
+        // cases here rather than a table of their own because a constant *is* a
+        // binding: it occupies the same argument-table index a buffer would, so
+        // it has to take part in the same reduction as everything else.
+        case argmax(ArgmaxParams)
+        case gather(GatherParams)
     }
 
     let kernel: Kernel
@@ -175,6 +183,10 @@ struct MetalGraphStep: Sendable {
         case cacheAppend
         /// The reduction itself, in whichever of its three forms.
         case attention
+        /// Choosing a token, and gathering the row it names — the two launches
+        /// that join one chained decode step to the next. No region's own steps
+        /// carry this, so an attribution over a region reports it nowhere.
+        case sampling
     }
 
     /// - Complexity: O(1).
@@ -187,6 +199,7 @@ struct MetalGraphStep: Sendable {
         case .elementwise: .elementwise
         case .append: .cacheAppend
         case .attention: .attention
+        case .argmax, .gather: .sampling
         }
     }
 

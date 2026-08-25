@@ -39,11 +39,16 @@ extension MetalCompiledGraph {
     /// written into the constant table by ``patch(plans:capacity:)`` before any
     /// of this ran.
     ///
+    /// - Parameter constants: the table this step's payload lives in, or `nil`
+    ///   for the region's own. A chained submission has its own, holding N sets
+    ///   of every constant a step differs on between one chained step and the
+    ///   next.
     /// - Complexity: O(*bindings*), which is at most six.
     func encode(
         _ index: Int, on encoder: any MTLComputeCommandEncoder, residency: Residency,
-        using plan: [MetalStepEncoding]? = nil
+        using plan: [MetalStepEncoding]? = nil, constants table: (any MTLBuffer)? = nil
     ) {
+        let payloads = table ?? program.constants.buffer
         let encoding = (plan ?? program.encodings)[index]
         if let pipeline = encoding.pipeline {
             encoder.setComputePipelineState(pipeline.of(residency.element))
@@ -64,8 +69,7 @@ extension MetalCompiledGraph {
         }
         for constant in encoding.constants {
             if constant.rebind {
-                encoder.setBuffer(
-                    program.constants.buffer, offset: constant.offset, index: constant.index)
+                encoder.setBuffer(payloads, offset: constant.offset, index: constant.index)
             } else {
                 encoder.setBufferOffset(constant.offset, index: constant.index)
             }

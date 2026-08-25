@@ -37,6 +37,9 @@ struct RopeParams {
     uint headCount;
     uint tokenCount;
     uint interleaved;
+    /// Element offset at which this step's cosine and sine tables begin. Zero
+    /// for a region submitted on its own.
+    uint tableOffset;
 };
 
 struct ElementwiseParams {
@@ -175,13 +178,18 @@ kernel void rope_apply(
     const uint head = rest % p.headCount;
     const uint token = rest / p.headCount;
     const uint base = (token * p.headCount + head) * p.headDimension;
+    // Where this step's tables start. Zero for a region submitted on its own;
+    // `k * width` for step k of a chained decode, whose N sets of tables are
+    // staged end to end because the host cannot write between two dispatches of
+    // a command buffer it has already committed.
+    const uint table = p.tableOffset + base;
     // Interleaved (i, i+1) is GGUF's `norm`; halved (i, i + headDim/2) is what
     // Hugging Face and MLX write. Both are in the wild at identical shapes and
     // choosing wrongly gives fluent text that ignores word order.
     const uint first = p.interleaved != 0 ? 2 * pair : pair;
     const uint second = p.interleaved != 0 ? 2 * pair + 1 : pair + halfWidth;
-    const float c = cosine[base + first];
-    const float s = sine[base + first];
+    const float c = cosine[table + first];
+    const float s = sine[table + first];
     const float a = x[base + first];
     const float b = x[base + second];
     y[base + first] = a * c - b * s;

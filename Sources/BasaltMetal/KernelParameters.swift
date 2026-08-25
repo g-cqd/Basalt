@@ -62,6 +62,39 @@ struct RopeParams: Sendable {
     var headCount: UInt32
     var tokenCount: UInt32
     var interleaved: UInt32
+
+    /// Where in the cosine and sine buffers this step's tables begin.
+    ///
+    /// Zero for every region driven one submission at a time, which is what the
+    /// default spells. It is not zero for a chained decode: N steps encoded into
+    /// one command buffer turn N different absolute positions, the host cannot
+    /// rewrite a buffer between two dispatches of a command buffer it has
+    /// already committed, and so all N tables are staged end to end and each
+    /// step is told where its own starts. Carried here rather than as an encoder
+    /// offset on the two bindings because a binding whose offset changed per
+    /// step would have to be re-emitted per step, while a constant already is.
+    var tableOffset: UInt32 = 0
+}
+
+/// `ArgmaxParams` in `Sampling.metal`.
+struct ArgmaxParams: Sendable {
+    var count: UInt32
+    /// Which entry of the token buffer this step's answer is written to.
+    var slot: UInt32
+    var forbiddenCount: UInt32
+}
+
+/// `GatherParams` in `Sampling.metal`.
+struct GatherParams: Sendable {
+    /// Units of work one row decodes into: blocks-worth for a packed table,
+    /// elements for a dense one.
+    var unitCount: UInt32
+    var weightOffset: UInt32
+    var rowStride: UInt32
+    /// Which entry of the token buffer names the row to read.
+    var slot: UInt32
+    /// What the row is multiplied by on its way out.
+    var scale: Float
 }
 
 /// `ElementwiseParams` in `Fused.metal`.

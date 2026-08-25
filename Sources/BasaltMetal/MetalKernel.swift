@@ -83,6 +83,22 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case attentionFlashFloat16 = "attention_flash_f16"
     case attentionFlashFloat32 = "attention_flash_f32"
 
+    // The two kernels that let a decode step's output feed the next one without
+    // the host between them. Absent from the graph IR on purpose: they are not
+    // operations a lowering emits but the device-side form of what
+    // ``CompiledDecoder`` used to do around a submission. See `Sampling.metal`.
+    case argmax = "argmax_f32"
+    case gatherQ4_0 = "gather_q4_0"
+    case gatherQ4_1 = "gather_q4_1"
+    case gatherQ5_0 = "gather_q5_0"
+    case gatherQ5_1 = "gather_q5_1"
+    case gatherQ8_0 = "gather_q8_0"
+    case gatherQ4_K = "gather_q4_K"
+    case gatherQ5_K = "gather_q5_K"
+    case gatherQ6_K = "gather_q6_K"
+    case gatherFloat32 = "gather_f32"
+    case gatherFloat16 = "gather_f16"
+
     /// Threads one threadgroup of this kernel runs with.
     ///
     /// Three geometries, and the numbers are load-bearing rather than tuning
@@ -208,6 +224,16 @@ struct MetalPacking: Sendable {
     /// the other.
     let dequantiseHalf: MetalKernel
 
+    /// The same decoder reading the one row a token identifier names, or `nil`
+    /// for a packing whose scale and bias arrive in sibling tensors.
+    ///
+    /// **`nil` is a refusal with a reason and not an omission.** A sibling plane
+    /// is indexed by group rather than by byte, so a gather from an MLX table
+    /// needs two more offsets computed on the device from a token the host has
+    /// not seen — which is a second kernel family, not a parameter. A chained
+    /// decode declines such a checkpoint by name and it runs exactly as it did.
+    let gather: MetalKernel?
+
     /// Weights one unit of work decodes.
     let weightsPerUnit: Int
 
@@ -241,41 +267,41 @@ struct MetalPacking: Sendable {
         // sixteen output positions further on.
         case .q4_0:
             MetalPacking(gemv: .gemvQ4_0, dequantise: .dequantiseQ4_0,
-                dequantiseHalf: .dequantiseHalfQ4_0, weightsPerUnit: 8,
+                dequantiseHalf: .dequantiseHalfQ4_0, gather: .gatherQ4_0, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
         case .q4_1:
             MetalPacking(gemv: .gemvQ4_1, dequantise: .dequantiseQ4_1,
-                dequantiseHalf: .dequantiseHalfQ4_1, weightsPerUnit: 8,
+                dequantiseHalf: .dequantiseHalfQ4_1, gather: .gatherQ4_1, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
         case .q5_0:
             MetalPacking(gemv: .gemvQ5_0, dequantise: .dequantiseQ5_0,
-                dequantiseHalf: .dequantiseHalfQ5_0, weightsPerUnit: 8,
+                dequantiseHalf: .dequantiseHalfQ5_0, gather: .gatherQ5_0, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
         case .q5_1:
             MetalPacking(gemv: .gemvQ5_1, dequantise: .dequantiseQ5_1,
-                dequantiseHalf: .dequantiseHalfQ5_1, weightsPerUnit: 8,
+                dequantiseHalf: .dequantiseHalfQ5_1, gather: .gatherQ5_1, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
         // One byte per weight, so four bytes are four weights.
         case .q8_0:
             MetalPacking(gemv: .gemvQ8_0, dequantise: .dequantiseQ8_0,
-                dequantiseHalf: .dequantiseHalfQ8_0, weightsPerUnit: 4,
+                dequantiseHalf: .dequantiseHalfQ8_0, gather: .gatherQ8_0, weightsPerUnit: 4,
                 hasSiblingPlanes: false)
         // Four of the 128 nibble bytes, so one simdgroup covers a whole
         // super-block's nibble plane in a single contiguous read.
         case .q4_K:
             MetalPacking(gemv: .gemvQ4_K, dequantise: .dequantiseQ4_K,
-                dequantiseHalf: .dequantiseHalfQ4_K, weightsPerUnit: 8,
+                dequantiseHalf: .dequantiseHalfQ4_K, gather: .gatherQ4_K, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
         case .q5_K:
             MetalPacking(gemv: .gemvQ5_K, dequantise: .dequantiseQ5_K,
-                dequantiseHalf: .dequantiseHalfQ5_K, weightsPerUnit: 8,
+                dequantiseHalf: .dequantiseHalfQ5_K, gather: .gatherQ5_K, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
         // One interleave position: four outputs at strides of 32 inside a
         // 128-weight half-block. The only decoder whose outputs are not a
         // contiguous run, which is why it alone emits scalars.
         case .q6_K:
             MetalPacking(gemv: .gemvQ6_K, dequantise: .dequantiseQ6_K,
-                dequantiseHalf: .dequantiseHalfQ6_K, weightsPerUnit: 4,
+                dequantiseHalf: .dequantiseHalfQ6_K, gather: .gatherQ6_K, weightsPerUnit: 4,
                 hasSiblingPlanes: false)
         case .mlxAffine(let bits, let groupSize):
             switch bits {
@@ -283,11 +309,11 @@ struct MetalPacking: Sendable {
             // size MLX actually writes — 32, 64, 128 — does.
             case 4 where groupSize % 8 == 0:
                 MetalPacking(gemv: .gemvMLX4, dequantise: .dequantiseMLX4,
-                    dequantiseHalf: .dequantiseHalfMLX4, weightsPerUnit: 8,
+                    dequantiseHalf: .dequantiseHalfMLX4, gather: nil, weightsPerUnit: 8,
                     hasSiblingPlanes: true)
             case 8 where groupSize % 4 == 0:
                 MetalPacking(gemv: .gemvMLX8, dequantise: .dequantiseMLX8,
-                    dequantiseHalf: .dequantiseHalfMLX8, weightsPerUnit: 4,
+                    dequantiseHalf: .dequantiseHalfMLX8, gather: nil, weightsPerUnit: 4,
                     hasSiblingPlanes: true)
             default: nil
             }

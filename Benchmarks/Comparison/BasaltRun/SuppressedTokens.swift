@@ -57,4 +57,9 @@ struct SuppressedTokens: DecodingConstraint {
 
     /// Nothing to advance: the set does not depend on what has been emitted.
     mutating func advance(to token: Int) throws(EngineError) {}
+
+    /// The set, unchanging — which is the whole of what this constraint is, and
+    /// what lets a chained decode skip these identifiers on the device instead
+    /// of flattening them on the host several steps after it would have to.
+    var invariantlyForbidden: Set<Int>? { forbidden }
 }

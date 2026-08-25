@@ -77,6 +77,24 @@ struct MetalConstantTable {
         return offset
     }
 
+    /// Appends `payload` into a slot of its own, returning where it landed.
+    ///
+    /// **The interning ``append(_:)`` does is exactly wrong for a payload that
+    /// will be rewritten.** Two chained decode steps say the same thing about
+    /// their ring position until each is patched with its own, so sharing a slot
+    /// would give N steps one position between them — a cache in which every
+    /// step lands on top of the last, which produces fluent output. This also
+    /// does not *register* the slot, so nothing interned later can be handed it.
+    ///
+    /// - Complexity: O(``stride``).
+    @discardableResult
+    mutating func appendUnique(_ payload: MetalGraphStep.Payload) -> Int {
+        let offset = bytes.count
+        bytes.append(contentsOf: Self.encode(payload))
+        offsets.append(offset)
+        return offset
+    }
+
     /// - Complexity: O(1).
     private static func kind(of payload: MetalGraphStep.Payload) -> Int {
         switch payload {
@@ -87,6 +105,8 @@ struct MetalConstantTable {
         case .elementwise: 4
         case .append: 5
         case .attention: 6
+        case .argmax: 7
+        case .gather: 8
         }
     }
 
@@ -107,6 +127,8 @@ struct MetalConstantTable {
         case .elementwise(let parameters): slot(parameters)
         case .append(let parameters): slot(parameters)
         case .attention(let parameters): slot(parameters)
+        case .argmax(let parameters): slot(parameters)
+        case .gather(let parameters): slot(parameters)
         }
     }
 
@@ -143,9 +165,23 @@ extension MetalCompiledGraph {
     ///
     /// - Complexity: O(*dynamic payloads*), which is two per attention block.
     func patch(plans: [MetalKeyValueCache.AppendPlan?], capacity: UInt32) {
-        guard !program.dynamicPayloads.isEmpty else { return }
-        let table = unsafe program.constants.buffer.contents()
-        for dynamic in program.dynamicPayloads {
+        patch(program.dynamicPayloads, into: program.constants.buffer, plans: plans,
+            capacity: capacity)
+    }
+
+    /// The same, over a stated set of slots in a stated table.
+    ///
+    /// A chained submission has N sets of ring state in one table rather than
+    /// one set in the region's, and patches all of them before it commits.
+    ///
+    /// - Complexity: O(`payloads`).
+    func patch(
+        _ payloads: [DynamicPayload], into buffer: any MTLBuffer,
+        plans: [MetalKeyValueCache.AppendPlan?], capacity: UInt32
+    ) {
+        guard !payloads.isEmpty else { return }
+        let table = unsafe buffer.contents()
+        for dynamic in payloads {
             let plan = dynamic.layer < plans.count ? plans[dynamic.layer] : nil
             switch dynamic.payload {
             case .append(var parameters):
@@ -162,8 +198,10 @@ extension MetalCompiledGraph {
         }
     }
 
+    /// Writes one value into a constant table at `offset`.
+    ///
     /// - Complexity: O(*bytes*).
-    private func write<T>(_ value: T, to base: UnsafeMutableRawPointer, at offset: Int) {
+    func write<T>(_ value: T, to base: UnsafeMutableRawPointer, at offset: Int) {
         withUnsafeBytes(of: value) { source in
             guard let from = source.baseAddress else { return }
             unsafe base.advanced(by: offset).copyMemory(from: from, byteCount: source.count)

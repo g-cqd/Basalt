@@ -18,6 +18,14 @@ extension LanguageModel {
     ///   rather than per token, because a region whose attention holds the cache
     ///   resident accepts only a cache that lives where it computes, and the
     ///   place to find that out is at load.
+    /// - Parameter chaining: the widest batch of decode steps one submission may
+    ///   compute. A region that can chain removes the per-token round trip,
+    ///   which is the largest host term left once the region itself is one
+    ///   submission; see ``ChainedDecodeGraph``. One means "do not", and is not
+    ///   a decline. A backend that cannot chain, or a checkpoint whose logits
+    ///   are softcapped, is reported through ``declined`` alongside anything
+    ///   else that was — the region itself still compiles and still runs one
+    ///   step at a time.
     /// - Returns: the model — with ``compiledDecoder`` set when it compiled —
     ///   and the reason it did not, when it did not. The reason is returned
     ///   rather than logged for the same reason
@@ -28,7 +36,7 @@ extension LanguageModel {
     ///   compile costs — hundreds of milliseconds on some, a pipeline lookup on
     ///   others. Called once, never inside a token.
     public func preparingDecode(
-        over cache: any KeyValueCache
+        over cache: any KeyValueCache, chaining: Int = 8
     ) async -> (model: LanguageModel, declined: String?) {
         let graph: ComputeGraph
         do {
@@ -75,7 +83,11 @@ extension LanguageModel {
             guard prepared.compiledDecoder?.accepts(cache) == true else {
                 return (self, "the compiled decode step does not match this cache's geometry")
             }
-            return (prepared, nil)
+            // Reported, not refused. A region that will not chain is a region
+            // that decodes one step per submission, which is what every region
+            // did before chaining existed and is still correct.
+            let unchained = prepared.compiledDecoder?.preparingChain(steps: chaining)
+            return (prepared, unchained.map { "decode steps are not chained: \($0)" })
         } catch {
             return (self, "\(region.backend) refused the decode step: \(error)")
         }

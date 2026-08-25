@@ -174,7 +174,8 @@ struct BasaltRun {
         // swallowed, because a silent decline here reads as the engine simply
         // being slow.
         let cache = try makeCache()
-        var (prepared, declinedReason) = await model.preparingDecode(over: cache)
+        var (prepared, declinedReason) = await model.preparingDecode(
+            over: cache, chaining: arguments.decodeBatch)
         if let declinedReason {
             FileHandle.standardError.write(
                 Data("compiled decode declined: \(declinedReason)\n".utf8))
@@ -227,6 +228,7 @@ struct BasaltRun {
         // The same chunk the regions above were compiled for, so generation
         // walks the prompt at the widths that have a region.
         options.prefillChunk = prefillChunk
+        options.decodeBatch = arguments.decodeBatch
 
         let stream = try prepared.stream(
             prompt: promptTokens, options: options, cache: cache, constraint: constraint)
@@ -247,8 +249,19 @@ struct BasaltRun {
             let now = ContinuousClock.now
             if timeToFirstToken == nil {
                 timeToFirstToken = seconds(now - generationStart)
-            } else {
-                stepSeconds.append(seconds(now - previous))
+            } else if iterator.batchTokens > 0 {
+                // **One entry per token, at the batch's own per-token cost.** A
+                // submission that computes eight tokens is paid for by the one
+                // `next()` that made it, and the seven after it cost an array
+                // read. Timing each call and taking a median over them would
+                // report the array read — a number about nothing, and one that
+                // is not comparable to an engine decoding one at a time. So the
+                // submission's wall clock is divided by what it produced, which
+                // is what a token cost, and recorded once per token so the
+                // sample size still matches the token count.
+                let each = seconds(now - previous) / Double(iterator.batchTokens)
+                stepSeconds.append(
+                    contentsOf: repeatElement(each, count: iterator.batchTokens))
             }
             previous = now
             generated.append(token)

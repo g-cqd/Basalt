@@ -49,6 +49,34 @@ public protocol DecodingConstraint: Sendable {
     /// stopping at the first satisfied state is what makes a constrained run
     /// emit exactly one object rather than one object and whatever came next.
     var isComplete: Bool { get }
+
+    /// The identifiers this constraint forbids **for the whole generation**, or
+    /// `nil` when what it allows depends on what has been emitted.
+    ///
+    /// **What answering this promises.** A non-`nil` answer says the constraint
+    /// is exactly "these identifiers, never" — that ``mask(_:)`` sets precisely
+    /// these to `-infinity` and touches nothing else, that ``advance(to:)``
+    /// changes nothing, and that ``isComplete`` never becomes true. A grammar
+    /// cannot say that and must not try.
+    ///
+    /// **Why the decode loop needs it stated rather than inferred.** A batch of
+    /// decode steps is chosen on the device, several steps ahead of anything the
+    /// host has seen, so a mask that depends on the tokens in that batch cannot
+    /// be computed before it runs. A constraint that *is* a fixed set can be
+    /// handed to the device once and skipped in the reduction, which is what the
+    /// `-infinity` mask amounts to; a constraint that is not falls back to one
+    /// step per submission and behaves exactly as it always did.
+    var invariantlyForbidden: Set<Int>? { get }
+}
+
+extension DecodingConstraint {
+    /// `nil`: a constraint says nothing about invariance unless it says so.
+    ///
+    /// The safe default, and deliberately the one that costs speed rather than
+    /// correctness — a constraint wrongly claiming invariance would mask the
+    /// wrong tokens several steps deep into a batch, which produces fluent
+    /// output that no longer satisfies the grammar.
+    public var invariantlyForbidden: Set<Int>? { nil }
 }
 
 /// A ``DecodingConstraint`` that admits exactly the JSON objects a
