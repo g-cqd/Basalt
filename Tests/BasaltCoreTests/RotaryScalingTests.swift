@@ -222,11 +222,63 @@ struct RotaryScalingTests {
             ).attentionScale == 1)
     }
 
-    @Test func `a stated attention factor replaces the paper's fit rather than scaling it`() {
+    @Test func `the factor the case carries is the whole root, and reaches the logits squared`() {
+        // By the time it is in the case it *is* `sqrt(1/t)`, whichever
+        // convention the header used to state it. Squaring is all this does.
         let sut = RotaryScaling.yarn(
             factor: 8, originalContextLength: 4096, betaFast: 32, betaSlow: 1,
             attentionFactor: 1.5)
         #expect(sut.attentionScale == 2.25)
+    }
+
+    @Test func `GGUF's attention factor multiplies the paper's fit and Hugging Face's replaces it`()
+        throws
+    {
+        // The two conventions are one word apart in the key and not the same
+        // number. Hugging Face's `_compute_yarn_parameters` reads
+        // `attention_factor` out of `rope_scaling` and *only* computes
+        // `0.1·ln(s) + 1` when it is absent. llama.cpp's `rope_yarn` takes
+        // `attn_factor` as `mscale` and does `mscale *= 1.0f + 0.1f *
+        // logf(1.0f / freq_scale)` before scaling cos and sin by it.
+        //
+        // Which matters because llama.cpp's own default for that key is 1.0. A
+        // GGUF that states it and a runtime that read it the Hugging Face way
+        // would set `sqrt(1/t)` to one — dropping YaRN's temperature entirely
+        // on a checkpoint it had just read successfully, and flattening every
+        // attention distribution the model produces. Nothing about the value
+        // says which convention it belongs to; only the key does.
+        let fit = 0.1 * logf(4) + 1
+
+        let gguf = try RotaryScaling(
+            metadata: ModelMetadata([
+                ("llama.rope.scaling.type", .string("yarn")),
+                ("llama.rope.scaling.factor", .float(4)),
+                ("llama.rope.scaling.original_context_length", .integer(8192)),
+                ("llama.rope.scaling.attn_factor", .float(1)),
+            ]), family: "llama")
+        #expect(
+            abs(gguf.attentionScale - fit * fit) <= 1e-5 * fit * fit,
+            "a GGUF stating llama.cpp's default lost the paper's fit: \(gguf.attentionScale)")
+
+        let scaled = try RotaryScaling(
+            metadata: ModelMetadata([
+                ("llama.rope.scaling.type", .string("yarn")),
+                ("llama.rope.scaling.factor", .float(4)),
+                ("llama.rope.scaling.original_context_length", .integer(8192)),
+                ("llama.rope.scaling.attn_factor", .float(0.8)),
+            ]), family: "llama")
+        let expected = 0.8 * fit
+        #expect(abs(scaled.attentionScale - expected * expected) <= 1e-5 * expected * expected)
+
+        // And the other convention, where the same 1.0 means the opposite.
+        let huggingFace = try RotaryScaling(
+            metadata: ModelMetadata([
+                ("rope_scaling.rope_type", .string("yarn")),
+                ("rope_scaling.factor", .float(4)),
+                ("rope_scaling.original_max_position_embeddings", .integer(8192)),
+                ("rope_scaling.attention_factor", .float(1)),
+            ]), family: "llama")
+        #expect(huggingFace.attentionScale == 1)
     }
 
     // MARK: - Reading it off a checkpoint

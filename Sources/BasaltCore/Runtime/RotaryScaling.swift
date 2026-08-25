@@ -65,8 +65,10 @@ public enum RotaryScaling: Sendable, Hashable {
     ///   - betaSlow: 1 in the paper. Note it is the *smaller* rotation count and
     ///     therefore produces the *larger* pair index, because the count falls
     ///     as the wavelength grows.
-    ///   - attentionFactor: `sqrt(1/t)`, when a checkpoint states one. `nil`
-    ///     means the paper's own fit, `0.1 · ln(factor) + 1`.
+    ///   - attentionFactor: `sqrt(1/t)` — the whole of it, whichever convention
+    ///     the header used to state it. `nil` means the paper's own fit,
+    ///     `0.1 · ln(factor) + 1`. See ``attentionRoot(metadata:key:factor:)``
+    ///     for why "whichever convention" is load-bearing.
     case yarn(
         factor: Float,
         originalContextLength: Int,
@@ -177,9 +179,11 @@ public enum RotaryScaling: Sendable, Hashable {
     /// frequency table.
     public var attentionScale: Float {
         guard case .yarn(let factor, _, _, _, let stated) = self else { return 1 }
-        // A stated factor wins outright, matching the reference: DeepSeek's
-        // `mscale` pair resolves to one of these and its value is not the
-        // paper's fit.
+        // A stated root wins outright, because by the time it reaches this case
+        // it *is* `sqrt(1/t)`: whichever of the two conventions the header used
+        // was resolved when the scheme was read, in
+        // ``attentionRoot(metadata:key:factor:)``. DeepSeek's `mscale` pair
+        // resolves to one of these and its value is not the paper's fit.
         let root = stated ?? (factor > 1 ? 0.1 * logf(factor) + 1 : 1)
         return root * root
     }
@@ -313,14 +317,8 @@ extension RotaryScaling {
             self = .yarn(
                 factor: factor, originalContextLength: trained, betaFast: betaFast,
                 betaSlow: betaSlow,
-                // llama.cpp writes two attention factors and multiplies them;
-                // Hugging Face writes one. Whichever is present replaces the
-                // paper's fit rather than scaling it, which is what the
-                // reference does with a stated `attention_factor`.
-                attentionFactor: metadata.first(of: [
-                    "rope_scaling.attention_factor", key("rope.scaling.yarn_attn_factor"),
-                    key("rope.scaling.attn_factor"),
-                ])?.floatValue)
+                attentionFactor: Self.attentionRoot(
+                    metadata: metadata, key: key, factor: factor))
         case let other? where Self.unimplementedSchemes.contains(other):
             throw EngineError.unsupportedArchitecture(
                 feature: "\(other) RoPE scaling",
@@ -342,6 +340,36 @@ extension RotaryScaling {
                     + "recognise. It implements none, linear, llama3 and yarn; supply "
                     + "RotaryScaling explicitly if \(other) is one of them under another name")
         }
+    }
+
+    /// `sqrt(1/t)` as the header states it, or `nil` for the paper's own fit.
+    ///
+    /// **The two conventions are not the same number and the key says which one
+    /// this is.** Hugging Face writes `attention_factor` and its reference
+    /// *replaces* the fit with it — `attention_factor` is read out of
+    /// `rope_scaling` and only computed as `0.1·ln(s) + 1` when absent. llama.cpp
+    /// writes `attn_factor` and *multiplies*: `rope_yarn` receives it as
+    /// `mscale` and does `mscale *= 1.0f + 0.1f * logf(1.0f / freq_scale)`
+    /// before scaling cos and sin by it.
+    ///
+    /// So a GGUF stating llama.cpp's own default of `1.0` means "use the
+    /// paper's fit", and reading it the Hugging Face way would set the
+    /// temperature to 1 — dropping YaRN's term entirely on a checkpoint that
+    /// had just been read successfully, which is the exact shape of failure
+    /// this area is organised against. Nothing about the *value* distinguishes
+    /// the two cases; only the key does.
+    ///
+    /// - Complexity: O(1).
+    private static func attentionRoot(
+        metadata: ModelMetadata, key: (String) -> String, factor: Float
+    ) -> Float? {
+        if let stated = metadata["rope_scaling.attention_factor"]?.floatValue { return stated }
+        guard
+            let stated = metadata.first(of: [
+                key("rope.scaling.attn_factor"), key("rope.scaling.yarn_attn_factor"),
+            ])?.floatValue
+        else { return nil }
+        return stated * (factor > 1 ? 0.1 * logf(factor) + 1 : 1)
     }
 
     /// The long-context schemes this runtime knows exist and does not implement.
