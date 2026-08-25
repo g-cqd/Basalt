@@ -62,7 +62,7 @@ public final class CompiledPrefill: Sendable {
     /// - Complexity: O(1).
     public var averageDeviceSeconds: Double { compiled.averageDeviceSeconds }
 
-    private let compiled: any CompiledGraph
+    let compiled: any CompiledGraph
     private let weights: ModelWeights
     private let embeddingName: String
     private let architecture: ArchitectureMetadata

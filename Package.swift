@@ -283,7 +283,12 @@ let package = Package(
             // reason ``BasaltANETests`` depends on it: every kernel is judged
             // against ``ReferenceBackend``, and the oracle belongs with the
             // tests rather than shipped alongside the thing it judges.
-            dependencies: ["BasaltMetal", "BasaltCore", "BasaltBackends"],
+            // `BasaltFormats` is here for one suite only — the prefill
+            // attribution, which prices a region against the checkpoints
+            // `bench.py` actually runs rather than against a fixture, because
+            // what a projection costs relative to a normalisation is decided by
+            // the packing its weights are in.
+            dependencies: ["BasaltMetal", "BasaltCore", "BasaltBackends", "BasaltFormats"],
             swiftSettings: .strict),
         .executableTarget(
             name: "BasaltBenchmarks",

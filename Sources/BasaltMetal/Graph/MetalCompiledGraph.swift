@@ -335,7 +335,7 @@ public final class MetalCompiledGraph: CompiledGraph {
     /// millisecond.
     ///
     /// - Complexity: O(*layers*).
-    private func plan(
+    func plan(
         over cache: MetalKeyValueCache?
     ) throws(EngineError) -> [MetalKeyValueCache.AppendPlan?] {
         guard let cache, let requirement = program.cacheRequirement else { return [] }

@@ -156,6 +156,40 @@ struct MetalGraphStep: Sendable {
         bindings.map(\.source).filter { source in !writes.contains(source) }
     }
 
+    /// What kind of work this step is, for attributing a region's device time.
+    ///
+    /// **Read off the payload rather than the kernel**, because the payload is
+    /// what the lowering chose and the kernel is what the packing chose: a
+    /// projection is a ``Payload/gemv(_:)`` whether its weights are fp32 or
+    /// `Q4_K`, and grouping the twenty-odd quantised entry points back together
+    /// by name would be a table to keep in step with `MetalKernel`.
+    enum Category: String, Sendable, Hashable, CaseIterable {
+        /// A projection at one position — one float of output per row.
+        case gemv
+        /// A projection over a chunk of positions.
+        case gemm
+        case normalisation
+        case rotation
+        case elementwise
+        /// Writing this step's keys and values into the cache's planes.
+        case cacheAppend
+        /// The reduction itself, in whichever of its three forms.
+        case attention
+    }
+
+    /// - Complexity: O(1).
+    var category: Category {
+        switch payload {
+        case .gemv: .gemv
+        case .gemm: .gemm
+        case .norm: .normalisation
+        case .rope: .rotation
+        case .elementwise: .elementwise
+        case .append: .cacheAppend
+        case .attention: .attention
+        }
+    }
+
     /// The argument-table indices this step's constants occupy.
     ///
     /// **Spelled out because `setBytes` is a binding.** It does not write to a
