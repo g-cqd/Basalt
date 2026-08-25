@@ -59,9 +59,13 @@ struct MetalPrefillAttributionTests {
         let model = try LanguageModel(
             weights: weights,
             dispatcher: BackendDispatcher(backends: [ReferenceBackend(), backend]))
+        // Twice the chunk, because the warm-up below commits its 795 positions
+        // and every probe then plans another 795 on top without committing —
+        // the ring has to hold both for the probes to address the same slots
+        // the real execution did.
         let shape = try KeyValueCacheShape(
-            architecture: architecture, capacity: Self.positions + 64,
-            storage: .none(.float16), eviction: .refuse, budgetBytes: 1 << 30)
+            architecture: architecture, capacity: 2 * Self.positions + 64,
+            storage: .none(.float16), eviction: .refuse, budgetBytes: 1 << 32)
         let cache = try MetalKeyValueCache(shape: shape, on: backend)
         let prepared = await model.preparingPrefill(widths: [Self.positions], over: cache)
         guard let region = prepared.model.compiledPrefills[Self.positions] else {
@@ -77,8 +81,15 @@ struct MetalPrefillAttributionTests {
         let tokens = (0..<Self.positions).map { $0 % architecture.vocabularySize }
         _ = try region.normalisedStates(
             tokens: tokens, positions: Array(0..<Self.positions), cache: cache)
+        // And then wind the ring back, so a probe plans its append at slot zero
+        // exactly as the warm-up did. Left alone, every probe would attend over
+        // the warm-up's 795 positions *and* its own — doubling the one term
+        // being attributed.
+        cache.reset()
 
-        let whole = try compiled.probeDeviceSeconds(omitting: [], cache: cache)
+        let iterations = 8
+        let whole = try compiled.probeDeviceSeconds(
+            omitting: [], cache: cache, iterations: iterations)
         var lines = [
             "\(name) @ \(Self.positions) positions: \(compiled.stepCount) launches, "
                 + "\(compiled.barrierCount + 1) groups, whole region "
@@ -88,13 +99,47 @@ struct MetalPrefillAttributionTests {
         for category in MetalGraphStep.Category.allCases {
             let count = compiled.program.steps.count { $0.category == category }
             guard count > 0 else { continue }
-            let without = try compiled.probeDeviceSeconds(omitting: [category], cache: cache)
-            let share = whole - without
+            let share: Double
+            do {
+                share =
+                    whole
+                    - (try compiled.probeDeviceSeconds(
+                        omitting: [category], cache: cache, iterations: iterations))
+            } catch {
+                // A region with no projections in it feeds the attention kernel
+                // whatever the buffers happened to hold, and the driver has been
+                // seen to abort the submission. Priced against a baseline that
+                // has no attention in it either, which is the same difference
+                // with one more term cancelled out of both sides.
+                guard let quiet = try? Self.pairedShare(compiled, category, cache, iterations)
+                else {
+                    lines.append("  \(category.rawValue): refused, twice")
+                    continue
+                }
+                lines.append(Self.row(category.rawValue + "*", count, quiet, of: whole))
+                accounted += quiet
+                continue
+            }
             accounted += share
             lines.append(Self.row(category.rawValue, count, share, of: whole))
         }
         lines.append(Self.row("unaccounted", nil, whole - accounted, of: whole))
         return lines.joined(separator: "\n")
+    }
+
+    /// `category`'s cost measured with the attention reduction absent from both
+    /// sides of the difference.
+    ///
+    /// - Complexity: two probes.
+    private static func pairedShare(
+        _ compiled: MetalCompiledGraph, _ category: MetalGraphStep.Category,
+        _ cache: MetalKeyValueCache, _ iterations: Int
+    ) throws -> Double {
+        let baseline = try compiled.probeDeviceSeconds(
+            omitting: [.attention], cache: cache, iterations: iterations)
+        let without = try compiled.probeDeviceSeconds(
+            omitting: [.attention, category], cache: cache, iterations: iterations)
+        return baseline - without
     }
 
     /// - Complexity: O(1).

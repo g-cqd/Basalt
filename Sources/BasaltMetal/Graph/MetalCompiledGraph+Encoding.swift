@@ -41,9 +41,10 @@ extension MetalCompiledGraph {
     ///
     /// - Complexity: O(*bindings*), which is at most six.
     func encode(
-        _ index: Int, on encoder: any MTLComputeCommandEncoder, residency: Residency
+        _ index: Int, on encoder: any MTLComputeCommandEncoder, residency: Residency,
+        using plan: [MetalStepEncoding]? = nil
     ) {
-        let encoding = program.encodings[index]
+        let encoding = (plan ?? program.encodings)[index]
         if let pipeline = encoding.pipeline {
             encoder.setComputePipelineState(pipeline.of(residency.element))
         }

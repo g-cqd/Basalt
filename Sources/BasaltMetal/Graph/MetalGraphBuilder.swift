@@ -199,6 +199,7 @@ struct MetalGraphBuilder {
                 steps, context: context, buffers: buffers, constants: table.offsets),
             buffers: buffers,
             constants: MetalBufferBox(constants),
+            constantOffsets: table.offsets,
             dynamicPayloads: dynamic,
             inputs: inputs, outputs: outputs,
             attentionLayers: attentionLayers, cacheRequirement: requirement,

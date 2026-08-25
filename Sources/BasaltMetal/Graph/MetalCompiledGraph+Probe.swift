@@ -14,13 +14,16 @@ import Metal
 /// unchanged, and the thing that stops happening is exactly the thing that was
 /// counted.
 ///
-/// **The barriers go with it.** When a category is left out, the surviving steps
-/// are re-grouped rather than kept in the region's original runs. That is
-/// deliberate: the question a fusion asks is "what does this region cost if this
-/// work is not in it", and a step that is gone does not force a barrier either.
-/// Pricing the dispatch while keeping its barrier would understate every
-/// candidate by the one term that made the indirect command buffer not worth
-/// having.
+/// **The barriers, and why they stay by default.** A step that is gone does not
+/// force a barrier either, so the fusion-shaped question — "what does this region
+/// cost if this work is not in it" — wants the survivors re-cut into runs. That
+/// is available and it is not the default, because dropping a whole category can
+/// leave a run of hundreds of mutually independent kernels and the number that
+/// comes back is then a measurement of an arrangement no region would ever
+/// encode. The default keeps the region's own boundaries, which prices the
+/// dispatches and understates the fusion by the barriers alone — a term worth
+/// microseconds against a prompt chunk's milliseconds, and worth having
+/// separately at a decode step, where it is the whole argument.
 ///
 /// **What comes back is wrong on purpose.** A region missing its rotations
 /// computes nonsense, and nothing here writes an output or moves the cache's
@@ -41,19 +44,40 @@ extension MetalCompiledGraph {
     ///   - cache: the same cache the region was last executed against. Its ring
     ///     is read and not advanced, so every iteration attends over the same
     ///     positions.
+    ///   - regrouping: whether the surviving steps are re-cut into runs. `false`
+    ///     keeps the region's own boundaries and prices the dispatches alone;
+    ///     `true` also credits the barriers the removed steps were forcing,
+    ///     which is what a fusion actually removes — and which can put hundreds
+    ///     of kernels into one concurrent group, so it is not the default.
     /// - Returns: the GPU's own clock, `gpuEndTime - gpuStartTime`, averaged.
     /// - Throws: ``EngineError/unsupportedOperation(backend:operation:)`` when
     ///   the queue refuses an encoder or a submission reports a failure.
     /// - Complexity: `iterations` submissions of O(*steps*) host work each.
     func probeDeviceSeconds(
         omitting omitted: Set<MetalGraphStep.Category>, cache: MetalKeyValueCache?,
-        iterations: Int = 8
+        iterations: Int = 8, regrouping: Bool = false
     ) throws(EngineError) -> Double {
-        let kept = program.steps.indices.filter { !omitted.contains(program.steps[$0].category) }
+        let steps = program.steps
+        let keep = { (index: Int) in !omitted.contains(steps[index].category) }
+        let kept = program.steps.indices.filter(keep)
         guard !kept.isEmpty, iterations > 0 else { return 0 }
-        let runs = Self.runs(of: kept, in: program)
+        let runs =
+            regrouping
+            ? Self.runs(of: kept, in: program)
+            : program.groups.map { Array($0.filter(keep)) }.filter { !$0.isEmpty }
         let plans = try plan(over: cache)
         patch(plans: plans, capacity: UInt32(cache?.shape.capacity ?? 0))
+        // **Every step states everything.** The region's own plan is
+        // incremental — a step omits what the step before it left bound — and
+        // that reduction is sound only because the step before really ran. Encode
+        // a subset against it and a surviving kernel inherits bindings from a
+        // dispatch that never happened; what was measured then was a region
+        // reading a projection's weights as its attention partials, which is how
+        // dropping the projections came back as a submission the driver aborted
+        // rather than as a number.
+        let complete = MetalStepEncoding.plan(
+            steps, context: context, buffers: program.buffers,
+            constants: program.constantOffsets, eliding: false)
 
         var total = 0.0
         let residency = Residency(cache)
@@ -64,7 +88,7 @@ extension MetalCompiledGraph {
                 throw refusal("the queue refused a command encoder for a probe")
             }
             for (position, run) in runs.enumerated() {
-                for index in run { encode(index, on: encoder, residency: residency) }
+                for index in run { encode(index, on: encoder, residency: residency, using: complete) }
                 if position + 1 < runs.count { encoder.memoryBarrier(scope: .buffers) }
             }
             encoder.endEncoding()

@@ -141,10 +141,19 @@ struct MetalStepEncoding: @unchecked Sendable {
     /// *offset* is part of what is compared — two steps sharing the table at one
     /// index and reading different slots of it are as different as two buffers.
     ///
+    /// - Parameter eliding: whether a step may leave out what the step before it
+    ///   already set. True for the region's own plan, which encodes every step in
+    ///   order. **False for anything that encodes a subset**: the reduction below
+    ///   is sound only because the step before really did run, so a plan used to
+    ///   encode some of the steps and not others has to state all of every one.
+    ///   Leaving this on for a subset does not fail loudly — it binds a
+    ///   projection's weights where an attention kernel expects its partials, and
+    ///   the GPU reads whatever is there. See
+    ///   ``MetalCompiledGraph/probeDeviceSeconds(omitting:cache:iterations:regrouping:)``.
     /// - Complexity: O(*steps* · *bindings*), once per compilation.
     static func plan(
         _ steps: [MetalGraphStep], context: MetalContext, buffers: [MetalBufferBox],
-        constants: [Int]
+        constants: [Int], eliding: Bool = true
     ) -> [MetalStepEncoding] {
         var bound: [Int: Occupant] = [:]
         var selected: MetalGraphStep.Kernel?
@@ -152,6 +161,11 @@ struct MetalStepEncoding: @unchecked Sendable {
         var planned: [MetalStepEncoding] = []
         planned.reserveCapacity(steps.count)
         for (index, step) in steps.enumerated() {
+            if !eliding {
+                bound = [:]
+                selected = nil
+                scratch = .none
+            }
             var changed: [Binding] = []
             changed.reserveCapacity(step.bindings.count)
             for binding in step.bindings where bound[binding.index] != .source(binding.source) {

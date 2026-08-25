@@ -36,6 +36,15 @@ struct MetalGraphProgram: Sendable {
     /// Every step's constant, written once. See ``MetalConstantTable``.
     let constants: MetalBufferBox
 
+    /// Where each step's constant starts in that table, in the same order as
+    /// ``steps``.
+    ///
+    /// Kept, though ``encodings`` already folded them in, so that a second
+    /// encoding plan can be built from the same region — the complete one a
+    /// subset needs. See
+    /// ``MetalCompiledGraph/probeDeviceSeconds(omitting:cache:iterations:regrouping:)``.
+    let constantOffsets: [Int]
+
     /// The slots of that table a token rewrites: an append's ring slot and a
     /// reduction's visible length, and nothing else.
     let dynamicPayloads: [MetalCompiledGraph.DynamicPayload]
