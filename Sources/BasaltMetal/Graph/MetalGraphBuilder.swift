@@ -53,16 +53,62 @@ struct MetalGraphBuilder {
 
     // MARK: - Buffers
 
-    /// Allocates or recycles an fp32 activation buffer for `value`.
+    /// Allocates or recycles an fp32 activation buffer for `value`, with room for
+    /// the positions a tiled GEMM rounds up to.
     ///
     /// - Complexity: O(*free buffers*); the driver zero-fills a new one.
     @discardableResult
     mutating func activation(_ value: GraphValue) throws(EngineError) -> Int {
-        let bytes = Swift.max(value.shape.elementCount, 1) * TensorDataType.float32.byteWidth
-        let slot = try take(byteCount: bytes)
+        let slot = try take(byteCount: Self.activationBytes(of: value.shape))
         slots[value.name] = slot
         shapes[value.name] = value.shape
         return slot
+    }
+
+    /// Bytes an activation of `shape` is given.
+    ///
+    /// **A batched value is allocated for its padded position count, and that is
+    /// what lets a prefill's GEMMs stop bounds-checking their staging.** The tiled
+    /// GEMM covers 64 positions per threadgroup whatever the chunk is, so a
+    /// 283-row chunk already *computes* 320 rows and throws 37 of them away. What
+    /// it cannot do without room for them is read and write them, and testing
+    /// every staged load for the edge instead costs a ninth of the projections'
+    /// device time — see `Tiled.metal`. So the room is made here, once, and the
+    /// tail rows become arithmetic on whatever the pool last left in them.
+    ///
+    /// **Nothing reads that arithmetic and nothing can.** Every kernel in a region
+    /// but the GEMM is dispatched over the value's own element count, so the tail
+    /// is never normalised, rotated, appended to the cache, attended over or
+    /// returned; the only thing that touches it is the next GEMM, which writes its
+    /// product back into another tail. The region's inputs and outputs carry their
+    /// own byte counts — see ``resolveInputs(of:)`` and ``finish(_:)`` — so the
+    /// boundary stages and reads exactly the positions the caller asked for. The
+    /// check that this holds is not an assertion here but `bench.py verify`, whose
+    /// 795-token prompt is chunked 512 and 283 and so runs the padded tail on
+    /// every architecture it covers, byte for byte against llama.cpp.
+    ///
+    /// **A value of one position is left alone**, which is every decode region:
+    /// rounding one row to 64 would multiply a decode step's activations by 64 to
+    /// buy a GEMM that decode does not run.
+    ///
+    /// - Complexity: O(1).
+    static func activationBytes(of shape: TensorShape) -> Int {
+        let elements = Swift.max(shape.elementCount, 1)
+        let lead = Swift.max(shape.leadingDimension, 1)
+        let positions = elements / lead
+        guard positions > 1, elements % lead == 0 else {
+            return elements * TensorDataType.float32.byteWidth
+        }
+        return lead * paddedPositions(positions) * TensorDataType.float32.byteWidth
+    }
+
+    /// `positions` rounded up to a whole number of GEMM output tiles.
+    ///
+    /// - Complexity: O(1).
+    static func paddedPositions(_ positions: Int) -> Int {
+        positions > 1
+            ? positions.dividedRoundingUp(by: MetalKernel.tileEdge) * MetalKernel.tileEdge
+            : positions
     }
 
     /// A buffer that no graph value names, for a partial result.

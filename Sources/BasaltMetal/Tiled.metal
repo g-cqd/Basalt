@@ -82,9 +82,11 @@ struct GEMMParams {
 ///     32 is the thread count, and each simdgroup owns `bm/sgr` by `bn/sgc`
 ///     outputs in 8x8 fragments — so `bm/sgr/8 * bn/sgc/8 * 2` registers a lane,
 ///     which is what bounds how large a tile may usefully get.
-///   - per: elements a thread stages at a time, 4 or 1. A *kernel* property
-///     rather than a branch, which is what the last of the three changes below
-///     is about.
+///   - per: how a thread stages — `4` elements at a time, `1`, or `4X` for four
+///     at a time with no bounds test at all. A *kernel* property rather than a
+///     branch, which is what the last of the three changes below is about, and
+///     `4X` is the same argument carried one step further: see the note on the
+///     exact kernel at the bottom.
 #define TILED_GEMM(name, source, weight, tile, bm, bn, bk, sgr, sgc, per)         \
     kernel void name(                                                             \
         device const source *A [[buffer(0)]],                                     \
@@ -155,8 +157,9 @@ struct GEMMParams {
         }                                                                         \
                                                                                    \
         /* Past this barrier nothing reads `As` again, which is what lets the */  \
-        /* edge path below borrow it. */                                          \
-        const bool whole = (row0 + (bm) <= p.rows) && (col0 + (bn) <= p.columns); \
+        /* edge path below borrow it. Constant-true in the exact kernel, which */ \
+        /* deletes that path rather than merely not taking it. */                 \
+        const bool whole = WHOLE(per, bm, bn);                                    \
         for (uint i = 0; i < rowFragments; ++i) {                                 \
             for (uint j = 0; j < columnFragments; ++j) {                          \
                 const uint r = row0 + mine * ((bm) / (sgr)) + i * 8;              \
@@ -232,8 +235,23 @@ struct GEMMParams {
 //      barrier, puts it at 8192 and four.
 //   3. See `TiledStaging.h`.
 //
-// **Two things were built, measured and thrown away, and they are the two the
-// obvious reading of the gap suggests.** Neither is a matter of opinion:
+// **The largest thing left in the staging was not an instruction count but a
+// *test*, and taking it out was worth 11%.** The prefill's first chunk, timed
+// alone on the device clock over the projections' dispatches only:
+//
+//     the checked staging                           67.99 ms   1599 GFLOP/s
+//     the unchecked twin, on shapes with no edge     60.23 ms   1805 GFLOP/s
+//
+// The reason it is worth so much more than the arithmetic it removes is that the
+// test guards a *device load*. A compare and a select would be four instructions
+// a k-block; a conditional load cannot be lowered that way, because a load that
+// runs and is then discarded is a load of memory the kernel was not given. What
+// it lowers to is eight predicated or branched loads a thread a k-block, on a
+// loop that runs eighteen or forty-eight times per projection. See
+// `gemm_f16w_f32a_exact` below, and `PREFETCH4X` in `TiledStaging.h`.
+//
+// **Three things were built, measured and thrown away, and they are the three
+// the obvious reading of the gap suggests.** None is a matter of opinion:
 //
 //   - *Software pipelining* — prefetching the next k-block into registers under
 //     this one's multiplies — costs more in registers than it recovers in
@@ -244,6 +262,19 @@ struct GEMMParams {
 //     rather than zero, which is safe because a tile row past the edge only
 //     reaches outputs the epilogue discards — is not cheaper: 138.3 ms to 139.0.
 //     A `min` costs what a compare and select cost.
+//   - *A 128x64 tile over eight simdgroups.* This is the geometry the sweep
+//     above never actually tried: every row of it laid four simdgroups over the
+//     tile, so its 128x64 gave each of them 64x32 and the +12% it reported was
+//     register pressure. Doubling the simdgroups with the tile holds a lane at
+//     the same 32x32, the same 16 accumulators and the same
+//     `maxTotalThreadsPerThreadgroup` of 768, and cuts a thread's staging from
+//     eight vector loads a k-block to six for identical arithmetic — on a 512-row
+//     chunk whose every extent is a whole number of tiles, so no padding is
+//     traded for it. It is **slower**: 67.99 ms to 69.48, and 71.11 when taken
+//     only on the projections wide enough to fill the machine. A quarter of the
+//     staging does not buy back what a barrier over eight simdgroups instead of
+//     four costs, which is the same finding the 128x128 row of the sweep reports
+//     for a different reason. The tile is closed in both directions now.
 //
 // **And one that does not exist to try.** `simdgroup_async_copy` and its
 // `simdgroup_event` are absent from this Metal toolchain (32023, SDK MacOSX27),
@@ -279,3 +310,36 @@ TILED_GEMM(gemm_f32_narrow, float, float, float, 64, 64, 16, 2, 2, 1)
 /// 32 deep, which is the one thing the geometry sweep moved.
 TILED_GEMM(gemm_f16w_f32a, float, half, half, 64, 64, 32, 2, 2, 4)
 TILED_GEMM(gemm_f16w_f32a_narrow, float, half, half, 64, 64, 32, 2, 2, 1)
+
+/// The same kernel over a shape that has no edge anywhere: rows and columns both
+/// whole multiples of 64, and a reduction a whole number of 32-deep blocks long.
+///
+/// **A third kernel for the same reason there is a second one.** The bounds test
+/// in the staging is not a compare and a select — it guards a device load, so it
+/// cannot be hoisted into one — and it is not the epilogue's `whole` test either,
+/// which is taken once. It is eight predicated loads per thread per k-block, on
+/// a loop that runs eighteen or forty-eight times a projection. Compiling that
+/// away for the shapes that do not need it is the same trade the `_narrow` twin
+/// already makes, one step further along.
+///
+/// **The shapes that reach it are every prefill projection of an aligned model.**
+/// A model's output widths and reductions are 64-aligned far more often than not
+/// — this one's are 576, 192 and 1536 wide over reductions of 576 and 1536 — and
+/// the one extent that is genuinely arbitrary, the number of positions in the
+/// chunk, is made a multiple of 64 by the allocator rather than by the kernel:
+/// see ``MetalGraphBuilder/activationBytes(of:)``. A threadgroup covers 64
+/// positions whether or not the chunk has them, so the padded rows are arithmetic
+/// that was happening anyway and the padding buys the room to store it. The host
+/// decides in ``TiledGEMM/kernel(inner:weightOffset:rows:columns:)``, which is
+/// also where the guarantee this kernel runs on is written down.
+///
+/// The two chunks of the benchmark's 795-token prompt, timed alone on the device
+/// clock over the projections' dispatches only:
+///
+///     chunk    checked            unchecked
+///     512      67.99 ms  1599     60.80 ms  1788 GFLOP/s
+///     283      44.96 ms  1337     40.86 ms  1663 GFLOP/s   (padded to 320 rows)
+///
+/// and 172-175 ms of whole prefill to 161-164 across every checkpoint the
+/// comparison runs, alternated against the binary built before this pass.
+TILED_GEMM(gemm_f16w_f32a_exact, float, half, half, 64, 64, 32, 2, 2, 4X)

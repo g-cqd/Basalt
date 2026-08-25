@@ -154,24 +154,105 @@ struct MetalTiledGEMMTests {
         }
     }
 
+    /// The unchecked kernel reaches the checked one's answer on the shapes it is
+    /// allowed to run.
+    ///
+    /// **Separately from the sweep above, because it may not run those shapes.**
+    /// Its staging reads every address it forms, so a row or column edge would
+    /// have it read past the operand — and the point of a test here is to pin
+    /// that the *permitted* shapes agree, not to discover what an impermissible
+    /// one does. Which shapes are permitted is
+    /// ``TiledGEMM/kernel(inner:weightOffset:rows:columns:)``'s to say, and this
+    /// case asks it rather than repeating the rule.
+    @Test(
+        arguments: [
+            (rows: 64, columns: 64, inner: 32),  // one tile, one k-block
+            (rows: 128, columns: 192, inner: 64),  // several tiles both ways
+            (rows: 64, columns: 128, inner: 576),  // the reduction a projection has
+        ])
+    func `the unchecked GEMM agrees with the checked one wherever it may run`(
+        shape: (rows: Int, columns: Int, inner: Int)
+    ) throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        #expect(
+            TiledGEMM.float16Weights.kernel(
+                inner: shape.inner, weightOffset: 0, rows: shape.rows,
+                columns: shape.columns) == .gemmFloat16WeightsExact,
+            "\(shape) is meant to be a shape the unchecked kernel takes")
+        let (a, w) = operands(
+            rows: shape.rows, columns: shape.columns, inner: shape.inner)
+        let want = oracle(
+            a: a, w: w, rows: shape.rows, columns: shape.columns, inner: shape.inner)
+        let got = try run(
+            .gemmFloat16WeightsExact, backend: backend, a: a, w: w, rows: shape.rows,
+            columns: shape.columns, inner: shape.inner, weightLead: 0)
+        #expect(got.count == want.count)
+        var worst = 0.0
+        var scale = 0.0
+        for value in want { scale = Swift.max(scale, Double(abs(value))) }
+        for (produced, expected) in zip(got, want) {
+            worst = Swift.max(worst, Double(abs(produced - expected)) / Swift.max(scale, 1e-9))
+        }
+        #expect(worst < 5e-3, "gemm_f16w_f32a_exact drifted by \(worst) on \(shape)")
+    }
+
     /// The staging width is chosen on the host, and the rule is the one the
     /// kernel's vector load needs.
+    ///
+    /// Every case here carries a row, column or inner extent that keeps it off
+    /// the unchecked kernel, so that it tests the staging rule and nothing else.
     @Test func `a projection takes the wide staging only when its runs are aligned`() {
         // An inner extent that is not a multiple of four cannot start a run on a
         // boundary whatever the offset is.
-        #expect(TiledGEMM.float16Weights.kernel(inner: 30, weightOffset: 0)
+        #expect(TiledGEMM.float16Weights.kernel(inner: 30, weightOffset: 0, rows: 64, columns: 64)
             == .gemmFloat16WeightsNarrow)
-        #expect(TiledGEMM.float16Weights.kernel(inner: 32, weightOffset: 0)
+        #expect(TiledGEMM.float16Weights.kernel(inner: 32, weightOffset: 0, rows: 37, columns: 64)
             == .gemmFloat16Weights)
         // A `half4` needs eight bytes, a `float4` sixteen, and the same offset
         // therefore decides differently for the two element types.
-        #expect(TiledGEMM.float16Weights.kernel(inner: 32, weightOffset: 8)
+        #expect(TiledGEMM.float16Weights.kernel(inner: 32, weightOffset: 8, rows: 37, columns: 64)
             == .gemmFloat16Weights)
-        #expect(TiledGEMM.float16Weights.kernel(inner: 32, weightOffset: 4)
+        #expect(TiledGEMM.float16Weights.kernel(inner: 32, weightOffset: 4, rows: 64, columns: 64)
             == .gemmFloat16WeightsNarrow)
-        #expect(TiledGEMM.float32.kernel(inner: 32, weightOffset: 8) == .gemmFloat32Narrow)
-        #expect(TiledGEMM.float32.kernel(inner: 32, weightOffset: 16) == .gemmFloat32)
-        #expect(TiledGEMM.float16.kernel(inner: 32, weightOffset: 8) == .gemmFloat16)
+        #expect(TiledGEMM.float32.kernel(inner: 32, weightOffset: 8, rows: 64, columns: 64)
+            == .gemmFloat32Narrow)
+        #expect(TiledGEMM.float32.kernel(inner: 32, weightOffset: 16, rows: 64, columns: 64)
+            == .gemmFloat32)
+        #expect(TiledGEMM.float16.kernel(inner: 32, weightOffset: 8, rows: 64, columns: 64)
+            == .gemmFloat16)
+    }
+
+    /// The unchecked kernel is taken only when all three extents are exact, and
+    /// each of the three is separately load-bearing.
+    ///
+    /// **This is a memory-safety rule, not a tuning rule.** The kernel it selects
+    /// reads without testing, so a shape that reaches it wrongly reads past an
+    /// operand — quietly on a row edge, and off the end of the buffer on the last
+    /// row of the last k-block. Each of the three conditions is dropped once
+    /// here, because a rule written with `&&` is a rule that can lose a term
+    /// without any result changing.
+    @Test func `a projection takes the unchecked staging only when nothing has an edge`() {
+        let exact = TiledGEMM.float16Weights.kernel(
+            inner: 576, weightOffset: 0, rows: 512, columns: 576)
+        #expect(exact == .gemmFloat16WeightsExact)
+        // A row edge: the benchmark's second prompt chunk.
+        #expect(TiledGEMM.float16Weights.kernel(
+            inner: 576, weightOffset: 0, rows: 283, columns: 576) == .gemmFloat16Weights)
+        // A column edge.
+        #expect(TiledGEMM.float16Weights.kernel(
+            inner: 576, weightOffset: 0, rows: 512, columns: 100) == .gemmFloat16Weights)
+        // A reduction that is not a whole number of 32-deep blocks.
+        #expect(TiledGEMM.float16Weights.kernel(
+            inner: 592, weightOffset: 0, rows: 512, columns: 576) == .gemmFloat16Weights)
+        // An unaligned weight keeps the narrow staging, which has no unchecked
+        // twin however exact the extents are.
+        #expect(TiledGEMM.float16Weights.kernel(
+            inner: 576, weightOffset: 4, rows: 512, columns: 576) == .gemmFloat16WeightsNarrow)
+        // And the two families the per-operation path runs have none at all.
+        #expect(TiledGEMM.float32.kernel(inner: 64, weightOffset: 0, rows: 512, columns: 576)
+            == .gemmFloat32)
+        #expect(TiledGEMM.float16.kernel(inner: 64, weightOffset: 0, rows: 512, columns: 576)
+            == .gemmFloat16)
     }
 
     // MARK: - Argument tables

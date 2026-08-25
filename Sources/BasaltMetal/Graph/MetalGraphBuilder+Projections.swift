@@ -146,10 +146,18 @@ extension MetalGraphBuilder {
 
     /// The tiled `simdgroup_matrix` GEMM over a 64x64 output tile.
     ///
+    /// **The rows it is told about are the padded ones**, which is the whole
+    /// point of ``MetalGraphBuilder/activationBytes(of:)``: a threadgroup covers
+    /// 64 positions whether or not the chunk has them, so this is the difference
+    /// between a kernel that computes 320 rows and discards 37 under a bounds test
+    /// per staged load, and one that computes 320 rows and writes them into room
+    /// that was allocated for them. The dispatch is the same size either way.
+    ///
     /// - Complexity: O(1) to encode; O(*m* · *n* · *k*) arithmetic at run.
     private mutating func emitGEMM(
         _ node: GraphNode, weights: TensorView, inner: Int, rows: Int
     ) throws(EngineError) {
+        let padded = Self.paddedPositions(rows)
         let scheme = weights.quantisation
         let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
         let family: TiledGEMM
@@ -172,10 +180,23 @@ extension MetalGraphBuilder {
             family = .float16Weights
             weightBuffer = try unpackedHalf(weights)
         }
-        let kernel = family.kernel(inner: inner, weightOffset: Int(weightOffset))
+        let kernel = family.kernel(
+            inner: inner, weightOffset: Int(weightOffset), rows: padded, columns: columns)
 
         let source = try binding(of: node.inputs[0]).at(0)
         let output = try activation(node.output)
+        // **The one thing this kernel cannot be allowed to be wrong about.** It
+        // stages and stores whole 64-row tiles, and the unchecked twin does so
+        // without testing, so the two buffers must have room for `padded` rows
+        // and not for `rows`. They do, because ``activationBytes(of:)`` rounds
+        // the same axis this rounds — but the two agree only while a value's
+        // leading extent is its feature width and its element count is that many
+        // positions of it, which is a convention of the *lowering* and not of
+        // anything here. So it is checked rather than assumed: a shape that
+        // stopped agreeing would otherwise write past an activation and produce
+        // a fluent wrong answer.
+        try roomForPaddedRows(source.source, rows: padded, width: inner, of: node.output.name)
+        try roomForPaddedRows(.buffer(output), rows: padded, width: columns, of: node.output.name)
         steps.append(
             MetalGraphStep(
                 kernel: .fixed(kernel),
@@ -185,13 +206,32 @@ extension MetalGraphBuilder {
                 ],
                 payload: .gemm(
                     GEMMParams(
-                        rows: UInt32(rows), columns: UInt32(columns), inner: UInt32(inner)),
+                        rows: UInt32(padded), columns: UInt32(columns), inner: UInt32(inner)),
                     weightOffset: weightOffset),
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: MetalKernel.tileEdge),
-                    height: rows.dividedRoundingUp(by: MetalKernel.tileEdge), depth: 1),
+                    height: padded.dividedRoundingUp(by: MetalKernel.tileEdge), depth: 1),
                 writes: [.buffer(output)]))
+    }
+
+    /// Refuses a projection whose operand has no room for the padded rows its
+    /// tiles cover.
+    ///
+    /// - Throws: ``EngineError/allocationTooLarge(requested:limit:)`` naming the
+    ///   projection, which the planner reads as a request to split — so a shape
+    ///   this rule does not fit falls back to the per-operation path rather than
+    ///   corrupting a neighbouring activation.
+    /// - Complexity: O(1).
+    private func roomForPaddedRows(
+        _ source: MetalGraphStep.Source, rows: Int, width: Int, of projection: String
+    ) throws(EngineError) {
+        guard case .buffer(let slot) = source, slot < buffers.count else { return }
+        let needed = rows * width * TensorDataType.float32.byteWidth
+        guard buffers[slot].buffer.length >= needed else {
+            throw EngineError.allocationTooLarge(
+                requested: needed, limit: buffers[slot].buffer.length)
+        }
     }
 
     /// Unpacks a quantised weight matrix into a resident fp16 buffer, once.
