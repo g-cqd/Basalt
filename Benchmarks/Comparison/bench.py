@@ -232,11 +232,31 @@ def load_calibration() -> dict[str, Any] | None:
     return None
 
 
-def gate(state: dict[str, Any], calibration: dict[str, Any] | None) -> list[str]:
-    """Every reason the machine is unfit to measure on. Empty means fit."""
+def gate(
+    state: dict[str, Any],
+    calibration: dict[str, Any] | None,
+    *,
+    include_load_average: bool = True,
+) -> list[str]:
+    """Every reason the machine is unfit to measure on. Empty means fit.
+
+    `include_load_average` is off once measuring has begun. See below.
+    """
     problems: list[str] = []
 
-    if state["load_1"] >= MAX_LOAD_1:
+    # Load average is a *preflight* instrument and nothing else. Once this
+    # script is itself driving the workload -- and the 90-second soak exists
+    # precisely to drive it hard -- the one-minute average is dominated by the
+    # measurement, so re-checking it between repetitions refuses on load this
+    # script created. A run died exactly that way at load 2.78 with a 6% idle
+    # baseline, nominal thermals and AC power: every instrument that measures
+    # the machine said fit, and the one that measures our own queue said stop.
+    #
+    # What actually detects a competitor mid-run is the fixed-work probe below.
+    # It times a known quantity of work and compares it to calibration, so it
+    # reports delivered speed rather than inferring it from a queue length, and
+    # it cannot be fooled by the harness's own load.
+    if include_load_average and state["load_1"] >= MAX_LOAD_1:
         problems.append(
             f"1-minute load average is {state['load_1']:.2f}, needs to be under "
             f"{MAX_LOAD_1}. Earlier Basalt numbers were taken at 3.5-5.5 and are "
@@ -1117,7 +1137,7 @@ def measure_cell(
 
     for index in range(repetitions):
         before = read_die_state(calibration["probe_ns"] if calibration else 0)
-        problems = gate(before, calibration)
+        problems = gate(before, calibration, include_load_average=False)
         if problems and not dry_run:
             raise Refusal(
                 f"machine became unfit before {cell.engine} repetition {index}:\n  - "
@@ -1129,7 +1149,7 @@ def measure_cell(
         record["energy_whole_soc"] = json.loads(energy_json.read_text())
 
         after = read_die_state(calibration["probe_ns"] if calibration else 0)
-        after_problems = gate(after, calibration)
+        after_problems = gate(after, calibration, include_load_average=False)
         # Checked after as well as before: a daemon that woke up during the run
         # would otherwise contaminate the sample invisibly. The cell is marked
         # rather than silently dropped, so the record shows what happened.
