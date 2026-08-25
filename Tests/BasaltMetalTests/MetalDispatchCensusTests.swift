@@ -147,12 +147,13 @@ struct MetalDispatchCensusTests {
     static let decodeGroups = 332
     /// Launches a thirty-layer prompt chunk encodes.
     ///
-    /// Thirty more than a decode step and two fewer per block than the naive
-    /// sum, for two reasons that pull opposite ways: a chunk declines both
-    /// residual folds — ``MetalGraphFusion`` takes them only at one position,
-    /// where the projection is a GEMV — and it takes the *flash* attention
-    /// kernel, which is one launch where the split form is two.
-    static let prefillSteps = 482
+    /// Thirty *fewer* than a decode step, which is not obvious and is the sum of
+    /// three things pulling two ways: a chunk declines both backwards residual
+    /// folds — ``MetalGraphFusion`` takes those only at one position, where the
+    /// projection is a GEMV — but it folds both residuals *forwards* into the
+    /// normalisations that read them instead, and it takes the flash attention
+    /// kernel, which is one launch where the split form is three.
+    static let prefillSteps = 422
     /// Groups those fall into.
-    static let prefillGroups = 362
+    static let prefillGroups = 302
 }
