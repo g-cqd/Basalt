@@ -220,6 +220,101 @@ struct ArchitectureSupportTests {
         #expect(refusal(weights) == "key/value cache sharing across layers")
     }
 
+    // MARK: - Refused because the normalisations are in the wrong place
+
+    /// OLMo-2's block, as names: the two post-normalisations present and the two
+    /// pre-normalisations absent.
+    ///
+    /// Matches `llama_model_olmo2::load_arch_tensors` at llama.cpp `c060ca9`,
+    /// which creates `attn_post_norm` and `ffn_post_norm` and neither
+    /// `attn_norm` nor `ffn_norm`. EXAONE 4 builds the same four.
+    static func postNormalised(layers: Int = 2) throws -> ModelWeights {
+        var absent: Set<String> = []
+        var present: [String] = []
+        for layer in 0..<layers {
+            absent.formUnion(["blk.\(layer).attn_norm.weight", "blk.\(layer).ffn_norm.weight"])
+            present += [
+                "blk.\(layer).post_attention_norm.weight", "blk.\(layer).post_ffw_norm.weight",
+            ]
+        }
+        return try SyntheticWeights.llama(
+            architecture: "olmo2", layers: layers,
+            extraTensors: present, withoutTensors: absent)
+    }
+
+    @Test func `a post-normalised checkpoint is refused at the gate, by name`() throws {
+        // OLMo-2 used to load, resolve, build a graph and die on its first
+        // forward pass with `missingTensor("blk.0.attn_norm.weight")` — the
+        // wrong failure twice over: too late, and describing an absent file
+        // rather than an architecture this runtime has nowhere to put.
+        #expect(
+            refusal(try Self.postNormalised())
+                == "normalisation after the sub-block instead of before")
+    }
+
+    @Test func `a post-normalised block is found however deep it is`() throws {
+        // Named from the tensors, not from `general.architecture`. A refusal
+        // keyed on the family string would name OLMo-2 and miss EXAONE 4, which
+        // is already in this loader's rotary tables, and everything after it.
+        let weights = try SyntheticWeights.llama(
+            architecture: "exaone4", layers: 4,
+            extraTensors: ["blk.3.post_attention_norm.weight"],
+            withoutTensors: ["blk.3.attn_norm.weight"])
+        #expect(
+            refusal(weights) == "normalisation after the sub-block instead of before")
+    }
+
+    @Test func `a checkpoint with both normalisations is not post-normalised`() throws {
+        // The other direction, and the one that would quietly reject working
+        // models: Gemma 2 and Gemma 3 ship the post-normalisations *as well as*
+        // the pre-normalisations, and this runtime runs them.
+        let weights = try SyntheticWeights.llama(
+            architecture: "gemma3",
+            extraTensors: [
+                "blk.0.post_attention_norm.weight", "blk.0.post_ffw_norm.weight",
+            ])
+        #expect(refusal(weights) == nil)
+    }
+
+    // MARK: - Refused because the file does not hold what a block will read
+
+    @Test(
+        arguments: [
+            "blk.0.ffn_norm.weight", "blk.1.attn_norm.weight", "blk.0.ffn_gate.weight",
+            "blk.1.attn_output.weight",
+        ])
+    func `a tensor a block will read and the file lacks is refused at the gate`(
+        tensor: String
+    ) throws {
+        // The wider class the OLMo-2 refusal came out of. `LayerTensorNames`
+        // derives eight of its nine names from one lookup, so any checkpoint
+        // shaped even slightly differently resolved clean and threw from the
+        // middle of the first forward pass. `falcon`, `phi2`, `command-r`,
+        // `cohere2` and `plamo` all build no `ffn_norm` — attention and the
+        // feed-forward run in parallel off one normalisation — and `olmo`
+        // normalises with no gain at all.
+        //
+        // This one cannot name a feature, because it has not identified one: it
+        // knows only that the block is about to ask for a tensor that is not
+        // there. Naming the tensor at the gate is what it honestly knows.
+        let weights = try SyntheticWeights.llama(withoutTensors: [tensor])
+        #expect(throws: EngineError.missingTensor(name: tensor)) {
+            _ = try ArchitectureSupport(of: weights)
+        }
+    }
+
+    @Test func `a named shape is refused under its name rather than under a missing tensor`()
+        throws
+    {
+        // Ordering, asserted rather than assumed. A post-normalised checkpoint
+        // is missing `attn_norm.weight` too, and the tensor-completeness check
+        // would happily report that instead — which is true, unhelpful, and
+        // exactly the failure the named refusal replaced.
+        #expect(
+            refusal(try Self.postNormalised())
+                == "normalisation after the sub-block instead of before")
+    }
+
     @Test func `an empty vocabulary is refused rather than sampled from`() throws {
         let weights = try SyntheticWeights.llama(vocabularySize: 0)
         #expect(refusal(weights) == "an empty vocabulary")
@@ -305,6 +400,10 @@ struct ArchitectureSupportTests {
             (
                 "layer normalisation with a bias",
                 try SyntheticWeights.llama(extraTensors: ["blk.0.attn_norm.bias"])
+            ),
+            (
+                "normalisation after the sub-block instead of before",
+                try Self.postNormalised()
             ),
             (
                 "attention bias",
