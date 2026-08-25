@@ -28,6 +28,10 @@ struct MetalGraphBuilder {
     /// through a compile.
     let residentLimit: Int
 
+    /// Which values this region keeps in fp16, decided before anything is
+    /// allocated. See ``MetalNarrowing``.
+    var narrowing = MetalNarrowing(narrowed: [])
+
     var buffers: [MetalBufferBox] = []
     var steps: [MetalGraphStep] = []
     var slots: [String: Int] = [:]
@@ -53,16 +57,30 @@ struct MetalGraphBuilder {
 
     // MARK: - Buffers
 
-    /// Allocates or recycles an fp32 activation buffer for `value`, with room for
-    /// the positions a tiled GEMM rounds up to.
+    /// Allocates or recycles an activation buffer for `value`, with room for the
+    /// positions a tiled GEMM rounds up to.
+    ///
+    /// Two bytes an element for a value ``MetalNarrowing`` cleared, four for
+    /// everything else — and the pool does not care which, because it hands out
+    /// byte counts and smallest-fit already covers a region whose widths differ
+    /// by more than four times.
     ///
     /// - Complexity: O(*free buffers*); the driver zero-fills a new one.
     @discardableResult
     mutating func activation(_ value: GraphValue) throws(EngineError) -> Int {
-        let slot = try take(byteCount: Self.activationBytes(of: value.shape))
+        let slot = try take(
+            byteCount: Self.activationBytes(
+                of: value.shape, elementBytes: elementBytes(of: value.name)))
         slots[value.name] = slot
         shapes[value.name] = value.shape
         return slot
+    }
+
+    /// Bytes one element of `name` occupies in its activation buffer.
+    ///
+    /// - Complexity: O(1).
+    func elementBytes(of name: String) -> Int {
+        narrowing.element(of: name).byteWidth
     }
 
     /// Bytes an activation of `shape` is given.
@@ -92,14 +110,14 @@ struct MetalGraphBuilder {
     /// buy a GEMM that decode does not run.
     ///
     /// - Complexity: O(1).
-    static func activationBytes(of shape: TensorShape) -> Int {
+    static func activationBytes(
+        of shape: TensorShape, elementBytes: Int = TensorDataType.float32.byteWidth
+    ) -> Int {
         let elements = Swift.max(shape.elementCount, 1)
         let lead = Swift.max(shape.leadingDimension, 1)
         let positions = elements / lead
-        guard positions > 1, elements % lead == 0 else {
-            return elements * TensorDataType.float32.byteWidth
-        }
-        return lead * paddedPositions(positions) * TensorDataType.float32.byteWidth
+        guard positions > 1, elements % lead == 0 else { return elements * elementBytes }
+        return lead * paddedPositions(positions) * elementBytes
     }
 
     /// `positions` rounded up to a whole number of GEMM output tiles.

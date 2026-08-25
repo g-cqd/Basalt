@@ -305,12 +305,14 @@ struct MetalFlashAttentionTests {
         // spends three launches on attention where the graph has one node, so
         // fifteen a block, plus the final normalisation and the head.
         //
-        // A chunk cannot take those two folds: a residual is folded into a GEMV
-        // and not into a GEMM. It folds the gate, and it folds both residuals
-        // *forwards* into the normalisations that read them instead — also
-        // thirteen nodes — and spends *two* launches on attention, the append
-        // and this kernel. So fourteen a block, plus the normalisation and no
-        // head.
+        // A chunk cannot take those two backwards folds: a residual is folded
+        // into a GEMV and not into a GEMM. It folds both residuals *forwards*
+        // into the normalisations that read them instead, it folds the gated
+        // multiply into the up projection's epilogue rather than into the
+        // activation — which removes a launch the decode fold does not, because
+        // the up projection's output stops being written at all — and it spends
+        // *two* launches on attention, the append and this kernel. Twelve nodes,
+        // so thirteen a block, plus the normalisation and no head.
         //
         // Pinned rather than derived, and cross-checked: ``MetalDispatchCensusTests``
         // reaches the same two coefficients by differencing two depths, so a
@@ -319,7 +321,7 @@ struct MetalFlashAttentionTests {
         let decode = try await steps(atWidth: 1, head: "output.weight")
         let chunk = try await steps(atWidth: 24, head: nil)
         #expect(decode == 3 * 15 + 2)
-        #expect(chunk == 3 * 14 + 1)
+        #expect(chunk == 3 * 13 + 1)
     }
 
     @Test

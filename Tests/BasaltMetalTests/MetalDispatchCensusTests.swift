@@ -147,13 +147,25 @@ struct MetalDispatchCensusTests {
     static let decodeGroups = 332
     /// Launches a thirty-layer prompt chunk encodes.
     ///
-    /// Thirty *fewer* than a decode step, which is not obvious and is the sum of
-    /// three things pulling two ways: a chunk declines both backwards residual
+    /// Sixty *fewer* than a decode step, which is not obvious and is the sum of
+    /// four things pulling two ways: a chunk declines both backwards residual
     /// folds — ``MetalGraphFusion`` takes those only at one position, where the
     /// projection is a GEMV — but it folds both residuals *forwards* into the
-    /// normalisations that read them instead, and it takes the flash attention
-    /// kernel, which is one launch where the split form is three.
-    static let prefillSteps = 422
+    /// normalisations that read them instead; it takes the flash attention
+    /// kernel, which is one launch where the split form is three; and it folds
+    /// the gated feed-forward's multiply into the up projection's epilogue,
+    /// which a decode step declines.
+    static let prefillSteps = 392
     /// Groups those fall into.
+    ///
+    /// **Unmoved by the gated-projection fold, and that is the whole trade.**
+    /// The multiply's launch is gone, but the up projection now reads what the
+    /// gate projection wrote, so the two stop being co-dispatched and the
+    /// barrier that used to stand after the elementwise stands between them
+    /// instead. One launch and two passes over `feedForwardDimension ·
+    /// positions` are removed; the barrier count is exactly what it was. That
+    /// arithmetic is also why the same fold is declined at one position, where
+    /// there is no pass worth removing — see
+    /// ``MetalGraphFusion/gatedProjectionFold(at:of:readers:spoken:)``.
     static let prefillGroups = 302
 }

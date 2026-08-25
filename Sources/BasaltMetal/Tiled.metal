@@ -45,11 +45,15 @@
 //      with `simdgroup_store`, which writes a full 8x8 whatever the caller wants.
 #include <metal_stdlib>
 #include <metal_simdgroup_matrix>
+#include "Activation.h"
+#include "TiledEpilogue.h"
 #include "TiledStaging.h"
 using namespace metal;
 
-/// `m`, `n` and `k`. Declared here rather than in `Dense.metal` because only
-/// these three kernels read it.
+/// `m`, `n` and `k`.
+///
+/// Declared here rather than in `Dense.metal` because only these kernels read
+/// it.
 struct GEMMParams {
     uint rows;    // m
     uint columns; // n
@@ -87,13 +91,20 @@ struct GEMMParams {
 ///     branch, which is what the last of the three changes below is about, and
 ///     `4X` is the same argument carried one step further: see the note on the
 ///     exact kernel at the bottom.
-#define TILED_GEMM(name, source, weight, tile, bm, bn, bk, sgr, sgc, per)         \
+///   - gate: `1` for the twin whose epilogue scales the accumulator by an
+///     activation of buffer 5, `0` for the one that has no buffer 5 at all. A
+///     kernel property and not a flag, because a kernel that declares an
+///     argument no dispatch binds fails Metal's validation layer — which is the
+///     only automatic check that this module's kernels and its dispatches still
+///     agree.
+#define TILED_GEMM(name, source, weight, tile, bm, bn, bk, sgr, sgc, per, gate)   \
     kernel void name(                                                             \
         device const source *A [[buffer(0)]],                                     \
         device const uchar *weightBytes [[buffer(1)]],                            \
         device float *C [[buffer(2)]],                                            \
         constant GEMMParams &p [[buffer(3)]],                                     \
         constant uint &weightOffset [[buffer(4)]],                                \
+        GATE_PARAM(gate)                                                          \
         uint2 tg [[threadgroup_position_in_grid]],                                \
         uint simdgroup [[simdgroup_index_in_threadgroup]],                        \
         uint tid [[thread_index_in_threadgroup]],                                 \
@@ -165,6 +176,7 @@ struct GEMMParams {
                 const uint r = row0 + mine * ((bm) / (sgr)) + i * 8;              \
                 const uint c = col0 + minc * ((bn) / (sgc)) + j * 8;              \
                 if (whole) {                                                      \
+                    GATE_WHOLE(gate, acc[i][j], r, c, p.columns)                  \
                     simdgroup_store(                                              \
                         acc[i][j], C + (ulong)r * p.columns + c, p.columns,       \
                         ulong2(0, 0), false);                                     \
@@ -181,7 +193,8 @@ struct GEMMParams {
                 for (uint t = lane; t < 64; t += 32) {                            \
                     const uint rr = r + t / 8, cc = c + t % 8;                    \
                     if (rr < p.rows && cc < p.columns) {                          \
-                        C[(ulong)rr * p.columns + cc] = stage[simdgroup * 64 + t]; \
+                        C[(ulong)rr * p.columns + cc] = GATE_EDGE(                \
+                            gate, stage[simdgroup * 64 + t], rr, cc, p.columns);  \
                     }                                                             \
                 }                                                                 \
                 simdgroup_barrier(mem_flags::mem_threadgroup);                    \
@@ -294,22 +307,54 @@ struct GEMMParams {
 /// Left at a 16-deep reduction: the sweep above was run on the mixed-precision
 /// kernel a compiled region actually uses, and this one was not measured. The
 /// same change is very likely to pay here too, which is not a reason to make it.
-TILED_GEMM(gemm_f16, half, half, half, 64, 64, 16, 2, 2, 4)
-TILED_GEMM(gemm_f16_narrow, half, half, half, 64, 64, 16, 2, 2, 1)
+TILED_GEMM(gemm_f16, half, half, half, 64, 64, 16, 2, 2, 4, 0)
+TILED_GEMM(gemm_f16_narrow, half, half, half, 64, 64, 16, 2, 2, 1, 0)
 
 /// fp32 throughout, for an fp32 checkpoint and for every packing the
 /// per-operation path unpacks to fp32 before multiplying. Unmeasured, and so
 /// unchanged, for the reason above.
-TILED_GEMM(gemm_f32, float, float, float, 64, 64, 16, 2, 2, 4)
-TILED_GEMM(gemm_f32_narrow, float, float, float, 64, 64, 16, 2, 2, 1)
+TILED_GEMM(gemm_f32, float, float, float, 64, 64, 16, 2, 2, 4, 0)
+TILED_GEMM(gemm_f32_narrow, float, float, float, 64, 64, 16, 2, 2, 1, 0)
+
+/// The gated twins of the fp32 family.
+///
+/// **Here because a fold this backend plans must be a fold every packing can
+/// honour.** A projection whose weights are fp32 takes the family above, which
+/// has no unchecked twin and no narrow-activation twin — and if it had no gated
+/// twin either, ``MetalGraphFusion`` would plan a fold that
+/// ``TiledGEMM/kernel(inner:weightOffset:rows:columns:gating:)`` quietly
+/// answered with an *ungated* kernel. That does not fail: it drops the gate
+/// entirely and produces fluent text. Two instantiations are cheaper than a rule
+/// the planner has to remember.
+TILED_GEMM(gemm_f32_gated, float, float, float, 64, 64, 16, 2, 2, 4, 1)
+TILED_GEMM(gemm_f32_narrow_gated, float, float, float, 64, 64, 16, 2, 2, 1, 1)
 
 /// fp16 weights against **fp32 activations**, which is what a compiled prefill
 /// region runs: its activations are fp32 by contract and its resident weights
 /// are fp16 by residency. See the note on mixed precision above.
 ///
 /// 32 deep, which is the one thing the geometry sweep moved.
-TILED_GEMM(gemm_f16w_f32a, float, half, half, 64, 64, 32, 2, 2, 4)
-TILED_GEMM(gemm_f16w_f32a_narrow, float, half, half, 64, 64, 32, 2, 2, 1)
+TILED_GEMM(gemm_f16w_f32a, float, half, half, 64, 64, 32, 2, 2, 4, 0)
+TILED_GEMM(gemm_f16w_f32a_narrow, float, half, half, 64, 64, 32, 2, 2, 1, 0)
+
+/// fp16 weights against **fp16 activations**, for the values a region is allowed
+/// to keep narrow.
+///
+/// **The same kernel, with the widening deleted rather than moved.** Every
+/// instantiation above stages its activation as `half` whatever it arrives in,
+/// because that is what the matrix units multiply — so a projection whose
+/// operand is already `half` was converting a value it was about to round
+/// anyway. ``MetalNarrowing`` decides which operands those are, and the rule it
+/// applies is that *every* reader of the value is one of these: a normalisation
+/// read only by projections is exactly as narrow in memory as it already was in
+/// the multiply, so the region computes the same bits with half the activation
+/// traffic and four fewer conversions a thread a k-block.
+///
+/// Three twins for the three reasons the fp32 family has three: a vector load
+/// needs an inner extent that is a multiple of four, and a shape with no edge
+/// anywhere may delete the staging's bounds tests.
+TILED_GEMM(gemm_f16w_f16a, half, half, half, 64, 64, 32, 2, 2, 4, 0)
+TILED_GEMM(gemm_f16w_f16a_narrow, half, half, half, 64, 64, 32, 2, 2, 1, 0)
 
 /// The same kernel over a shape that has no edge anywhere: rows and columns both
 /// whole multiples of 64, and a reduction a whole number of 32-deep blocks long.
@@ -342,4 +387,24 @@ TILED_GEMM(gemm_f16w_f32a_narrow, float, half, half, 64, 64, 32, 2, 2, 1)
 ///
 /// and 172-175 ms of whole prefill to 161-164 across every checkpoint the
 /// comparison runs, alternated against the binary built before this pass.
-TILED_GEMM(gemm_f16w_f32a_exact, float, half, half, 64, 64, 32, 2, 2, 4X)
+TILED_GEMM(gemm_f16w_f32a_exact, float, half, half, 64, 64, 32, 2, 2, 4X, 0)
+
+/// The same promise for the narrow-activation family.
+TILED_GEMM(gemm_f16w_f16a_exact, half, half, half, 64, 64, 32, 2, 2, 4X, 0)
+
+// ------------------------------------------------------------- gated twins
+//
+// The same six, each scaling its accumulator by an activation of buffer 5 before
+// it stores. Six rather than one because the staging width, the edge and the
+// activation's element type are all kernel properties here, and being gated is a
+// fourth: an argument a kernel declares and a dispatch does not bind fails
+// Metal's validation layer, and validation is the only automatic check that this
+// module's kernels and its call sites still agree.
+//
+// A projection that is not gated does not reach these and pays nothing for them.
+TILED_GEMM(gemm_f16w_f32a_gated, float, half, half, 64, 64, 32, 2, 2, 4, 1)
+TILED_GEMM(gemm_f16w_f32a_narrow_gated, float, half, half, 64, 64, 32, 2, 2, 1, 1)
+TILED_GEMM(gemm_f16w_f32a_exact_gated, float, half, half, 64, 64, 32, 2, 2, 4X, 1)
+TILED_GEMM(gemm_f16w_f16a_gated, half, half, half, 64, 64, 32, 2, 2, 4, 1)
+TILED_GEMM(gemm_f16w_f16a_narrow_gated, half, half, half, 64, 64, 32, 2, 2, 1, 1)
+TILED_GEMM(gemm_f16w_f16a_exact_gated, half, half, half, 64, 64, 32, 2, 2, 4X, 1)

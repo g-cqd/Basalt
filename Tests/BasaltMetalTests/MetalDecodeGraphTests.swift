@@ -46,14 +46,15 @@ struct MetalDecodeGraphTests {
         backend: MetalBackend, storage: QuantisationScheme, layers: Int = 3, heads: Int = 6,
         keyValueHeads: Int = 2, headDimension: Int = 6, feedForward: Int = 14,
         capacity: Int = 24, pairing: RotaryPairing = .interleaved,
-        eviction: KeyValueCacheEviction = .refuse, prefillWidth: Int
+        eviction: KeyValueCacheEviction = .refuse, prefillWidth: Int,
+        weightStorage: TensorDataType = .float32
     ) async throws -> Setup? {
         var fixture = GraphFixtures(
             width: heads * headDimension, heads: heads, keyValueHeads: keyValueHeads,
             headDimension: headDimension, feedForward: feedForward, layers: layers,
             pairing: pairing)
         fixture.fill()
-        let weights = try fixture.build()
+        let weights = try fixture.build(storage: weightStorage)
         let oracle = BackendDispatcher(backends: [ReferenceBackend()])
         let mixed = BackendDispatcher(backends: [ReferenceBackend(), backend])
         let shape = try KeyValueCacheShape(
@@ -140,6 +141,40 @@ struct MetalDecodeGraphTests {
         // through 15, none of them a multiple of four, and a prefill that is not
         // one either.
         _ = try compare(setup, prefill: 7, decode: 9, tolerance: 2e-3)
+    }
+
+    /// The same comparison against **fp16 weights**, which is the only shape
+    /// that reaches two of this backend's newer paths.
+    ///
+    /// A projection whose weights are fp16 takes the mixed-precision GEMM
+    /// family, and that is what makes ``MetalNarrowing`` keep the two
+    /// normalisations in fp16 and what makes the gated feed-forward's multiply
+    /// land in the up projection's epilogue. Against fp32 weights neither
+    /// happens, so every other case in this suite exercises the wide, ungated
+    /// kernels and would pass with both of those paths broken.
+    ///
+    /// The oracle reads the same fp16 tensors, so the rounding under test is the
+    /// *activation's* and not the weights'.
+    ///
+    /// **The tolerance is an order of magnitude looser than every other case
+    /// here, and that is the point rather than a concession.** The oracle
+    /// multiplies fp32 activations by fp32-widened weights; this region
+    /// multiplies fp16 by fp16 on the matrix units. It always did — the staging
+    /// narrowed the operand whatever it arrived in — so what narrowing changes
+    /// is where the rounding happens and not whether it does, and the measured
+    /// worst here is 1.03e-2 relative with every argmax agreeing. What this
+    /// suite can check is that the region still chooses the same tokens; that
+    /// the narrowing changes no *byte* of the region's own output is checked
+    /// where it can be, by `bench.py verify` against llama.cpp's greedy text.
+    @Test
+    func `narrowed activations and a gated epilogue agree with the oracle`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        guard
+            let setup = try await setup(
+                backend: backend, storage: .none(.float16), prefillWidth: 7,
+                weightStorage: .float16)
+        else { return }
+        _ = try compare(setup, prefill: 7, decode: 9, tolerance: 2e-2)
     }
 
     @Test(arguments: [RotaryPairing.interleaved, .halved])

@@ -17,6 +17,7 @@
 // Every kernel reads and writes fp32 activations, matching the GEMV kernels
 // beside them, so a value passes between them with no conversion.
 #include <metal_stdlib>
+#include "Activation.h"
 using namespace metal;
 
 /// 256 threads, eight simdgroups of 32. The reduction kernels below carve
@@ -64,36 +65,55 @@ struct ElementwiseParams {
 /// right. That is the one deliberate numerical departure from the reference, it
 /// moves a normalised value by a few units in the last place, and what checks it
 /// is that greedy output over a whole model is unchanged.
-kernel void rms_norm(
-    device const float *x [[buffer(0)]],
-    device const float *gain [[buffer(1)]],
-    device float *y [[buffer(2)]],
-    constant NormParams &p [[buffer(3)]],
-    uint row [[threadgroup_position_in_grid]],
-    uint tid [[thread_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]],
-    uint sg [[simdgroup_index_in_threadgroup]]) {
-    if (row >= p.rowCount) { return; }
-    threadgroup float partial[FUSED_SIMDGROUPS];
-    device const float *source = x + (ulong)row * p.rowLength;
-    device float *destination = y + (ulong)row * p.rowLength;
-
-    float sum = 0.0f;
-    for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {
-        const float value = source[i];
-        sum = fma(value, value, sum);
+///
+/// ### Two of it, differing only in the type of the store
+///
+/// **The `_half` twin is not a precision decision this kernel takes.** A tiled
+/// GEMM stages its activation as `half` whatever it is handed — that is what the
+/// matrix units multiply — so a normalisation whose every reader is a projection
+/// was writing four bytes for a value that was rounded to two before it was
+/// used. Writing two is therefore *byte-identical*, not merely close: the same
+/// fp32 product is rounded once, by the same conversion, one step earlier.
+///
+/// It is a separate kernel rather than a flag because the store's type is the
+/// only difference and a flag would cost a branch in the hot loop, and because
+/// ``MetalNarrowing`` — not this file — is where the claim "every reader is a
+/// projection" is checked against the graph.
+#define RMS_NORM(name, out)                                                       \
+    kernel void name(                                                             \
+        device const float *x [[buffer(0)]],                                      \
+        device const float *gain [[buffer(1)]],                                   \
+        device out *y [[buffer(2)]],                                              \
+        constant NormParams &p [[buffer(3)]],                                     \
+        uint row [[threadgroup_position_in_grid]],                                \
+        uint tid [[thread_index_in_threadgroup]],                                 \
+        uint lane [[thread_index_in_simdgroup]],                                  \
+        uint sg [[simdgroup_index_in_threadgroup]]) {                             \
+        if (row >= p.rowCount) { return; }                                        \
+        threadgroup float partial[FUSED_SIMDGROUPS];                              \
+        device const float *source = x + (ulong)row * p.rowLength;                \
+        device out *destination = y + (ulong)row * p.rowLength;                   \
+                                                                                  \
+        float sum = 0.0f;                                                         \
+        for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {                 \
+            const float value = source[i];                                        \
+            sum = fma(value, value, sum);                                         \
+        }                                                                         \
+        sum = simd_sum(sum);                                                      \
+        if (lane == 0) { partial[sg] = sum; }                                     \
+        threadgroup_barrier(mem_flags::mem_threadgroup);                          \
+        float total = 0.0f;                                                       \
+        for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) { total += partial[s]; }      \
+                                                                                  \
+        const float scale = 1.0f / sqrt(total / (float)p.rowLength + p.epsilon);  \
+        for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {                 \
+            destination[i] = (out)(source[i] * scale                              \
+                                   * (p.hasGain != 0 ? gain[i] : 1.0f));          \
+        }                                                                         \
     }
-    sum = simd_sum(sum);
-    if (lane == 0) { partial[sg] = sum; }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    float total = 0.0f;
-    for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) { total += partial[s]; }
 
-    const float scale = 1.0f / sqrt(total / (float)p.rowLength + p.epsilon);
-    for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {
-        destination[i] = source[i] * scale * (p.hasGain != 0 ? gain[i] : 1.0f);
-    }
-}
+RMS_NORM(rms_norm, float)
+RMS_NORM(rms_norm_half, half)
 
 /// `a + b`, written out, and then that sum normalised — one launch for what a
 /// residual and the normalisation after it would otherwise take two.
@@ -117,42 +137,51 @@ kernel void rms_norm(
 /// The second loop reads `sum_out` at exactly the indices the thread wrote in
 /// the first, with the same `tid`-strided walk, so no barrier stands between
 /// them: a thread reads only its own stores.
-kernel void rms_norm_residual(
-    device const float *a [[buffer(0)]],
-    device const float *gain [[buffer(1)]],
-    device float *y [[buffer(2)]],
-    constant NormParams &p [[buffer(3)]],
-    device const float *b [[buffer(4)]],
-    device float *sum_out [[buffer(5)]],
-    uint row [[threadgroup_position_in_grid]],
-    uint tid [[thread_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]],
-    uint sg [[simdgroup_index_in_threadgroup]]) {
-    if (row >= p.rowCount) { return; }
-    threadgroup float partial[FUSED_SIMDGROUPS];
-    const ulong base = (ulong)row * p.rowLength;
-    device const float *left = a + base;
-    device const float *right = b + base;
-    device float *added = sum_out + base;
-    device float *destination = y + base;
-
-    float sum = 0.0f;
-    for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {
-        const float value = left[i] + right[i];
-        added[i] = value;
-        sum = fma(value, value, sum);
+/// **Only the normalised row narrows.** The sum stays fp32 in both twins,
+/// because it is read by the addition that ends the sub-block and by nothing
+/// that would round it — see ``MetalNarrowing``, which decides one value at a
+/// time and finds this one has a reader that is not a projection.
+#define RMS_NORM_RESIDUAL(name, out)                                              \
+    kernel void name(                                                             \
+        device const float *a [[buffer(0)]],                                      \
+        device const float *gain [[buffer(1)]],                                   \
+        device out *y [[buffer(2)]],                                              \
+        constant NormParams &p [[buffer(3)]],                                     \
+        device const float *b [[buffer(4)]],                                      \
+        device float *sum_out [[buffer(5)]],                                      \
+        uint row [[threadgroup_position_in_grid]],                                \
+        uint tid [[thread_index_in_threadgroup]],                                 \
+        uint lane [[thread_index_in_simdgroup]],                                  \
+        uint sg [[simdgroup_index_in_threadgroup]]) {                             \
+        if (row >= p.rowCount) { return; }                                        \
+        threadgroup float partial[FUSED_SIMDGROUPS];                              \
+        const ulong base = (ulong)row * p.rowLength;                              \
+        device const float *left = a + base;                                      \
+        device const float *right = b + base;                                     \
+        device float *added = sum_out + base;                                     \
+        device out *destination = y + base;                                       \
+                                                                                  \
+        float sum = 0.0f;                                                         \
+        for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {                 \
+            const float value = left[i] + right[i];                               \
+            added[i] = value;                                                     \
+            sum = fma(value, value, sum);                                         \
+        }                                                                         \
+        sum = simd_sum(sum);                                                      \
+        if (lane == 0) { partial[sg] = sum; }                                     \
+        threadgroup_barrier(mem_flags::mem_threadgroup);                          \
+        float total = 0.0f;                                                       \
+        for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) { total += partial[s]; }      \
+                                                                                  \
+        const float scale = 1.0f / sqrt(total / (float)p.rowLength + p.epsilon);  \
+        for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {                 \
+            destination[i] = (out)((left[i] + right[i]) * scale                   \
+                                   * (p.hasGain != 0 ? gain[i] : 1.0f));          \
+        }                                                                         \
     }
-    sum = simd_sum(sum);
-    if (lane == 0) { partial[sg] = sum; }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    float total = 0.0f;
-    for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) { total += partial[s]; }
 
-    const float scale = 1.0f / sqrt(total / (float)p.rowLength + p.epsilon);
-    for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {
-        destination[i] = (left[i] + right[i]) * scale * (p.hasGain != 0 ? gain[i] : 1.0f);
-    }
-}
+RMS_NORM_RESIDUAL(rms_norm_residual, float)
+RMS_NORM_RESIDUAL(rms_norm_residual_half, half)
 
 // ------------------------------------------------------------------- rotary
 
@@ -198,34 +227,9 @@ kernel void rope_apply(
 
 // -------------------------------------------------------------- elementwise
 
-/// The error function, which this Metal standard library does not provide.
-///
-/// Abramowitz & Stegun 7.1.26, whose stated worst absolute error is 1.5e-7 —
-/// at the noise floor of fp32 for a function bounded by one, and therefore
-/// invisible against the exact `erff` the reference implementation calls. The
-/// alternative was to refuse ``ActivationFunction/gelu`` in a compiled region
-/// and lose every checkpoint that uses the exact form; the alternative *within*
-/// the kernel, Winitzki's closed form, is 1e-4 and would be a different model.
-inline float error_function(float x) {
-    const float sign = x < 0.0f ? -1.0f : 1.0f;
-    const float a = abs(x);
-    const float t = 1.0f / fma(0.3275911f, a, 1.0f);
-    float polynomial = fma(1.061405429f, t, -1.453152027f);
-    polynomial = fma(polynomial, t, 1.421413741f);
-    polynomial = fma(polynomial, t, -0.284496736f);
-    polynomial = fma(polynomial, t, 0.254829592f);
-    return sign * (1.0f - polynomial * t * exp(-a * a));
-}
-
-/// `x · sigmoid(x)`, written as the reference writes it.
-inline float silu_of(float x) { return x / (1.0f + exp(-x)); }
-
-/// The exact error-function form. The tanh approximation some models were
-/// trained against differs by up to 0.003 absolute and is a different operation,
-/// refused by the lowering rather than substituted here.
-inline float gelu_of(float x) {
-    return 0.5f * x * (1.0f + error_function(x * 0.70710678f));
-}
+// `silu_of` and `gelu_of` are in `Activation.h`, beside the error function they
+// are built from, because the tiled GEMM's gated epilogue evaluates the same two
+// and a second copy is how "this fold changes no bit" quietly stops being true.
 
 /// Every pointwise node in one kernel, selected by `mode`.
 ///
@@ -259,6 +263,13 @@ kernel void elementwise(
     case 2: y[gid] = x - b[j]; break;
     case 3: y[gid] = silu_of(x); break;
     case 4: y[gid] = gelu_of(x); break;
+    // Mode 6 is the expression the tiled GEMM's gated epilogue also evaluates,
+    // and the two must agree to the bit: a projection whose multiply is folded
+    // into it must write what this kernel would have written. So both are
+    // spelled `silu_of(·) * ·` against the one definition in `Activation.h` —
+    // and the epilogue's activation is compiled in rather than selected, because
+    // a selection the compiler cannot fold contracts differently and that
+    // difference is a token. See `Tiled.metal`.
     case 6: y[gid] = silu_of(x) * b[j]; break;
     case 7: y[gid] = gelu_of(x) * b[j]; break;
     default: y[gid] = x; break;
