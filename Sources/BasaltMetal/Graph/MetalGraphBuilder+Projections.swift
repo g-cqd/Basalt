@@ -29,7 +29,7 @@ extension MetalGraphBuilder {
     /// - Complexity: O(1) to encode; O(*n* · *k*) bytes at run, plus one unpack
     ///   at compile for a quantised weight a batched region reads.
     mutating func emitMatmul(
-        _ node: GraphNode, residual: GraphNode?
+        _ node: GraphNode, residual: GraphNode?, gatedBy gated: [GraphNode] = []
     ) throws(EngineError) {
         guard node.inputs.count == 2 else {
             throw refusal("matmul \(node.output.name) takes two operands")
@@ -53,9 +53,22 @@ extension MetalGraphBuilder {
         }
         let rows = inputShape.elementCount / inner
         if rows == 1 {
+            guard gated.isEmpty else {
+                throw refusal(
+                    "matmul \(node.output.name) was planned with a gated epilogue at one "
+                        + "position, where the projection is a GEMV. The fold is declined there "
+                        + "on purpose — see MetalGraphFusion.gatedProjectionFold — so reaching "
+                        + "this means the plan and the emitter disagree")
+            }
             try emitGEMV(node, weights: weights, inner: inner, residual: residual)
         } else {
-            try emitGEMM(node, weights: weights, inner: inner, rows: rows)
+            guard residual == nil else {
+                throw refusal(
+                    "matmul \(node.output.name) was planned with a folded residual above one "
+                        + "position, where the projection is a tiled GEMM whose store goes "
+                        + "through threadgroup memory at the edges")
+            }
+            try emitGEMM(node, weights: weights, inner: inner, rows: rows, gatedBy: gated)
         }
     }
 
@@ -142,176 +155,6 @@ extension MetalGraphBuilder {
         return addend
     }
 
-    // MARK: - A batch of positions
-
-    /// The tiled `simdgroup_matrix` GEMM over a 64x64 output tile.
-    ///
-    /// **The rows it is told about are the padded ones**, which is the whole
-    /// point of ``MetalGraphBuilder/activationBytes(of:)``: a threadgroup covers
-    /// 64 positions whether or not the chunk has them, so this is the difference
-    /// between a kernel that computes 320 rows and discards 37 under a bounds test
-    /// per staged load, and one that computes 320 rows and writes them into room
-    /// that was allocated for them. The dispatch is the same size either way.
-    ///
-    /// - Complexity: O(1) to encode; O(*m* · *n* · *k*) arithmetic at run.
-    private mutating func emitGEMM(
-        _ node: GraphNode, weights: TensorView, inner: Int, rows: Int
-    ) throws(EngineError) {
-        let padded = Self.paddedPositions(rows)
-        let scheme = weights.quantisation
-        let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
-        let family: TiledGEMM
-        let weightBuffer: Int
-        var weightOffset: UInt32 = 0
-        switch scheme {
-        case .none(.float16):
-            let wrapped = try wrap(weights)
-            family = .float16Weights
-            weightBuffer = wrapped.buffer
-            weightOffset = UInt32(wrapped.offset)
-        case .none(.float32):
-            let wrapped = try wrap(weights)
-            family = .float32
-            weightBuffer = wrapped.buffer
-            weightOffset = UInt32(wrapped.offset)
-        default:
-            // Unpacked into a buffer of its own, so the weights begin at zero
-            // and the staging width turns only on the inner extent.
-            family = .float16Weights
-            weightBuffer = try unpackedHalf(weights)
-        }
-        let kernel = family.kernel(
-            inner: inner, weightOffset: Int(weightOffset), rows: padded, columns: columns)
-
-        let source = try binding(of: node.inputs[0]).at(0)
-        let output = try activation(node.output)
-        // **The one thing this kernel cannot be allowed to be wrong about.** It
-        // stages and stores whole 64-row tiles, and the unchecked twin does so
-        // without testing, so the two buffers must have room for `padded` rows
-        // and not for `rows`. They do, because ``activationBytes(of:)`` rounds
-        // the same axis this rounds — but the two agree only while a value's
-        // leading extent is its feature width and its element count is that many
-        // positions of it, which is a convention of the *lowering* and not of
-        // anything here. So it is checked rather than assumed: a shape that
-        // stopped agreeing would otherwise write past an activation and produce
-        // a fluent wrong answer.
-        try roomForPaddedRows(source.source, rows: padded, width: inner, of: node.output.name)
-        try roomForPaddedRows(.buffer(output), rows: padded, width: columns, of: node.output.name)
-        steps.append(
-            MetalGraphStep(
-                kernel: .fixed(kernel),
-                bindings: [
-                    source, MetalGraphStep.Binding(.buffer(weightBuffer), at: 1),
-                    MetalGraphStep.Binding(.buffer(output), at: 2),
-                ],
-                payload: .gemm(
-                    GEMMParams(
-                        rows: UInt32(padded), columns: UInt32(columns), inner: UInt32(inner)),
-                    weightOffset: weightOffset),
-                payloadIndex: 3,
-                threadgroups: MTLSize(
-                    width: columns.dividedRoundingUp(by: MetalKernel.tileEdge),
-                    height: padded.dividedRoundingUp(by: MetalKernel.tileEdge), depth: 1),
-                writes: [.buffer(output)]))
-    }
-
-    /// Refuses a projection whose operand has no room for the padded rows its
-    /// tiles cover.
-    ///
-    /// - Throws: ``EngineError/allocationTooLarge(requested:limit:)`` naming the
-    ///   projection, which the planner reads as a request to split — so a shape
-    ///   this rule does not fit falls back to the per-operation path rather than
-    ///   corrupting a neighbouring activation.
-    /// - Complexity: O(1).
-    private func roomForPaddedRows(
-        _ source: MetalGraphStep.Source, rows: Int, width: Int, of projection: String
-    ) throws(EngineError) {
-        guard case .buffer(let slot) = source, slot < buffers.count else { return }
-        let needed = rows * width * TensorDataType.float32.byteWidth
-        guard buffers[slot].buffer.length >= needed else {
-            throw EngineError.allocationTooLarge(
-                requested: needed, limit: buffers[slot].buffer.length)
-        }
-    }
-
-    /// Unpacks a quantised weight matrix into a resident fp16 buffer, once.
-    ///
-    /// Runs its own submission, which is free here and only here: this is
-    /// compile time, on the compile thread, and the alternative is encoding an
-    /// unpack before every batched projection inside the region — which would
-    /// re-read and re-write 268 MB for this model on every prefill chunk.
-    ///
-    /// - Throws: ``EngineError/unsupportedQuantisation(_:)`` for a packing no
-    ///   kernel decodes, or
-    ///   ``EngineError/allocationTooLarge(requested:limit:)`` when the unpacked
-    ///   matrix will not fit — the region is then refused by name and the caller
-    ///   keeps the per-operation path.
-    /// - Complexity: O(*n* · *k*) once.
-    private mutating func unpackedHalf(_ view: TensorView) throws(EngineError) -> Int {
-        guard let packing = MetalPacking.of(view.quantisation) else {
-            throw EngineError.unsupportedQuantisation(
-                "no Metal kernel unpacks \(view.quantisation) for a batched projection")
-        }
-        let bytes = view.elementCount * TensorDataType.float16.byteWidth
-        guard bytes <= allocationLimit else {
-            throw EngineError.allocationTooLarge(requested: bytes, limit: allocationLimit)
-        }
-        guard residentByteCount + activationByteCount + bytes <= residentLimit else {
-            throw EngineError.allocationTooLarge(
-                requested: residentByteCount + activationByteCount + bytes, limit: residentLimit)
-        }
-        guard let result = context.emptyBuffer(byteCount: bytes) else {
-            throw EngineError.allocationTooLarge(requested: bytes, limit: allocationLimit)
-        }
-        let planes = try siblingPlanes(of: view, needed: packing.hasSiblingPlanes)
-        let units = packing.unitCount(forElements: view.elementCount)
-        var parameters = DequantiseParams(
-            unitCount: UInt32(units), weightOffset: 0,
-            groupSize: UInt32(view.quantisation.blockElementCount), groupsPerRow: 0)
-
-        var failure: EngineError?
-        let wrapped: Void? = context.withDeviceBuffer(view.bytes) { packed, offset in
-            parameters.weightOffset = UInt32(offset)
-            failure = context.dispatch(
-                packing.dequantiseHalf,
-                threadgroups: units.dividedRoundingUp(
-                    by: packing.dequantiseHalf.threadsPerThreadgroup)
-            ) { encoder in
-                encoder.setBuffer(packed, offset: 0, index: 0)
-                encoder.setBuffer(result, offset: 0, index: 1)
-                unsafe encoder.setBytes(
-                    &parameters, length: MemoryLayout<DequantiseParams>.stride, index: 2)
-                if let planes {
-                    encoder.setBuffer(planes.scales, offset: 0, index: 3)
-                    encoder.setBuffer(planes.biases, offset: 0, index: 4)
-                }
-            }
-        }
-        if let failure { throw failure }
-        guard wrapped != nil else {
-            throw refusal("could not wrap \(view.descriptor.name) as an MTLBuffer")
-        }
-        buffers.append(MetalBufferBox(result))
-        residentByteCount += bytes
-        return buffers.count - 1
-    }
-
-    /// The scale and bias planes MLX stores beside the weights.
-    ///
-    /// - Complexity: O(*n*) in group count.
-    private func siblingPlanes(
-        of view: TensorView, needed: Bool
-    ) throws(EngineError) -> (scales: any MTLBuffer, biases: any MTLBuffer)? {
-        guard needed else { return nil }
-        guard let scaleBytes = view.scales, let biasBytes = view.biases,
-            let scales = context.copiedBuffer(scaleBytes),
-            let biases = context.copiedBuffer(biasBytes)
-        else {
-            throw EngineError.unsupportedQuantisation(
-                "\(view.descriptor.name) is \(view.quantisation) and has no scale or bias plane")
-        }
-        return (scales, biases)
-    }
 
     /// The GEMV kernel that reads `scheme` directly.
     ///

@@ -119,12 +119,26 @@ struct GraphFixtures {
     /// Writes the tensors to a temporary file and maps them.
     ///
     /// - Complexity: O(*weights*), one write and one map.
-    func build() throws -> ModelWeights {
+    /// - Parameter storage: what the weights are written as.
+    ///   ``TensorDataType/float16`` is not decoration: it is the element type
+    ///   that decides whether a compiled region takes the mixed-precision GEMM
+    ///   family, and therefore whether ``MetalNarrowing`` may keep a
+    ///   normalisation in fp16 at all. A suite that only ever built fp32 weights
+    ///   could not reach either.
+    func build(storage: TensorDataType = .float32) throws -> ModelWeights {
         var bytes = Data()
         var offsets: [(Tensor, Int)] = []
         for tensor in tensors {
             offsets.append((tensor, bytes.count))
             for value in tensor.values {
+                if storage == .float16 {
+                    var pattern = Float16(value).bitPattern.littleEndian
+                    for _ in 0..<2 {
+                        bytes.append(UInt8(truncatingIfNeeded: pattern))
+                        pattern >>= 8
+                    }
+                    continue
+                }
                 var pattern = value.bitPattern.littleEndian
                 for _ in 0..<4 {
                     bytes.append(UInt8(truncatingIfNeeded: pattern))
@@ -144,7 +158,7 @@ struct GraphFixtures {
                 TensorPlacement(
                     descriptor: try TensorDescriptor(
                         name: tensor.name, shape: try TensorShape(tensor.shape),
-                        quantisation: .none(.float32), dataOffset: offset),
+                        quantisation: .none(storage), dataOffset: offset),
                     file: file, baseOffset: 0))
         }
         return ModelWeights(

@@ -112,17 +112,34 @@ struct MetalGraphProgram: Sendable {
     ) throws(EngineError) -> MetalGraphProgram {
         var builder = MetalGraphBuilder(
             context: context, allocationLimit: allocationLimit, residentLimit: residentLimit)
+        // One reader analysis, three consumers. Both pre-passes below and every
+        // fold rule ask it who reads what; building it once is what let the folds
+        // stop being pairs.
+        let readers = MetalValueReaders(of: graph)
         // The fusion is decided first because the lifetimes depend on it: a
-        // folded pair is one dispatch, so the value between them is not a
-        // dependency any barrier has to express.
-        let fusion = MetalGraphFusion(of: graph)
+        // folded set is one dispatch, so the values inside it are not
+        // dependencies any barrier has to express.
+        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        let objections = fusion.objections(against: graph, readers: readers)
+        guard objections.isEmpty else {
+            throw EngineError.unsupportedOperation(
+                backend: MetalBackend.backendIdentifier.rawValue,
+                operation:
+                    "graph \(graph.name): the fusion plan is unsound and was refused rather than "
+                    + "emitted — \(objections.map(\.description).joined(separator: "; "))")
+        }
+        // After the fusion and before anything is allocated: a buffer's element
+        // type decides its size, and a value the fusion dropped never gets one.
+        builder.narrowing = MetalNarrowing(of: graph, readers: readers)
         builder.planLifetimes(of: graph, fusion: fusion)
         try builder.resolveInputs(of: graph)
         for (index, node) in graph.nodes.enumerated() {
-            let action = fusion.actions[index]
-            if action != .folded {
-                let next = index + 1 < graph.nodes.count ? graph.nodes[index + 1] : nil
-                try builder.emit(node, action: action, fused: action == .emit ? nil : next)
+            switch fusion.actions[index] {
+            case .folded: break
+            case .emit: try builder.emit(node)
+            case .fused(let fold):
+                try builder.emit(
+                    node, fold: fold.kind, absorbing: fold.absorbed.map { graph.nodes[$0] })
             }
             // After the emit, never before: a buffer returned first could be
             // handed straight back as this node's own destination, which would

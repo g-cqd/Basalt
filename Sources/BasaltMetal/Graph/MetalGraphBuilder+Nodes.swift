@@ -26,28 +26,34 @@ extension MetalGraphBuilder {
     static let simdgroupsPerThreadgroup = 8
 
     /// - Parameters:
-    ///   - action: what ``MetalGraphFusion`` decided about this node.
-    ///   - fused: the node after this one, when that node is being folded into
-    ///     this one's kernel.
+    ///   - fold: what ``MetalGraphFusion`` decided this node's launch also
+    ///     computes, or `nil` for a node emitted on its own.
+    ///   - absorbing: the nodes that fold names, in the order it names them.
+    ///     One for every kind but ``MetalGraphFusion/Fold/Kind/gatedProjection``,
+    ///     which takes the activation and then the multiply.
     /// - Complexity: O(1) steps per node — one, or three for attention.
     mutating func emit(
-        _ node: GraphNode, action: MetalGraphFusion.Action = .emit, fused: GraphNode? = nil
+        _ node: GraphNode, fold: MetalGraphFusion.Fold.Kind? = nil,
+        absorbing absorbed: [GraphNode] = []
     ) throws(EngineError) {
         switch node.operation {
-        case .matmul: try emitMatmul(node, residual: action == .residual ? fused : nil)
+        case .matmul:
+            try emitMatmul(
+                node, residual: fold == .residual ? absorbed.first : nil,
+                gatedBy: fold == .gatedProjection ? absorbed : [])
         case .rmsNorm: try emitNorm(node)
         case .rope: try emitRope(node)
         case .attention: try emitAttention(node)
         case .add:
-            if action == .residualNorm, let fused {
-                try emitResidualNorm(node, normalisedBy: fused)
+            if fold == .residualNorm, let norm = absorbed.first {
+                try emitResidualNorm(node, normalisedBy: norm)
             } else {
                 try emitElementwise(node, .add, operands: 2)
             }
         case .multiply: try emitElementwise(node, .multiply, operands: 2)
         case .subtract: try emitElementwise(node, .subtract, operands: 2)
-        case .silu: try emitActivation(node, .silu, gated: action == .gate ? fused : nil)
-        case .gelu: try emitActivation(node, .gelu, gated: action == .gate ? fused : nil)
+        case .silu: try emitActivation(node, .silu, gated: fold == .gate ? absorbed.first : nil)
+        case .gelu: try emitActivation(node, .gelu, gated: fold == .gate ? absorbed.first : nil)
         case .identity: try emitElementwise(node, .identity, operands: 1)
         case .softmax, .layerNorm, .reduceMean, .exponential, .absolute, .relu, .sigmoid, .tanh:
             throw refusal(
@@ -88,10 +94,11 @@ extension MetalGraphBuilder {
             gain = MetalGraphStep.Binding(.buffer(try materialise(view)), at: 1)
             hasGain = 1
         }
+        let narrow = narrowing.isNarrow(node.output.name)
         let output = try activation(node.output)
         steps.append(
             MetalGraphStep(
-                kernel: .fixed(.rmsNorm),
+                kernel: .fixed(narrow ? .rmsNormHalf : .rmsNorm),
                 bindings: [source, gain, MetalGraphStep.Binding(.buffer(output), at: 2)],
                 payload: .norm(
                     NormParams(
@@ -141,11 +148,12 @@ extension MetalGraphBuilder {
         // The sum first, because it is the earlier value: allocating in graph
         // order keeps the pool's assignment reproducible between two runs of the
         // same compiler.
+        let narrow = narrowing.isNarrow(norm.output.name)
         let sum = try activation(node.output)
         let normalised = try activation(norm.output)
         steps.append(
             MetalGraphStep(
-                kernel: .fixed(.rmsNormResidual),
+                kernel: .fixed(narrow ? .rmsNormResidualHalf : .rmsNormResidual),
                 bindings: [
                     left, gain, MetalGraphStep.Binding(.buffer(normalised), at: 2), right,
                     MetalGraphStep.Binding(.buffer(sum), at: 5),

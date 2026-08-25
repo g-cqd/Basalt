@@ -1,0 +1,215 @@
+import BasaltCore
+
+/// Which node shapes become which ``MetalGraphFusion/Fold``.
+///
+/// Split from ``MetalGraphFusion``, which owns the plan and its invariants, so
+/// that adding a fold is adding one function here and one line to the ordered
+/// list there — and so that the invariants are checked in a file that knows
+/// nothing about the shapes being recognised.
+///
+/// **Every recogniser returns a whole fold or nothing.** None of them may return
+/// a fold that ``MetalGraphFusion/objections(against:readers:)`` would reject:
+/// that check is a net under a lowering bug, not a filter these rules are
+/// allowed to lean on.
+extension MetalGraphFusion {
+    /// A residual add whose sum the next node normalises.
+    ///
+    /// **This is prefill's fold**, and it is the counterpart of
+    /// ``residualFold(at:of:readers:spoken:)`` rather than a competitor: at one
+    /// position a residual is folded backwards into the projection that produced
+    /// it, and above one position that projection is a tiled GEMM whose store
+    /// goes through threadgroup memory at the edges. So the add stays, and it is
+    /// folded *forwards* into the normalisation instead — which is a flat kernel
+    /// at every width and does not care.
+    ///
+    /// A bias add is excluded by ``GraphAttributes/rowLength``, as everywhere
+    /// else here: its right operand is one row broadcast over the batch, and this
+    /// kernel adds two values of the same extent.
+    ///
+    /// - Complexity: O(1).
+    static func residualNormFold(
+        at index: Int, of graph: ComputeGraph, spoken: [Bool]
+    ) -> Fold? {
+        let node = graph.nodes[index]
+        guard node.operation == .add, node.inputs.count == 2, node.attributes.rowLength == nil
+        else { return nil }
+        for operand in node.inputs where graph.constants[operand] != nil { return nil }
+        let next = index + 1
+        guard next < graph.nodes.count, !spoken[next] else { return nil }
+        let norm = graph.nodes[next]
+        guard norm.operation == .rmsNorm, norm.inputs.first == node.output.name,
+            norm.attributes.epsilon != nil
+        else { return nil }
+        // One kernel, one geometry: the sum it stores and the row it normalises
+        // are the same elements walked the same way, so the two shapes have to
+        // agree in both extents and not merely in their product.
+        guard norm.output.shape.elementCount == node.output.shape.elementCount,
+            norm.output.shape.leadingDimension == node.output.shape.leadingDimension
+        else { return nil }
+        // Nothing is dropped. The sum is stored, because the region reads it
+        // again at the end of the sub-block.
+        return Fold(kind: .residualNorm, host: index, absorbed: [next], dropped: [])
+    }
+
+    /// An activation whose only consumer is a multiply — the shape every gated
+    /// feed-forward has, when the projection feeding it cannot take the multiply
+    /// itself.
+    ///
+    /// - Complexity: O(1).
+    static func gateFold(
+        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
+    ) -> Fold? {
+        let node = graph.nodes[index]
+        guard node.operation == .silu || node.operation == .gelu else { return nil }
+        guard readers.useCount(of: node.output.name) == 1 else { return nil }
+        let next = index + 1
+        guard next < graph.nodes.count, !spoken[next] else { return nil }
+        let multiply = graph.nodes[next]
+        guard multiply.operation == .multiply, multiply.inputs.count == 2,
+            multiply.inputs.contains(node.output.name)
+        else { return nil }
+        // The other operand must be a value rather than a constant: this folds
+        // into the elementwise kernel's binary form, which reads the right
+        // operand from a device buffer the region wrote.
+        let other = multiply.inputs.first { $0 != node.output.name }
+        guard let other, graph.constants[other] == nil else { return nil }
+        guard multiply.output.shape.elementCount == node.output.shape.elementCount else {
+            return nil
+        }
+        return Fold(
+            kind: .gate, host: index, absorbed: [next], dropped: [node.output.name])
+    }
+
+    /// A projection whose only consumer adds a residual to it.
+    ///
+    /// - Complexity: O(1).
+    static func residualFold(
+        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
+    ) -> Fold? {
+        let node = graph.nodes[index]
+        guard isProjection(node, of: graph) else { return nil }
+        guard readers.useCount(of: node.output.name) == 1 else { return nil }
+        let next = index + 1
+        guard next < graph.nodes.count, !spoken[next] else { return nil }
+        let add = graph.nodes[next]
+        guard add.operation == .add, add.inputs.count == 2,
+            add.inputs.contains(node.output.name)
+        else { return nil }
+        // A bias add is excluded here rather than in the kernel: its right
+        // operand is a constant, and a constant is what the elementwise path
+        // materialises and broadcasts.
+        let other = add.inputs.first { $0 != node.output.name }
+        guard let other, graph.constants[other] == nil else { return nil }
+        // A broadcast add over a batch is not this shape. `rowLength` is only set
+        // on a bias, which is already excluded, but the check is written out so
+        // that adding a second broadcasting producer cannot reach the GEMV.
+        guard add.attributes.rowLength == nil else { return nil }
+        guard isOnePosition(node), add.output.shape.elementCount == node.output.shape.elementCount
+        else { return nil }
+        return Fold(
+            kind: .residual, host: index, absorbed: [next], dropped: [node.output.name])
+    }
+
+    /// A projection whose product an activation of an earlier value gates.
+    ///
+    /// **The fold the pairwise machinery could not spell.** A gated feed-forward
+    /// lowers to four nodes — `g = Wg · x`, `u = Wu · x`, `a = act(g)`,
+    /// `y = a · u` — and the launch worth removing is the last one, whose result
+    /// is the *up* projection's own output multiplied by something computed two
+    /// nodes later. So the host is the middle node, it absorbs two nodes that do
+    /// not touch it, and one of those reads a value from outside the fold. None
+    /// of that is a pair.
+    ///
+    /// What it buys is a launch and a value: `u` stops being written and stops
+    /// being read, which at a prompt chunk is two passes over
+    /// `feedForwardDimension · positions` floats per block. Measured on the
+    /// benchmark's 512-row chunk of SmolLM2-135M Q4_K_M, on AC power: the
+    /// feed-forward's projections and the multiply together take 83.6 ms
+    /// unfolded and 79.2 ms folded, and the 795-token prefill 164.2 ms against
+    /// 154.7 — with the narrowing below, which is worth about a fifth of that.
+    ///
+    /// **Exact.** The projection already accumulates in fp32 and already stored
+    /// `u` from that accumulator without rounding, so `act(g) · acc` multiplies
+    /// the same two fp32 numbers the elementwise kernel multiplied.
+    ///
+    /// **Declined at one position, which is the opposite of every other fold
+    /// here and is a measurement rather than a preference.** The gate and the up
+    /// projection read the same normalisation and write different buffers, so
+    /// they are independent and ``MetalGraphProgram/groups`` dispatches them
+    /// together. This fold makes the second read the first, which cuts a barrier
+    /// between two launches that were running side by side. At a prompt chunk
+    /// that costs nothing — each GEMM already fills the machine — and buys two
+    /// passes over `feedForwardDimension · positions`. At a decode step it buys
+    /// a launch and pays a barrier, which is a wash on the counts and a loss on
+    /// the overlap. ``gateFold(at:of:readers:spoken:)`` covers that width.
+    ///
+    /// - Complexity: O(1).
+    static func gatedProjectionFold(
+        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
+    ) -> Fold? {
+        let node = graph.nodes[index]
+        guard isProjection(node, of: graph), !isOnePosition(node) else { return nil }
+        // The product must go nowhere but the multiply, because the fold is what
+        // stops it being written at all.
+        guard readers.useCount(of: node.output.name) == 1,
+            let multiplyIndex = readers.readers(of: node.output.name).first,
+            !spoken[multiplyIndex]
+        else { return nil }
+        let multiply = graph.nodes[multiplyIndex]
+        guard multiply.operation == .multiply, multiply.inputs.count == 2,
+            multiply.attributes.rowLength == nil,
+            let activatedName = multiply.inputs.first(where: { $0 != node.output.name }),
+            readers.useCount(of: activatedName) == 1,
+            let activatedIndex = readers.producer(of: activatedName), !spoken[activatedIndex]
+        else { return nil }
+        let activation = graph.nodes[activatedIndex]
+        // **silu only, and that is a bit-exactness argument rather than a gap in
+        // the kernels.** The epilogue's activation is compiled in: selecting
+        // between two of them on a uniform costs a last-place difference against
+        // the elementwise kernel's constant-folded form, measured at 2324 of
+        // 16384 elements in ``MetalGatedGEMMTests``, and a last-place difference
+        // in a feed-forward is a token. Shipping the second activation is
+        // therefore a second family of six kernels for a checkpoint shape the
+        // comparison set does not contain — every model it runs is silu-gated,
+        // and the exact-gelu ones that exist take the pairwise
+        // ``gateFold(at:of:readers:spoken:)``, which removes the same launch it
+        // always did.
+        guard activation.operation == .silu, activation.inputs.count == 1 else { return nil }
+        // Both absorbed nodes are computed where the host stands, so what the
+        // activation reads has to already exist there. Everything else in the
+        // fold is produced by the fold.
+        guard let gateIndex = readers.producer(of: activation.inputs[0]), gateIndex < index
+        else { return nil }
+        // Emitted in the host's launch, so both must come after it in the graph
+        // and the multiply must come after the activation it reads.
+        guard index < activatedIndex, activatedIndex < multiplyIndex else { return nil }
+        // One epilogue, one geometry: the accumulator this scales, the activation
+        // it scales it by and the row it writes are the same elements.
+        guard multiply.output.shape.elementCount == node.output.shape.elementCount,
+            activation.output.shape.elementCount == node.output.shape.elementCount,
+            multiply.output.shape.leadingDimension == node.output.shape.leadingDimension
+        else { return nil }
+        return Fold(
+            kind: .gatedProjection, host: index, absorbed: [activatedIndex, multiplyIndex],
+            dropped: [node.output.name, activatedName])
+    }
+
+    /// Whether `node` is a linear projection against compiled-in weights.
+    ///
+    /// - Complexity: O(1).
+    private static func isProjection(_ node: GraphNode, of graph: ComputeGraph) -> Bool {
+        node.operation == .matmul && node.inputs.count == 2
+            && graph.constants[node.inputs[1]] != nil
+    }
+
+    /// Whether `node` writes exactly one position.
+    ///
+    /// Above one position a projection is a tiled GEMM whose store goes through
+    /// threadgroup memory at the edges, and the launch a backwards fold would
+    /// save is not what prefill spends its time on.
+    ///
+    /// - Complexity: O(1).
+    private static func isOnePosition(_ node: GraphNode) -> Bool {
+        node.output.shape.elementCount == node.output.shape.leadingDimension
+    }
+}

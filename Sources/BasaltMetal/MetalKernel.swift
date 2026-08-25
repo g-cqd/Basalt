@@ -31,6 +31,28 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// them per thread per k-block. See `Tiled.metal`.
     case gemmFloat16WeightsExact = "gemm_f16w_f32a_exact"
 
+    // The same three against an activation that is *already* fp16, for the
+    // values ``MetalNarrowing`` found are read by nothing but projections. The
+    // staging widened those to `half` anyway, so this family multiplies the same
+    // bits from half the bytes and four fewer conversions a thread a k-block.
+    case gemmFloat16Activation = "gemm_f16w_f16a"
+    case gemmFloat16ActivationNarrow = "gemm_f16w_f16a_narrow"
+    case gemmFloat16ActivationExact = "gemm_f16w_f16a_exact"
+
+    // And all six again, each scaling its accumulator by an activation of a
+    // value the region already computed before it stores — the epilogue that
+    // lets a gated feed-forward's multiply stop being a launch and stop
+    // materialising the up projection. See
+    // ``MetalGraphFusion/Fold/Kind/gatedProjection``.
+    case gemmFloat16WeightsGated = "gemm_f16w_f32a_gated"
+    case gemmFloat16WeightsNarrowGated = "gemm_f16w_f32a_narrow_gated"
+    case gemmFloat16WeightsExactGated = "gemm_f16w_f32a_exact_gated"
+    case gemmFloat16ActivationGated = "gemm_f16w_f16a_gated"
+    case gemmFloat16ActivationNarrowGated = "gemm_f16w_f16a_narrow_gated"
+    case gemmFloat16ActivationExactGated = "gemm_f16w_f16a_exact_gated"
+    case gemmFloat32Gated = "gemm_f32_gated"
+    case gemmFloat32NarrowGated = "gemm_f32_narrow_gated"
+
     case gemvQ4_0 = "gemv_q4_0"
     case gemvQ4_1 = "gemv_q4_1"
     case gemvQ5_0 = "gemv_q5_0"
@@ -74,8 +96,15 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     // shared command buffer. See `Fused.metal`.
     case rmsNorm = "rms_norm"
     /// A residual add and the normalisation that reads it, in one launch. See
-    /// ``MetalGraphFusion/Action/residualNorm``.
+    /// ``MetalGraphFusion/Fold/Kind/residualNorm``.
     case rmsNormResidual = "rms_norm_residual"
+    // The same two storing the normalised row as `half`, for a value
+    // ``MetalNarrowing`` found nothing but a tiled GEMM reads. Byte-identical:
+    // the GEMM's staging rounded that fp32 product to `half` before multiplying
+    // it, and this rounds the same product with the same conversion one step
+    // earlier.
+    case rmsNormHalf = "rms_norm_half"
+    case rmsNormResidualHalf = "rms_norm_residual_half"
     case rope = "rope_apply"
     case elementwise = "elementwise"
     case appendCacheFloat16 = "kv_append_f16"
@@ -122,7 +151,14 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .gemmFloat16, .gemmFloat32, .gemmFloat16Weights,
             .gemmFloat16Narrow, .gemmFloat32Narrow, .gemmFloat16WeightsNarrow,
-            .gemmFloat16WeightsExact: 128
+            .gemmFloat16WeightsExact,
+            .gemmFloat16Activation, .gemmFloat16ActivationNarrow,
+            .gemmFloat16ActivationExact,
+            .gemmFloat16WeightsGated, .gemmFloat16WeightsNarrowGated,
+            .gemmFloat16WeightsExactGated,
+            .gemmFloat16ActivationGated, .gemmFloat16ActivationNarrowGated,
+            .gemmFloat16ActivationExactGated,
+            .gemmFloat32Gated, .gemmFloat32NarrowGated: 128
         case .attentionFlashFloat16, .attentionFlashFloat32:
             FlashAttentionLayout.simdgroups * 32
         default: 256
@@ -180,29 +216,63 @@ enum TiledGEMM: Sendable {
     /// fp32 throughout.
     case float32
     /// fp16 weights against fp32 activations — what a compiled prefill region
-    /// runs.
+    /// runs for a value it keeps wide.
     case float16Weights
+    /// fp16 weights against an activation ``MetalNarrowing`` already narrowed.
+    /// The same arithmetic as ``float16Weights``, staged without a conversion.
+    case float16Activation
 
     /// Bytes the weight side's vector load must start on.
     private var weightVectorBytes: Int {
         switch self {
         case .float32: 16  // float4
-        case .float16, .float16Weights: 8  // half4
+        case .float16, .float16Weights, .float16Activation: 8  // half4
         }
     }
 
     /// The unchecked twin, and how deep a pass down the reduction it takes.
     ///
-    /// Only the family a compiled region runs has one. The per-operation path's
-    /// two dispatch a single GEMM per call at whatever shape the caller brought,
-    /// so a third pipeline each would be two more translations every process
-    /// loading this backend pays for and almost nothing would reach.
+    /// Only the families a compiled region runs have one. The per-operation
+    /// path's two dispatch a single GEMM per call at whatever shape the caller
+    /// brought, so a third pipeline each would be two more translations every
+    /// process loading this backend pays for and almost nothing would reach.
     private var exact: (kernel: MetalKernel, reductionBlock: Int)? {
         switch self {
         case .float16Weights: (.gemmFloat16WeightsExact, 32)
+        case .float16Activation: (.gemmFloat16ActivationExact, 32)
         case .float16, .float32: nil
         }
     }
+
+    /// The gated twin of each of this family's staging widths, and the
+    /// unchecked one where it has one.
+    ///
+    /// **Every family a compiled region can reach has one**, which is not
+    /// tidiness: ``MetalGraphFusion`` plans the fold from the graph, and a
+    /// family that answered `nil` here would be handed an *ungated* kernel and
+    /// would drop the gate entirely — a fluent wrong answer rather than a
+    /// failure. ``float16`` is the per-operation path's own kernel and no region
+    /// dispatches it; ``MetalGraphBuilder`` refuses rather than guessing if that
+    /// ever changes.
+    ///
+    /// - Complexity: O(1).
+    private var gated: (wide: MetalKernel, narrow: MetalKernel, exact: MetalKernel?)? {
+        switch self {
+        case .float16Weights:
+            (.gemmFloat16WeightsGated, .gemmFloat16WeightsNarrowGated,
+                .gemmFloat16WeightsExactGated)
+        case .float16Activation:
+            (.gemmFloat16ActivationGated, .gemmFloat16ActivationNarrowGated,
+                .gemmFloat16ActivationExactGated)
+        case .float32: (.gemmFloat32Gated, .gemmFloat32NarrowGated, nil)
+        case .float16: nil
+        }
+    }
+
+    /// Whether a gated epilogue exists for this family at all.
+    ///
+    /// - Complexity: O(1).
+    var hasGatedTwin: Bool { gated != nil }
 
     /// The kernel for a projection of `rows` positions by `columns` output
     /// features and inner extent `inner`, whose weights begin `weightOffset`
@@ -226,158 +296,38 @@ enum TiledGEMM: Sendable {
     /// reduction of 570 would stage four elements past the end of a row on its
     /// last k-block, and past the end of the *buffer* on its last row.
     ///
+    /// - Parameter gating: whether the epilogue scales the accumulator by an
+    ///   activation of buffer 5. A kernel property rather than a flag, because a
+    ///   kernel that declares an argument no dispatch binds fails Metal's
+    ///   validation layer — the only automatic check that this module's kernels
+    ///   and its call sites still agree.
     /// - Complexity: O(1).
-    func kernel(inner: Int, weightOffset: Int, rows: Int, columns: Int) -> MetalKernel {
+    func kernel(
+        inner: Int, weightOffset: Int, rows: Int, columns: Int, gating: Bool = false
+    ) -> MetalKernel {
         let wide = inner % 4 == 0 && weightOffset % weightVectorBytes == 0
-        if wide, let exact, rows % MetalKernel.tileEdge == 0,
-            columns % MetalKernel.tileEdge == 0, inner % exact.reductionBlock == 0
-        {
-            return exact.kernel
+        let unchecked =
+            wide && rows % MetalKernel.tileEdge == 0 && columns % MetalKernel.tileEdge == 0
+        if gating, let gated {
+            if unchecked, let exact, let uncheckedGate = gated.exact,
+                inner % exact.reductionBlock == 0
+            {
+                return uncheckedGate
+            }
+            return wide ? gated.wide : gated.narrow
         }
+        if unchecked, let exact, inner % exact.reductionBlock == 0 { return exact.kernel }
         switch self {
         case .float16: return wide ? .gemmFloat16 : .gemmFloat16Narrow
         case .float32: return wide ? .gemmFloat32 : .gemmFloat32Narrow
         case .float16Weights: return wide ? .gemmFloat16Weights : .gemmFloat16WeightsNarrow
-        }
-    }
-}
-
-/// How one quantisation scheme is decoded on the GPU.
-///
-/// The mapping is a type rather than two switches because the GEMV kernel, the
-/// dequantise kernel and the unit count must agree: `Q6_K`'s unit is one
-/// interleave position and `Q4_K`'s is a 64-weight sub-block pair, and a kernel
-/// dispatched with the other's unit count would read the right bytes into the
-/// wrong outputs — the failure that looks like a working model with a subtly
-/// wrong vocabulary.
-struct MetalPacking: Sendable {
-    let gemv: MetalKernel
-    let dequantise: MetalKernel
-
-    /// The same decoder writing fp16, for a compiled prefill region's resident
-    /// weights. Named beside the fp32 one so a packing cannot ship one without
-    /// the other.
-    let dequantiseHalf: MetalKernel
-
-    /// The same decoder reading the one row a token identifier names, or `nil`
-    /// for a packing whose scale and bias arrive in sibling tensors.
-    ///
-    /// **`nil` is a refusal with a reason and not an omission.** A sibling plane
-    /// is indexed by group rather than by byte, so a gather from an MLX table
-    /// needs two more offsets computed on the device from a token the host has
-    /// not seen — which is a second kernel family, not a parameter. A chained
-    /// decode declines such a checkpoint by name and it runs exactly as it did.
-    let gather: MetalKernel?
-
-    /// Weights one unit of work decodes.
-    let weightsPerUnit: Int
-
-    /// Whether the scale and bias arrive in sibling tensors rather than in the
-    /// block, which decides how many buffers the kernel is bound.
-    let hasSiblingPlanes: Bool
-
-    /// Units needed to cover `elements` weights.
-    ///
-    /// - Complexity: O(1).
-    func unitCount(forElements elements: Int) -> Int { elements / weightsPerUnit }
-
-    /// The packing for `scheme`, or `nil` when no kernel here reads it.
-    ///
-    /// **Every `weightsPerUnit` here is the number of weights four packed bytes
-    /// decode to**, and that is the whole reason the numbers look arbitrary.
-    /// Sizing the unit at four bytes is what makes lane `l` read the bytes
-    /// immediately after lane `l-1`: one warp-wide access becomes one contiguous
-    /// 128-byte run instead of thirty-two scattered ones. The first version of
-    /// this file used a whole block per unit — the obvious decomposition, and
-    /// correct — and ran Q4_K decode at 10 GB/s against a 55 GB/s roof.
-    ///
-    /// `nil` is not a failure: ``BackendCapabilities/supportedQuantisations``
-    /// reports exactly the schemes this returns a value for, so the dispatcher
-    /// routes an unreadable packing to a backend that can unpack it first.
-    ///
-    /// - Complexity: O(1).
-    static func of(_ scheme: QuantisationScheme) -> MetalPacking? {
-        switch scheme {
-        // Four nibble bytes: four low nibbles and the four high nibbles that are
-        // sixteen output positions further on.
-        case .q4_0:
-            MetalPacking(gemv: .gemvQ4_0, dequantise: .dequantiseQ4_0,
-                dequantiseHalf: .dequantiseHalfQ4_0, gather: .gatherQ4_0, weightsPerUnit: 8,
-                hasSiblingPlanes: false)
-        case .q4_1:
-            MetalPacking(gemv: .gemvQ4_1, dequantise: .dequantiseQ4_1,
-                dequantiseHalf: .dequantiseHalfQ4_1, gather: .gatherQ4_1, weightsPerUnit: 8,
-                hasSiblingPlanes: false)
-        case .q5_0:
-            MetalPacking(gemv: .gemvQ5_0, dequantise: .dequantiseQ5_0,
-                dequantiseHalf: .dequantiseHalfQ5_0, gather: .gatherQ5_0, weightsPerUnit: 8,
-                hasSiblingPlanes: false)
-        case .q5_1:
-            MetalPacking(gemv: .gemvQ5_1, dequantise: .dequantiseQ5_1,
-                dequantiseHalf: .dequantiseHalfQ5_1, gather: .gatherQ5_1, weightsPerUnit: 8,
-                hasSiblingPlanes: false)
-        // One byte per weight, so four bytes are four weights.
-        case .q8_0:
-            MetalPacking(gemv: .gemvQ8_0, dequantise: .dequantiseQ8_0,
-                dequantiseHalf: .dequantiseHalfQ8_0, gather: .gatherQ8_0, weightsPerUnit: 4,
-                hasSiblingPlanes: false)
-        // Four of the 128 nibble bytes, so one simdgroup covers a whole
-        // super-block's nibble plane in a single contiguous read.
-        case .q4_K:
-            MetalPacking(gemv: .gemvQ4_K, dequantise: .dequantiseQ4_K,
-                dequantiseHalf: .dequantiseHalfQ4_K, gather: .gatherQ4_K, weightsPerUnit: 8,
-                hasSiblingPlanes: false)
-        case .q5_K:
-            MetalPacking(gemv: .gemvQ5_K, dequantise: .dequantiseQ5_K,
-                dequantiseHalf: .dequantiseHalfQ5_K, gather: .gatherQ5_K, weightsPerUnit: 8,
-                hasSiblingPlanes: false)
-        // One interleave position: four outputs at strides of 32 inside a
-        // 128-weight half-block. The only decoder whose outputs are not a
-        // contiguous run, which is why it alone emits scalars.
-        case .q6_K:
-            MetalPacking(gemv: .gemvQ6_K, dequantise: .dequantiseQ6_K,
-                dequantiseHalf: .dequantiseHalfQ6_K, gather: .gatherQ6_K, weightsPerUnit: 4,
-                hasSiblingPlanes: false)
-        case .mlxAffine(let bits, let groupSize):
-            switch bits {
-            // A group must divide into whole four-byte units, which every group
-            // size MLX actually writes — 32, 64, 128 — does.
-            case 4 where groupSize % 8 == 0:
-                MetalPacking(gemv: .gemvMLX4, dequantise: .dequantiseMLX4,
-                    dequantiseHalf: .dequantiseHalfMLX4, gather: nil, weightsPerUnit: 8,
-                    hasSiblingPlanes: true)
-            case 8 where groupSize % 4 == 0:
-                MetalPacking(gemv: .gemvMLX8, dequantise: .dequantiseMLX8,
-                    dequantiseHalf: .dequantiseHalfMLX8, gather: nil, weightsPerUnit: 4,
-                    hasSiblingPlanes: true)
-            default: nil
-            }
-        // Decoded on the CPU only, for now. `nil` here is the documented way to
-        // say that: the dispatcher routes these to a backend that unpacks them
-        // rather than failing, so the checkpoint runs. A lattice decoder is a
-        // dependent load per group of weights — a scattered read into an 8 KiB
-        // table, not the contiguous four-byte run the comment above is built
-        // around — so the packing that makes the K-quant kernels fast does not
-        // carry over and a GPU version is its own piece of work, with its own
-        // measurement.
-        case .q3_K, .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS: nil
-        case .none, .opaque: nil
+        case .float16Activation:
+            return wide ? .gemmFloat16Activation : .gemmFloat16ActivationNarrow
         }
     }
 
-    /// The schemes these kernels read directly.
+    /// Whether this family reads an activation that is already `half`.
     ///
-    /// Spelled as a stored set rather than derived by filtering every possible
-    /// scheme because ``QuantisationScheme/mlxAffine(bits:groupSize:)`` carries
-    /// free integers and so has no finite case list.
-    static let supported: Set<QuantisationScheme> = [
-        .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q4_K, .q5_K, .q6_K,
-        .mlxAffine(bits: 4, groupSize: 32),
-        .mlxAffine(bits: 4, groupSize: 64),
-        .mlxAffine(bits: 4, groupSize: 128),
-        .mlxAffine(bits: 8, groupSize: 32),
-        .mlxAffine(bits: 8, groupSize: 64),
-        .mlxAffine(bits: 8, groupSize: 128),
-        .none(.float16), .none(.float32),
-    ]
+    /// - Complexity: O(1).
+    var readsHalfActivation: Bool { self == .float16 || self == .float16Activation }
 }

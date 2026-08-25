@@ -1,0 +1,286 @@
+import BasaltCore
+import Testing
+
+@testable import BasaltMetal
+
+/// The fold planner and the rules that make its generality safe.
+///
+/// **Tested on the mechanism, not through the wins it was built for.** A fold
+/// that reads a value before the launch that writes it does not crash and does
+/// not fail a shape check — it produces fluent text, thirty blocks deep, on one
+/// architecture. So the invariants are stated as
+/// ``MetalGraphFusion/Objection``s and this suite hands the checker plans no
+/// recogniser would ever build, one per objection, and requires each to be named
+/// rather than merely rejected.
+///
+/// Nothing here touches a GPU: a plan is a function of a ``ComputeGraph`` and a
+/// ``MetalValueReaders``, both of which are ordinary values.
+@Suite("Metal graph fusion")
+struct MetalGraphFusionTests {
+    /// A value of `[width, tokens]`.
+    ///
+    /// - Complexity: O(1).
+    private func value(_ name: String, _ width: Int, _ tokens: Int) throws -> GraphValue {
+        GraphValue(
+            name: name, shape: try TensorShape([width, tokens]), dataType: .float32)
+    }
+
+    /// One node.
+    ///
+    /// - Complexity: O(1).
+    private func node(
+        _ operation: GraphOperation, _ inputs: [String], _ output: GraphValue,
+        _ attributes: GraphAttributes = GraphAttributes()
+    ) -> GraphNode {
+        GraphNode(operation: operation, inputs: inputs, output: output, attributes: attributes)
+    }
+
+    /// A gated feed-forward's four nodes, at `tokens` positions: two projections
+    /// off one normalised row, an activation, and the multiply that ends it.
+    ///
+    /// The shape every recogniser here is about, written out rather than lowered
+    /// from a checkpoint so that a test can perturb one node of it.
+    ///
+    /// - Complexity: O(1).
+    private func feedForward(tokens: Int) throws -> ComputeGraph {
+        let width = 8
+        let inner = 4
+        let normalised = try value("x", inner, tokens)
+        let view = try MetalFixtures.tensor(
+            shape: [inner, width], scheme: .none(.float32), seed: 7, name: "w")
+        return ComputeGraph(
+            name: "ff", inputs: [normalised], outputs: [try value("y", width, tokens)],
+            constants: ["wg": view, "wu": view],
+            nodes: [
+                node(
+                    .matmul, ["x", "wg"], try value("g", width, tokens),
+                    GraphAttributes(transposeRight: true)),
+                node(
+                    .matmul, ["x", "wu"], try value("u", width, tokens),
+                    GraphAttributes(transposeRight: true)),
+                node(.silu, ["g"], try value("a", width, tokens)),
+                node(.multiply, ["a", "u"], try value("y", width, tokens)),
+            ])
+    }
+
+    // MARK: - What the planner finds
+
+    /// The fold the pairwise machinery could not express: a host in the middle,
+    /// two absorbed nodes that do not touch it, and one of them reading a value
+    /// from outside the fold.
+    @Test("a gated feed-forward folds into the up projection above one position")
+    func gatedProjectionIsPlanned() throws {
+        let graph = try feedForward(tokens: 16)
+        let readers = MetalValueReaders(of: graph)
+        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        guard case .fused(let fold) = fusion.actions[1] else {
+            Issue.record("the up projection is not a fold host: \(fusion.actions)")
+            return
+        }
+        #expect(fold.kind == .gatedProjection)
+        #expect(fold.host == 1)
+        #expect(fold.absorbed == [2, 3])
+        #expect(Set(fold.dropped) == ["u", "a"])
+        #expect(fusion.actions[0] == .emit)
+        #expect(fusion.actions[2] == .folded)
+        #expect(fusion.actions[3] == .folded)
+        #expect(fusion.objections(against: graph, readers: readers).isEmpty)
+    }
+
+    /// At one position the same four nodes take the pairwise gate fold instead,
+    /// which keeps the two projections independent.
+    @Test("at one position the pairwise gate fold takes it")
+    func onePositionKeepsTheGateFold() throws {
+        let graph = try feedForward(tokens: 1)
+        let readers = MetalValueReaders(of: graph)
+        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        #expect(fusion.actions[0] == .emit)
+        #expect(fusion.actions[1] == .emit)
+        guard case .fused(let fold) = fusion.actions[2] else {
+            Issue.record("the activation is not a fold host: \(fusion.actions)")
+            return
+        }
+        #expect(fold.kind == .gate)
+        #expect(fold.absorbed == [3])
+        #expect(fusion.objections(against: graph, readers: readers).isEmpty)
+    }
+
+    /// A second reader of the projection's product means the product must exist,
+    /// so the fold that stops writing it is declined.
+    @Test("a projection read twice is not folded away")
+    func aSecondReaderDeclinesTheFold() throws {
+        let base = try feedForward(tokens: 16)
+        let graph = ComputeGraph(
+            name: base.name, inputs: base.inputs,
+            outputs: base.outputs + [try value("u", 8, 16)],
+            constants: base.constants, nodes: base.nodes)
+        let readers = MetalValueReaders(of: graph)
+        #expect(readers.useCount(of: "u") == 2)
+        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        // The up projection keeps its launch and its output.
+        #expect(fusion.actions[1] == .emit)
+        // And the multiply falls back to the pairwise fold, which drops the
+        // activation and not the product.
+        guard case .fused(let fold) = fusion.actions[2] else {
+            Issue.record("the activation should still take the pairwise fold")
+            return
+        }
+        #expect(fold.kind == .gate)
+        #expect(fold.dropped == ["a"])
+        #expect(fusion.objections(against: graph, readers: readers).isEmpty)
+    }
+
+    // MARK: - What the checker refuses
+
+    /// The objection the whole checker exists for: a launch that computes a node
+    /// whose operand is written after it.
+    @Test("a fold that reads a value written after it is named")
+    func operandNotYetWritten() throws {
+        let graph = try feedForward(tokens: 16)
+        let readers = MetalValueReaders(of: graph)
+        // Host the *gate* projection and absorb the activation, which reads the
+        // gate's own output — legal — and the multiply, which reads `u`, written
+        // by node 1 and therefore after this launch stands.
+        let plan = MetalGraphFusion(actions: [
+            .fused(
+                MetalGraphFusion.Fold(
+                    kind: .gatedProjection, host: 0, absorbed: [2, 3], dropped: ["g", "a"])),
+            .emit, .folded, .folded,
+        ])
+        #expect(
+            plan.objections(against: graph, readers: readers)
+                .contains(.operandNotYetWritten(host: 0, node: 3, operand: "u")))
+    }
+
+    /// A launch may only stop writing a value it was going to write.
+    ///
+    /// `g` is produced by the gate projection, which this fold does not contain,
+    /// so dropping it would delete a value nobody in the fold computes — even
+    /// though every *reader* of it happens to be inside.
+    @Test("a dropped value the fold does not produce is named")
+    func droppedFromOutside() throws {
+        let graph = try feedForward(tokens: 16)
+        let readers = MetalValueReaders(of: graph)
+        let plan = MetalGraphFusion(actions: [
+            .emit,
+            .fused(
+                MetalGraphFusion.Fold(
+                    kind: .gatedProjection, host: 1, absorbed: [2, 3], dropped: ["u", "a", "g"])),
+            .folded, .folded,
+        ])
+        let objections = plan.objections(against: graph, readers: readers)
+        #expect(objections.contains(.droppedFromOutside(host: 1, value: "g")))
+        // And the two legitimate drops draw no objection of either kind.
+        #expect(!objections.contains(.droppedFromOutside(host: 1, value: "u")))
+        #expect(!objections.contains(.droppedButStillRead(host: 1, value: "a")))
+    }
+
+    /// A value the launch stops writing must have no reader outside it.
+    @Test("a dropped value something outside the fold reads is named")
+    func droppedButStillRead() throws {
+        let graph = try feedForward(tokens: 16)
+        let readers = MetalValueReaders(of: graph)
+        // The gate projection hosting nothing, but declining to write its own
+        // product — which the activation, outside the fold, still reads.
+        let plan = MetalGraphFusion(actions: [
+            .fused(MetalGraphFusion.Fold(kind: .gate, host: 0, absorbed: [], dropped: ["g"])),
+            .emit, .emit, .emit,
+        ])
+        #expect(
+            plan.objections(against: graph, readers: readers)
+                .contains(.droppedButStillRead(host: 0, value: "g")))
+    }
+
+    /// A value the region hands back is read by the boundary, which no fold sees.
+    @Test("a dropped value the region returns is named")
+    func droppedValueEscapes() throws {
+        let graph = try feedForward(tokens: 16)
+        let readers = MetalValueReaders(of: graph)
+        let plan = MetalGraphFusion(actions: [
+            .emit,
+            .fused(
+                MetalGraphFusion.Fold(
+                    kind: .gatedProjection, host: 1, absorbed: [2, 3], dropped: ["u", "a", "y"])),
+            .folded, .folded,
+        ])
+        #expect(
+            plan.objections(against: graph, readers: readers)
+                .contains(.droppedButStillRead(host: 1, value: "y")))
+    }
+
+    /// A node the plan says is folded and no fold computes would simply not run.
+    @Test("a node folded by nobody is named")
+    func foldedByNobody() throws {
+        let graph = try feedForward(tokens: 16)
+        let readers = MetalValueReaders(of: graph)
+        let plan = MetalGraphFusion(actions: [.emit, .emit, .folded, .emit])
+        #expect(
+            plan.objections(against: graph, readers: readers).contains(.foldedByNobody(node: 2)))
+    }
+
+    /// A node absorbed by a fold and still emitted on its own would run twice.
+    @Test("a node absorbed and still emitted is named")
+    func absorbedButNotFolded() throws {
+        let graph = try feedForward(tokens: 16)
+        let readers = MetalValueReaders(of: graph)
+        let plan = MetalGraphFusion(actions: [
+            .emit,
+            .fused(
+                MetalGraphFusion.Fold(
+                    kind: .gatedProjection, host: 1, absorbed: [2, 3], dropped: ["u", "a"])),
+            .emit, .folded,
+        ])
+        #expect(
+            plan.objections(against: graph, readers: readers)
+                .contains(.absorbedButNotFolded(node: 2, host: 1)))
+    }
+
+    /// Two folds claiming one node, a fold claiming itself, and a fold naming a
+    /// node the graph does not have.
+    @Test("the structural objections are named")
+    func structuralObjections() throws {
+        let graph = try feedForward(tokens: 16)
+        let readers = MetalValueReaders(of: graph)
+        let plan = MetalGraphFusion(actions: [
+            .fused(MetalGraphFusion.Fold(kind: .gate, host: 0, absorbed: [2], dropped: [])),
+            .fused(
+                MetalGraphFusion.Fold(
+                    kind: .gate, host: 1, absorbed: [1, 2, 9], dropped: [])),
+            .folded, .emit,
+        ])
+        let objections = plan.objections(against: graph, readers: readers)
+        #expect(objections.contains(.absorbedTwice(node: 2, by: 0, and: 1)))
+        #expect(objections.contains(.absorbedItsHost(host: 1)))
+        #expect(objections.contains(.absorbedOutOfRange(host: 1, node: 9)))
+    }
+
+    /// A plan of the wrong length is refused before anything else is read.
+    @Test("a plan that does not cover the graph is named")
+    func wrongLength() throws {
+        let graph = try feedForward(tokens: 16)
+        let readers = MetalValueReaders(of: graph)
+        let plan = MetalGraphFusion(actions: [.emit, .emit])
+        #expect(
+            plan.objections(against: graph, readers: readers)
+                == [.wrongLength(actions: 2, nodes: 4)])
+    }
+
+    // MARK: - The reader analysis underneath
+
+    /// The two counts are different questions and give different answers.
+    @Test("uses and readers are counted differently")
+    func usesAndReaders() throws {
+        let graph = try feedForward(tokens: 16)
+        let readers = MetalValueReaders(of: graph)
+        // `x` feeds both projections: two nodes, two slots.
+        #expect(readers.readers(of: "x") == [0, 1])
+        #expect(readers.useCount(of: "x") == 2)
+        // `y` is read by no node and handed back, so it has a use and no reader.
+        #expect(readers.readers(of: "y").isEmpty)
+        #expect(readers.useCount(of: "y") == 1)
+        #expect(readers.producer(of: "y") == 3)
+        #expect(readers.producer(of: "x") == nil)
+        #expect(readers.isPrivate("u", to: [1, 2, 3]))
+        #expect(!readers.isPrivate("y", to: [1, 2, 3]))
+    }
+}
