@@ -14,6 +14,15 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// region runs; see `Dense.metal`.
     case gemmFloat16Weights = "gemm_f16w_f32a"
 
+    // The same three staging one element at a time, for the shapes a vector load
+    // cannot reach. A separate kernel rather than a branch inside the one above:
+    // both staging widths compiled into one body cost every dispatch the
+    // register budget of the wider, which measured 10 ms of a 148 ms prefill.
+    // ``TiledGEMM`` is where the choice is made. See `Tiled.metal`.
+    case gemmFloat16Narrow = "gemm_f16_narrow"
+    case gemmFloat32Narrow = "gemm_f32_narrow"
+    case gemmFloat16WeightsNarrow = "gemm_f16w_f32a_narrow"
+
     case gemvQ4_0 = "gemv_q4_0"
     case gemvQ4_1 = "gemv_q4_1"
     case gemvQ5_0 = "gemv_q5_0"
@@ -84,7 +93,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// kernels carve threadgroup memory by simdgroup and assume eight of them.
     var threadsPerThreadgroup: Int {
         switch self {
-        case .gemmFloat16, .gemmFloat32, .gemmFloat16Weights: 128
+        case .gemmFloat16, .gemmFloat32, .gemmFloat16Weights,
+            .gemmFloat16Narrow, .gemmFloat32Narrow, .gemmFloat16WeightsNarrow: 128
         case .attentionFlashFloat16, .attentionFlashFloat32:
             FlashAttentionLayout.simdgroups * 32
         default: 256
@@ -101,11 +111,81 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
         self == .attentionFlashFloat16 || self == .attentionFlashFloat32
     }
 
+    /// Buffer indices a GEMV dispatch must bind something at even when it has
+    /// nothing to put there.
+    ///
+    /// **Index 6 is the residual, and every GEMV kernel declares it whether or
+    /// not the step folding a residual add exists.** A compute encoder tolerates
+    /// an index no dispatch names — the slot simply keeps whatever the step
+    /// before left in it — so a missing binding here changes no result and is
+    /// invisible in every test that checks one. What it does do is fail Metal's
+    /// validation layer, which means the layer cannot be left on; and validation
+    /// is the only automatic check that a kernel's arguments and its dispatch
+    /// still agree, on a project whose correctness claim is byte-exactness.
+    ///
+    /// So the placeholder is bound, and this is the list the dispatch iterates
+    /// rather than a literal at the call site — because the failure mode is a
+    /// kernel gaining an argument that the call site is never updated for, and a
+    /// list is something a test can compare against what the kernels declare.
+    static let gemvPlaceholderBufferIndices = [6]
+
     /// Output rows one threadgroup covers, for the GEMV geometry.
     static let rowsPerThreadgroup = 8
 
     /// The square tile edge the GEMMs cover, in output elements.
     static let tileEdge = 64
+}
+
+/// Which pair of operand types a tiled GEMM multiplies, and at which staging
+/// width.
+///
+/// **The staging width is a kernel and not a branch**, which is the whole reason
+/// this type exists. `Tiled.metal` stages a tile either four elements at a time
+/// or one, and compiling both into one body costs every dispatch the register
+/// budget of the wider — measured at 10 ms of a 148 ms prefill, because the
+/// allocator drops `maxTotalThreadsPerThreadgroup` from 704 to 640. So the
+/// choice is taken here, on the host, where the two facts it needs are already
+/// known and cost nothing to check.
+enum TiledGEMM: Sendable {
+    /// fp16 activations against fp16 weights.
+    case float16
+    /// fp32 throughout.
+    case float32
+    /// fp16 weights against fp32 activations — what a compiled prefill region
+    /// runs.
+    case float16Weights
+
+    /// Bytes the weight side's vector load must start on.
+    private var weightVectorBytes: Int {
+        switch self {
+        case .float32: 16  // float4
+        case .float16, .float16Weights: 8  // half4
+        }
+    }
+
+    /// The kernel for a projection of inner extent `inner` whose weights begin
+    /// `weightOffset` bytes into their buffer.
+    ///
+    /// A vector load needs a run of four elements beginning on a boundary, and
+    /// both halves of that are decided here. The inner extent must be a multiple
+    /// of four, so that every row of both operands starts where the one before
+    /// ended without straddling; and a weight tensor wrapped in place at an
+    /// arbitrary offset must itself begin on a boundary for its element type.
+    /// The activation side needs no offset test — it is always a whole buffer,
+    /// and an `MTLBuffer`'s contents are page-aligned.
+    ///
+    /// Anything that fails either test takes the one-at-a-time twin, which is
+    /// correct at every shape and slower.
+    ///
+    /// - Complexity: O(1).
+    func kernel(inner: Int, weightOffset: Int) -> MetalKernel {
+        let wide = inner % 4 == 0 && weightOffset % weightVectorBytes == 0
+        switch self {
+        case .float16: return wide ? .gemmFloat16 : .gemmFloat16Narrow
+        case .float32: return wide ? .gemmFloat32 : .gemmFloat32Narrow
+        case .float16Weights: return wide ? .gemmFloat16Weights : .gemmFloat16WeightsNarrow
+        }
+    }
 }
 
 /// How one quantisation scheme is decoded on the GPU.
@@ -236,129 +316,4 @@ struct MetalPacking: Sendable {
         .mlxAffine(bits: 8, groupSize: 128),
         .none(.float16), .none(.float32),
     ]
-}
-
-/// `GEMVParams` in the shaders, field for field.
-///
-/// Laid out by hand rather than shared through a bridging header because the
-/// package compiles its shaders as SwiftPM resources; the fields are checked
-/// against the shader by every GEMV test, which would fail on any disagreement.
-///
-/// `unitsPerRow` is computed here rather than in the shader so that one dispatch
-/// skeleton serves every packing: the kernel loops to a number it is handed and
-/// never needs to know that Q4_K's unit is eight weights and Q6_K's is four.
-struct GEMVParams: Sendable {
-    var columns: UInt32
-    var rowCount: UInt32
-    var rowStride: UInt32
-    var weightOffset: UInt32
-    var unitsPerRow: UInt32
-    var groupSize: UInt32
-    var groupsPerRow: UInt32
-
-    /// Whether buffer 6 holds a row this projection adds to its product.
-    ///
-    /// Last in the struct rather than beside `rowCount` because `Dense.metal`
-    /// and `Quantised.metal` both declare this layout and a field inserted in
-    /// the middle silently reinterprets every one after it.
-    var hasResidual: UInt32 = 0
-}
-
-/// `DequantiseParams` in the shaders.
-struct DequantiseParams: Sendable {
-    var unitCount: UInt32
-    var weightOffset: UInt32
-    var groupSize: UInt32
-    var groupsPerRow: UInt32
-}
-
-/// `GEMMParams` in the shaders.
-struct GEMMParams: Sendable {
-    var rows: UInt32
-    var columns: UInt32
-    var inner: UInt32
-}
-
-/// `NormParams` in `Fused.metal`.
-struct NormParams: Sendable {
-    var rowLength: UInt32
-    var rowCount: UInt32
-    var hasGain: UInt32
-    var epsilon: Float
-}
-
-/// `RopeParams` in `Fused.metal`.
-struct RopeParams: Sendable {
-    var headDimension: UInt32
-    var headCount: UInt32
-    var tokenCount: UInt32
-    var interleaved: UInt32
-}
-
-/// `ElementwiseParams` in `Fused.metal`.
-///
-/// ``mode`` is an index into the kernel's `switch`, not a ``GraphOperation``:
-/// the mapping lives in ``MetalGraphProgram`` where both ends can be read at
-/// once, and a case added on one side without the other fails there rather than
-/// producing the wrong non-linearity.
-struct ElementwiseParams: Sendable {
-    var count: UInt32
-    var mode: UInt32
-
-    /// Width of a right operand that is one row applied to every row of the
-    /// left. Equal to ``count`` where nothing is broadcast, which is every node
-    /// of a decode step.
-    var rowLength: UInt32
-
-    /// The pointwise operations one kernel covers.
-    ///
-    /// The two gated forms are not ``GraphOperation``s. They are what
-    /// ``MetalGraphFusion`` turns an activation immediately followed by a
-    /// multiply into, which is the shape every gated feed-forward has.
-    enum Mode: UInt32, Sendable {
-        case add = 0
-        case multiply = 1
-        case subtract = 2
-        case silu = 3
-        case gelu = 4
-        case identity = 5
-        case siluGated = 6
-        case geluGated = 7
-    }
-}
-
-/// `CacheParams` in `Fused.metal`.
-struct CacheParams: Sendable {
-    var headCount: UInt32
-    var headDimension: UInt32
-    var capacity: UInt32
-    var slot: UInt32
-    var layer: UInt32
-    var tokenCount: UInt32
-}
-
-/// `AttentionParams` in `Fused.metal`.
-struct AttentionParams: Sendable {
-    var headCount: UInt32
-    var keyValueHeadCount: UInt32
-    var headDimension: UInt32
-    var length: UInt32
-    var tokenCount: UInt32
-    var capacity: UInt32
-    var start: UInt32
-    var layer: UInt32
-    var chunkCount: UInt32
-    var scale: Float
-
-    /// Threadgroups the cached positions are split across.
-    ///
-    /// **Eight, fixed, and the number is a measurement rather than a guess.** A
-    /// decode step has one token, so one threadgroup per query head is nine of
-    /// them for this model — on a GPU with tens of cores, and the reduction
-    /// measured 8 GB/s against a 68 GB/s roof at that shape, which is latency,
-    /// not bandwidth. Eight chunks makes it 72 threadgroups. It is fixed rather
-    /// than chosen per token because the grid is resolved when the region is
-    /// compiled, and an empty chunk costs one threadgroup that reads its
-    /// parameters and returns.
-    static let chunks = 8
 }

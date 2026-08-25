@@ -5,40 +5,31 @@
 // arithmetic intensity near 0.5 and reduces with `simd_sum`; these are
 // compute-bound, tile through threadgroup memory and reduce on the matrix units.
 //
-// **One body and three instantiations, not three kernels.** They differ in which
-// element type each operand arrives in and in how deep a pass down the reduction
-// goes; everything else tuned below — the tile, the staging, the fragment layout
-// — is the same measurement in all three, and three copies of it is three places
-// for the next tuning pass to disagree with itself.
+// **One body and six instantiations, not six kernels.** They differ in which
+// element type each operand arrives in, how deep a pass down the reduction goes,
+// and whether the staging may use a vector load; everything else tuned below is
+// the same measurement in all of them, and six copies of it is six places for
+// the next tuning pass to disagree with itself.
 //
-// **What the tuning is, and what it was worth.** Stripped of its staging, this
-// kernel's fragment loads and matrix multiplies run at 2519 GFLOP/s on this GPU;
-// with the staging as first written the whole thing ran at 979. Nearly two
-// thirds of the time went on *copying a tile*, not on arithmetic, and the two
-// changes that recovered most of it are both about instruction count rather than
-// bandwidth — narrowing the activation to fp16 before it is read, which is the
-// obvious bandwidth fix, was measured at 4%:
+// **What the staging costs, and what it is not.** Stripped of its staging this
+// kernel runs its fragment loads and multiplies at 1549 GFLOP/s against 1137 for
+// the whole thing as it shipped, so a third of the time went on getting a tile
+// into threadgroup memory. That third is *instructions*, not bytes: the same
+// kernel with every staged load rewritten to land inside a 32 KiB window -- the
+// same address arithmetic, the same stores, but nothing missing cache -- runs at
+// 1276, recovering only a sixth of the gap. What made it faster was removing
+// work from the staging loop, and the three things that did are recorded at the
+// bottom of this file with what each was worth.
 //
-//   1. The staging loop's bounds, addresses and destinations are strength
-//      reduced, because every one of them is either invariant or advances by a
-//      constant: with 128 threads and a 16-deep tile a thread's column never
-//      changes and its row advances by eight. 979 to 1079 GFLOP/s.
-//   2. It copies four elements at a time. 1079 to 1408. The narrow path is kept
-//      for the shapes that cannot: an inner extent that is not a multiple of
-//      four, or a weight tensor wrapped in place at a byte offset that is not
-//      aligned for a vector load.
-//
-// **The tile is a macro argument, because the remaining gap was a tile question
-// and a tile question cannot be settled by reasoning.** A tile of `BM x BN`
-// stages `(BM + BN) * BK` elements to do `2 * BM * BN * BK` flops, so the
-// staging that costs two thirds of this kernel is amortised over a *ratio* — 64
-// flops per staged element at 64x64, 128 at 128x128 — which says a bigger tile
+// **The tile is a macro argument, because a tile question cannot be settled by
+// reasoning.** A tile of `BM x BN` stages `(BM + BN) * BK` elements to do
+// `2 * BM * BN * BK` flops, so the staging is amortised over a *ratio* -- 64
+// flops per staged element at 64x64, 128 at 128x128 -- which says a bigger tile
 // should win. Against that: a taller tile wastes more of an edge and a wider one
 // wastes more of a narrow matrix, and both are real on this model, whose key and
 // value projections are 192 columns wide and whose second prompt chunk is 283
-// rows tall. So five geometries were built and measured. The note above the
-// instantiations at the bottom of this file records what they cost, which one
-// ships, and why the amortisation argument turned out to be wrong here.
+// rows tall. Five geometries were built and measured; the note at the bottom
+// records what they cost and why the amortisation argument is wrong here.
 //
 // Two things did not survive contact with this package and are marked at the
 // site:
@@ -54,6 +45,7 @@
 //      with `simdgroup_store`, which writes a full 8x8 whatever the caller wants.
 #include <metal_stdlib>
 #include <metal_simdgroup_matrix>
+#include "TiledStaging.h"
 using namespace metal;
 
 /// `m`, `n` and `k`. Declared here rather than in `Dense.metal` because only
@@ -63,70 +55,6 @@ struct GEMMParams {
     uint columns; // n
     uint inner;   // k
 };
-
-/// Where the 8x8 fragment covering outer row `r` and inner element `c` starts,
-/// in a tile of depth `bk`.
-///
-/// **A staged tile is stored one fragment at a time rather than as a matrix**,
-/// so `simdgroup_load` reads a single contiguous 64-element run and takes no
-/// stride at all. It is the layout llama.cpp's `mul_mm` stages into, and it is
-/// what makes the vectorised copy below land four *consecutive* destinations for
-/// four consecutive source elements.
-#define FRAGMENT(r, c, bk) (((r) / 8 * ((bk) / 8) + (c) / 8) * 64)
-
-/// Cooperative staging of one tile of an `outer x inner` row-major operand,
-/// zero-filled past the edge.
-///
-/// `type` is the *destination's* element type rather than the source's, so a
-/// kernel may stage an fp32 operand into an fp16 tile. That conversion is
-/// deliberate: `simdgroup_multiply_accumulate` takes both fragments at the same
-/// type, so an fp16 weight matrix and an fp32 activation meet somewhere, and the
-/// tile is where they meet.
-///
-/// Everything a thread needs is computed once and advanced by a constant. With
-/// `threads` a multiple of `bk` a thread's column is fixed for the whole loop,
-/// so the bounds test on it is hoisted out of the loop entirely.
-#define STAGE_TILE(dst, src, outer0, outerLimit, k0, inner, type, outer, bk, threads) \
-    {                                                                             \
-        const uint lanes = (threads) / (bk);                                      \
-        const uint c = tid % (bk);                                                \
-        const bool column = (k0) + c < (inner);                                   \
-        uint row = (outer0) + tid / (bk);                                         \
-        ulong from = (ulong)row * (inner) + (k0) + c;                             \
-        uint into = FRAGMENT(tid / (bk), c, bk) + (tid / (bk) % 8) * 8 + (c % 8); \
-        for (uint step = 0; step < (outer) * (bk) / (threads); ++step) {          \
-            dst[into] = (column && row < (outerLimit)) ? (type)src[from] : (type)0;\
-            row += lanes;                                                         \
-            from += (ulong)lanes * (inner);                                       \
-            into += (lanes / 8) * ((bk) / 8) * 64;                                \
-        }                                                                         \
-    }
-
-/// The same staging four elements at a time, for an operand that admits it.
-///
-/// A vector load needs the run to be aligned, and both halves of that are
-/// checked by the caller: the inner extent must be a multiple of four so a row
-/// starts on a boundary, and a weight tensor wrapped in place must begin at one.
-/// The bounds test survives unchanged — `k0` is a multiple of the tile depth and
-/// `c` of four, so a run that starts inside the matrix ends inside it.
-#define STAGE_TILE4(dst, src, outer0, outerLimit, k0, inner, type, source, outer, bk, threads) \
-    {                                                                             \
-        const uint lanes = (threads) / ((bk) / 4);                                \
-        const uint c = (tid % ((bk) / 4)) * 4;                                    \
-        const bool column = (k0) + c < (inner);                                   \
-        uint row = (outer0) + tid / ((bk) / 4);                                   \
-        ulong from = (ulong)row * (inner) + (k0) + c;                             \
-        uint into = FRAGMENT(tid / ((bk) / 4), c, bk)                             \
-            + (tid / ((bk) / 4) % 8) * 8 + (c % 8);                               \
-        for (uint step = 0; step < (outer) * (bk) / 4 / (threads); ++step) {      \
-            const source##4 got = (column && row < (outerLimit))                  \
-                ? *(device const source##4 *)((src) + from) : source##4(0);       \
-            *(threadgroup type##4 *)((dst) + into) = (type##4)got;                \
-            row += lanes;                                                         \
-            from += (ulong)lanes * (inner);                                       \
-            into += (lanes / 8) * ((bk) / 8) * 64;                                \
-        }                                                                         \
-    }
 
 /// `C = A · Wᵀ`, accumulating each 8x8 fragment in fp32.
 ///
@@ -148,15 +76,16 @@ struct GEMMParams {
 ///   - weight: the type `W` arrives in.
 ///   - tile: what both are staged as, and therefore what the matrix units
 ///     multiply.
-///   - alignment: bytes a vector load of `weight` needs, which decides whether a
-///     weight wrapped in place at an arbitrary offset may take the wide path.
 ///   - bm, bn, bk: the threadgroup tile — output rows, output columns, and how
 ///     deep a pass down the reduction goes.
 ///   - sgr, sgc: how the simdgroups are laid over the tile. Their product times
 ///     32 is the thread count, and each simdgroup owns `bm/sgr` by `bn/sgc`
 ///     outputs in 8x8 fragments — so `bm/sgr/8 * bn/sgc/8 * 2` registers a lane,
 ///     which is what bounds how large a tile may usefully get.
-#define TILED_GEMM(name, source, weight, tile, alignment, bm, bn, bk, sgr, sgc)   \
+///   - per: elements a thread stages at a time, 4 or 1. A *kernel* property
+///     rather than a branch, which is what the last of the three changes below
+///     is about.
+#define TILED_GEMM(name, source, weight, tile, bm, bn, bk, sgr, sgc, per)         \
     kernel void name(                                                             \
         device const source *A [[buffer(0)]],                                     \
         device const uchar *weightBytes [[buffer(1)]],                            \
@@ -170,9 +99,10 @@ struct GEMMParams {
         constexpr uint threads = (sgr) * (sgc) * 32;                              \
         constexpr uint rowFragments = (bm) / (sgr) / 8;                           \
         constexpr uint columnFragments = (bn) / (sgc) / 8;                        \
-        threadgroup tile As[(bm) * (bk)];                                         \
+        /* Aligned because the epilogue reads this same storage as `float`. */    \
+        alignas(16) threadgroup tile As[(bm) * (bk)];                             \
         threadgroup tile Bs[(bn) * (bk)];                                         \
-        threadgroup float stage[(sgr) * (sgc)][64];                               \
+        threadgroup float *stage = (threadgroup float *)As;                       \
         device const weight *W =                                                  \
             (device const weight *)(weightBytes + weightOffset);                  \
                                                                                    \
@@ -184,22 +114,16 @@ struct GEMMParams {
         }                                                                         \
         const uint row0 = tg.y * (bm), col0 = tg.x * (bn);                        \
         const uint mine = simdgroup / (sgc), minc = simdgroup % (sgc);            \
-        const bool wide = p.inner % 4 == 0;                                       \
-        const bool wideWeights = wide && weightOffset % (alignment) == 0;         \
+        REG(per, tile) aReg[STEPS(per, bm, bk, threads)];                         \
+        REG(per, tile) bReg[STEPS(per, bn, bk, threads)];                         \
                                                                                    \
         for (uint k0 = 0; k0 < p.inner; k0 += (bk)) {                             \
-            if (wide) {                                                           \
-                STAGE_TILE4(As, A, row0, p.rows, k0, p.inner, tile, source, bm, bk, threads) \
-            } else {                                                              \
-                STAGE_TILE(As, A, row0, p.rows, k0, p.inner, tile, bm, bk, threads) \
-            }                                                                     \
-            /* Changed from the probe: W is `n` rows of `k`, so this stages */    \
-            /* exactly as A does rather than reading B row-major by k. */         \
-            if (wideWeights) {                                                    \
-                STAGE_TILE4(Bs, W, col0, p.columns, k0, p.inner, tile, weight, bn, bk, threads) \
-            } else {                                                              \
-                STAGE_TILE(Bs, W, col0, p.columns, k0, p.inner, tile, bn, bk, threads) \
-            }                                                                     \
+            /* W is `n` rows of `k`, so it stages exactly as A does rather */     \
+            /* than being read row-major by k. */                                 \
+            PREFETCH(per, aReg, A, row0, p.rows, k0, p.inner, tile, source, bm, bk, threads) \
+            PREFETCH(per, bReg, W, col0, p.columns, k0, p.inner, tile, weight, bn, bk, threads) \
+            DEPOSIT(per, As, aReg, tile, bm, bk, threads)                         \
+            DEPOSIT(per, Bs, bReg, tile, bn, bk, threads)                         \
             threadgroup_barrier(mem_flags::mem_threadgroup);                      \
             _Pragma("clang loop unroll(full)")                                    \
             for (uint k = 0; k < (bk); k += 8) {                                  \
@@ -230,6 +154,8 @@ struct GEMMParams {
             threadgroup_barrier(mem_flags::mem_threadgroup);                      \
         }                                                                         \
                                                                                    \
+        /* Past this barrier nothing reads `As` again, which is what lets the */  \
+        /* edge path below borrow it. */                                          \
         const bool whole = (row0 + (bm) <= p.rows) && (col0 + (bn) <= p.columns); \
         for (uint i = 0; i < rowFragments; ++i) {                                 \
             for (uint j = 0; j < columnFragments; ++j) {                          \
@@ -243,14 +169,16 @@ struct GEMMParams {
                 }                                                                 \
                 /* `simdgroup_store` writes all 64 elements, so an edge tile */   \
                 /* goes through threadgroup memory and is copied out under   */   \
-                /* bounds checks. */                                              \
+                /* bounds checks. Each simdgroup owns its own 64 floats of   */   \
+                /* the borrowed tile, so there is nothing to order between   */   \
+                /* them and `simdgroup_barrier` is enough.                   */   \
                 simdgroup_store(                                                  \
-                    acc[i][j], &stage[simdgroup][0], 8, ulong2(0, 0), false);     \
+                    acc[i][j], stage + simdgroup * 64, 8, ulong2(0, 0), false);   \
                 simdgroup_barrier(mem_flags::mem_threadgroup);                    \
                 for (uint t = lane; t < 64; t += 32) {                            \
                     const uint rr = r + t / 8, cc = c + t % 8;                    \
                     if (rr < p.rows && cc < p.columns) {                          \
-                        C[(ulong)rr * p.columns + cc] = stage[simdgroup][t];      \
+                        C[(ulong)rr * p.columns + cc] = stage[simdgroup * 64 + t]; \
                     }                                                             \
                 }                                                                 \
                 simdgroup_barrier(mem_flags::mem_threadgroup);                    \
@@ -260,10 +188,9 @@ struct GEMMParams {
 
 // ---------------------------------------------------------- The instantiations
 //
-// **The sweep, and what it settled.** Five geometries were built and measured
-// end to end on a 795-token prefill of the 30-block model, on the device clock
-// so a busy machine could not move the answer. The tile the kernel already had
-// won on every axis but one:
+// **The geometry sweep, and what it settled.** Five geometries were built and
+// measured end to end on a 795-token prefill of the 30-block model, on the
+// device clock so a busy machine could not move the answer:
 //
 //     64x64  k=16   203.7 ms      the geometry this file shipped with
 //     64x128 k=16   226.4 ms      +11%
@@ -277,43 +204,78 @@ struct GEMMParams {
 //
 // So the staging-amortisation argument for a wider tile — that `(BM+BN)*BK`
 // elements staged for `2*BM*BN*BK` flops improves with area — **is wrong on this
-// GPU**, and it is worth saying why rather than just recording it. Doubling the
-// tile here doubles the threads too, so the staging per *thread* per flop falls
-// by only a quarter, while the cost of a `threadgroup_barrier` doubles because
-// it now gathers eight simdgroups instead of four, and the threadgroup memory
-// doubles so fewer threadgroups stay resident on a core. The second and third
-// effects are larger than the first.
+// GPU**. Doubling the tile here doubles the threads too, so the staging per
+// *thread* per flop falls by only a quarter, while a `threadgroup_barrier` now
+// gathers eight simdgroups instead of four and the threadgroup memory doubles so
+// fewer threadgroups stay resident on a core.
 //
-// That the barrier is implicated is exactly what the last row tests, and it is
-// the row that pays: `k=32` keeps the tile, the threads and the registers
-// identical and crosses half as many barriers, because a barrier comes once per
-// pass down the reduction and this makes half as many passes. `k=64` gives that
-// back — 17 KiB of threadgroup memory for one tile is enough to cost residency,
-// and the fully unrolled 8-step inner loop is enough to cost registers.
+// **What the staging inside that tile then gave up, on the same prefill's GEMMs
+// alone, timed on the device clock at 1136.8 GFLOP/s to start with:**
 //
-// The geometry stays a macro argument. Nothing here is dead: it is what let the
-// question be answered by measurement instead of argument, and it is what will
-// let the next shape be answered the same way.
+//     one staging width per kernel, not a branch    148.5 -> 138.3 ms
+//     the edge scratch borrows the A tile           138.3 -> 132.6 ms
+//     read a k-block to registers, then deposit     132.6 -> 127.5 ms
+//
+// and 1136.8 GFLOP/s to 1323.7. All three are the same effect twice over --
+// fewer instructions in the staging loop, and more room for the ones left.
+//
+//   1. The `wide`/`narrow` choice used to be a runtime branch inside the k-loop,
+//      so both bodies were compiled into every kernel and the register allocator
+//      budgeted for the larger. Making it a kernel property took
+//      `maxTotalThreadsPerThreadgroup` from 640 to 704 and cost 10 ms. Which
+//      kernel a projection gets is now the host's decision, taken where the two
+//      facts it needs — the inner extent, and the weight's byte offset — are
+//      already known.
+//   2. The edge path's 64 floats a simdgroup used to be their own threadgroup
+//      array, which put this kernel at 9216 bytes and so three threadgroups to a
+//      32 KiB core. Borrowing the A tile, which nothing reads after the last
+//      barrier, puts it at 8192 and four.
+//   3. See `TiledStaging.h`.
+//
+// **Two things were built, measured and thrown away, and they are the two the
+// obvious reading of the gap suggests.** Neither is a matter of opinion:
+//
+//   - *Software pipelining* — prefetching the next k-block into registers under
+//     this one's multiplies — costs more in registers than it recovers in
+//     latency: 127.5 ms to 129.6, with `maxTotalThreadsPerThreadgroup` falling
+//     768 to 640. The 16 extra registers a thread must hold across the whole
+//     multiply block are worth more than the load latency they hide.
+//   - *Clamping the outer bound instead of testing it* — reading the last row
+//     rather than zero, which is safe because a tile row past the edge only
+//     reaches outputs the epilogue discards — is not cheaper: 138.3 ms to 139.0.
+//     A `min` costs what a compare and select cost.
+//
+// **And one that does not exist to try.** `simdgroup_async_copy` and its
+// `simdgroup_event` are absent from this Metal toolchain (32023, SDK MacOSX27),
+// as is `matmul2d`; there is no `metal_simdgroup_event` header to include. The
+// staging is hand-written because nothing else is on offer.
 
 // ------------------------------------------------------------------ 64 x 64
 // 128 threads as four simdgroups in a 2x2 arrangement, each owning 32x32 built
 // from 4x4 accumulator fragments.
+//
+// Each type pair ships twice: the `_narrow` twin stages one element at a time
+// and is what runs when a vector load cannot be aligned. ``MetalKernel`` names
+// them in pairs and the two call sites choose between them by the same rule.
 
 /// fp16 throughout. The per-operation path's kernel for an fp16 checkpoint.
 ///
 /// Left at a 16-deep reduction: the sweep above was run on the mixed-precision
 /// kernel a compiled region actually uses, and this one was not measured. The
 /// same change is very likely to pay here too, which is not a reason to make it.
-TILED_GEMM(gemm_f16, half, half, half, 8, 64, 64, 16, 2, 2)
+TILED_GEMM(gemm_f16, half, half, half, 64, 64, 16, 2, 2, 4)
+TILED_GEMM(gemm_f16_narrow, half, half, half, 64, 64, 16, 2, 2, 1)
 
 /// fp32 throughout, for an fp32 checkpoint and for every packing the
 /// per-operation path unpacks to fp32 before multiplying. Unmeasured, and so
 /// unchanged, for the reason above.
-TILED_GEMM(gemm_f32, float, float, float, 16, 64, 64, 16, 2, 2)
+TILED_GEMM(gemm_f32, float, float, float, 64, 64, 16, 2, 2, 4)
+TILED_GEMM(gemm_f32_narrow, float, float, float, 64, 64, 16, 2, 2, 1)
 
 /// fp16 weights against **fp32 activations**, which is what a compiled prefill
 /// region runs: its activations are fp32 by contract and its resident weights
 /// are fp16 by residency. See the note on mixed precision above.
 ///
-/// 32 deep, which is the one thing the sweep moved.
-TILED_GEMM(gemm_f16w_f32a, float, half, half, 8, 64, 64, 32, 2, 2)
+/// 32 deep, which is the one thing the geometry sweep moved.
+TILED_GEMM(gemm_f16w_f32a, float, half, half, 64, 64, 32, 2, 2, 4)
+TILED_GEMM(gemm_f16w_f32a_narrow, float, half, half, 64, 64, 32, 2, 2, 1)

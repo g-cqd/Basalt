@@ -159,14 +159,14 @@ let package = Package(
             swiftSettings: .strict),
         // The GPU. `.process` on the three `.metal` files compiles them into a
         // single `default.metallib` inside the target's resource bundle, which
-        // `Bundle.module` finds; `QuantisedDecoders.h` is excluded because it is
-        // reached by a quoted `#include` from the file beside it rather than by
-        // anything SwiftPM needs to know about, and listing it as a resource
+        // `Bundle.module` finds; the headers are excluded because each is
+        // reached by a quoted `#include` from a file beside it rather than by
+        // anything SwiftPM needs to know about, and listing one as a resource
         // would copy a header into a shipped bundle.
         .target(
             name: "BasaltMetal",
             dependencies: ["BasaltCore"],
-            exclude: ["QuantisedDecoders.h", "AttentionParams.h"],
+            exclude: ["QuantisedDecoders.h", "AttentionParams.h", "TiledStaging.h"],
             resources: [
                 .process("Dense.metal"), .process("Quantised.metal"), .process("Fused.metal"),
             ],

@@ -152,24 +152,27 @@ extension MetalGraphBuilder {
     ) throws(EngineError) {
         let scheme = weights.quantisation
         let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
-        let kernel: MetalKernel
+        let family: TiledGEMM
         let weightBuffer: Int
         var weightOffset: UInt32 = 0
         switch scheme {
         case .none(.float16):
             let wrapped = try wrap(weights)
-            kernel = .gemmFloat16Weights
+            family = .float16Weights
             weightBuffer = wrapped.buffer
             weightOffset = UInt32(wrapped.offset)
         case .none(.float32):
             let wrapped = try wrap(weights)
-            kernel = .gemmFloat32
+            family = .float32
             weightBuffer = wrapped.buffer
             weightOffset = UInt32(wrapped.offset)
         default:
-            kernel = .gemmFloat16Weights
+            // Unpacked into a buffer of its own, so the weights begin at zero
+            // and the staging width turns only on the inner extent.
+            family = .float16Weights
             weightBuffer = try unpackedHalf(weights)
         }
+        let kernel = family.kernel(inner: inner, weightOffset: Int(weightOffset))
 
         let source = try binding(of: node.inputs[0]).at(0)
         let output = try activation(node.output)

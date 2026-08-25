@@ -15,6 +15,15 @@ struct MetalContext: Sendable {
     let device: any MTLDevice
     let queue: any MTLCommandQueue
 
+    /// The library every pipeline below was built from.
+    ///
+    /// Kept rather than dropped after ``make()`` so that what a kernel *declares*
+    /// stays readable at run time. An argument a kernel declares and no dispatch
+    /// binds is a Metal validation failure — benign until validation is switched
+    /// on, and then fatal — so the declaration has to be checkable against the
+    /// binding somewhere. See ``MetalKernel/gemvPlaceholderBufferIndices``.
+    let library: any MTLLibrary
+
     /// Weight tensors already wrapped for the GPU.
     let weightBuffers: WeightBufferCache
 
@@ -103,7 +112,7 @@ struct MetalContext: Sendable {
         let workingSet = Int(device.recommendedMaxWorkingSetSize)
         return .success(
             MetalContext(
-                device: device, queue: queue,
+                device: device, queue: queue, library: library,
                 // Half the working set: wired pages cannot be evicted, so the
                 // other half has to hold the activations, the outputs, and
                 // everything on this machine that is not this backend.
