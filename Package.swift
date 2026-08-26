@@ -315,6 +315,15 @@ let package = Package(
             ],
             path: "Benchmarks/Comparison/BasaltRun",
             swiftSettings: .strictBorrowingThirdParty),
+        // What the memory system will actually give a decode step, measured
+        // rather than assumed. Depends on nothing in this package on purpose: it
+        // reads `BasaltMetal`'s `.metal` sources off disk and compiles them at
+        // run time, so a kernel can be perturbed — a load widened, a decoder
+        // emptied — without rebuilding the engine that ships it.
+        .executableTarget(
+            name: "GPURoof",
+            path: "Benchmarks/GPURoof",
+            swiftSettings: .strictBorrowingThirdParty),
     ]
 )
 
