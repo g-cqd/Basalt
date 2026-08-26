@@ -284,6 +284,57 @@ struct MetalDecodeScheduleTests {
         }
     }
 
+    /// The two builds of one checkpoint, alternated, over whether a projection
+    /// adds its own bias.
+    ///
+    /// **The one fold here whose census win is a whole level rather than a
+    /// launch**, so what it is worth cannot be read off either side: the three
+    /// bias adds are trivial arithmetic — about ten kilobytes moved against a
+    /// block's megabytes — and the group they occupy costs a barrier and a ramp
+    /// like any other.
+    private func biasTrade(model name: String, context: Int) async throws -> String? {
+        MetalGraphFusion.foldsProjectionBias.withLock { $0 = true }
+        guard let folded = try await compile(model: name, context: context) else { return nil }
+        MetalGraphFusion.foldsProjectionBias.withLock { $0 = false }
+        defer { MetalGraphFusion.foldsProjectionBias.withLock { $0 = true } }
+        guard let apart = try await compile(model: name, context: context) else { return nil }
+        // Nothing to say about a checkpoint with no projection bias, and saying
+        // it anyway would print two identical regions as though one were a
+        // control.
+        guard folded.compiled.stepCount != apart.compiled.stepCount else {
+            return "\(name) @ \(context): no projection in this checkpoint carries a bias"
+        }
+        // **Forty-one passes rather than the nine every other race here takes,
+        // and the count is a measurement rather than caution.** The folds this
+        // suite has raced before changed a kernel and moved a region by whole
+        // percent; this one removes 72 trivial dispatches and 24 boundaries out
+        // of 265, and nine passes put it at 1.0032x and then at 1.0223x — a
+        // spread five times the effect. A minimum tightens as the square root of
+        // the passes only while the floor is being approached, so the honest
+        // fix is to take enough of them that both arms reach theirs.
+        let raced = try MetalCompiledGraph.race(
+            [(folded.compiled, folded.cache), (apart.compiled, apart.cache)], passes: 41)
+        return "\(name) @ \(context): the projection bias folded into the GEMV, or not\n"
+            + "  folded     \(Self.pad("\(folded.compiled.stepCount) launches", 15))"
+            + "\(Self.pad("\(folded.compiled.barrierCount + 1) groups", 12))"
+            + "\(Self.ms(raced[0])) ms\n"
+            + "  apart      \(Self.pad("\(apart.compiled.stepCount) launches", 15))"
+            + "\(Self.pad("\(apart.compiled.barrierCount + 1) groups", 12))"
+            + "\(Self.ms(raced[1])) ms   "
+            + "\(Self.rounded(raced[1] / raced[0], 4))x"
+    }
+
+    @Test("what folding a projection's bias into it is worth to the region")
+    func biasFold() async throws {
+        // The two checkpoints in the comparison set whose projections carry a
+        // bias. Qwen3 dropped them and every llama-shaped checkpoint never had
+        // them, so a third entry here would print two identical regions.
+        for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+            guard let report = try await biasTrade(model: name, context: 800) else { continue }
+            print("[bias trade]\n\(report)")
+        }
+    }
+
     @Test("whether four rows a simdgroup still wins inside a compiled region")
     func mlxRowsPerSimdgroup() async throws {
         let name = "mlx-qwen"

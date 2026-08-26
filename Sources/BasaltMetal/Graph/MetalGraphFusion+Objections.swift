@@ -35,12 +35,22 @@ extension MetalGraphFusion {
         /// Two folds claim the same node, and at least one of them claims it
         /// exclusively.
         ///
-        /// **Relaxed for ``Fold/replicates``, and only for it.** Two launches
-        /// that each *recompute* a node are fine — that is the whole shape of
-        /// ``Fold/Kind/normalisedProjection`` — while two launches that each
-        /// claim to have *moved* it means one of them is not computing what it
-        /// says it is.
+        /// **Relaxed for a node both folds name in ``Fold/replicated``, and only
+        /// for that node.** Two launches that each *recompute* a node are fine —
+        /// that is the whole shape of ``Fold/Kind/normalisedProjection`` — while
+        /// two launches that each claim to have *moved* it means one of them is
+        /// not computing what it says it is. A fold may do both at once:
+        /// ``Fold/Kind/normalisedBiasedProjection`` shares its normalisation and
+        /// claims its bias, so the relaxation is asked per node rather than per
+        /// fold.
         case absorbedTwice(node: Int, by: Int, and: Int)
+        /// A fold says it shares a node it does not absorb.
+        ///
+        /// Nothing downstream would notice — ``replication()`` would record a
+        /// host for a node the fold never computes, which widens the set a drop
+        /// is judged private to. That is the one direction that turns a real
+        /// objection into silence, so it is named here rather than tolerated.
+        case replicatedButNotAbsorbed(host: Int, node: Int)
         /// A fold absorbs a node the plan did not mark as folded.
         case absorbedButNotFolded(node: Int, host: Int)
         /// A node is marked folded and no fold claims it, so nothing emits it.
@@ -69,6 +79,9 @@ extension MetalGraphFusion {
                 "the fold at node \(host) does not name what it absorbs in graph order"
             case .absorbedTwice(let node, let first, let second):
                 "node \(node) is absorbed by both node \(first) and node \(second)"
+            case .replicatedButNotAbsorbed(let host, let node):
+                "the fold at node \(host) says it shares node \(node) with other launches, and "
+                    + "does not absorb it"
             case .absorbedButNotFolded(let node, let host):
                 "node \(host) absorbs node \(node), which the plan still emits on its own"
             case .foldedByNobody(let node):
@@ -114,14 +127,20 @@ extension MetalGraphFusion {
         return found
     }
 
-    /// The hosts of every replicating fold, by the node they share.
+    /// The hosts sharing each replicated node.
     ///
-    /// - Complexity: O(*nodes* · *absorbed*).
+    /// Read off ``Fold/replicated`` rather than off the whole absorbed list, so
+    /// a fold that shares one node and claims another contributes only the
+    /// shared one. ``structure(of:at:in:claimedBy:)`` refuses a fold naming a
+    /// node here that it does not absorb, which is what stops this widening the
+    /// set a drop is judged against.
+    ///
+    /// - Complexity: O(*nodes* · *replicated*).
     private func replication() -> [Int: Set<Int>] {
         var shared: [Int: Set<Int>] = [:]
         for action in actions {
-            guard case .fused(let fold) = action, fold.replicates else { continue }
-            for node in fold.absorbed { shared[node, default: []].insert(fold.host) }
+            guard case .fused(let fold) = action else { continue }
+            for node in fold.replicated { shared[node, default: []].insert(fold.host) }
         }
         return shared
     }
@@ -145,20 +164,24 @@ extension MetalGraphFusion {
             if node == fold.host { found.append(.absorbedItsHost(host: index)) }
             if node <= previous { found.append(.absorbedOutOfOrder(host: index)) }
             previous = node
+            let shares = fold.replicated.contains(node)
             if let earlier = claimedBy[node] {
                 // Two launches that each *recompute* a node are what a
-                // replicating fold is; two that each claim to have moved it are
-                // a plan where one of them is wrong. Either claim being
-                // exclusive is enough to object.
-                if !earlier.replicated || !fold.replicates {
+                // replicated node is; two that each claim to have moved it are a
+                // plan where one of them is wrong. Either claim being exclusive
+                // is enough to object.
+                if !earlier.replicated || !shares {
                     found.append(.absorbedTwice(node: node, by: earlier.host, and: index))
                 }
             } else {
-                claimedBy[node] = (index, fold.replicates)
+                claimedBy[node] = (index, shares)
             }
             if actions[node] != .folded {
                 found.append(.absorbedButNotFolded(node: node, host: index))
             }
+        }
+        for node in fold.replicated.sorted() where !fold.absorbed.contains(node) {
+            found.append(.replicatedButNotAbsorbed(host: index, node: node))
         }
         return found
     }
@@ -202,7 +225,7 @@ extension MetalGraphFusion {
     ) -> [Objection] {
         var found: [Objection] = []
         var inside = Set(fold.covered)
-        for node in fold.absorbed { inside.formUnion(replicatedBy[node] ?? []) }
+        for node in fold.replicated { inside.formUnion(replicatedBy[node] ?? []) }
         let produced = Set(
             fold.covered.compactMap { graph.nodes.indices.contains($0) ? $0 : nil }
                 .map { graph.nodes[$0].output.name })

@@ -38,10 +38,11 @@ extension MetalGraphBuilder {
     ) throws(EngineError) {
         switch node.operation {
         case .matmul:
+            let epilogue = try projectionEpilogue(fold, absorbed, of: node)
             try emitMatmul(
-                node, residual: fold == .residual ? absorbed.first : nil,
+                node, residual: epilogue.addend,
                 gatedBy: fold == .gatedProjection ? absorbed : [],
-                normalisedBy: fold == .normalisedProjection ? absorbed.first : nil)
+                normalisedBy: epilogue.normalisation)
         case .rmsNorm: try emitNorm(node)
         case .rope: try emitRope(node)
         case .attention:
@@ -63,6 +64,46 @@ extension MetalGraphBuilder {
                 "\(node.operation.rawValue) \(node.output.name): this backend ships no kernel for "
                     + "it, and claiming one it does not have would make the planner hand over a "
                     + "region it then has to refuse")
+        }
+    }
+
+    /// Which of a projection's absorbed nodes is its normalisation and which is
+    /// the addend its accumulator takes before it stores.
+    ///
+    /// **Read off the kind and checked for arity**, rather than off the
+    /// operations of what was absorbed. A fold's kind names a shape and the
+    /// shape says how many nodes there are; a plan whose kind and node list
+    /// disagree is a lowering bug, and the one it would produce here — a
+    /// normalisation read as an addend — is fluent text rather than a crash.
+    ///
+    /// - Complexity: O(1).
+    private func projectionEpilogue(
+        _ kind: MetalGraphFusion.Fold.Kind?, _ absorbed: [GraphNode], of node: GraphNode
+    ) throws(EngineError) -> (normalisation: GraphNode?, addend: GraphNode?) {
+        func expect(_ count: Int) throws(EngineError) {
+            guard absorbed.count == count else {
+                throw refusal(
+                    "matmul \(node.output.name) was planned as "
+                        + "\(kind?.rawValue ?? "an unfolded projection") over \(absorbed.count) "
+                        + "absorbed node(s), which that fold is \(count) of. The plan and the "
+                        + "emitter disagree")
+            }
+        }
+        switch kind {
+        case .residual, .biasedProjection:
+            try expect(1)
+            return (nil, absorbed[0])
+        case .normalisedProjection:
+            try expect(1)
+            return (absorbed[0], nil)
+        case .normalisedBiasedProjection:
+            // Graph order, which ``MetalGraphFusion/Fold/absorbed`` guarantees is
+            // ascending: the normalisation stands before the projection and the
+            // bias after it, so the two are never the same way round.
+            try expect(2)
+            return (absorbed[0], absorbed[1])
+        default:
+            return (nil, nil)
         }
     }
 

@@ -32,11 +32,17 @@ import Synchronization
 /// stated as ``Objection``s and checked, which is what makes the generality
 /// safe rather than merely available. See ``objections(against:readers:)``.
 ///
-/// **What is deliberately not folded.** A bias add, because its right operand is
-/// a compiled-in constant rather than a value the region computed, and folding a
-/// broadcast row into the GEMV would make every packing's hot loop carry a
-/// second addressing mode to save a pass over less than a thousandth of the
-/// bytes it streams.
+/// **A bias add is folded, and the argument that said it should not be was
+/// about the wrong width.** It used to be declined here on the grounds that its
+/// right operand is a compiled-in constant rather than a value the region
+/// computed, and that a broadcast row would make every packing's hot loop carry
+/// a second addressing mode. Neither survives at one position. A bias is one
+/// float per output row; a residual buffer is one float per output row; at one
+/// position those are the same thing, and `add_residual` is already the
+/// addressing mode. So ``Fold/Kind/biasedProjection`` reads the bias where a
+/// residual would have been read, and the hot loop is not touched at all. Above
+/// one position the broadcast is real and the fold is declined, exactly as
+/// ``Fold/Kind/residual`` is.
 struct MetalGraphFusion: Sendable {
     /// One launch that computes more than one node.
     struct Fold: Sendable, Equatable {
@@ -139,6 +145,48 @@ struct MetalGraphFusion: Sendable {
             /// twin against `rms_norm` followed by its plain form on the device,
             /// bit for bit.
             case normalisedProjection
+            /// A projection that adds its own compiled-in bias row.
+            /// `y = W · x` then `z = y + b` becomes `z = W · x + b`, with `b`
+            /// read exactly where ``residual`` reads its addend.
+            ///
+            /// **The three of these in a block are one whole level of it**, and
+            /// that is the only reason this exists. A Qwen2.5 block's query, key
+            /// and value projections are mutually independent and share a group;
+            /// the three bias adds that read them are mutually independent and
+            /// share the *next* one. Measured on `mlx-qwen`, that second group is
+            /// 24 of the region's 266 and costs a barrier apiece to move about
+            /// ten kilobytes.
+            ///
+            /// **Only at one position, and the constraint is the broadcast
+            /// rather than the kernel.** A bias is `n` values against an
+            /// `n × tokens` product, so above one position the add is a genuine
+            /// broadcast and the GEMV's `residual[row]` would be the wrong
+            /// address. At one position the two extents coincide, and the
+            /// degeneracy is checked rather than assumed — see
+            /// ``MetalGraphFusion/biasAdd(after:of:readers:spoken:)``.
+            ///
+            /// **Exact**, for the reason ``residual`` is: the accumulator is
+            /// already fp32 and the product was already stored from it without
+            /// rounding, so `total + b[row]` adds the same two fp32 numbers the
+            /// elementwise kernel added, in the same order.
+            case biasedProjection
+            /// A projection that evaluates the normalisation of its own operand
+            /// *and* adds its own bias row: one launch for `z = W · rms(x) + b`.
+            ///
+            /// **The first fold whose absorbed nodes are not the same kind of
+            /// claim**, and the reason ``Fold/replicated`` is a set rather than a
+            /// flag. The normalisation is *recomputed* here — two or three
+            /// projections each evaluate it and none of them owns it — while the
+            /// bias add is *moved*, and exactly one launch may claim it. A
+            /// relaxation keyed on the fold rather than on the node would have
+            /// let a second launch claim the same bias without objection.
+            ///
+            /// Planned only where both halves would have been taken on their
+            /// own, so it inherits ``MetalKernel/normalisingFoldPays``: on the
+            /// eight packings where a normalising twin's prologue costs more than
+            /// the launch it saves, the projection takes ``biasedProjection`` and
+            /// the normalisation keeps its own dispatch.
+            case normalisedBiasedProjection
         }
 
         let kind: Kind
@@ -160,25 +208,47 @@ struct MetalGraphFusion: Sendable {
         /// outside the fold before the plan is accepted.
         let dropped: [String]
 
-        /// Whether this launch computes what it absorbed *alongside* other
-        /// launches computing the same nodes, rather than claiming them.
+        /// Which of ``absorbed`` this launch computes *alongside* other launches
+        /// computing the same node, rather than claiming.
         ///
-        /// **What "absorbed" means, split in two.** For every other kind it
-        /// means "moved here": exactly one launch computes the node and
+        /// **What "absorbed" means, split in two.** By default it means "moved
+        /// here": exactly one launch computes the node and
         /// ``Objection/absorbedTwice(node:by:and:)`` is what enforces that. A
-        /// replicating fold means "computed here as well", so several folds name
-        /// the same node and the objection is relaxed for them — and only for
-        /// them, because two *non*-replicating claims on one node is still a
-        /// launch computing something another launch also computes, at a
-        /// different destination.
+        /// node named here means "computed here as well", so several folds may
+        /// name it and the objection is relaxed for it — and only for it,
+        /// because two *non*-replicating claims on one node is still a launch
+        /// computing something another launch also computes, at a different
+        /// destination.
         ///
         /// It also changes what "dropped" has to prove. A value is dropped when
-        /// nothing outside the fold reads it, and for a replicating fold the
-        /// fold is not one launch but all the launches that share the node — so
+        /// nothing outside the fold reads it, and for a replicated node the fold
+        /// is not one launch but all the launches that share it — so
         /// ``drops(of:in:readers:replicatedBy:)`` tests the union.
         ///
-        /// - Complexity: O(1).
-        var replicates: Bool { kind == .normalisedProjection }
+        /// **A set rather than a flag on the fold, and the difference is a
+        /// live one.** ``Kind/normalisedBiasedProjection`` absorbs two nodes and
+        /// replicates one of them: the normalisation is shared with its sibling
+        /// projections, the bias add belongs to this launch alone. A relaxation
+        /// keyed on the fold would have extended to the bias, and two launches
+        /// each adding the same bias to different destinations is a plan where
+        /// one of them is writing a value nothing should read.
+        ///
+        /// Empty by default, which is the safe direction: a recogniser that
+        /// forgets to name a genuinely shared node is refused at build by
+        /// ``Objection/absorbedTwice(node:by:and:)`` rather than emitted.
+        let replicated: Set<Int>
+
+        /// - Complexity: O(*replicated*).
+        init(
+            kind: Kind, host: Int, absorbed: [Int], dropped: [String],
+            replicated: Set<Int> = []
+        ) {
+            self.kind = kind
+            self.host = host
+            self.absorbed = absorbed
+            self.dropped = dropped
+            self.replicated = replicated
+        }
 
         /// Every node this launch covers, in the order the kernel evaluates
         /// them — which is **graph order**, not the host first.
@@ -241,6 +311,22 @@ struct MetalGraphFusion: Sendable {
     /// more than the effect. See
     /// ``MetalCompiledGraph/race(_:passes:warm:)``.
     static let replicatesNormalisation = Mutex(true)
+
+    /// Whether ``Fold/Kind/biasedProjection`` and its normalising form are
+    /// planned at all.
+    ///
+    /// **The baseline this fold was priced against, and it is the old kernel
+    /// rather than a null setting of a new one.** Both arms compile the same
+    /// twelve GEMV pipelines out of the same library and dispatch them at the
+    /// same grids; what differs is whether three of a block's launches exist.
+    /// So this switches a *plan*, and every kernel it reaches is one that was
+    /// already shipping — which is what stops the comparison measuring an
+    /// unrolled loop that grew a runtime exit.
+    ///
+    /// A `Mutex` for the reason ``replicatesNormalisation`` is one: two
+    /// consecutive runs of this machine differ by more than the effect, so the
+    /// two regions have to be built in one process and submitted alternately.
+    static let foldsProjectionBias = Mutex(true)
 
     /// Takes a plan as given, without checking it.
     ///
@@ -332,6 +418,15 @@ struct MetalGraphFusion: Sendable {
         if let fold = gateFold(at: index, of: graph, readers: readers, spoken: spoken) {
             return fold
         }
-        return residualFold(at: index, of: graph, readers: readers, spoken: spoken)
+        if let fold = residualFold(at: index, of: graph, readers: readers, spoken: spoken) {
+            return fold
+        }
+        // Last, and it cannot collide with the one above it: both host a
+        // projection whose next node adds something to its product, and they
+        // are told apart by whether that something is a constant. Reached only
+        // where ``normalisedProjectionFolds(at:of:readers:spoken:)`` declined —
+        // on a packing whose normalising twin does not pay, or a projection
+        // whose operand is not a normalisation at all.
+        return biasFold(at: index, of: graph, readers: readers, spoken: spoken)
     }
 }
