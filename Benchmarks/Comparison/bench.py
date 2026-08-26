@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-engine comparison harness: Basalt against llama.cpp, on one machine.
+"""Cross-engine comparison harness: Basalt against llama.cpp and mlx-lm.
 
 The claim this exists to test is "Basalt beats all currently known backends".
 That claim is not currently checkable, and this harness is built around the
@@ -8,7 +8,23 @@ rather than a caveat someone remembers to write down.
 
   1. No external baseline had been measured. `llama.cpp` is now built with
      Metal at a pinned commit and is driven here as a first-class engine, not
-     as a footnote.
+     as a footnote. `mlx-lm` is the second, added because "all known backends"
+     had quietly meant "the one backend we measured": mlx-lm is Apple's own and
+     is the reference implementation for the MLX format, so an MLX result
+     without it is an unopposed one.
+
+**The matrix is not square, and that is a property of the engines.** llama.cpp
+has no safetensors reader and `mlx_lm.gguf` only *exports* GGUF, so neither can
+be pointed at the other's checkpoints. A GGUF row is Basalt against llama.cpp; an
+MLX row is Basalt against mlx-lm; no row has all three. Every cell states its own
+field in `opponents`, because "Basalt beat the field" otherwise reads as one
+claim when it is two.
+
+One consequence is worth stating up front: the MLX comparison is *stronger* than
+the GGUF one. llama.cpp's CLI emits text, so `verify` can only compare text there
+and identical text is evidence rather than proof of identical tokens. mlx-lm
+accepts token ids and reports the ids it produced, so the MLX check is exact --
+the same ids in, the same ids out.
   2. Every Basalt number so far was taken while a second toolchain was
      compiling, at load average 3.5-5.5, which makes all of them upper bounds
      on the time and therefore lower bounds on the speed. `measure` refuses to
@@ -71,7 +87,7 @@ import statistics
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +109,16 @@ LLAMA_BENCH = LLAMA_BIN / "llama-bench"
 BASALT_RUN = BASALT_ROOT / ".build" / "release" / "BasaltRun"
 SOCWATT = HERE / "socwatt"
 DIESTATE = HERE / "diestate"
+
+# mlx-lm: Apple's own, and the reference implementation for the MLX format.
+# A virtualenv under /tmp for the same reason llama.cpp lives there -- a
+# competitor's dependency tree is not this project's history -- and NOT the
+# system Python, which nothing here is allowed to touch.
+#
+#     python3 -m venv /tmp/basalt-mlxlm-venv
+#     /tmp/basalt-mlxlm-venv/bin/python -m pip install mlx-lm
+MLXLM_PYTHON = Path("/tmp/basalt-mlxlm-venv/bin/python")
+MLXLM_RUN = HERE / "mlxlm_run.py"
 
 MODELS = Path("/tmp/basalt-models")
 RESULTS = HERE / "results"
@@ -124,7 +150,19 @@ DEFAULT_MODELS = [
     "SmolLM2-135M-Instruct-f16.gguf",
     "qwen2.5-0.5b-instruct-q8_0.gguf",
     "Qwen3-0.6B-Q8_0.gguf",
+    # The first non-GGUF checkpoint in the set, and the only row with a
+    # different opponent. It is here rather than behind `--models` because the
+    # MLX loader spent its whole life with unit tests and no checkpoint, and a
+    # format that is not in the default set is a format nobody runs. It is
+    # deliberately the LAST entry so that the eight GGUF files above stay a
+    # readable eight -- see the per-format tally `verify` prints.
+    "mlx-qwen",
 ]
+
+# GGUF checkpoints in the default set, as a count a reader can check against.
+# The standing rule is that these are byte-identical to llama.cpp after every
+# change; adding an MLX row must not turn "8/8" into a number nobody recognises.
+DEFAULT_GGUF_COUNT = sum(1 for m in DEFAULT_MODELS if m.endswith(".gguf"))
 
 # Files on this machine that are deliberately NOT in the default set, and why.
 #
@@ -349,11 +387,44 @@ def git_commit(path: Path) -> str:
 
 
 def sha256(path: Path) -> str:
+    """Digest of a file, or of a checkpoint DIRECTORY's weights and config.
+
+    A GGUF checkpoint is one file and an MLX checkpoint is a directory, so a
+    fingerprint that only knew how to open files would have silently reported
+    `unknown` for every MLX cell -- the one field that makes a number
+    attributable. Directories are digested over their sorted relative names and
+    contents, so a renamed shard changes the digest.
+    """
     digest = hashlib.sha256()
+    if path.is_dir():
+        for member in sorted(p for p in path.rglob("*") if p.is_file()):
+            digest.update(str(member.relative_to(path)).encode())
+            with member.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+        return digest.hexdigest()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def model_bytes(path: Path) -> int:
+    """Bytes the checkpoint occupies, whether it is a file or a directory."""
+    if path.is_dir():
+        return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+    return path.stat().st_size
+
+
+def is_mlx_checkpoint(path: Path) -> bool:
+    """Whether this is an MLX checkpoint rather than a GGUF file.
+
+    The same test ``MLXFormat`` uses: MLX recognises a *directory* carrying a
+    `config.json`, GGUF recognises a file. This is what decides which competitor
+    a model can be raced against, because neither competitor reads the other's
+    format -- see ``ENGINES_BY_FORMAT``.
+    """
+    return path.is_dir() and (path / "config.json").is_file()
 
 
 def stale_binary() -> str | None:
@@ -415,6 +486,11 @@ def provenance(models: list[Path]) -> dict[str, Any]:
 
     return {
         "harness_sha256": sha256(Path(__file__)),
+        # Fingerprinted beside the harness because it decides what mlx-lm was
+        # actually asked to do -- whether EOS was disabled, whether the prompt
+        # went in as ids, which sampler was built. A record naming a version of
+        # mlx-lm but not the script driving it does not identify the run.
+        "mlxlm_runner_sha256": sha256(MLXLM_RUN) if MLXLM_RUN.exists() else None,
         "basalt_commit": git_commit(BASALT_ROOT),
         # **The commit above describes the source tree, not the binary, and this
         # harness does not build.** A `measure` run stamps whatever
@@ -443,10 +519,12 @@ def provenance(models: list[Path]) -> dict[str, Any]:
             "machine": machine_fingerprint(),
             "arch": platform.machine(),
         },
+        "mlxlm_versions": mlxlm_versions(),
         "models": {
             str(m): {
                 "sha256": sha256(m),
-                "bytes": m.stat().st_size,
+                "bytes": model_bytes(m),
+                "format": "mlx" if is_mlx_checkpoint(m) else "gguf",
                 # Read off the filename, then cross-checked against what
                 # llama.cpp reports the file type to be, because a mislabelled
                 # file is a comparison between two quantisations.
@@ -457,7 +535,43 @@ def provenance(models: list[Path]) -> dict[str, Any]:
     }
 
 
+def mlxlm_versions() -> dict[str, Any]:
+    """What mlx-lm and mlx the venv actually holds, or why there is none.
+
+    Recorded beside `llamacpp_commit` and for the same reason: a competitor's
+    version is part of what a ratio is a ratio *of*.
+    """
+    if not MLXLM_PYTHON.exists():
+        return {"available": False, "reason": f"{MLXLM_PYTHON} does not exist"}
+    probe = (
+        "import json,mlx.core,mlx_lm;"
+        "print(json.dumps({'mlx_lm': getattr(mlx_lm,'__version__',None),"
+        "'mlx': mlx.core.__version__}))"
+    )
+    result = subprocess.run(
+        [str(MLXLM_PYTHON), "-c", probe], capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        return {"available": False, "reason": result.stderr.strip()[-400:]}
+    return {"available": True, **json.loads(result.stdout)}
+
+
 def quantisation_of(path: Path) -> str:
+    # An MLX checkpoint states its packing in config.json rather than in its
+    # name, and it is a *different scheme* from anything ggml writes -- affine
+    # with the scale and bias in sibling planes -- so it is spelled differently
+    # here too. A cell labelled `Q4_0` beside a cell labelled `MLX-4bit-g64` is
+    # a reader's only warning that these are not the same 4 bits.
+    if is_mlx_checkpoint(path):
+        try:
+            config = json.loads((path / "config.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            return "mlx-unknown"
+        block = config.get("quantization") or {}
+        bits, group = block.get("bits"), block.get("group_size")
+        if bits is None:
+            return "mlx-f16"
+        return f"MLX-{bits}bit-g{group}"
     # Case-insensitive, and normalised upward. Repositories disagree about the
     # spelling -- `SmolLM2-...-Q8_0.gguf` against `qwen2.5-...-q8_0.gguf` -- and
     # a case-sensitive pattern reported the second as "unknown", which made the
@@ -520,6 +634,11 @@ class Cell:
     threads: int
     flash_attention: str
     gpu_layers: int
+
+    # The prompt as identifiers, for the engine that can be handed them. Empty
+    # where they are not known yet, in which case that engine tokenises the file
+    # itself and the record says which happened.
+    prompt_ids: tuple[int, ...] = ()
 
 
 def llama_tokenize(model: Path, prompt_file: Path, add_bos: bool) -> list[int]:
@@ -697,6 +816,116 @@ def run_basalt(cell: Cell, energy_json: Path | None) -> dict[str, Any]:
     }
 
 
+def run_mlxlm(cell: Cell, energy_json: Path | None) -> dict[str, Any]:
+    """One mlx-lm generation, greedy, through the same process boundary.
+
+    **Why mlx-lm is here at all.** The goal is stated against every known
+    backend and only llama.cpp had ever been measured. mlx-lm is Apple's own and
+    is the reference implementation for this checkpoint format, which makes it
+    the strictest available oracle for the MLX path: unlike llama.cpp it can be
+    handed token *ids*, so a disagreement cannot be blamed on tokenisation.
+
+    **It cannot be raced on GGUF, and llama.cpp cannot be raced on MLX.** That is
+    a property of the engines, not of this harness -- `mlx_lm.gguf` only
+    *exports* GGUF, and llama.cpp has no safetensors reader. So the matrix is not
+    square, and ``cells[].opponents`` says so per row rather than leaving a
+    reader to assume every engine ran on everything.
+    """
+    if not MLXLM_PYTHON.exists():
+        raise Refusal(
+            f"mlx-lm is not installed at {MLXLM_PYTHON}. Create it with:\n"
+            f"    python3 -m venv /tmp/basalt-mlxlm-venv\n"
+            f"    /tmp/basalt-mlxlm-venv/bin/python -m pip install mlx-lm"
+        )
+    record_path = RESULTS / "tmp-mlxlm.json"
+    # Ids, not text, wherever the caller has them. This is the one place a
+    # comparison can be made stricter than the llama.cpp one: both engines are
+    # handed the identical prompt ids, so tokenisation is outside the measured
+    # region on both sides and outside the correctness claim entirely. Falling
+    # back to the file means mlx-lm tokenises it itself, and the record says so
+    # through `prompt_source`.
+    prompt_argv = (
+        ["--prompt-ids", ",".join(str(t) for t in cell.prompt_ids)]
+        if cell.prompt_ids
+        else ["--prompt-file", str(cell.prompt_file)]
+    )
+    argv = [
+        str(MLXLM_PYTHON),
+        str(MLXLM_RUN),
+        "--model", str(cell.model),
+        # Fixed token count, matching `--ignore-eos` on the other two engines: a
+        # terminator that ended one engine early would have them doing different
+        # amounts of work. `mlxlm_run.py` clears `eos_token_ids` to get it.
+        "--tokens", str(cell.tokens),
+        *prompt_argv,
+        "--json", str(record_path),
+    ]
+    if energy_json:
+        argv = [str(SOCWATT), "-o", str(energy_json), "--"] + argv
+
+    started = time.monotonic()
+    result = subprocess.run(argv, capture_output=True, text=True)
+    wall = time.monotonic() - started
+    if result.returncode != 0:
+        # An engine that cannot load a model is a reportable outcome and not a
+        # crash. `mlxlm_run.py` classifies the three distinct exceptions
+        # mlx-lm raises for a GGUF path and emits a JSON record for each, so
+        # the reason survives into the record rather than being a traceback.
+        reason = result.stdout.strip() or result.stderr.strip()[-2000:]
+        try:
+            failure = json.loads(reason)
+            reason = f"{failure['error']['reason']}: {failure['error'].get('message', '')}"
+        except (json.JSONDecodeError, KeyError, TypeError):
+            pass
+        raise Refusal(f"mlx-lm failed ({result.returncode}): {reason}")
+
+    record = json.loads(record_path.read_text())
+    steps = record["decode_step_seconds"]
+    return {
+        "engine": "mlx-lm",
+        "argv": argv,
+        "text": record["text"],
+        "generated_tokens": record["generated_tokens"],
+        "prompt_tokens": record["prompt_tokens"],
+        "prompt_token_count": record["prompt_token_count"],
+        # mlx-lm's `prompt_time` stops when the FIRST TOKEN lands, so it covers
+        # prefill plus one decode step. Not the same convention as llama.cpp's
+        # `prompt eval time` or Basalt's isolated prefill, and stated rather than
+        # quietly compared.
+        "prefill_seconds": record["prefill_seconds"],
+        "prefill_includes_first_decode_step": True,
+        "prefill_tokens": record["prompt_token_count"],
+        "ttft_seconds": record["time_to_first_token_seconds"],
+        "ttft_is_derived": False,
+        # Per token and observed, like Basalt's and unlike llama.cpp's, because
+        # `stream_generate` yields once per token and each yield is timed. The
+        # first yield is excluded: it carries prefill and a ~0.2 s detokenizer
+        # construction that mlx-lm pays on every call.
+        "decode_step_seconds": steps,
+        "decode_is_mean_only": False,
+        "median_decode_step_seconds": statistics.median(steps) if steps else None,
+        "mean_decode_step_seconds": (sum(steps) / len(steps)) if steps else None,
+        "generation_tps": record["generation_tps"],
+        "load_seconds": record["load_seconds"],
+        # Excluded from load_seconds and worth seeing: importing mlx and mlx_lm
+        # is a fixed Python cost that neither compiled engine pays, and folding
+        # it into a load comparison would be a statement about CPython.
+        "import_seconds": record["import_seconds"],
+        "detokenizer_init_seconds": record["detokenizer_init_seconds"],
+        "process_seconds": wall,
+        "finish_reason": record["finish_reason"],
+        "natural_finish_reason": record["natural_finish_reason"],
+        "peak_memory_gb": record["peak_memory_gb"],
+    }
+
+
+# Which competitor each checkpoint format can be raced against. Neither reads
+# the other's files, so this is the shape of the matrix and not a policy.
+ENGINES_BY_FORMAT = {"gguf": ("basalt", "llama.cpp"), "mlx": ("basalt", "mlx-lm")}
+
+RUNNERS = {"basalt": run_basalt, "llama.cpp": run_llama, "mlx-lm": run_mlxlm}
+
+
 # --------------------------------------------------------------------------
 # Correctness. This runs before any timing and it decides whether timing means
 # anything at all.
@@ -761,11 +990,17 @@ def architecture_coverage(findings: list[dict[str, Any]]) -> dict[str, Any]:
                 "quantisations": [],
                 "matched": 0,
                 "diverged": 0,
+                "uncompared": 0,
             },
         )
         entry["files"].append(finding["model"])
         entry["quantisations"].append(finding["quantisation"])
-        entry["matched" if finding.get("generated_text_match") else "diverged"] += 1
+        # Three outcomes, not two. A model whose opponent refused it was
+        # compared against nothing, and counting that as a divergence would
+        # report a disagreement that never happened -- while counting it as a
+        # match would claim a verification that never happened either.
+        verdict = finding.get("generated_text_match")
+        entry["uncompared" if verdict is None else "matched" if verdict else "diverged"] += 1
         # A family whose two files disagree about the pairing is a loader that
         # decided it from something other than the family, which is a different
         # bug from any this block is about and has to be visible.
@@ -802,6 +1037,108 @@ def architecture_coverage(findings: list[dict[str, Any]]) -> dict[str, Any]:
             "is not the same as that family being untested."
         ),
     }
+
+
+def verify_against_mlxlm(
+    cell: Cell, basalt: dict[str, Any]
+) -> tuple[dict[str, Any], bool]:
+    """Basalt against mlx-lm on one MLX checkpoint, identifier for identifier.
+
+    **This is a stricter check than the llama.cpp one, and it is worth saying
+    why rather than letting it read as the same test on a different file.** The
+    llama.cpp comparison is text equality with a caveat attached: its CLI emits
+    text, so identical text is strong evidence of identical tokens and not
+    proof. mlx-lm can be handed token ids and reports the ids it generated, so
+    here the claim is the exact one -- the same ids in, the same ids out, and
+    tokenisation is not part of the question at all.
+
+    - Returns: the finding, and whether it matched.
+    """
+    prompt_ids = tuple(basalt["prompt_tokens"])
+    fed = replace(cell, engine="mlx-lm", prompt_ids=prompt_ids)
+    try:
+        mlx = run_mlxlm(fed, None)
+    except Refusal as refusal:
+        print(f"  NO OPPONENT {cell.model.name}: {str(refusal).strip().splitlines()[0]}")
+        return (
+            {
+                "model": cell.model.name,
+                "quantisation": quantisation_of(cell.model),
+                "format": "mlx",
+                "opponent": "mlx-lm",
+                "basalt_supported": True,
+                "basalt_architecture": basalt["architecture"],
+                "opponent_refusal": str(refusal).strip().splitlines()[0],
+                # Unverifiable is not the same as verified, and not the same as
+                # failed. `all_match` is left alone and the gap is named.
+                "generated_text_match": None,
+            },
+            True,
+        )
+
+    theirs = mlx["generated_tokens"]
+    ours = basalt["generated_tokens"]
+    token_match = ours == theirs
+    # Where they part, by index. "They differ" is not a finding.
+    divergence = None
+    if not token_match:
+        limit = min(len(ours), len(theirs))
+        index = next((i for i in range(limit) if ours[i] != theirs[i]), limit)
+        divergence = {
+            "first_differing_token_index": index,
+            "common_prefix_tokens": ours[:index],
+            "basalt_continues": ours[index : index + 12],
+            "mlxlm_continues": theirs[index : index + 12],
+        }
+    finding = {
+        "model": cell.model.name,
+        "quantisation": quantisation_of(cell.model),
+        "format": "mlx",
+        "opponent": "mlx-lm",
+        "basalt_supported": True,
+        "basalt_architecture": basalt["architecture"],
+        # Fed to mlx-lm rather than tokenised by it, so this is an identity and
+        # not a comparison. Recorded anyway: if it ever stops being an identity
+        # the harness has stopped feeding ids.
+        "prompt_tokens_match": prompt_ids == tuple(mlx["prompt_tokens"]),
+        "basalt_prompt_tokens": list(prompt_ids),
+        "mlxlm_prompt_tokens": mlx["prompt_tokens"],
+        "prompt_fed_as_ids": True,
+        "generated_tokens_match": token_match,
+        # Named the same as the GGUF findings so `measure`'s coverage gate and
+        # the coverage block read one field across both formats. Here it is
+        # backed by identifier equality, which is the stronger claim.
+        "generated_text_match": token_match,
+        "basalt_generated_tokens": ours,
+        "mlxlm_generated_tokens": theirs,
+        "basalt_text": basalt["text"],
+        "mlxlm_text": mlx["text"],
+        "text_match": basalt["text"] == mlx["text"],
+        "basalt_finish_reason": basalt["finish_reason"],
+        "mlxlm_natural_finish_reason": mlx["natural_finish_reason"],
+        "divergence": divergence,
+    }
+    shape = basalt["architecture"]
+    status = "MATCH" if token_match else "DIVERGES"
+    print(
+        f"  {status:9} {cell.model.name}  [{shape.get('family', '?')}, "
+        f"rope {shape.get('rope_pairing', '?')}, {shape.get('activation', '?')}]"
+        f"  vs mlx-lm"
+    )
+    print(
+        f"            {len(ours)} generated ids compared directly "
+        f"(prompt fed as {len(prompt_ids)} ids to both) -> "
+        f"{'identical' if token_match else 'DISAGREE'}"
+    )
+    if not finding["text_match"] and token_match:
+        # Identical ids rendered differently is a detokeniser difference and not
+        # a model difference. Said out loud so it is not read as a divergence.
+        print("            ids identical, rendered text differs (detokeniser only)")
+    if divergence:
+        print(f"            first difference at token {divergence['first_differing_token_index']}")
+        print(f"              basalt: {divergence['basalt_continues']}")
+        print(f"              mlx-lm: {divergence['mlxlm_continues']}")
+    return finding, token_match
 
 
 def command_verify(args: argparse.Namespace) -> int:
@@ -863,6 +1200,19 @@ def command_verify(args: argparse.Namespace) -> int:
                 }
             )
             coverage_gaps.append(model.name)
+            continue
+
+        # An MLX checkpoint is raced against mlx-lm and never against
+        # llama.cpp, which cannot read one. Split here rather than inside the
+        # comparison because the two comparisons are not the same strength:
+        # against llama.cpp only TEXT can be compared, because its CLI emits
+        # text and re-tokenising it asks a different question. Against mlx-lm
+        # the IDENTIFIERS can be compared, because both engines can be handed
+        # the same ids and both report the ids they produced.
+        if is_mlx_checkpoint(model):
+            finding, matched = verify_against_mlxlm(cell, basalt)
+            findings.append(finding)
+            all_match = all_match and matched
             continue
 
         llama = run_llama(cell, None)
@@ -947,16 +1297,22 @@ def command_verify(args: argparse.Namespace) -> int:
                 "provenance": provenance([m for m in models if m.exists()]),
                 "prompt": prompt_text,
                 "tokens": args.tokens,
-                "sampling": "greedy (temp 0, top-k 1, seed 0) on both sides",
+                "sampling": "greedy (temp 0, top-k 1, seed 0) on every side",
                 "note": (
-                    "Text equality is the primary check and needs no patching of "
-                    "either engine. Exact generated-token-id equality is NOT "
-                    "checked: llama.cpp's CLI emits text, not ids, and "
-                    "re-tokenising its output would be a different question "
-                    "(re-tokenisation is not guaranteed to reproduce a "
-                    "generation's id sequence). Byte-identical text under greedy "
-                    "sampling is strong evidence of identical tokens; it is not "
-                    "proof."
+                    "The two comparisons here are NOT the same strength, and the "
+                    "`opponent` field on each finding says which one it is. "
+                    "Against llama.cpp (GGUF) the check is TEXT equality: its "
+                    "CLI emits text, not ids, and re-tokenising its output would "
+                    "be a different question, since re-tokenisation is not "
+                    "guaranteed to reproduce a generation's id sequence. "
+                    "Byte-identical text under greedy sampling is strong "
+                    "evidence of identical tokens; it is not proof. Against "
+                    "mlx-lm (MLX) the check is IDENTIFIER equality and it is "
+                    "exact: both engines are handed the same prompt ids and both "
+                    "report the ids they generated, so tokenisation is not part "
+                    "of the question. A finding with `opponent_refusal` set was "
+                    "verified against nothing, and is neither a match nor a "
+                    "divergence."
                 ),
                 "all_match": all_match,
                 # Named explicitly so that a later reader can see which models
@@ -989,7 +1345,8 @@ def command_verify(args: argparse.Namespace) -> int:
         print(
             f"    {family:10} rope {entry['rope_pairing']:12} {entry['activation']:9} "
             f"{entry['matched']} match / {entry['diverged']} diverge"
-            f"   [{', '.join(entry['quantisations'])}]"
+            + (f" / {entry['uncompared']} uncompared" if entry["uncompared"] else "")
+            + f"   [{', '.join(entry['quantisations'])}]"
         )
     for pairing, families in coverage["rope_pairings_exercised"].items():
         print(f"    rotary {pairing:12} exercised by: {', '.join(families)}")
@@ -1003,6 +1360,29 @@ def command_verify(args: argparse.Namespace) -> int:
     print("    not in the default set, and why:")
     for name, why in sorted(EXCLUDED_MODELS.items()):
         print(f"      {name}: {why.split('.')[0]}.")
+
+    # The tally, per format and per opponent. Two engines were compared here and
+    # they are not the same opponent on the same files, so one "N/N matched"
+    # line would be a number about two different questions.
+    for fmt, opponent in (("gguf", "llama.cpp"), ("mlx", "mlx-lm")):
+        rows = [
+            f
+            for f in findings
+            if f.get("basalt_supported") and (f.get("format", "gguf") == fmt)
+        ]
+        if not rows:
+            continue
+        compared = [f for f in rows if f.get("generated_text_match") is not None]
+        matched = sum(1 for f in compared if f["generated_text_match"])
+        basis = "identifiers" if fmt == "mlx" else "text"
+        print(
+            f"\n  vs {opponent:10} ({fmt}): {matched}/{len(compared)} matched on {basis}"
+            + (
+                f", {len(rows) - len(compared)} with no opponent"
+                if len(rows) != len(compared)
+                else ""
+            )
+        )
 
     if coverage_gaps:
         print(f"\n  Basalt could not load {len(coverage_gaps)}: {', '.join(coverage_gaps)}")
@@ -1085,7 +1465,7 @@ def measure_idle_baseline(dry_run: bool) -> tuple[dict[str, Any], float]:
     )
 
 
-def soak(cell: Cell, seconds_wanted: float) -> dict[str, Any]:
+def soak(cells: list[Cell], seconds_wanted: float) -> dict[str, Any]:
     """Drive the machine to thermal steady state before the first measurement.
 
     A die at idle clock is briefly *faster* than a die at steady state, so the
@@ -1093,13 +1473,20 @@ def soak(cell: Cell, seconds_wanted: float) -> dict[str, Any]:
     later run pays for it. Soaking with the real workload rather than a
     synthetic load means the blocks that are about to be measured are the ones
     brought up to temperature.
+
+    **Takes the cells rather than naming the engines.** It used to call
+    `run_llama` and `run_basalt` outright, which is fine while every model is a
+    GGUF and crashes the moment one is not: llama.cpp cannot open an MLX
+    checkpoint, so the soak would have died before the first measurement on an
+    MLX-only run. The engines that are about to race are the engines that soak.
     """
-    print(f"  soaking for {seconds_wanted:.0f}s with the workload under test...")
+    engines = ", ".join(cell.engine for cell in cells)
+    print(f"  soaking for {seconds_wanted:.0f}s with the workload under test ({engines})...")
     started = time.monotonic()
     iterations = 0
     while time.monotonic() - started < seconds_wanted:
-        run_llama(cell, None)
-        run_basalt(cell, None)
+        for cell in cells:
+            RUNNERS[cell.engine](cell, None)
         iterations += 1
     state = read_die_state()
     print(
@@ -1194,7 +1581,7 @@ def one_repetition(
     dry_run: bool,
 ) -> dict[str, Any]:
     """Runs one engine once, gated before and after."""
-    runner = run_basalt if cell.engine == "basalt" else run_llama
+    runner = RUNNERS[cell.engine]
     energy_dir = RESULTS / "energy"
     energy_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1251,17 +1638,23 @@ def race(
 
     So the engines alternate within a repetition, and **which of them goes
     first alternates too**, because whichever runs second inherits a die the
-    other just warmed. Over an even number of repetitions each engine takes
-    that position equally often, and the ratio stops being a statement about
-    the order they were run in.
+    other just warmed. Over a whole number of cycles each engine takes each
+    position equally often, and the ratio stops being a statement about the
+    order they were run in.
+
+    **The rotation generalises the two-engine reversal rather than replacing
+    it.** With three engines -- mlx-lm is the third -- reversing gives the
+    middle engine the middle slot every single time, which is precisely the
+    defect this exists to remove. Rotating by the repetition index gives every
+    engine every position; on two cells it *is* the old reversal, so no
+    previously recorded two-engine cell changes meaning.
 
     - Complexity: O(*repetitions* × *cells*) process launches.
     """
     runs: dict[str, list[dict[str, Any]]] = {cell.engine: [] for cell in cells}
     for index in range(repetitions):
-        # Reversed on odd repetitions: second place is worth something, and
-        # neither engine should hold it every time.
-        order = cells if index % 2 == 0 else list(reversed(cells))
+        shift = index % len(cells)
+        order = cells[shift:] + cells[:shift]
         for cell in order:
             runs[cell.engine].append(one_repetition(cell, index, calibration, dry_run))
     return [
@@ -1281,14 +1674,27 @@ def summarise_cell(
     def field_of(records: list[dict], key: str) -> list[float]:
         return [r[key] for r in records if r.get(key) is not None]
 
+    # llama.cpp is the only engine here with no per-token distribution; it
+    # reports a total and a count, so its median is taken across processes.
+    # Basalt and mlx-lm both yield per token and both get a real median.
     decode_key = (
-        "median_decode_step_seconds" if cell.engine == "basalt" else "mean_decode_step_seconds"
+        "mean_decode_step_seconds"
+        if cell.engine == "llama.cpp"
+        else "median_decode_step_seconds"
     )
-    ttft_key = "ttft_seconds" if cell.engine == "basalt" else "derived_ttft_seconds"
+    ttft_key = "derived_ttft_seconds" if cell.engine == "llama.cpp" else "ttft_seconds"
 
     summary = {
         "engine": cell.engine,
         "model": cell.model.name,
+        "format": "mlx" if is_mlx_checkpoint(cell.model) else "gguf",
+        # Who this cell could actually be raced against, stated per row. The
+        # matrix is not square: llama.cpp cannot read an MLX checkpoint and
+        # mlx-lm cannot read a GGUF, so "Basalt beat the field" means a
+        # different field on different rows.
+        "opponents": list(
+            ENGINES_BY_FORMAT["mlx" if is_mlx_checkpoint(cell.model) else "gguf"]
+        ),
         "quantisation": quantisation_of(cell.model),
         "config": {
             "tokens": cell.tokens,
@@ -1415,6 +1821,14 @@ def command_measure(args: argparse.Namespace) -> int:
 
     prompt_file = Path(args.prompt)
 
+    # The prompt as ids, per model, so mlx-lm is fed identifiers rather than
+    # text. Taken from the verify record, which is the same prompt at the same
+    # token count -- the gate above has already refused if it is not.
+    ids_by_model = {
+        f["model"]: tuple(f.get("basalt_prompt_tokens") or ())
+        for f in verdict["findings"]
+    }
+
     def cell_for(engine: str, model: Path) -> Cell:
         return Cell(
             engine=engine,
@@ -1426,18 +1840,30 @@ def command_measure(args: argparse.Namespace) -> int:
             threads=args.threads,
             flash_attention=args.flash_attn,
             gpu_layers=args.gpu_layers,
+            prompt_ids=ids_by_model.get(model.name, ()),
         )
 
     idle, idle_watts = measure_idle_baseline(args.dry_run)
 
-    soak_record = soak(cell_for("llama.cpp", models[0]), args.soak)
+    # Soaked with whichever engines the first model can actually be raced
+    # against. Naming llama.cpp unconditionally would crash the soak on an
+    # MLX-only run, before a single number was taken.
+    first_format = "mlx" if is_mlx_checkpoint(models[0]) else "gguf"
+    soak_record = soak(
+        [cell_for(engine, models[0]) for engine in ENGINES_BY_FORMAT[first_format]],
+        args.soak,
+    )
 
     cells = []
     for model in models:
-        print(f"  racing basalt against llama.cpp on {model.name} ...")
+        # Which competitor this checkpoint has. Neither reads the other's
+        # format, so this is not a choice -- it is the shape of the matrix, and
+        # it is why `cells[].opponents` exists.
+        engines = ENGINES_BY_FORMAT["mlx" if is_mlx_checkpoint(model) else "gguf"]
+        print(f"  racing {' against '.join(engines)} on {model.name} ...")
         cells.extend(
             race(
-                [cell_for("basalt", model), cell_for("llama.cpp", model)],
+                [cell_for(engine, model) for engine in engines],
                 args.repetitions,
                 calibration,
                 args.dry_run,
@@ -1489,6 +1915,30 @@ def command_measure(args: argparse.Namespace) -> int:
 
 
 CAVEATS = [
+    "THE MATRIX IS NOT SQUARE. llama.cpp cannot read an MLX checkpoint and "
+    "mlx-lm cannot read a GGUF -- `mlx_lm.gguf` only exports. So a GGUF row is "
+    "Basalt against llama.cpp and an MLX row is Basalt against mlx-lm, and "
+    "there is no row on which all three ran. `cells[].opponents` states the "
+    "field per row. 'Basalt beat the field' therefore means a different field "
+    "on different rows, and the two fields have never been compared to each "
+    "other on anything.",
+    "MLX and GGUF 4-bit are not the same 4 bits. MLX affine quantisation keeps "
+    "one fp16 scale and one fp16 bias per group in sibling planes; ggml's "
+    "Q4_0 interleaves a single scale into the block. At group 64 that is 4.5 "
+    "bits per weight against 4.5, but the checkpoints are separately quantised "
+    "from separately trained releases and are not bit-comparable. Quantisation "
+    "is spelled `MLX-4bit-g64` rather than `Q4_0` for exactly this reason.",
+    "mlx-lm's prefill number is its own `prompt_time`, which stops when the "
+    "FIRST TOKEN lands -- so it covers prefill plus one decode step. "
+    "llama.cpp's `prompt eval time` and Basalt's isolated prefill do not. The "
+    "three prefill figures are therefore NOT the same quantity and must not be "
+    "put in one column without the convention beside them.",
+    "mlx-lm pays two fixed Python costs no compiled engine pays: importing mlx "
+    "and mlx_lm, and constructing a streaming detokeniser on every "
+    "`stream_generate` call (~0.2 s on a 151k vocabulary). Both are reported "
+    "separately -- `import_seconds`, `detokenizer_init_seconds` -- and the "
+    "second lands inside any externally measured time-to-first-token. Subtract "
+    "it before comparing TTFT, or the comparison is partly about CPython.",
     "Energy on BOTH sides is whole-SoC, not per-process. IOReport's PMP counters "
     "live in the power manager, which knows about silicon blocks and not about "
     "tasks. Subtract idle_watts * seconds before quoting joules per token.",
