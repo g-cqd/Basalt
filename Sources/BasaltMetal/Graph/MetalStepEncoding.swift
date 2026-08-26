@@ -262,6 +262,7 @@ struct MetalStepEncoding: @unchecked Sendable {
         case .fixed(let named): (named, named)
         case .cacheAppend: (.appendCacheFloat32, .appendCacheFloat16)
         case .attention: (.attentionFloat32, .attentionFloat16)
+        case .attentionSingle: (.attentionSingleFloat32, .attentionSingleFloat16)
         case .attentionFlash: (.attentionFlashFloat32, .attentionFlashFloat16)
         }
     }

@@ -18,6 +18,11 @@ struct MetalGraphStep: Sendable {
         case cacheAppend
         /// `attention_split_f16` or `attention_split_f32`, likewise.
         case attention
+        /// `attention_single_f16` or `attention_single_f32` — the same reduction
+        /// at one chunk, writing the attention output rather than a record for a
+        /// combine to reduce. The form a decode step takes when the chunk count
+        /// is one, and the only one of the two that is a single level.
+        case attentionSingle
         /// `attention_flash_f16` or `attention_flash_f32`, likewise, and
         /// specialised on the head dimension besides. The form a chunk of
         /// positions takes; see `Flash.metal`.

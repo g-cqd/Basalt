@@ -7,6 +7,7 @@
 // them; this file says what they are handed.
 
 import Foundation
+import Synchronization
 
 /// `GEMVParams` in the shaders, field for field.
 ///
@@ -235,6 +236,21 @@ struct AttentionParams: Sendable {
     /// resolved when the region is compiled. llama.cpp fans the same reduction
     /// out to `nwg = 32` unconditionally and pays for it with a dedicated
     /// `flash_attn_ext_vec_reduce` kernel rather than a nine-threadgroup one.
-    static let chunks =
-        Int(ProcessInfo.processInfo.environment["BASALT_ATTENTION_CHUNKS"] ?? "") ?? 8
+    ///
+    /// **That sweep priced the split alone, which is the wrong number.** A chunk
+    /// count is not a property of one kernel: it decides whether the block needs
+    /// a combining launch at all, and at one chunk it does not — see
+    /// ``MetalGraphBuilder/emitAttention(_:rotatingKeysBy:)``, which then emits
+    /// the whole reduction as `attention_single` and a block falls from ten
+    /// levels to nine. The comparison that decides the constant is therefore
+    /// split *plus* combine *plus* the boundary between them, which only a whole
+    /// region can take.
+    ///
+    /// A `Mutex` for the reason ``MetalGraphFusion/replicatesNormalisation`` is
+    /// one: two consecutive windows of this machine differ by more than the
+    /// effect, so the arms have to be built in one process and submitted
+    /// alternately. Seeded from the environment so a whole `bench.py` run can be
+    /// taken at another setting without a rebuild.
+    static let chunks = Mutex(
+        Int(ProcessInfo.processInfo.environment["BASALT_ATTENTION_CHUNKS"] ?? "") ?? 8)
 }

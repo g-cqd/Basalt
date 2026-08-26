@@ -132,12 +132,59 @@ APPEND_KERNEL(kv_append_f32, float)
 ///
 /// Each threadgroup writes one record of `headDimension + 2` floats: the
 /// weighted sum, then its own maximum and denominator.
-#define ATTENTION_SPLIT_KERNEL(name, type)                                          \
+///
+/// ### `single`, which is the same kernel without a second level
+///
+/// **At one chunk the combining launch reduces one record, and reducing one
+/// record is dividing by it.** `attention_combine` at `chunkCount == 1`
+/// evaluates `fma(record[i], exp(peak - peak), 0)` — `fma(x, 1, 0)`, which is
+/// `x` exactly — and then multiplies by `1 / denominator`. So the epilogue below
+/// under `single` is not an approximation of the combine, it *is* the combine:
+/// same inputs, same operations, same order, bit for bit. What it removes is the
+/// dispatch and, because the combine reads what the split wrote, the barrier
+/// between them. A block goes from ten levels to nine.
+///
+/// **Written as a second instantiation of one macro rather than a runtime
+/// branch**, for the reason the GQA tile and the position batch both failed on:
+/// a trip count the compiler cannot see spills the accumulators, and this
+/// kernel's accumulators are its entire working set. `single` is a preprocessor
+/// token, so each variant compiles with its own epilogue and neither carries the
+/// other's.
+#define ATTENTION_EPILOGUE0(hd, tid, record, accumulators, maxima, peak, denominator) \
+    for (uint i = tid; i < hd; i += FUSED_THREADS) {                                \
+        float total = 0.0f;                                                         \
+        for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) {                               \
+            if (maxima[s] == -INFINITY) { continue; }                               \
+            total = fma(accumulators[s * hd + i], exp(maxima[s] - peak), total);    \
+        }                                                                           \
+        record[i] = total;                                                          \
+    }                                                                               \
+    if (tid == 0) { record[hd] = peak; record[hd + 1] = denominator; }
+#define ATTENTION_EPILOGUE1(hd, tid, record, accumulators, maxima, peak, denominator) \
+    const float normaliser = denominator > 0.0f ? 1.0f / denominator : 0.0f;        \
+    for (uint i = tid; i < hd; i += FUSED_THREADS) {                                \
+        float total = 0.0f;                                                         \
+        for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) {                               \
+            if (maxima[s] == -INFINITY) { continue; }                               \
+            total = fma(accumulators[s * hd + i], exp(maxima[s] - peak), total);    \
+        }                                                                           \
+        record[i] = total * normaliser;                                             \
+    }
+#define ATTENTION_RECORD0(sink, token, p, head, chunk, hd)                          \
+    sink + (ulong)((token * p.headCount + head) * p.chunkCount + chunk) * (hd + 2)
+#define ATTENTION_RECORD1(sink, token, p, head, chunk, hd)                          \
+    sink + (ulong)(token * p.headCount + head) * hd
+#define ATTENTION_CAT_(a, b) a##b
+#define ATTENTION_CAT(a, b) ATTENTION_CAT_(a, b)
+#define ATTENTION_EPILOGUE(single, ...) ATTENTION_CAT(ATTENTION_EPILOGUE, single)(__VA_ARGS__)
+#define ATTENTION_RECORD(single, ...) ATTENTION_CAT(ATTENTION_RECORD, single)(__VA_ARGS__)
+
+#define ATTENTION_SPLIT_KERNEL(name, type, single)                                  \
     kernel void name(                                                               \
         device const float *queries [[buffer(0)]],                                  \
         device const type *keyStore [[buffer(1)]],                                  \
         device const type *valueStore [[buffer(2)]],                                \
-        device float *partials [[buffer(3)]],                                       \
+        device float *sink [[buffer(3)]],                                           \
         constant AttentionParams &p [[buffer(4)]],                                  \
         threadgroup float *scratch [[threadgroup(0)]],                              \
         uint3 tg [[threadgroup_position_in_grid]],                                  \
@@ -200,21 +247,16 @@ APPEND_KERNEL(kv_append_f32, float)
             denominator += maxima[s] == -INFINITY                                   \
                 ? 0.0f : sums[s] * exp(maxima[s] - peak);                           \
         }                                                                           \
-        device float *record = partials                                             \
-            + (ulong)((token * p.headCount + head) * p.chunkCount + chunk) * (hd + 2);\
-        for (uint i = tid; i < hd; i += FUSED_THREADS) {                            \
-            float total = 0.0f;                                                     \
-            for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) {                           \
-                if (maxima[s] == -INFINITY) { continue; }                           \
-                total = fma(accumulators[s * hd + i], exp(maxima[s] - peak), total);\
-            }                                                                       \
-            record[i] = total;                                                       \
-        }                                                                           \
-        if (tid == 0) { record[hd] = peak; record[hd + 1] = denominator; }          \
+        device float *record =                                                      \
+            ATTENTION_RECORD(single, sink, token, p, head, chunk, hd);              \
+        ATTENTION_EPILOGUE(                                                         \
+            single, hd, tid, record, accumulators, maxima, peak, denominator)       \
     }
 
-ATTENTION_SPLIT_KERNEL(attention_split_f16, half)
-ATTENTION_SPLIT_KERNEL(attention_split_f32, float)
+ATTENTION_SPLIT_KERNEL(attention_split_f16, half, 0)
+ATTENTION_SPLIT_KERNEL(attention_split_f32, float, 0)
+ATTENTION_SPLIT_KERNEL(attention_single_f16, half, 1)
+ATTENTION_SPLIT_KERNEL(attention_single_f32, float, 1)
 
 /// Combines the chunks of one (token, query head) into its attention output.
 ///

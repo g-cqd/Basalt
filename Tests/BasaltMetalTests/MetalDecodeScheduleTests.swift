@@ -534,6 +534,79 @@ struct MetalDecodeScheduleTests {
         }
     }
 
+    /// The chunk count, priced by what the *region* pays rather than what the
+    /// split kernel does.
+    ///
+    /// **The old sweep charged the combine to neither arm.** It read the
+    /// reduction's share against the split's own grid and concluded eight, which
+    /// is the best split — and the split is not the unit. A chunk count also
+    /// decides whether the block has a combining launch and the barrier in front
+    /// of it, and at one chunk it has neither, because `attention_single`
+    /// normalises in the epilogue that produced the record. So this prints, per
+    /// arm, the three terms that actually trade against each other:
+    ///
+    /// * **split + combine**, the dispatches alone with every barrier still
+    ///   standing — `whole` minus the region with the reduction's launches
+    ///   omitted at its own boundaries;
+    /// * **+ boundary**, the same removal with the survivors re-cut, which also
+    ///   credits the barriers those launches were forcing. The difference
+    ///   between the two columns *is* the boundary term;
+    /// * the whole region, four builds submitted alternately, which is the only
+    ///   number that decides anything.
+    private func chunkTrade(model name: String, context: Int, counts: [Int]) async throws
+        -> String?
+    {
+        var arms: [(region: MetalCompiledGraph, cache: MetalKeyValueCache)] = []
+        var shares: [(dispatches: Double, folded: Double, whole: Double)] = []
+        for count in counts {
+            AttentionParams.chunks.withLock { $0 = count }
+            guard let built = try await compile(model: name, context: context) else { return nil }
+            arms.append((region: built.compiled, cache: built.cache))
+        }
+        AttentionParams.chunks.withLock { $0 = 8 }
+        for arm in arms {
+            let whole = try arm.region.probeDeviceSeconds(
+                omitting: [], cache: arm.cache, iterations: 16)
+            let held = try arm.region.probeDeviceSeconds(
+                omitting: [.attention], cache: arm.cache, iterations: 16)
+            let flat = try arm.region.probeDeviceSeconds(
+                omitting: [], cache: arm.cache, iterations: 16, regrouping: true)
+            let recut = try arm.region.probeDeviceSeconds(
+                omitting: [.attention], cache: arm.cache, iterations: 16, regrouping: true)
+            shares.append((whole - held, flat - recut, whole))
+        }
+        // Forty-one passes for the reason ``biasTrade`` takes them: the arms
+        // differ by a few percent and nine passes of this machine spread wider
+        // than that.
+        let raced = try MetalCompiledGraph.race(arms, passes: 41)
+        let blocks = Double(arms[0].region.program.steps.count(where: { $0.category == .gemv }))
+        var lines = [
+            "\(name) @ \(context): the chunk count, priced as split + combine + boundary",
+            "  chunks  launches  groups   split+combine   +boundary   region      vs 8",
+        ]
+        for (index, count) in counts.enumerated() {
+            let program = arms[index].region.program
+            lines.append(
+                "  \(Self.pad("\(count)", 8))\(Self.pad("\(program.steps.count)", 10))"
+                    + "\(Self.pad("\(program.groups.count)", 9))"
+                    + "\(Self.pad(Self.ms(shares[index].dispatches) + " ms", 16))"
+                    + "\(Self.pad(Self.ms(shares[index].folded) + " ms", 12))"
+                    + "\(Self.pad(Self.ms(raced[index]) + " ms", 12))"
+                    + "\(Self.rounded(raced[counts.count - 1] / raced[index], 4))x")
+        }
+        _ = blocks
+        return lines.joined(separator: "\n")
+    }
+
+    @Test("what the attention chunk count costs the region, combine and barrier included")
+    func attentionChunkTrade() async throws {
+        for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+            guard let report = try await chunkTrade(model: name, context: 800, counts: [1, 2, 4, 8])
+            else { continue }
+            print("[chunk trade]\n\(report)")
+        }
+    }
+
     @Test("what a decode step's groups cost, and what no barriers would cost")
     func schedule() async throws {
         var reported = false
