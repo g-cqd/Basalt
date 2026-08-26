@@ -9,8 +9,30 @@
 //     are never in cache, against a bare read of the same bytes at the same
 //     grid — which separates the decoder's arithmetic from the memory system.
 //
-// Modes: `roof`, `decode`, `wide`, `variants`, `bubble`, `check`. No argument
-// runs all of them.
+// Modes: `roof`, `decode`, `wide`, `rule`, `norm`, `variants`, `shared`, `mlx`,
+// `bubble`, `check`. No argument runs all of them.
+//
+// ### What `mlx` found, and why it does not generalise
+//
+// **The MLX four-bit GEMV was at 38.0 GB/s and is now at 62.6, which is the
+// roof.** One simdgroup now takes four output rows instead of one, and the
+// weight address is `unit * 4` instead of a group and a part — an integer
+// division and a modulo per unit. 1.41x and 1.15x, and both change no bit.
+//
+// **The same change is a wash on every GGUF packing and a loss at MLX eight
+// bits**, and the `shared` mode is where that was established rather than
+// assumed. The quantity that decides it is what fraction of a kernel's loads
+// the activation is: two of five for `decodeMLX4`, one of six for `decodeMLX8`,
+// two of thirteen for `decodeQ4_K` — and `Q8_0` and MLX8 are at the DRAM roof
+// already, where a cheaper instruction stream buys nothing at all.
+//
+// **`shared` also killed the hypothesis it was built for.** The GGUF sweep's
+// `R > 1` arms call the decoder once per row and each call re-reads the
+// activation, which looked like the reason they were a wash where MLX's `qmv`
+// — which loads the activation once for its four rows — is not. It is not the
+// reason: an arm with the loops nested the losing way measures 1.655x against
+// the sharing form's 1.656x, because nothing in the loop stores through `y` and
+// the compiler common-subexpressions the loads either way.
 //
 // ### What it found, on an M1 on AC, load ~3.3
 //
@@ -271,7 +293,7 @@ func run() {
     do {
         library = try device.makeLibrary(
             source: normalisation + "\n" + decoders + "\n" + quantised + "\n" + f16Kernel
-                + "\n" + Variants.source + "\n" + roof,
+                + "\n" + Variants.source + "\n" + MLXVariants.source + "\n" + roof,
             options: options)
     } catch {
         report("shader compile failed: \(error)"); exit(1)
@@ -290,10 +312,17 @@ func run() {
 
     // ------------------------------------------------------------- buffers
     let maxBytes = 640 * 1_048_576
+    // The two MLX sibling planes. An affine tensor's scales and biases live in
+    // tensors of their own, so they get buffers of their own here as well: a
+    // decode step must find them cold, at their own ascending offsets, exactly
+    // as it finds the weights.
+    let planeBytes = 48 * 1_048_576
     guard let weights = device.makeBuffer(length: maxBytes, options: .storageModeShared),
         let outputs = device.makeBuffer(length: 8 * 1_048_576, options: .storageModeShared),
         let reference = device.makeBuffer(length: 8 * 1_048_576, options: .storageModeShared),
-        let activation = device.makeBuffer(length: 64 * 1_048_576, options: .storageModeShared)
+        let activation = device.makeBuffer(length: 64 * 1_048_576, options: .storageModeShared),
+        let scalePlane = device.makeBuffer(length: planeBytes, options: .storageModeShared),
+        let biasPlane = device.makeBuffer(length: planeBytes, options: .storageModeShared)
     else { report("allocation failed"); exit(1) }
 
     let wp = weights.contents().bindMemory(to: UInt32.self, capacity: maxBytes / 4)
@@ -304,6 +333,32 @@ func run() {
     }
     let ap = activation.contents().bindMemory(to: Float.self, capacity: 16 * 1_048_576)
     for i in 0..<(16 * 1_048_576) { ap[i] = Float(i % 17) * 0.031_25 - 0.25 }
+    // **The dyadic activation above cannot detect a reassociation, and a
+    // correctness check that cannot fail is not one.** `i % 17 * 0.031_25 -
+    // 0.25` is exactly representable, and so is its product with a 4-bit
+    // integer and an fp16 scale, so a sum of nine hundred such terms is exact
+    // whatever order it is added in — every candidate here matched the shipping
+    // kernel bit for bit on it, including the ones that demonstrably reorder the
+    // sum. This region carries full-mantissa values instead, where the order of
+    // addition is visible in the last place.
+    let roughAt = 8 * 1_048_576
+    var roughSeed: UInt32 = 0x9E37_79B9
+    for i in 0..<(4 * 1_048_576) {
+        roughSeed ^= roughSeed << 13; roughSeed ^= roughSeed >> 17
+        roughSeed ^= roughSeed << 5
+        ap[roughAt + i] = Float(bitPattern: (roughSeed & 0x007F_FFFF) | 0x3F80_0000) - 1.5
+    }
+    // Scales and biases at magnitudes an affine quantiser really produces: a
+    // group's scale is (max - min) / 15 and its bias is the minimum, so a scale
+    // is small and positive and a bias straddles zero. Denormals and infinities
+    // would make a candidate's arithmetic look different for reasons that have
+    // nothing to do with its geometry.
+    let sp = scalePlane.contents().bindMemory(to: Float16.self, capacity: planeBytes / 2)
+    let bp = biasPlane.contents().bindMemory(to: Float16.self, capacity: planeBytes / 2)
+    for i in 0..<(planeBytes / 2) {
+        sp[i] = Float16(0.002 + Double(i % 29) * 0.000_37)
+        bp[i] = Float16(-0.11 + Double(i % 23) * 0.009)
+    }
 
     // ------------------------------------------------------------- timing
 
@@ -791,7 +846,8 @@ func run() {
                 guard rows * ship.packing.rowStride(k: columns) <= maxBytes else { continue }
                 var baseline: Double?
                 for function in functions {
-                    let r = function.hasSuffix("_r2") ? 2 : (function.hasSuffix("_r4") ? 4 : 1)
+                    let r = (function.hasSuffix("_r2") || function.hasSuffix("_s2")) ? 2
+                    : ((function.hasSuffix("_r4") || function.hasSuffix("_s4")) ? 4 : 1)
                     let kernel = Kernel(
                         function: function, packing: ship.packing,
                         unitsPerBlock: unitsFor[function] ?? ship.unitsPerBlock, rows: r)
@@ -801,6 +857,255 @@ func run() {
                 }
             }
         }
+    }
+
+    // ================================= 5b. the GGUF packings, rows sharing an x
+    //
+    // Whether what the MLX packing gained from `R` rows per simdgroup carries to
+    // a packing whose scales live inside the block.
+    //
+    // **The arms are the point.** `_r2`/`_r4` are ``Variants``' original form —
+    // `R` weight streams, `R` sets of activation loads — which measured a wash
+    // everywhere but `Q4_0`. `_s2`/`_s4` are the same `R` with the two loops
+    // swapped, so one activation load feeds all `R`. Racing both against R=1 in
+    // one interleaved pass set re-prices the old conclusion and the new one
+    // together, in the same window of the machine.
+    if wants("shared") {
+        report("")
+        report("== R rows per simdgroup, unshared (_r) against shared (_s) ==")
+        report("  Ratios are against R=1 in the same interleaved pass set: >1 is faster.")
+        let forms = ["", "_r2", "_r4", "_s2", "_s4"]
+        for barrierEvery in [0, 2, 1] {
+            report("")
+            report("  --- barrierEvery = \(barrierEvery) ---")
+            report("  model                     "
+                + forms.map { pad($0.isEmpty ? "R=1" : String($0.dropFirst()), 11) }.joined())
+            for model in models {
+                let bytes = model.streamedBytes
+                guard bytes <= maxBytes else { continue }
+                // fp16 has no widened family at all, and Q5_K has no `_r4`.
+                guard model.block.allSatisfy({ $0.packing.name != "F16" }) else { continue }
+                let arms = forms.map { suffix in
+                    (name: suffix,
+                     body: encodeDecode(
+                        decodePlans(model) { projection in
+                            let ship = shipping[projection.packing.name]!
+                            let r = suffix.isEmpty ? 1 : Int(String(suffix.dropFirst(2)))!
+                            guard r > 1 else { return ship }
+                            return Kernel(
+                                function: ship.function + suffix, packing: projection.packing,
+                                unitsPerBlock: ship.unitsPerBlock, rows: r)
+                        },
+                        barrierEvery: barrierEvery, roofOnly: false))
+                }
+                let best = raceArms(arms, passes: 5)
+                let cells = best.enumerated().map { index, seconds in
+                    pad(fmt(gbps(bytes, seconds))
+                        + (index == 0 ? "" : " \(fmt(best[0] / seconds, 3))"), 11)
+                }
+                report("  \(pad(model.name, 25)) \(cells.joined())")
+            }
+        }
+    }
+
+    // ============================================ 6. the MLX 4-bit GEMV, raced
+    //
+    // The one cell where the opponent is the format's own reference
+    // implementation, and the largest single multiple in the results: 12.626 ms
+    // a decode step against mlx-lm's 6.871.
+    //
+    // **What mlx-lm actually runs here is `qmv`, not `qmv_fast`.** `qmv_fast`
+    // needs `K % 512 == 0` at four bits and this model reduces over 896 and
+    // 4864, neither of which is — so every projection takes the bounds-checked
+    // path with one four-byte pack per thread, which is the same four bytes our
+    // unit is. The 1.84x is therefore not a wider weight load. It is that
+    // `qmv` gives one simdgroup four output rows and loads the activation once
+    // for all four, fetches a scale and a bias as one typed load each instead
+    // of as two `uchar`s each, and folds the affine bias into `sum * bias`
+    // rather than adding it to every weight.
+    if wants("mlx") {
+        let model = mlxQwen25()
+
+        /// Where each projection's three planes land, cold and non-overlapping.
+        typealias MLXPlan = (
+            rows: Int, columns: Int, weightOffset: Int, planeOffset: Int, bytes: Int
+        )
+        /// Bytes one row of `columns` weights occupies at `bits` bits.
+        func mlxRowStride(_ columns: Int, bits: Int) -> Int { columns * bits / 8 }
+
+        func mlxPlans(bits: Int) -> [MLXPlan] {
+            var plans: [MLXPlan] = []
+            var weightAt = 0, planeAt = 0
+            for projection in model.dispatches {
+                let w = projection.rows * mlxRowStride(projection.columns, bits: bits)
+                let g = projection.rows * projection.groups(model.groupSize) * 2
+                if weightAt + w > maxBytes { weightAt = 0 }
+                if planeAt + g > planeBytes { planeAt = 0 }
+                plans.append((projection.rows, projection.columns, weightAt, planeAt, w + 2 * g))
+                weightAt += w
+                planeAt += g
+            }
+            return plans
+        }
+
+        /// One dispatch of `arm` over one projection.
+        func encodeMLX(
+            _ arm: MLXArm, _ plan: MLXPlan, into e: any MTLComputeCommandEncoder,
+            output: any MTLBuffer, activationAt: Int = 0, bits: Int = 4
+        ) {
+            // Four packed bytes are a unit whatever the width; what changes is
+            // how many weights they decode to and therefore how many units a row
+            // is made of.
+            var gp = GEMVParams(
+                columns: UInt32(plan.columns), rowCount: UInt32(plan.rows),
+                rowStride: UInt32(mlxRowStride(plan.columns, bits: bits)), weightOffset: 0,
+                unitsPerRow: UInt32(mlxRowStride(plan.columns, bits: bits) / 4),
+                groupSize: UInt32(model.groupSize),
+                groupsPerRow: UInt32(plan.columns / model.groupSize), hasResidual: 0)
+            e.setComputePipelineState(pipeline(arm.function))
+            e.setBuffer(weights, offset: plan.weightOffset, index: 0)
+            e.setBuffer(activation, offset: activationAt, index: 1)
+            e.setBuffer(output, offset: 0, index: 2)
+            e.setBytes(&gp, length: MemoryLayout<GEMVParams>.stride, index: 3)
+            e.setBuffer(scalePlane, offset: plan.planeOffset, index: 4)
+            e.setBuffer(biasPlane, offset: plan.planeOffset, index: 5)
+            e.setBuffer(activation, offset: activationAt, index: 6)
+            e.dispatchThreadgroups(
+                MTLSize(width: arm.threadgroups(rows: plan.rows), height: 1, depth: 1),
+                threadsPerThreadgroup: MTLSize(
+                    width: arm.threadsPerThreadgroup, height: 1, depth: 1))
+        }
+
+        // ------------------------------------------------------- correctness
+        report("")
+        report("== MLX candidates against the shipping kernel ==")
+        report("  Exact arms are held to zero differing bits; the rest to 1e-4 relative,")
+        report("  because a wider unit and a factored bias are both reassociations.")
+        let checkRows = 512, checkColumns = 896
+        let checkPlan: MLXPlan = (checkRows, checkColumns, 0, 0, 0)
+        let rough = roughAt * MemoryLayout<Float>.stride
+        _ = timeGPU(runs: 1, warm: 0) { e in
+            encodeMLX(
+                MLXArms.baseline, checkPlan, into: e, output: reference, activationAt: rough)
+        }
+        let want = Array(
+            UnsafeBufferPointer(
+                start: reference.contents().bindMemory(to: Float.self, capacity: checkRows),
+                count: checkRows))
+        var rejected = Set<String>()
+        for arm in MLXArms.all where arm.function != MLXArms.baseline.function {
+            _ = timeGPU(runs: 1, warm: 0) { e in
+                encodeMLX(arm, checkPlan, into: e, output: outputs, activationAt: rough)
+            }
+            let got = outputs.contents().bindMemory(to: Float.self, capacity: checkRows)
+            var worst = 0.0
+            var bits = 0
+            for i in 0..<checkRows {
+                worst = Swift.max(
+                    worst,
+                    abs(Double(got[i] - want[i])) / Swift.max(abs(Double(want[i])), 1e-3))
+                if got[i].bitPattern != want[i].bitPattern { bits += 1 }
+            }
+            let ok = arm.exact ? bits == 0 : worst < 1e-4
+            if !ok { rejected.insert(arm.function) }
+            report("  \(pad(arm.function, 24)) \(pad("\(bits)/\(checkRows) bits", 16))"
+                + "rel \(String(format: "%.3e", worst))  \(ok ? "ok" : "MISMATCH")")
+        }
+
+        // ------------------------------------------------- one shape at a time
+        report("")
+        report("== MLX 4-bit candidates, cold, one dispatch per shape ==")
+        report("  Ratios are against gemv_mlx4 in the same interleaved pass set: >1 is faster.")
+        let shapes: [(Int, Int)] = [(151_936, 896), (4864, 896), (896, 4864), (49152, 896)]
+        for (rows, columns) in shapes {
+            let plan: MLXPlan = (rows, columns, 0, 0, 0)
+            let bytes = rows * (columns / 2 + columns / model.groupSize * 4)
+            guard rows * (columns / 2) <= maxBytes,
+                rows * (columns / model.groupSize) * 2 <= planeBytes
+            else { continue }
+            let live = MLXArms.all.filter { !rejected.contains($0.function) }
+            let best = raceArms(
+                live.map { arm in
+                    (name: arm.function,
+                     body: { (e: any MTLComputeCommandEncoder) in
+                        encodeMLX(arm, plan, into: e, output: outputs)
+                     })
+                })
+            report("  --- \(rows) x \(columns), \(fmt(Double(bytes) / 1e6)) MB ---")
+            for (index, arm) in live.enumerated() {
+                report("    \(pad(arm.function, 24))\(pad(fmt(best[index] * 1e3, 4) + " ms", 12))"
+                    + "\(pad(fmt(gbps(bytes, best[index])) + " GB/s", 14))"
+                    + (index == 0 ? "" : fmt(best[0] / best[index], 3) + "x"))
+            }
+        }
+
+        // ------------------------------------------------ the whole decode step
+        report("")
+        report("== the MLX checkpoint's whole decode step ==")
+        report("  \(model.name): \(model.dispatches.count) projections, "
+            + "\(fmt(Double(model.weightBytes) / 1e6)) MB packed + "
+            + "\(fmt(Double(model.planeBytes) / 1e6)) MB of sibling planes.")
+        report("  barrierEvery=0 is every launch concurrent, =1 a barrier between every pair.")
+        /// The whole decode step at `bits`, every arm interleaved pass by pass.
+        func raceStep(_ arms: [MLXArm], bits: Int) {
+            let plans = mlxPlans(bits: bits)
+            let stepBytes = plans.reduce(0) { $0 + $1.bytes }
+            report("")
+            report("  \(model.name) at \(bits) bits: \(plans.count) projections, "
+                + "\(fmt(Double(stepBytes) / 1e6)) MB with both sibling planes.")
+            for barrierEvery in [0, 2, 1] {
+                report("")
+                report("  --- barrierEvery = \(barrierEvery) ---")
+                let live = arms.filter { !rejected.contains($0.function) }
+                let best = raceArms(
+                    live.map { arm in
+                        (name: arm.function,
+                         body: { (e: any MTLComputeCommandEncoder) in
+                            for (index, plan) in plans.enumerated() {
+                                encodeMLX(arm, plan, into: e, output: outputs, bits: bits)
+                                if barrierEvery > 0, (index + 1) % barrierEvery == 0,
+                                    index + 1 < plans.count {
+                                    e.memoryBarrier(scope: .buffers)
+                                }
+                            }
+                         })
+                    }, passes: 5)
+                for (index, arm) in live.enumerated() {
+                    report("    \(pad(arm.function, 24))"
+                        + "\(pad(fmt(best[index] * 1e3, 3) + " ms", 12))"
+                        + "\(pad(fmt(gbps(stepBytes, best[index])) + " GB/s", 14))"
+                        + (index == 0 ? "" : fmt(best[0] / best[index], 3) + "x"))
+                }
+            }
+        }
+        raceStep(MLXArms.all, bits: 4)
+
+        // -------------------------------------------------------- eight bits
+        report("")
+        report("== the same checkpoint's shapes at eight bits ==")
+        report("  No MLX 8-bit model is in the default set, so this is the only place the")
+        report("  four-row geometry `GEMV_MLX_KERNEL` also gave `gemv_mlx8` is measured.")
+        let eightCheck: MLXPlan = (checkRows, checkColumns, 0, 0, 0)
+        _ = timeGPU(runs: 1, warm: 0) { e in
+            encodeMLX(
+                MLXArms.eightBit[0], eightCheck, into: e, output: reference,
+                activationAt: rough, bits: 8)
+        }
+        let want8 = Array(
+            UnsafeBufferPointer(
+                start: reference.contents().bindMemory(to: Float.self, capacity: checkRows),
+                count: checkRows))
+        for arm in MLXArms.eightBit.dropFirst() {
+            _ = timeGPU(runs: 1, warm: 0) { e in
+                encodeMLX(arm, eightCheck, into: e, output: outputs, activationAt: rough, bits: 8)
+            }
+            let got = outputs.contents().bindMemory(to: Float.self, capacity: checkRows)
+            let bits = (0..<checkRows).count { got[$0].bitPattern != want8[$0].bitPattern }
+            if bits > 0 { rejected.insert(arm.function) }
+            report("  \(pad(arm.function, 24)) \(bits)/\(checkRows) bits differ"
+                + (bits == 0 ? "  ok" : "  MISMATCH"))
+        }
+        raceStep(MLXArms.eightBit, bits: 8)
     }
 
     // ================================================ 5. the bubble, per barrier
@@ -877,19 +1182,23 @@ func run() {
             "gemv_q5_0_wide": 1, "gemv_q5_0_wide_r2": 1, "gemv_q5_0_wide_r4": 1,
         ]
         for (family, functions) in [
-            ("Q4_0", ["gemv_q4_0_r2", "gemv_q4_0_r4"]),
-            ("Q5_0", ["gemv_q5_0_r2", "gemv_q5_0_r4", "gemv_q5_0_wide", "gemv_q5_0_wide_r4"]),
-            ("Q5_1", ["gemv_q5_1_r2", "gemv_q5_1_r4"]),
-            ("Q8_0", ["gemv_q8_0_r2", "gemv_q8_0_r4", "gemv_q8_0_wide", "gemv_q8_0_wide_r4"]),
-            ("Q4_K", ["gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide", "gemv_q4_K_wide_r4"]),
-            ("Q5_K", ["gemv_q5_K_r2"]),
-            ("Q6_K", ["gemv_q6_K_r2", "gemv_q6_K_r4"]),
+            ("Q4_0", ["gemv_q4_0_r2", "gemv_q4_0_r4", "gemv_q4_0_s2", "gemv_q4_0_s4"]),
+            ("Q5_0", ["gemv_q5_0_r2", "gemv_q5_0_r4", "gemv_q5_0_wide", "gemv_q5_0_wide_r4",
+                      "gemv_q5_0_s2", "gemv_q5_0_s4"]),
+            ("Q5_1", ["gemv_q5_1_r2", "gemv_q5_1_r4", "gemv_q5_1_s2", "gemv_q5_1_s4"]),
+            ("Q8_0", ["gemv_q8_0_r2", "gemv_q8_0_r4", "gemv_q8_0_wide", "gemv_q8_0_wide_r4",
+                      "gemv_q8_0_s2", "gemv_q8_0_s4"]),
+            ("Q4_K", ["gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide", "gemv_q4_K_wide_r4",
+                      "gemv_q4_K_s2", "gemv_q4_K_s4"]),
+            ("Q5_K", ["gemv_q5_K_r2", "gemv_q5_K_s2", "gemv_q5_K_s4"]),
+            ("Q6_K", ["gemv_q6_K_r2", "gemv_q6_K_r4", "gemv_q6_K_s2", "gemv_q6_K_s4"]),
         ] {
             guard let ship = shipping[family] else { continue }
             evaluate(ship.function, ship, into: reference)
             let want = reference.contents().bindMemory(to: Float.self, capacity: rows)
             for function in functions {
-                let r = function.hasSuffix("_r2") ? 2 : (function.hasSuffix("_r4") ? 4 : 1)
+                let r = (function.hasSuffix("_r2") || function.hasSuffix("_s2")) ? 2
+                    : ((function.hasSuffix("_r4") || function.hasSuffix("_s4")) ? 4 : 1)
                 let kernel = Kernel(function: function, packing: ship.packing,
                                     unitsPerBlock: unitsFor[function] ?? ship.unitsPerBlock, rows: r)
                 evaluate(function, kernel, into: outputs)
@@ -912,7 +1221,11 @@ func run() {
         // wrong one.
         report("")
         report("== the staged normalising twin, against the shipping twin, exactly ==")
-        for family in ["Q4_0", "Q5_0", "Q5_1", "Q8_0", "Q4_K", "Q5_K", "Q6_K"] {
+        // Q8_0 is absent on purpose and its absence is the engine's, not this
+        // list's: ``MetalKernel/stagedNormalising`` gives a staged twin to seven
+        // packings and not to Q8_0, and naming it here made `check` exit(1) on a
+        // missing kernel before it reached the K-quants below it.
+        for family in ["Q4_0", "Q5_0", "Q5_1", "Q4_K", "Q5_K", "Q6_K"] {
             guard let ship = shipping[family] else { continue }
             evaluate(ship.function + "_norm", ship, into: reference)
             let want = reference.contents().bindMemory(to: Float.self, capacity: rows)

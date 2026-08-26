@@ -342,17 +342,23 @@ inline void decodeQ6_K(device const uchar *row, uint unit, thread Sink &sink) {
 /// weight in the low nibble. So no 32-bit load is needed at all, and the
 /// unaligned-word problem disappears. Note this is the opposite adjacency to
 /// `Q4_0`, whose low nibbles are the first *sixteen* outputs.
+///
+/// **The address is `unit * 4` and not `group * (groupSize / 2) + part * 4`,
+/// and the two are the same number.** An MLX row is one dense run of packed
+/// bytes with the groups laid out in order, so `unit` alone locates the bytes
+/// and `unit * 8` locates the weights; `group` survives only because the
+/// sibling planes are indexed by it. Spelling it the long way cost an integer
+/// division *and a modulo* per unit — measured at 1.15x of the whole MLX GEMV,
+/// which is more than the sibling planes cost to read.
 template <typename Sink>
 inline void decodeMLX4(device const uchar *row, device const uchar *scales,
                        device const uchar *biases, uint groupBase, uint groupSize,
                        uint unit, thread Sink &sink) {
-    const uint unitsPerGroup = groupSize >> 3;
-    const uint group = unit / unitsPerGroup, part = unit % unitsPerGroup;
-    device const uchar *q = row + (ulong)group * (groupSize >> 1) + part * 4;
+    const uint group = unit / (groupSize >> 3);
     const float scale = loadHalf(scales + (ulong)(groupBase + group) * 2);
     const float bias = loadHalf(biases + (ulong)(groupBase + group) * 2);
-    const uchar4 packed = load4(q);
-    const uint out = group * groupSize + part * 8;
+    const uchar4 packed = load4(row + (ulong)unit * 4);
+    const uint out = unit * 8;
     // Even weights are the low nibbles, odd the high, so the two float4s
     // interleave rather than sitting 32 apart the way Q4_0's do.
     const float4 low = float4(packed & 0x0F) * scale + bias;
@@ -362,16 +368,17 @@ inline void decodeMLX4(device const uchar *row, device const uchar *scales,
 }
 
 /// MLX affine at eight bits: one weight per byte, same sibling planes.
+///
+/// The same address identity as ``decodeMLX4``, with four weights to a unit
+/// rather than eight.
 template <typename Sink>
 inline void decodeMLX8(device const uchar *row, device const uchar *scales,
                        device const uchar *biases, uint groupBase, uint groupSize,
                        uint unit, thread Sink &sink) {
-    const uint unitsPerGroup = groupSize >> 2;
-    const uint group = unit / unitsPerGroup, part = unit % unitsPerGroup;
-    device const uchar *q = row + (ulong)group * groupSize + part * 4;
+    const uint group = unit / (groupSize >> 2);
     const float scale = loadHalf(scales + (ulong)(groupBase + group) * 2);
     const float bias = loadHalf(biases + (ulong)(groupBase + group) * 2);
-    sink.emit4(group * groupSize + part * 4, float4(load4(q)) * scale + bias);
+    sink.emit4(unit * 4, float4(load4(row + (ulong)unit * 4)) * scale + bias);
 }
 
 
