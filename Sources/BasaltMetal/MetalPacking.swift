@@ -18,13 +18,23 @@ struct MetalPacking: Sendable {
     let dequantiseHalf: MetalKernel
 
     /// The same decoder reading the one row a token identifier names, or `nil`
-    /// for a packing whose scale and bias arrive in sibling tensors.
+    /// for a packing this file has no gather for at all.
     ///
-    /// **`nil` is a refusal with a reason and not an omission.** A sibling plane
-    /// is indexed by group rather than by byte, so a gather from an MLX table
-    /// needs two more offsets computed on the device from a token the host has
-    /// not seen — which is a second kernel family, not a parameter. A chained
-    /// decode declines such a checkpoint by name and it runs exactly as it did.
+    /// **This used to be `nil` for MLX, and the reason it gave was wrong.** The
+    /// stated obstacle was that a sibling plane is indexed by group rather than
+    /// by byte, so a gather would need two more offsets computed on the device
+    /// from a token the host has not seen. Every clause of that is true and the
+    /// conclusion does not follow: ``MetalPacking/gemv`` computes exactly those
+    /// offsets, on the device, from a row index the host has not seen either —
+    /// `groupBase = row * groupsPerRow`, once per output row of every
+    /// projection in the model. Substituting `tokens[slot]` for the row index is
+    /// the entire difference, and it cost two buffer bindings and four
+    /// constants. What the refusal actually bought was that no MLX checkpoint
+    /// could chain its decode steps, which is the machinery every measured win
+    /// on this project came from.
+    ///
+    /// `nil` remains a refusal with a reason for the schemes that still have
+    /// one: a packing with no Metal decoder at all.
     let gather: MetalKernel?
 
     /// Weights one unit of work decodes.
@@ -102,11 +112,11 @@ struct MetalPacking: Sendable {
             // size MLX actually writes — 32, 64, 128 — does.
             case 4 where groupSize % 8 == 0:
                 MetalPacking(gemv: .gemvMLX4, dequantise: .dequantiseMLX4,
-                    dequantiseHalf: .dequantiseHalfMLX4, gather: nil, weightsPerUnit: 8,
+                    dequantiseHalf: .dequantiseHalfMLX4, gather: .gatherMLX4, weightsPerUnit: 8,
                     hasSiblingPlanes: true)
             case 8 where groupSize % 4 == 0:
                 MetalPacking(gemv: .gemvMLX8, dequantise: .dequantiseMLX8,
-                    dequantiseHalf: .dequantiseHalfMLX8, gather: nil, weightsPerUnit: 4,
+                    dequantiseHalf: .dequantiseHalfMLX8, gather: .gatherMLX8, weightsPerUnit: 4,
                     hasSiblingPlanes: true)
             default: nil
             }

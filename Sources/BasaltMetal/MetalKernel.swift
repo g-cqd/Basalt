@@ -168,6 +168,10 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gatherQ4_K = "gather_q4_K"
     case gatherQ5_K = "gather_q5_K"
     case gatherQ6_K = "gather_q6_K"
+    /// The two that bind the sibling planes as well, at 4 and 5 — the same
+    /// indices the MLX GEMVs use, so one convention covers both.
+    case gatherMLX4 = "gather_mlx4"
+    case gatherMLX8 = "gather_mlx8"
     case gatherFloat32 = "gather_f32"
     case gatherFloat16 = "gather_f16"
 

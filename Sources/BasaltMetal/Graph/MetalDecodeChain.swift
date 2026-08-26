@@ -167,16 +167,40 @@ extension MetalDecodeChain {
                 requested: identifiers + bannedBytes, limit: context.allocationBytes)
         }
         var held: [MetalBufferBox] = []
-        var wrapped: MetalGraphStep.WrappedWeight?
-        let ok: Void? = context.withDeviceBuffer(embedding.bytes) { buffer, offset in
-            held.append(MetalBufferBox(buffer, backing: embedding))
-            wrapped = MetalGraphStep.WrappedWeight(buffer: buffers.count, offset: offset)
-            buffers.append(MetalBufferBox(buffer, backing: embedding))
+        /// Maps `plane` to a device buffer and a slot, holding it alive.
+        ///
+        /// Shared by the weights and the two sibling planes because they are
+        /// three tensors of one table and each starts at its own arbitrary
+        /// offset inside its own page: one of them can be aligned and another
+        /// not, so there is no single offset to share.
+        func wrap(_ plane: Data) -> MetalGraphStep.WrappedWeight? {
+            var slot: MetalGraphStep.WrappedWeight?
+            let ok: Void? = context.withDeviceBuffer(plane) { buffer, offset in
+                held.append(MetalBufferBox(buffer, backing: embedding))
+                slot = MetalGraphStep.WrappedWeight(buffer: buffers.count, offset: offset)
+                buffers.append(MetalBufferBox(buffer, backing: embedding))
+            }
+            return ok == nil ? nil : slot
         }
-        guard ok != nil, let wrapped else {
+        guard let wrapped = wrap(embedding.bytes) else {
             throw refuse("could not wrap \(embedding.descriptor.name) as an MTLBuffer")
         }
         let gatherKernel = try table.kernel(atOffset: wrapped.offset, refusing: refuse)
+        // The two planes, for a packing that keeps its scale and bias out of the
+        // block. `kernel` above has already refused a table that needs them and
+        // has neither, so a `nil` here is a wrap that failed and not a table
+        // without planes.
+        var planes: (scales: MetalGraphStep.WrappedWeight, biases: MetalGraphStep.WrappedWeight)?
+        if MetalPacking.of(embedding.quantisation)?.hasSiblingPlanes == true {
+            guard let scaleBytes = embedding.scales, let biasBytes = embedding.biases,
+                let scalePlane = wrap(scaleBytes), let biasPlane = wrap(biasBytes)
+            else {
+                throw refuse(
+                    "could not wrap \(embedding.descriptor.name)'s scale and bias planes as "
+                        + "MTLBuffers")
+            }
+            planes = (scalePlane, biasPlane)
+        }
         let tokensSlot = buffers.count
         buffers.append(MetalBufferBox(tokens))
         let forbiddenSlot = buffers.count
@@ -190,7 +214,8 @@ extension MetalDecodeChain {
             logits: logits.buffer, residual: residual.buffer, table: wrapped, tokens: tokensSlot,
             forbidden: forbiddenSlot, kernel: gatherKernel.kernel,
             unitCount: gatherKernel.unitCount, rowBytes: table.rowBytes, scale: embeddingScale,
-            vocabulary: vocabulary)
+            vocabulary: vocabulary, planes: planes, groupsPerRow: table.groupsPerRow,
+            groupSize: table.groupSize)
 
         var chained: [MetalGraphStep] = []
         var payloads = MetalConstantTable()

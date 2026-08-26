@@ -145,6 +145,18 @@ struct GatherParams {
     /// reason ``LanguageModel/gather(token:from:width:scale:index:into:row:)``
     /// gives: the table is the model's largest tensor and is mapped.
     float scale;
+    /// Byte offset of the scale plane inside its own page-aligned buffer. Zero
+    /// for every packing that has no plane.
+    uint scaleOffset;
+    /// The same for the bias plane.
+    uint biasOffset;
+    /// Quantisation groups one row of the table spans. This is the whole of what
+    /// indexing a sibling plane by a device-side token costs: the planes are
+    /// row-major over the same rows as the weights, so group `g` of row `r` is
+    /// entry `r * groupsPerRow + g`, which is arithmetic the thread already has.
+    uint groupsPerRow;
+    /// Weights sharing one scale and bias.
+    uint groupSize;
 };
 
 /// Writes decoded weights out, scaled — the gather's consumer.
@@ -189,6 +201,40 @@ GATHER_KERNEL(gather_q8_0, decodeQ8_0)
 GATHER_KERNEL(gather_q4_K, decodeQ4_K)
 GATHER_KERNEL(gather_q5_K, decodeQ5_K)
 GATHER_KERNEL(gather_q6_K, decodeQ6_K)
+
+/// The same for a table whose scale and bias live in sibling planes.
+///
+/// **The obstacle this was refused for does not survive being written down.**
+/// The objection was that a gather would have to index two more tensors from a
+/// token the host never sees. It does — and so does every GEMV in this file:
+/// `GEMV_MLX_KERNEL` computes `groupBase = row * p.groupsPerRow` for a row it
+/// learns from `threadgroup_position_in_grid`, which the host has not seen
+/// either. The only difference here is where the row comes from, and a load
+/// from `tokens[p.slot]` costs one dependent read that the weight pointer
+/// already pays. Two extra buffers, one multiply, and the refusal is gone.
+///
+/// The planes get their own offsets rather than sharing `weightOffset`: they are
+/// three separate tensors wrapped as three separate page-aligned buffers, and
+/// each starts wherever the file put it.
+#define GATHER_MLX_KERNEL(name, decoder)                                            \
+    kernel void name(                                                               \
+        device const uchar *tableBytes [[buffer(0)]],                               \
+        device float *out [[buffer(1)]],                                            \
+        constant GatherParams &p [[buffer(2)]],                                     \
+        device const uint *tokens [[buffer(3)]],                                    \
+        device const uchar *scales [[buffer(4)]],                                   \
+        device const uchar *biases [[buffer(5)]],                                   \
+        uint unit [[thread_position_in_grid]]) {                                    \
+        if (unit >= p.unitCount) { return; }                                        \
+        const uint row = tokens[p.slot];                                            \
+        ScaleSink sink{out, p.scale};                                               \
+        decoder(tableBytes + p.weightOffset + (ulong)row * p.rowStride,             \
+                scales + p.scaleOffset, biases + p.biasOffset,                      \
+                row * p.groupsPerRow, p.groupSize, unit, sink);                     \
+    }
+
+GATHER_MLX_KERNEL(gather_mlx4, decodeMLX4)
+GATHER_MLX_KERNEL(gather_mlx8, decodeMLX8)
 
 /// The same for a table stored as fp32.
 ///

@@ -113,6 +113,16 @@ struct GatherParams: Sendable {
     var slot: UInt32
     /// What the row is multiplied by on its way out.
     var scale: Float
+    /// Byte offset of the scale plane inside its own page-aligned buffer, and
+    /// the same for the bias plane. Zero for a packing that has neither.
+    var scaleOffset: UInt32 = 0
+    var biasOffset: UInt32 = 0
+    /// Quantisation groups one row spans, which is what turns a device-side
+    /// token identifier into an index into the two sibling planes. Zero where
+    /// there are none.
+    var groupsPerRow: UInt32 = 0
+    /// Weights sharing one scale and bias.
+    var groupSize: UInt32 = 0
 }
 
 /// `ElementwiseParams` in `Fused.metal`.

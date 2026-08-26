@@ -167,10 +167,18 @@ struct MetalSamplingTests {
 
     /// The gather is the decode step's other new node, and its contract is the
     /// host gather's: one row of the table, widened, times the scale.
+    ///
+    /// The MLX pairs are here for a reason worth stating: they are the packings
+    /// whose scale and bias live in sibling planes, and this suite is what says
+    /// the extra two buffers a gather binds for them are indexed by the same
+    /// token the weight plane is. A wrong `groupsPerRow` would read another
+    /// row's scale and produce a fluent embedding for the wrong word.
     @Test(
         "a gathered row is the row the host dequantiser produces",
         arguments: [
             QuantisationScheme.q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q4_K, .q5_K, .q6_K,
+            .mlxAffine(bits: 4, groupSize: 32), .mlxAffine(bits: 4, groupSize: 64),
+            .mlxAffine(bits: 8, groupSize: 32), .mlxAffine(bits: 8, groupSize: 64),
             .none(.float16), .none(.float32),
         ])
     func gathersLikeTheHost(scheme: QuantisationScheme) throws {
@@ -211,6 +219,40 @@ struct MetalSamplingTests {
                 token: token, from: table, width: width, scale: 1, index: 0, into: &hidden,
                 row: &scratch)
             #expect(try backend.gather(row: token, from: table) == hidden.toFloat32Array())
+        }
+    }
+
+    /// The refusal that used to cost every MLX checkpoint its chained decode.
+    ///
+    /// **This is a regression test for a reason that was wrong, not for a bug.**
+    /// The chain declined an MLX table because a gather "would have to index
+    /// [the sibling planes] from a token the host never sees" — true, and no
+    /// obstacle: ``MetalPacking/gemv`` indexes the same planes from a row index
+    /// the host has not seen either, once per output row of every projection in
+    /// the model. So the assertion is not that some kernel exists; it is that
+    /// asking the chain's own row description for a gather *returns* one, at
+    /// every bit width and group size MLX writes, and that its unit count is the
+    /// one the packing's decoder expects.
+    @Test("the chain's row table yields a gather for every MLX packing")
+    func describesAGatherForMLXTables() throws {
+        for scheme in MetalFixtures.mlxSchemes {
+            let width = 256
+            let table = try MetalFixtures.tensor(
+                shape: [width, 5], scheme: scheme, seed: 7, name: "token_embd.weight")
+            let described = try MetalDecodeChain.RowTable(of: table) { what in
+                .unsupportedOperation(backend: "test", operation: what)
+            }
+            let packing = try #require(MetalPacking.of(scheme))
+            let chosen = try described.kernel(atOffset: 0) { what in
+                .unsupportedOperation(backend: "test", operation: what)
+            }
+            #expect(chosen.kernel == packing.gather)
+            #expect(chosen.unitCount == width / packing.weightsPerUnit)
+            // The two numbers that turn a device-side token into a plane index.
+            // A wrong `groupsPerRow` reads another row's scale, which decodes to
+            // a plausible embedding for the wrong word.
+            #expect(described.groupSize == scheme.blockElementCount)
+            #expect(described.groupsPerRow == width / scheme.blockElementCount)
         }
     }
 }

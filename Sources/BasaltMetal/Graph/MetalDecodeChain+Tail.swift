@@ -17,6 +17,20 @@ extension MetalDecodeChain {
     struct RowTable {
         let rowElements: Int
         let rowBytes: Int
+
+        /// Quantisation groups one row spans, and the weights in each. Together
+        /// they are what lets a gather index a sibling plane: the planes are
+        /// row-major over the same rows, so row `r`'s groups begin at
+        /// `r * groupsPerRow`. Meaningless for a packing whose scales are in the
+        /// block, and unread there.
+        let groupsPerRow: Int
+        let groupSize: Int
+
+        /// Whether the view arrived with both planes. Recorded at construction
+        /// because that is where the view is, and read by ``kernel(atOffset:refusing:)``
+        /// where the refusal belongs.
+        private let hasPlanes: Bool
+        private let name: String
         private let quantisation: QuantisationScheme
 
         /// - Throws: whatever `refusing` builds, for a table that is not a
@@ -38,6 +52,10 @@ extension MetalDecodeChain {
             }
             self.rowElements = elements
             self.rowBytes = (elements / block) * view.quantisation.blockByteCount
+            self.groupsPerRow = elements / block
+            self.groupSize = block
+            self.hasPlanes = view.scales != nil && view.biases != nil
+            self.name = view.descriptor.name
             self.quantisation = view.quantisation
         }
 
@@ -48,16 +66,23 @@ extension MetalDecodeChain {
         ///   buffer, which is the one thing a dense gather cannot work around: it
         ///   loads a `float` at a computed address, and `bytesNoCopy` rounds down
         ///   to a page while a tensor starts wherever the file put it.
-        /// - Throws: whatever `refusing` builds, for a packing with no gather.
+        /// - Throws: whatever `refusing` builds, for a packing with no gather or
+        ///   a table that arrived without the planes its packing needs.
         /// - Complexity: O(1).
         func kernel(
             atOffset offset: Int, refusing refuse: (String) -> EngineError
         ) throws(EngineError) -> (kernel: MetalKernel, unitCount: Int) {
             if let packing = MetalPacking.of(quantisation) {
                 guard let gather = packing.gather else {
+                    throw refuse("no Metal kernel gathers a row of \(quantisation)")
+                }
+                // The planes are not optional in the arithmetic, only in the
+                // type. A gather bound a null buffer would read undefined memory
+                // and emit a fluent row for the wrong word.
+                guard !packing.hasSiblingPlanes || hasPlanes else {
                     throw refuse(
-                        "\(quantisation) keeps its scale and bias in sibling planes, which a "
-                            + "gather would have to index from a token the host never sees")
+                        "\(quantisation) keeps its scale and bias in sibling planes and \(name) "
+                            + "arrived with neither")
                 }
                 return (gather, rowElements / packing.weightsPerUnit)
             }
@@ -91,6 +116,16 @@ extension MetalDecodeChain {
         let scale: Float
         let vocabulary: Int
 
+        /// The table's two sibling planes, for a packing that has them, each
+        /// wrapped as its own page-aligned buffer with its own offset. `nil`
+        /// when the scales are inside the block, which is every ggml packing.
+        let planes: (scales: MetalGraphStep.WrappedWeight, biases: MetalGraphStep.WrappedWeight)?
+
+        /// The geometry the gather turns a token identifier into a plane index
+        /// with. Zero without planes, and unread there.
+        let groupsPerRow: Int
+        let groupSize: Int
+
         /// The two steps that end chained step `index`.
         ///
         /// The argmax writes `tokens[index]` and the gather reads it, so they are
@@ -99,7 +134,18 @@ extension MetalDecodeChain {
         ///
         /// - Complexity: O(1).
         func steps(at index: Int) -> [MetalGraphStep] {
-            [
+            var gatherBindings = [
+                MetalGraphStep.Binding(.buffer(table.buffer), at: 0),
+                MetalGraphStep.Binding(.buffer(residual), at: 1),
+                MetalGraphStep.Binding(.buffer(tokens), at: 3),
+            ]
+            if let planes {
+                gatherBindings.append(
+                    MetalGraphStep.Binding(.buffer(planes.scales.buffer), at: 4))
+                gatherBindings.append(
+                    MetalGraphStep.Binding(.buffer(planes.biases.buffer), at: 5))
+            }
+            return [
                 MetalGraphStep(
                     kernel: .fixed(.argmax),
                     bindings: [
@@ -119,15 +165,15 @@ extension MetalDecodeChain {
                     writes: [.buffer(tokens)]),
                 MetalGraphStep(
                     kernel: .fixed(kernel),
-                    bindings: [
-                        MetalGraphStep.Binding(.buffer(table.buffer), at: 0),
-                        MetalGraphStep.Binding(.buffer(residual), at: 1),
-                        MetalGraphStep.Binding(.buffer(tokens), at: 3),
-                    ],
+                    bindings: gatherBindings,
                     payload: .gather(
                         GatherParams(
                             unitCount: UInt32(unitCount), weightOffset: UInt32(table.offset),
-                            rowStride: UInt32(rowBytes), slot: UInt32(index), scale: scale)),
+                            rowStride: UInt32(rowBytes), slot: UInt32(index), scale: scale,
+                            scaleOffset: UInt32(planes?.scales.offset ?? 0),
+                            biasOffset: UInt32(planes?.biases.offset ?? 0),
+                            groupsPerRow: UInt32(planes == nil ? 0 : groupsPerRow),
+                            groupSize: UInt32(planes == nil ? 0 : groupSize))),
                     payloadIndex: 2,
                     threadgroups: MTLSize(
                         width: unitCount.dividedRoundingUp(

@@ -101,9 +101,27 @@ extension MetalBackend {
                 else {
                     throw refusal("could not allocate the buffers a gather needs")
                 }
+                // The sibling planes, for a packing that keeps its scale and bias
+                // outside the block. Copied rather than wrapped: this path is
+                // one row for a test, and a copy is one buffer either way.
+                let siblings = MetalPacking.of(table.quantisation)?.hasSiblingPlanes == true
+                var planes: (scales: any MTLBuffer, biases: any MTLBuffer)?
+                if siblings {
+                    guard let scaleBytes = table.scales, let biasBytes = table.biases,
+                        let scalePlane = context.copiedBuffer(scaleBytes),
+                        let biasPlane = context.copiedBuffer(biasBytes)
+                    else {
+                        throw refusal(
+                            "\(table.descriptor.name) is \(table.quantisation) and its scale and "
+                                + "bias planes could not be made into buffers")
+                    }
+                    planes = (scalePlane, biasPlane)
+                }
                 var parameters = GatherParams(
                     unitCount: UInt32(chosen.unitCount), weightOffset: UInt32(offset),
-                    rowStride: UInt32(described.rowBytes), slot: 0, scale: scale)
+                    rowStride: UInt32(described.rowBytes), slot: 0, scale: scale,
+                    groupsPerRow: UInt32(siblings ? described.groupsPerRow : 0),
+                    groupSize: UInt32(siblings ? described.groupSize : 0))
                 let refused = context.dispatch(
                     chosen.kernel,
                     threadgroups: chosen.unitCount.dividedRoundingUp(
@@ -114,6 +132,10 @@ extension MetalBackend {
                         unsafe encoder.setBytes(
                             &parameters, length: MemoryLayout<GatherParams>.stride, index: 2)
                         encoder.setBuffer(identifier, offset: 0, index: 3)
+                        if let planes {
+                            encoder.setBuffer(planes.scales, offset: 0, index: 4)
+                            encoder.setBuffer(planes.biases, offset: 0, index: 5)
+                        }
                     })
                 if let refused { throw refused }
                 produced = unsafe out.contents().withMemoryRebound(
