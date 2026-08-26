@@ -1,6 +1,6 @@
 // GPU bandwidth-roof and dispatch-bubble probe.
 //
-// Measures the three things a decode budget rests on:
+// Measures the things a decode budget rests on:
 //   * achievable read bandwidth for a *quantised-weight streaming* access
 //     pattern, not a memcpy — the same lane geometry the GEMV uses;
 //   * the marginal cost of a dispatch and of a barrier, by holding the bytes
@@ -9,9 +9,51 @@
 //     are never in cache, against a bare read of the same bytes at the same
 //     grid — which separates the decoder's arithmetic from the memory system.
 //
-// `gpuroof roof` runs the roof and launch-pricing sections; `gpuroof decode`
-// runs the model-shaped sweep; `gpuroof variants` prices the candidate
-// geometries in `Variants`. No argument runs all three.
+// Modes: `roof`, `decode`, `wide`, `variants`, `bubble`, `check`. No argument
+// runs all of them.
+//
+// ### What it found, on an M1 on AC, load ~3.3
+//
+// **The roof is 62.4 GB/s, not 56.6.** A grid-strided `uint` read of 512 MB
+// reaches 60.8; the GEMV's own row-per-simdgroup geometry over a wide grid
+// reaches 62.4 — 91% of the 68.25 GB/s the DRAM is rated for. Every "% of
+// roof" computed against 56.6 is overstated by a tenth.
+//
+// **The GPU is not starved at small shapes, and this was the load-bearing
+// assumption.** A bare read of a SmolLM2 decode step's 90 MB — 211 separate
+// dispatches, most of them under half a megabyte, at the region's own grids —
+// reaches **62.4 GB/s**, which is the whole roof. Two hundred and eleven
+// launches moving 218 KB each cost nothing measurable: an empty dispatch on a
+// concurrent encoder prices at **36 ns**. The launch is not the problem.
+//
+// **The barrier is, and it is the only part of the framing that survives.**
+// The same 211 dispatches with a `memoryBarrier(scope:.buffers)` between every
+// pair fall from 62.4 to 40.1 GB/s. That is **1.6–2.0 µs per barrier** with
+// real traffic in flight — not the barrier instruction, which prices at 0.75 µs
+// against an empty kernel, but the drain: every dispatch's ramp-down is exposed
+// instead of overlapped with the next one's ramp-up. At a decode step's 302
+// groups that is **0.5–0.6 ms of a 4.79 ms step**.
+//
+// **The quantised decoders are the other half, and they were not suspected.**
+// Against a bare read of the same bytes at the same grid, cold:
+//
+//     Q8_0  1.02x    F16  1.18x    Q4_0  0.77x    Q5_0  0.79x
+//     Q4_K  0.66x    Q6_K  0.61x
+//
+// Q8_0 and fp16 are memory-bound and have nothing left in them. Q4_0 and Q5_0
+// pay a quarter of their time to unpack. **Q4_K and Q6_K pay two thirds**, and
+// the reason is load issue rather than arithmetic: the shipping unit is four
+// packed bytes, so a K-quant lane re-derives the super-block's scale pair — six
+// byte loads and two unaligned fp16 loads — for every four bytes of weight it
+// reads. Eleven load instructions per four useful bytes, against llama.cpp's
+// twelve per sixteen.
+//
+// **Per-dispatch GPU timestamps are not available on this part.**
+// `supportsCounterSampling(.atStageBoundary)` returns `true` and the device
+// hands out a `timestamp` sample buffer, and then
+// `sampleCounters(sampleBuffer:sampleIndex:barrier:)` trips a driver assertion:
+// `AGXG13GFamilyComputeContext ... not supported on this device`. The `bubble`
+// mode measures the same quantity by ablation instead, which perturbs nothing.
 
 import Foundation
 import Metal
@@ -427,6 +469,36 @@ func run() {
         }
     }
 
+    // ================================ 4. the whole model under a wider geometry
+    if wants("wide") {
+        report("")
+        report("== the same decode step with R rows per simdgroup ==")
+        report("  model                     R=1 noBar  R=2 noBar  R=4 noBar   R=1 Bar  R=2 Bar  R=4 Bar")
+        func widen(_ packing: Packing, _ r: Int) -> Kernel {
+            let ship = shipping[packing.name]!
+            guard r > 1, packing.name != "F16" else { return ship }
+            return Kernel(function: "\(ship.function)_r\(r)", packing: packing,
+                          unitsPerBlock: ship.unitsPerBlock, rows: r)
+        }
+        for model in models {
+            let bytes = model.streamedBytes
+            guard bytes <= maxBytes else { continue }
+            var cells: [String] = []
+            for barrierEvery in [0, 1] {
+                for r in [1, 2, 4] {
+                    // Q5_K ships no four-row variant; fall back to two.
+                    let effective = { (p: Packing) in
+                        widen(p, p.name == "Q5_K" ? Swift.min(r, 2) : r)
+                    }
+                    let s = decodeSweep(model, kernelFor: effective, barrierEvery: barrierEvery,
+                                        roofOnly: false)
+                    cells.append(pad(fmt(gbps(bytes, s.seconds)), r == 4 ? 12 : 11))
+                }
+            }
+            report("  \(pad(model.name, 25)) \(cells.joined())")
+        }
+    }
+
     // ============================================== 3. the candidate geometries
     if wants("variants") {
         report("")
@@ -460,9 +532,12 @@ func run() {
         }
 
         // Shapes big enough that nothing survives in the system level cache.
+        // The last two have K divisible by 256, which is what a K-quant needs.
         let shapes: [(Int, Int, String)] = [
             (49152, 576, "49152 x 576"),
             (151936, 896, "151936 x 896"),
+            (49152, 1536, "49152 x 1536"),
+            (24576, 4864, "24576 x 4864"),
         ]
         let families: [(String, [String])] = [
             ("Q4_0", ["gemv_q4_0", "gemv_q4_0_r2", "gemv_q4_0_r4"]),
@@ -497,6 +572,46 @@ func run() {
                                         baseline: baseline)
                     if baseline == nil { baseline = t }
                 }
+            }
+        }
+    }
+
+    // ================================================ 5. the bubble, per barrier
+    //
+    // **`MTLCounterSampleBuffer` cannot answer this on an M1.**
+    // `supportsCounterSampling(.atStageBoundary)` returns `true` and the device
+    // hands out a `timestamp` sample buffer, and then
+    // `sampleCounters(sampleBuffer:sampleIndex:barrier:)` trips an assertion
+    // inside the driver:
+    //
+    //     -[AGXG13GFamilyComputeContext sampleCountersInBuffer:atSampleIndex:
+    //     withBarrier:]: failed assertion `MTLComputeCommandEncoder:
+    //     sampleCountersInBuffer:atSampleIndex:withBarrier not supported on
+    //     this device'
+    //
+    // So there are no per-dispatch GPU timestamps to be had here. What follows
+    // measures the same quantity without them, and arguably better: the same
+    // dispatches over the same bytes at the same grids, encoded once with a
+    // barrier between every pair and once with none. Sampling perturbs; this
+    // does not, and the difference *is* the serialisation.
+    if wants("bubble") {
+        report("")
+        report("== the bubble: identical work, barriers on and off ==")
+        report("  model                     n-1 bars  concurrent  barriered   bubble   us/barrier")
+        for model in models {
+            let bytes = model.streamedBytes
+            guard bytes <= maxBytes else { continue }
+            for (label, roofOnly) in [("bare read", true), ("real GEMV", false)] {
+                let free = decodeSweep(model, kernelFor: { shipping[$0.name]! },
+                                       barrierEvery: 0, roofOnly: roofOnly)
+                let barred = decodeSweep(model, kernelFor: { shipping[$0.name]! },
+                                         barrierEvery: 1, roofOnly: roofOnly)
+                let barriers = Double(free.launches - 1)
+                report("  \(pad("\(model.name) \(label)", 25)) \(pad("\(free.launches - 1)", 10))"
+                    + "\(pad(fmt(free.seconds * 1e3, 3) + " ms", 12))"
+                    + "\(pad(fmt(barred.seconds * 1e3, 3) + " ms", 12))"
+                    + "\(pad(fmt((1 - free.seconds / barred.seconds) * 100) + "%", 9))"
+                    + fmt((barred.seconds - free.seconds) * 1e6 / barriers, 2))
             }
         }
     }
