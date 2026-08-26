@@ -82,7 +82,12 @@ struct BasaltRun {
 
         let loadStart = ContinuousClock.now
         let url = URL(fileURLWithPath: arguments.modelPath)
-        let weights = try ModelLoader(formats: [GGUFFormat.self]).load(at: url)
+        // Both formats, because registering only GGUF meant the MLX loader had
+        // unit tests and had never once read a checkpoint off disk in anger.
+        // GGUF first: it recognises a *file* and MLX a *directory*, so the order
+        // is not a tie-break here, but the rule the loader documents is that the
+        // more specific format comes first.
+        let weights = try ModelLoader(formats: [GGUFFormat.self, MLXFormat.self]).load(at: url)
         let loadSeconds = seconds(ContinuousClock.now - loadStart)
 
         // MARK: Backends
