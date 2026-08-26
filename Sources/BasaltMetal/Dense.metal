@@ -17,6 +17,7 @@
 //      with `simdgroup_store`, which writes a full 8x8 whatever the caller wants.
 #include <metal_stdlib>
 #include <metal_simdgroup_matrix>
+#include "Normalisation.h"
 using namespace metal;
 
 /// `k`, `n`, and the byte offset of the weight tensor inside its wrapping
@@ -40,6 +41,8 @@ struct GEMVParams {
     uint groupSize;    // MLX only: weights sharing one scale and bias
     uint groupsPerRow; // MLX only: scale-plane groups per output row
     uint hasResidual;  // whether buffer(6) is a row to add to the product
+    uint hasGain;      // normalising twins only: whether buffer(7) is a gain row
+    float epsilon;     // normalising twins only: inside the square root
 };
 
 /// Adds the residual row a fused projection was given, or hands the dot product
@@ -140,6 +143,95 @@ kernel void gemv_f32(
     }
     for (uint c = vectors * 4 + lane; c < p.columns; c += 32) {
         total = fma(w[c], x[c], total);
+    }
+    total = simd_sum(total);
+    if (lane == 0) { y[row] = add_residual(total, residual, row, p.hasResidual); }
+}
+
+// ------------------------------------------------- GEMV, normalising its own
+//
+// The two dense members of the twelve. Written out rather than generated
+// because these two kernels are written out — they have no decoder to be
+// templated over, and their vector loop and scalar tail are the reason. Every
+// line of the normalisation itself is `Normalisation.h`'s, which is what makes
+// the fold exact; see ``MetalGraphFusion/Fold/Kind/normalisedProjection``.
+//
+// The reduction stands before the row guard for the reason the quantised
+// skeleton gives: `rms_total` holds a threadgroup barrier and the guard is not
+// uniform across a threadgroup.
+
+/// `y = W · rms_norm(x)` for fp16 weights.
+kernel void gemv_f16_norm(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    device const float *gain [[buffer(7)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial), p.columns,
+        p.epsilon);
+    const uint row = group * ROWS_PER_THREADGROUP + simdgroup;
+    if (row >= p.rowCount) { return; }
+    device const half *w = (device const half *)(weightBytes + p.weightOffset
+                                                 + (ulong)row * p.rowStride);
+    float total = 0;
+    const uint vectors = p.columns / 4;
+    for (uint v = lane; v < vectors; v += 32) {
+        const half4 wv = *(device const half4 *)(w + v * 4);
+        const float4 xv = *(device const float4 *)(x + v * 4);
+        const float4 nv = rms_apply4(xv, scale, rms_gain4(gain, v * 4, p.hasGain));
+        total = fma((float)wv.x, nv.x, total);
+        total = fma((float)wv.y, nv.y, total);
+        total = fma((float)wv.z, nv.z, total);
+        total = fma((float)wv.w, nv.w, total);
+    }
+    for (uint c = vectors * 4 + lane; c < p.columns; c += 32) {
+        total = fma(
+            (float)w[c], rms_apply(x[c], scale, rms_gain(gain, c, p.hasGain)), total);
+    }
+    total = simd_sum(total);
+    if (lane == 0) { y[row] = add_residual(total, residual, row, p.hasResidual); }
+}
+
+/// `y = W · rms_norm(x)` for fp32 weights.
+kernel void gemv_f32_norm(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    device const float *gain [[buffer(7)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial), p.columns,
+        p.epsilon);
+    const uint row = group * ROWS_PER_THREADGROUP + simdgroup;
+    if (row >= p.rowCount) { return; }
+    device const float *w = (device const float *)(weightBytes + p.weightOffset
+                                                   + (ulong)row * p.rowStride);
+    float total = 0;
+    const uint vectors = p.columns / 4;
+    for (uint v = lane; v < vectors; v += 32) {
+        const float4 wv = *(device const float4 *)(w + v * 4);
+        const float4 xv = *(device const float4 *)(x + v * 4);
+        const float4 nv = rms_apply4(xv, scale, rms_gain4(gain, v * 4, p.hasGain));
+        total = fma(wv.x, nv.x, total);
+        total = fma(wv.y, nv.y, total);
+        total = fma(wv.z, nv.z, total);
+        total = fma(wv.w, nv.w, total);
+    }
+    for (uint c = vectors * 4 + lane; c < p.columns; c += 32) {
+        total = fma(w[c], rms_apply(x[c], scale, rms_gain(gain, c, p.hasGain)), total);
     }
     total = simd_sum(total);
     if (lane == 0) { y[row] = add_residual(total, residual, row, p.hasResidual); }

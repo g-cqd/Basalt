@@ -48,6 +48,8 @@ struct GEMVParams {
     uint groupSize;    // MLX only: weights sharing one scale and bias
     uint groupsPerRow; // MLX only: scale-plane groups per output row
     uint hasResidual;  // whether buffer(6) is a row to add to the product
+    uint hasGain;      // normalising twins only: whether buffer(7) is a gain row
+    float epsilon;     // normalising twins only: inside the square root
 };
 
 /// Repeated from `Dense.metal` rather than shared through
@@ -98,6 +100,52 @@ struct DequantiseParams {
         }                                                                           \
     }
 
+/// `y = W · rms_norm(x)` for one ggml packing — the same skeleton, normalising
+/// its operand as it reads it.
+///
+/// **Twelve of these exist because there are twelve GEMVs**, and the alternative
+/// — one launch that normalises and stores the row for its siblings to read —
+/// was priced at 361 launches in 301 groups against this form's 361 in 241. The
+/// barrier is the whole point of the fold, and a value one launch writes and two
+/// others read still has one. See ``MetalFoldPricingTests``.
+///
+/// **The reduction happens before the row guard, and that is not tidiness.**
+/// `rms_total` contains a `threadgroup_barrier`, and `row >= p.rowCount` is true
+/// for *some* simdgroups of the last threadgroup whenever the output width is
+/// not a multiple of eight. A barrier that only some of a threadgroup's
+/// simdgroups reach is undefined behaviour, so every thread reduces and only
+/// then does the tail return.
+///
+/// Every line of the arithmetic comes from `Normalisation.h`, which `rms_norm`
+/// also calls; see the note there on why that is the exactness argument.
+#define GEMV_NORM_KERNEL(name, decoder)                                             \
+    kernel void name(                                                               \
+        device const uchar *weightBytes [[buffer(0)]],                              \
+        device const float *x [[buffer(1)]],                                        \
+        device float *y [[buffer(2)]],                                              \
+        constant GEMVParams &p [[buffer(3)]],                                       \
+        device const float *residual [[buffer(6)]],                                 \
+        device const float *gain [[buffer(7)]],                                     \
+        uint group [[threadgroup_position_in_grid]],                                \
+        uint tid [[thread_index_in_threadgroup]],                                   \
+        uint simdgroup [[simdgroup_index_in_threadgroup]],                          \
+        uint lane [[thread_index_in_simdgroup]]) {                                  \
+        threadgroup float partial[RMS_SIMDGROUPS];                                  \
+        const float scale = rms_scale(                                              \
+            rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),        \
+            p.columns, p.epsilon);                                                  \
+        const uint row = group * ROWS_PER_THREADGROUP + simdgroup;                  \
+        if (row >= p.rowCount) { return; }                                          \
+        device const uchar *w =                                                     \
+            weightBytes + p.weightOffset + (ulong)row * p.rowStride;                \
+        NormDotSink sink{x, gain, scale, p.hasGain, 0.0f};                          \
+        for (uint u = lane; u < p.unitsPerRow; u += 32) { decoder(w, u, sink); }    \
+        const float total = simd_sum(sink.total);                                   \
+        if (lane == 0) {                                                            \
+            y[row] = add_residual(total, residual, row, p.hasResidual);             \
+        }                                                                           \
+    }
+
 /// Unpacks one ggml packing into fp32, one thread per unit.
 #define DEQUANTISE_KERNEL(name, decoder)                                            \
     kernel void name(                                                               \
@@ -134,6 +182,15 @@ GEMV_KERNEL(gemv_q8_0, decodeQ8_0)
 GEMV_KERNEL(gemv_q4_K, decodeQ4_K)
 GEMV_KERNEL(gemv_q5_K, decodeQ5_K)
 GEMV_KERNEL(gemv_q6_K, decodeQ6_K)
+
+GEMV_NORM_KERNEL(gemv_q4_0_norm, decodeQ4_0)
+GEMV_NORM_KERNEL(gemv_q4_1_norm, decodeQ4_1)
+GEMV_NORM_KERNEL(gemv_q5_0_norm, decodeQ5_0)
+GEMV_NORM_KERNEL(gemv_q5_1_norm, decodeQ5_1)
+GEMV_NORM_KERNEL(gemv_q8_0_norm, decodeQ8_0)
+GEMV_NORM_KERNEL(gemv_q4_K_norm, decodeQ4_K)
+GEMV_NORM_KERNEL(gemv_q5_K_norm, decodeQ5_K)
+GEMV_NORM_KERNEL(gemv_q6_K_norm, decodeQ6_K)
 
 DEQUANTISE_KERNEL(dequantise_q4_0, decodeQ4_0)
 DEQUANTISE_KERNEL(dequantise_q4_1, decodeQ4_1)
@@ -181,6 +238,42 @@ DEQUANTISE_HALF_KERNEL(dequantise_half_q6_K, decodeQ6_K)
         }                                                                           \
     }
 
+/// The MLX pair again, normalising. Buffer 7 is the gain, after the two sibling
+/// planes and the residual, so that every GEMV in this module declares the same
+/// index for the same thing.
+#define GEMV_MLX_NORM_KERNEL(name, decoder)                                         \
+    kernel void name(                                                               \
+        device const uchar *weightBytes [[buffer(0)]],                              \
+        device const float *x [[buffer(1)]],                                        \
+        device float *y [[buffer(2)]],                                              \
+        constant GEMVParams &p [[buffer(3)]],                                       \
+        device const uchar *scales [[buffer(4)]],                                   \
+        device const uchar *biases [[buffer(5)]],                                   \
+        device const float *residual [[buffer(6)]],                                 \
+        device const float *gain [[buffer(7)]],                                     \
+        uint group [[threadgroup_position_in_grid]],                                \
+        uint tid [[thread_index_in_threadgroup]],                                   \
+        uint simdgroup [[simdgroup_index_in_threadgroup]],                          \
+        uint lane [[thread_index_in_simdgroup]]) {                                  \
+        threadgroup float partial[RMS_SIMDGROUPS];                                  \
+        const float scale = rms_scale(                                              \
+            rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),        \
+            p.columns, p.epsilon);                                                  \
+        const uint row = group * ROWS_PER_THREADGROUP + simdgroup;                  \
+        if (row >= p.rowCount) { return; }                                          \
+        device const uchar *w =                                                     \
+            weightBytes + p.weightOffset + (ulong)row * p.rowStride;                \
+        NormDotSink sink{x, gain, scale, p.hasGain, 0.0f};                          \
+        const uint groupBase = row * p.groupsPerRow;                                \
+        for (uint u = lane; u < p.unitsPerRow; u += 32) {                           \
+            decoder(w, scales, biases, groupBase, p.groupSize, u, sink);            \
+        }                                                                           \
+        const float total = simd_sum(sink.total);                                   \
+        if (lane == 0) {                                                            \
+            y[row] = add_residual(total, residual, row, p.hasResidual);             \
+        }                                                                           \
+    }
+
 #define DEQUANTISE_MLX_KERNEL(name, decoder)                                        \
     kernel void name(                                                               \
         device const uchar *weightBytes [[buffer(0)]],                              \
@@ -211,6 +304,8 @@ DEQUANTISE_HALF_KERNEL(dequantise_half_q6_K, decodeQ6_K)
 
 GEMV_MLX_KERNEL(gemv_mlx4, decodeMLX4)
 GEMV_MLX_KERNEL(gemv_mlx8, decodeMLX8)
+GEMV_MLX_NORM_KERNEL(gemv_mlx4_norm, decodeMLX4)
+GEMV_MLX_NORM_KERNEL(gemv_mlx8_norm, decodeMLX8)
 DEQUANTISE_MLX_KERNEL(dequantise_mlx4, decodeMLX4)
 DEQUANTISE_MLX_KERNEL(dequantise_mlx8, decodeMLX8)
 DEQUANTISE_MLX_HALF_KERNEL(dequantise_half_mlx4, decodeMLX4)

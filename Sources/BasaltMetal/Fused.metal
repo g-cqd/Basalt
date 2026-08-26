@@ -18,14 +18,19 @@
 // beside them, so a value passes between them with no conversion.
 #include <metal_stdlib>
 #include "Activation.h"
+#include "Normalisation.h"
 #include "Rotary.h"
 using namespace metal;
 
 /// 256 threads, eight simdgroups of 32. The reduction kernels below carve
 /// threadgroup memory by simdgroup, so this number is load-bearing rather than
 /// an occupancy knob.
-#define FUSED_THREADS 256
-#define FUSED_SIMDGROUPS 8
+///
+/// Spelled through `Normalisation.h` because a normalising GEMV reproduces this
+/// reduction and has to reduce at the same width to reproduce the number: two
+/// files each with their own 256 would agree until one of them was tuned.
+#define FUSED_THREADS RMS_THREADS
+#define FUSED_SIMDGROUPS RMS_SIMDGROUPS
 
 struct NormParams {
     uint rowLength;
@@ -80,6 +85,15 @@ struct ElementwiseParams {
 /// only difference and a flag would cost a branch in the hot loop, and because
 /// ``MetalNarrowing`` — not this file — is where the claim "every reader is a
 /// projection" is checked against the graph.
+///
+/// ### Every line of the arithmetic comes from `Normalisation.h`
+///
+/// Because a projection at one position now evaluates this same normalisation
+/// inside its own launch, in twelve kernels — see
+/// ``MetalGraphFusion/Fold/Kind/normalisedProjection``. The reduction is not
+/// re-typed there; both call `rms_sum`, `rms_total`, `rms_scale` and
+/// `rms_apply`, so "the fold changes no bit" is a property of there being one
+/// copy rather than of two copies happening to agree.
 #define RMS_NORM(name, out)                                                       \
     kernel void name(                                                             \
         device const float *x [[buffer(0)]],                                      \
@@ -95,21 +109,12 @@ struct ElementwiseParams {
         device const float *source = x + (ulong)row * p.rowLength;                \
         device out *destination = y + (ulong)row * p.rowLength;                   \
                                                                                   \
-        float sum = 0.0f;                                                         \
+        const float total = rms_total(                                            \
+            rms_sum(source, p.rowLength, tid), lane, sg, partial);                \
+        const float scale = rms_scale(total, p.rowLength, p.epsilon);             \
         for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {                 \
-            const float value = source[i];                                        \
-            sum = fma(value, value, sum);                                         \
-        }                                                                         \
-        sum = simd_sum(sum);                                                      \
-        if (lane == 0) { partial[sg] = sum; }                                     \
-        threadgroup_barrier(mem_flags::mem_threadgroup);                          \
-        float total = 0.0f;                                                       \
-        for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) { total += partial[s]; }      \
-                                                                                  \
-        const float scale = 1.0f / sqrt(total / (float)p.rowLength + p.epsilon);  \
-        for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {                 \
-            destination[i] = (out)(source[i] * scale                              \
-                                   * (p.hasGain != 0 ? gain[i] : 1.0f));          \
+            destination[i] = (out)rms_apply(                                      \
+                source[i], scale, p.hasGain != 0 ? gain[i] : 1.0f);               \
         }                                                                         \
     }
 
@@ -168,16 +173,11 @@ RMS_NORM(rms_norm_half, half)
             added[i] = value;                                                     \
             sum = fma(value, value, sum);                                         \
         }                                                                         \
-        sum = simd_sum(sum);                                                      \
-        if (lane == 0) { partial[sg] = sum; }                                     \
-        threadgroup_barrier(mem_flags::mem_threadgroup);                          \
-        float total = 0.0f;                                                       \
-        for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) { total += partial[s]; }      \
-                                                                                  \
-        const float scale = 1.0f / sqrt(total / (float)p.rowLength + p.epsilon);  \
+        const float total = rms_total(sum, lane, sg, partial);                    \
+        const float scale = rms_scale(total, p.rowLength, p.epsilon);             \
         for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {                 \
-            destination[i] = (out)((left[i] + right[i]) * scale                   \
-                                   * (p.hasGain != 0 ? gain[i] : 1.0f));          \
+            destination[i] = (out)rms_apply(                                      \
+                left[i] + right[i], scale, p.hasGain != 0 ? gain[i] : 1.0f);      \
         }                                                                         \
     }
 

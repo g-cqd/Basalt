@@ -31,6 +31,22 @@ struct GEMVParams: Sendable {
     /// declares and a dispatch does not bind fails Metal's validation layer even
     /// though no result changes. See ``MetalKernel/gemvPlaceholderBufferIndices``.
     var hasResidual: UInt32 = 0
+
+    /// Whether buffer 7 holds the gain of the normalisation this projection
+    /// absorbed.
+    ///
+    /// Read by the normalising twins only — the twelve plain GEMVs do not
+    /// declare buffer 7 at all — and, like ``hasResidual``, zero does not mean
+    /// the buffer may be left unbound. See
+    /// ``MetalGraphFusion/Fold/Kind/normalisedProjection``.
+    var hasGain: UInt32 = 0
+
+    /// The normalisation's epsilon, inside the square root.
+    ///
+    /// Never defaulted anywhere it is used: 1e-5 and 1e-6 give visibly different
+    /// logits. Zero here is what a projection that normalises nothing carries,
+    /// and its kernel never reads the field.
+    var epsilon: Float = 0
 }
 
 /// `DequantiseParams` in the shaders.
