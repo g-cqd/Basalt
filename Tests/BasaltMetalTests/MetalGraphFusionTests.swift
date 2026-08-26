@@ -403,7 +403,7 @@ struct MetalGraphFusionTests {
             #expect(fold.host == host)
             #expect(fold.absorbed == [0])
             #expect(fold.dropped == ["n"])
-            #expect(fold.replicates)
+            #expect(fold.replicated == [0])
             // Graph order, as for every fold: the normalisation is evaluated
             // before the projection that consumes it.
             #expect(fold.covered == [0, host])
@@ -457,7 +457,8 @@ struct MetalGraphFusionTests {
             .folded,
             .fused(
                 MetalGraphFusion.Fold(
-                    kind: .normalisedProjection, host: 1, absorbed: [0], dropped: ["n"])),
+                    kind: .normalisedProjection, host: 1, absorbed: [0], dropped: ["n"],
+                    replicated: [0])),
             .emit,
         ])
         let objections = plan.objections(against: graph, readers: readers)
@@ -469,12 +470,182 @@ struct MetalGraphFusionTests {
             .folded,
             .fused(
                 MetalGraphFusion.Fold(
-                    kind: .normalisedProjection, host: 1, absorbed: [0], dropped: ["n"])),
+                    kind: .normalisedProjection, host: 1, absorbed: [0], dropped: ["n"],
+                    replicated: [0])),
             .fused(
                 MetalGraphFusion.Fold(
-                    kind: .normalisedProjection, host: 2, absorbed: [0], dropped: ["n"])),
+                    kind: .normalisedProjection, host: 2, absorbed: [0], dropped: ["n"],
+                    replicated: [0])),
         ])
         #expect(whole.objections(against: graph, readers: readers).isEmpty)
+    }
+
+    // MARK: - A projection's own bias
+
+    /// A normalisation, the two projections that read it, and the bias each of
+    /// them adds — Qwen2.5's attention shape, which is where the fold that
+    /// removes a whole level of a block lives.
+    ///
+    /// - Parameter normalised: whether the projections read a normalisation or
+    ///   the region's input directly. The second is what a projection whose
+    ///   packing declines the normalising twin looks like, and it is where
+    ///   ``MetalGraphFusion/Fold/Kind/biasedProjection`` is planned on its own.
+    /// - Complexity: O(1).
+    private func biasedPair(tokens: Int, normalised: Bool = true) throws -> ComputeGraph {
+        let width = 8
+        let inner = 4
+        let weights = try MetalFixtures.tensor(
+            shape: [inner, width], scheme: .none(.float32), seed: 7, name: "w")
+        let gain = try MetalFixtures.tensor(
+            shape: [inner], scheme: .none(.float32), seed: 9, name: "gain")
+        let bias = try MetalFixtures.tensor(
+            shape: [width], scheme: .none(.float32), seed: 11, name: "bias")
+        let operand = normalised ? "n" : "h"
+        // The lowering states `rowLength` on a bias at every width, so the
+        // fixture does too — the fold's own guard is that it equals the whole
+        // output, which is true at one position and false above it.
+        let broadcast = GraphAttributes(rowLength: width)
+        var nodes = [
+            node(
+                .matmul, [operand, "wq"], try value("q", width, tokens),
+                GraphAttributes(transposeRight: true)),
+            node(.add, ["q", "bq"], try value("qb", width, tokens), broadcast),
+            node(
+                .matmul, [operand, "wk"], try value("k", width, tokens),
+                GraphAttributes(transposeRight: true)),
+            node(.add, ["k", "bk"], try value("kb", width, tokens), broadcast),
+        ]
+        if normalised {
+            nodes.insert(
+                node(
+                    .rmsNorm, ["h", "gain"], try value("n", inner, tokens),
+                    GraphAttributes(epsilon: 1e-5)), at: 0)
+        }
+        return ComputeGraph(
+            name: "attn", inputs: [try value("h", inner, tokens)],
+            outputs: [try value("qb", width, tokens), try value("kb", width, tokens)],
+            constants: ["wq": weights, "wk": weights, "gain": gain, "bq": bias, "bk": bias],
+            nodes: nodes)
+    }
+
+    /// **The level this fold exists to remove.** Both projections absorb the
+    /// normalisation *and* their own bias, so the three nodes of each become one
+    /// launch and the two bias adds stop being a group of their own.
+    @Test("a projection absorbs its bias and the normalisation it reads")
+    func normalisedAndBiasedProjectionIsPlanned() throws {
+        let graph = try biasedPair(tokens: 1)
+        let readers = MetalValueReaders(of: graph)
+        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        #expect(fusion.actions[0] == .folded)
+        for (host, bias, product) in [(1, 2, "q"), (3, 4, "k")] {
+            guard case .fused(let fold) = fusion.actions[host] else {
+                Issue.record("node \(host) is not a fold host: \(fusion.actions)")
+                return
+            }
+            #expect(fold.kind == .normalisedBiasedProjection)
+            #expect(fold.absorbed == [0, bias])
+            #expect(Set(fold.dropped) == ["n", product])
+            // The normalisation is shared with the sibling projection; the bias
+            // belongs to this launch alone. That distinction is the whole reason
+            // `replicated` is a set.
+            #expect(fold.replicated == [0])
+            #expect(fold.covered == [0, host, bias])
+            #expect(fusion.actions[bias] == .folded)
+        }
+        #expect(fusion.objections(against: graph, readers: readers).isEmpty)
+    }
+
+    /// Without a normalisation in front of it the same projection takes the bias
+    /// on its own — which is what every MLX four-bit and K-quant projection does,
+    /// their normalising twins having been priced out.
+    @Test("a projection with no normalisation still absorbs its bias")
+    func biasedProjectionIsPlannedAlone() throws {
+        let graph = try biasedPair(tokens: 1, normalised: false)
+        let readers = MetalValueReaders(of: graph)
+        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        for (host, bias, product) in [(0, 1, "q"), (2, 3, "k")] {
+            guard case .fused(let fold) = fusion.actions[host] else {
+                Issue.record("node \(host) is not a fold host: \(fusion.actions)")
+                return
+            }
+            #expect(fold.kind == .biasedProjection)
+            #expect(fold.absorbed == [bias])
+            #expect(fold.dropped == [product])
+            #expect(fold.replicated.isEmpty)
+            #expect(fusion.actions[bias] == .folded)
+        }
+        #expect(fusion.objections(against: graph, readers: readers).isEmpty)
+    }
+
+    /// **Above one position the bias is a real broadcast and the fold is
+    /// declined**, because the GEMV that would evaluate it reads one float per
+    /// output row and a chunk's product has one per row *per position*. The
+    /// guard is `rowLength`, which the lowering states at every width, rather
+    /// than two extents that happen to coincide at one token.
+    @Test("a bias above one position is left alone")
+    func biasAboveOnePositionIsDeclined() throws {
+        for normalised in [true, false] {
+            let graph = try biasedPair(tokens: 16, normalised: normalised)
+            let readers = MetalValueReaders(of: graph)
+            let fusion = MetalGraphFusion(of: graph, readers: readers)
+            for action in fusion.actions {
+                guard case .fused(let fold) = action else { continue }
+                #expect(fold.kind != .biasedProjection)
+                #expect(fold.kind != .normalisedBiasedProjection)
+            }
+            #expect(fusion.objections(against: graph, readers: readers).isEmpty)
+        }
+    }
+
+    /// **The relaxation is per node, and this is what says so.** The two folds
+    /// share the normalisation, which is legal, and both also claim the *same
+    /// bias add* — which neither replicates, and which is the plan
+    /// ``MetalGraphFusion/Objection/absorbedTwice(node:by:and:)`` exists for.
+    ///
+    /// This is the shape a flag on the fold could not express: while replication
+    /// was a property of the whole fold, naming a second absorbed node handed it
+    /// the relaxation for free, and two launches each adding the same bias to a
+    /// different destination would have been accepted.
+    @Test("a bias two replicating folds both claim is still named")
+    func exclusiveClaimInsideAReplicatingFoldIsRefused() throws {
+        let graph = try biasedPair(tokens: 1)
+        let readers = MetalValueReaders(of: graph)
+        let plan = MetalGraphFusion(actions: [
+            .folded,
+            .fused(
+                MetalGraphFusion.Fold(
+                    kind: .normalisedBiasedProjection, host: 1, absorbed: [0, 2],
+                    dropped: ["n", "q"], replicated: [0])),
+            .folded,
+            .fused(
+                MetalGraphFusion.Fold(
+                    kind: .normalisedBiasedProjection, host: 3, absorbed: [0, 2],
+                    dropped: ["n", "k"], replicated: [0])),
+            .emit,
+        ])
+        let objections = plan.objections(against: graph, readers: readers)
+        #expect(objections.contains(.absorbedTwice(node: 2, by: 1, and: 3)))
+        #expect(!objections.contains(.absorbedTwice(node: 0, by: 1, and: 3)))
+    }
+
+    /// A fold that says it shares a node it does not compute would widen the set
+    /// a drop is judged private to, which is the one direction that turns a real
+    /// objection into silence.
+    @Test("a fold replicating a node it does not absorb is named")
+    func replicationWithoutAbsorptionIsRefused() throws {
+        let graph = try normalisedPair(tokens: 1)
+        let readers = MetalValueReaders(of: graph)
+        let plan = MetalGraphFusion(actions: [
+            .folded,
+            .fused(
+                MetalGraphFusion.Fold(
+                    kind: .normalisedProjection, host: 1, absorbed: [0], dropped: ["n"],
+                    replicated: [0, 2])),
+            .emit,
+        ])
+        #expect(
+            plan.objections(against: graph, readers: readers)
+                .contains(.replicatedButNotAbsorbed(host: 1, node: 2)))
     }
 
     /// Two folds may share a node only when *both* say they are recomputing it.
@@ -490,7 +661,8 @@ struct MetalGraphFusionTests {
             .folded,
             .fused(
                 MetalGraphFusion.Fold(
-                    kind: .normalisedProjection, host: 1, absorbed: [0], dropped: ["n"])),
+                    kind: .normalisedProjection, host: 1, absorbed: [0], dropped: ["n"],
+                    replicated: [0])),
             .fused(
                 MetalGraphFusion.Fold(
                     kind: .residual, host: 2, absorbed: [0], dropped: ["n"])),

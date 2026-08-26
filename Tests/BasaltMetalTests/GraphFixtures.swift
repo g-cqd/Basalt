@@ -69,8 +69,12 @@ struct GraphFixtures {
     /// averaged zero would collapse the residual stream and every comparison
     /// downstream of it would be a comparison of noise.
     ///
+    /// - Parameter attentionBiases: whether the query, key and value
+    ///   projections ship a bias row beside their weights, which is the Qwen2
+    ///   shape and not the llama one. ``LayerTensorNames`` decides a bias exists
+    ///   by looking for the tensor, so writing it is the whole of the switch.
     /// - Complexity: O(*weights*).
-    mutating func fill(seed: UInt64 = 7) {
+    mutating func fill(seed: UInt64 = 7, attentionBiases: Bool = false) {
         let width = architecture.embeddingDimension
         let queryWidth = architecture.headCount * architecture.headDimension
         let keyWidth = architecture.keyValueHeadCount * architecture.headDimension
@@ -113,6 +117,13 @@ struct GraphFixtures {
             set(
                 "blk.\(layer).ffn_down.weight", shape: [feedForward, width],
                 values: random(feedForward * width, base &+ 9))
+            guard attentionBiases else { continue }
+            set("blk.\(layer).attn_q.bias", shape: [queryWidth],
+                values: random(queryWidth, base &+ 10))
+            set("blk.\(layer).attn_k.bias", shape: [keyWidth],
+                values: random(keyWidth, base &+ 11))
+            set("blk.\(layer).attn_v.bias", shape: [keyWidth],
+                values: random(keyWidth, base &+ 12))
         }
     }
 

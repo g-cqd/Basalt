@@ -335,6 +335,62 @@ public final class MetalCompiledGraph: CompiledGraph {
     /// placeholder buffer, since an index no step names is an index no kernel
     /// reads.
     ///
+    /// ### One kernel a block, priced against the schedule rather than a guess
+    ///
+    /// **A block megakernel was once ranked last on an estimated 8% ceiling, and
+    /// the estimate was taken on the wrong row. It has been re-priced and it
+    /// still loses — by more, now that both sides are measured.**
+    ///
+    /// *The ceiling.* Thinning `mlx-qwen`'s 241 boundaries and keeping one in
+    /// ten — which is one per block, and is a fused block given credit for
+    /// perfect overlap inside itself and charged nothing at all for existing —
+    /// measures **13.3%** of the region. Keeping none of them, which no legal
+    /// schedule may do, is 19.7%. So more than a third of the schedule term is
+    /// overlap between dispatches in *different* blocks, which one kernel a
+    /// block cannot reach either. 13.3% is the number to beat, not 19.7%, and
+    /// certainly not the 8% the old estimate gave. See
+    /// ``MetalDecodeScheduleTests``.
+    ///
+    /// *The price.* Metal has no grid-wide barrier. A block has three genuine
+    /// cross-threadgroup edges — the cache append before the attention split,
+    /// the split's per-chunk partials before the combine, and every gated
+    /// element before the down projection reduces over it — so a kernel spanning
+    /// them can synchronise only with `threadgroup_barrier`, and that means one
+    /// threadgroup. `GPURoof`'s `roof` mode sweeps exactly this: a cold 64 MB
+    /// read reaches **14.8 GB/s at one threadgroup**, 50.4 at four, 61.5 at
+    /// eight and 62.4 at sixteen. One core is a quarter of this part.
+    ///
+    /// A block of `mlx-qwen` streams about 8.0 MB of weights — 2.45 MB for each
+    /// of gate, up and down, 251 KB for each of q and o, 64 KB each for k and v.
+    /// At 14.8 GB/s that is 539 µs a block and **12.9 ms for twenty-four**,
+    /// against the 7.1 ms the whole region takes today. The fusion would have to
+    /// find 13.3% while giving up 4.2× on the term that dominates a decode step.
+    ///
+    /// *And that is the optimistic form.* The kernel's live state at one
+    /// position is the residual row, the normalised row, and the gated
+    /// activation — 3.6 + 3.6 + 19.5 KB — against the 32 KB a threadgroup gets,
+    /// so it fits and leaves one resident threadgroup per core with nothing to
+    /// hide latency behind. That effect is already measured from the other
+    /// direction in ``MetalKernel/stagedNormalisingByteLimit``: 0.85× at 3072
+    /// floats of threadgroup memory and 0.76× at 4864, on a kernel doing nothing
+    /// else. The 14.8 GB/s above was measured with no threadgroup memory at all,
+    /// so it is an upper bound on what the fused form would reach.
+    ///
+    /// The alternative — persistent threadgroups spinning on device atomics for
+    /// a software global barrier — is refused for a reason that is not
+    /// performance: Metal gives no forward-progress guarantee between
+    /// threadgroups, so a spin barrier is a deadlock the specification permits.
+    /// And it would not help if it worked, because a barrier that waits for
+    /// every threadgroup drains the machine exactly as a dispatch boundary does;
+    /// what it saves is the encode, which is the term the ICB already showed is
+    /// not the expensive one.
+    ///
+    /// **What the re-pricing did establish** is where the 13.3% actually lives,
+    /// and it is not spread evenly: two of a block's boundaries cost nothing
+    /// measurable, three are structural, and the two normalisations are the only
+    /// levels a fold could still take. See ``MetalDecodeScheduleTests`` for the
+    /// table.
+    ///
     /// - Returns: what the GPU's own clock says the submission took, and what
     ///   the host spent describing it, so a caller can tell the three terms of a
     ///   token apart without a profiler.

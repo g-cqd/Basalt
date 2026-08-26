@@ -162,7 +162,24 @@ extension MetalGraphBuilder {
         var hasResidual: UInt32 = 0
         if let residual {
             let addend = try Self.foldedAddend(of: residual, product: node.output.name)
-            bindings.append(try binding(of: addend).at(6))
+            // **One float per output row, from wherever it lives.** A residual
+            // is a value this region wrote and a bias is compiled in, and at one
+            // position the kernel cannot tell them apart: both are read as
+            // `residual[row]`. So the only difference the emitter carries is
+            // which buffer to name, and a bias is widened to fp32 on the way —
+            // the same treatment ``emitElementwise(_:_:operands:)`` gives it, so
+            // the fold reads the bytes the launch it replaces would have read.
+            if let view = constants[addend] {
+                guard view.elementCount == columns else {
+                    throw EngineError.shapeMismatch(
+                        expected: [columns], actual: [view.elementCount])
+                }
+                bindings.append(
+                    MetalGraphStep.Binding(
+                        .buffer(try materialise(view, named: addend)), at: 6))
+            } else {
+                bindings.append(try binding(of: addend).at(6))
+            }
             hasResidual = 1
         }
         // Every kernel here declares buffer 6, and a Metal kernel that reads an

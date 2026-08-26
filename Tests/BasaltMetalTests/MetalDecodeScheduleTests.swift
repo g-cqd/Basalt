@@ -26,6 +26,35 @@ import Testing
 ///   ``MetalCompiledGraph/probeDeviceSeconds(omitting:cache:iterations:regrouping:barriers:)``.
 ///
 /// Skipped, not failed, when the checkpoint is absent.
+///
+/// ### The ten levels of a block, and what stops each of them merging
+///
+/// **This is the map, and it is the deliverable even where the answer is no.**
+/// `mlx-qwen` at 800 cached positions is 338 launches in 242 groups: ten groups
+/// per block over twenty-four blocks, plus a normalisation and the head. Written
+/// out with what each is, whether it can merge upwards, and the price of the
+/// boundary that follows it as ``boundaryClasses()`` measures it:
+///
+/// | # | the level | merges up? | what stops it | boundary |
+/// |---|-----------|-----------|---------------|----------|
+/// | 1 | `rms_norm` of the residual | into 2 | nothing structural. ``MetalGraphFusion/Fold/Kind/normalisedProjection`` is exactly this fold and it is **declined by measurement** on MLX four-bit: the twin's prologue competes for issue slots and the region measures 0.887×. See ``MetalKernel/normalisingFoldPays``. | 3.2–4.2 µs |
+/// | 2 | q, k, v projections | — | they read level 1 | 2.6–2.8 µs |
+/// | 3 | *the three bias adds* | **merged** | was one whole level; now ``MetalGraphFusion/Fold/Kind/biasedProjection`` | gone |
+/// | 4 | query rotation + cache append | no | reads the projections of level 2. The key rotation is already inside the append (``MetalGraphFusion/Fold/Kind/rotatedAppend``); folding the *query* rotation into level 2 or into level 5 would empty this group only if the append moved too, and the append cannot — it writes the cache planes level 5 reads. | ~0 |
+/// | 5 | attention split | no | **structural.** The append must be complete before any threadgroup reads the plane it wrote, and a dispatch boundary is the only global barrier this hardware has. | 5.7–6.0 µs |
+/// | 6 | attention combine | no | **structural.** The split's chunks are written by different threadgroups and reduced across them. | 5.7–6.0 µs |
+/// | 7 | output projection + residual | no | reads level 6; already absorbs the residual add | 3.4–4.0 µs |
+/// | 8 | `rms_norm` of the residual | into 9 | the same declined fold as level 1 | 3.2–4.2 µs |
+/// | 9 | gate and up projections | — | they read level 8 | 1.6–2.3 µs |
+/// | 10 | `silu(gate) · up` | into 9 | ``MetalGraphFusion/gatedProjectionFold(at:of:readers:spoken:)`` spells it and **declines it at one position**: it makes the up projection read the gate projection, which converts two co-dispatched launches into a chain. The boundary it would remove prices at **zero**, so the trade is a launch for a barrier that costs nothing. | ~0 |
+/// | 11 | down projection + residual | no | reads level 10; already absorbs the residual add | 3.4–4.0 µs |
+///
+/// **Two of the seven boundary classes price at zero** — after the append and
+/// after the gated elementwise — which is the direct evidence that the two folds
+/// still on the table there are correctly declined. Three are structural: the
+/// two attention edges and the cache write that precedes them. The two
+/// normalisations are the only levels a fold could still take, they are worth
+/// about 4 µs apiece, and taking them costs 11% of the region on this packing.
 @Suite("Decode schedule census")
 struct MetalDecodeScheduleTests {
     static let models = URL(fileURLWithPath: "/tmp/basalt-models")
@@ -284,6 +313,57 @@ struct MetalDecodeScheduleTests {
         }
     }
 
+    /// The two builds of one checkpoint, alternated, over whether a projection
+    /// adds its own bias.
+    ///
+    /// **The one fold here whose census win is a whole level rather than a
+    /// launch**, so what it is worth cannot be read off either side: the three
+    /// bias adds are trivial arithmetic — about ten kilobytes moved against a
+    /// block's megabytes — and the group they occupy costs a barrier and a ramp
+    /// like any other.
+    private func biasTrade(model name: String, context: Int) async throws -> String? {
+        MetalGraphFusion.foldsProjectionBias.withLock { $0 = true }
+        guard let folded = try await compile(model: name, context: context) else { return nil }
+        MetalGraphFusion.foldsProjectionBias.withLock { $0 = false }
+        defer { MetalGraphFusion.foldsProjectionBias.withLock { $0 = true } }
+        guard let apart = try await compile(model: name, context: context) else { return nil }
+        // Nothing to say about a checkpoint with no projection bias, and saying
+        // it anyway would print two identical regions as though one were a
+        // control.
+        guard folded.compiled.stepCount != apart.compiled.stepCount else {
+            return "\(name) @ \(context): no projection in this checkpoint carries a bias"
+        }
+        // **Forty-one passes rather than the nine every other race here takes,
+        // and the count is a measurement rather than caution.** The folds this
+        // suite has raced before changed a kernel and moved a region by whole
+        // percent; this one removes 72 trivial dispatches and 24 boundaries out
+        // of 265, and nine passes put it at 1.0032x and then at 1.0223x — a
+        // spread five times the effect. A minimum tightens as the square root of
+        // the passes only while the floor is being approached, so the honest
+        // fix is to take enough of them that both arms reach theirs.
+        let raced = try MetalCompiledGraph.race(
+            [(folded.compiled, folded.cache), (apart.compiled, apart.cache)], passes: 41)
+        return "\(name) @ \(context): the projection bias folded into the GEMV, or not\n"
+            + "  folded     \(Self.pad("\(folded.compiled.stepCount) launches", 15))"
+            + "\(Self.pad("\(folded.compiled.barrierCount + 1) groups", 12))"
+            + "\(Self.ms(raced[0])) ms\n"
+            + "  apart      \(Self.pad("\(apart.compiled.stepCount) launches", 15))"
+            + "\(Self.pad("\(apart.compiled.barrierCount + 1) groups", 12))"
+            + "\(Self.ms(raced[1])) ms   "
+            + "\(Self.rounded(raced[1] / raced[0], 4))x"
+    }
+
+    @Test("what folding a projection's bias into it is worth to the region")
+    func biasFold() async throws {
+        // The two checkpoints in the comparison set whose projections carry a
+        // bias. Qwen3 dropped them and every llama-shaped checkpoint never had
+        // them, so a third entry here would print two identical regions.
+        for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+            guard let report = try await biasTrade(model: name, context: 800) else { continue }
+            print("[bias trade]\n\(report)")
+        }
+    }
+
     @Test("whether four rows a simdgroup still wins inside a compiled region")
     func mlxRowsPerSimdgroup() async throws {
         let name = "mlx-qwen"
@@ -300,6 +380,158 @@ struct MetalDecodeScheduleTests {
                 + "  four rows  \(Self.ms(raced[0])) ms\n"
                 + "  one row    \(Self.ms(raced[1])) ms   "
                 + "\(Self.rounded(raced[1] / raced[0], 4))x")
+    }
+
+    /// What each *kind* of boundary in a block is worth, by dropping every
+    /// instance of it at once.
+    ///
+    /// **The deliverable is which levels are worth attacking**, and the mean
+    /// boundary cost cannot say. A block is ten groups and they are wildly
+    /// unequal — a lone normalisation of one threadgroup, two projections of a
+    /// hundred and fifty-two — so the barrier after each of them drains a
+    /// different amount of machine. A fold aimed at the wrong one buys a
+    /// fraction of what `(scoped − none) / boundaries` promises, which is what
+    /// the bias fold found the expensive way.
+    ///
+    /// Boundaries are classed by what the group *before* them holds, because
+    /// that is what a barrier drains. Two groups of the same signature in one
+    /// block — the two lone normalisations, the two lone projections, the split
+    /// and the combine — are one class here, which is a loss of resolution
+    /// bought deliberately: the effect at 24 instances is already near the noise
+    /// floor and halving it would put it under.
+    private func boundaryPrices(model name: String, context: Int) async throws -> String? {
+        guard let (compiled, cache) = try await compile(model: name, context: context) else {
+            return nil
+        }
+        let program = compiled.program
+        let groups = program.groups
+        // The signature of the group a boundary follows: what it launches and
+        // how wide. The last group has no boundary after it.
+        func signature(_ group: Range<Int>) -> String {
+            let kinds = group.map { program.steps[$0].category.rawValue }.sorted()
+            var counted: [String] = []
+            for kind in kinds {
+                if counted.last?.hasSuffix(kind) == true { continue }
+                let repeats = kinds.filter { $0 == kind }.count
+                counted.append(repeats == 1 ? kind : "\(repeats)x\(kind)")
+            }
+            return counted.joined(separator: "+")
+        }
+        var classes: [String: (positions: Set<Int>, threadgroups: Int)] = [:]
+        for (position, group) in groups.enumerated() where position + 1 < groups.count {
+            let width = group.reduce(0) {
+                $0 + program.steps[$1].threadgroups.width * program.steps[$1].threadgroups.height
+            }
+            var entry = classes[signature(group)] ?? ([], 0)
+            entry.positions.insert(position)
+            entry.threadgroups += width
+            classes[signature(group)] = entry
+        }
+        // Largest class first, so the arms that can move the clock are read
+        // before the ones that cannot.
+        let names = classes.keys.sorted { (classes[$0]?.positions.count ?? 0)
+            > (classes[$1]?.positions.count ?? 0) }
+        let arms: [Set<Int>] = [[]] + names.map { classes[$0]?.positions ?? [] }
+            + [Set(0..<Swift.max(groups.count - 1, 0))]
+        let repeats = 8
+        let raced = try compiled.raceBoundaries(
+            dropping: arms, cache: cache, passes: 21, repeats: repeats)
+        let control = raced[0]
+        // Per region, so the figures read against everything else this suite
+        // prints; the microseconds below are already per boundary per region.
+        func each(_ arm: Int, _ instances: Int) -> String {
+            Self.rounded(
+                (control - raced[arm]) * 1e6 / Double(instances * repeats), 2)
+        }
+        var lines = [
+            "\(name) @ \(context): what each class of boundary is worth, dropped together "
+                + "(\(repeats) regions a submission)",
+            "  all barriers held          \(Self.ms(control / Double(repeats))) ms a region   "
+                + "(\(groups.count - 1) boundaries)",
+        ]
+        for (index, key) in names.enumerated() {
+            guard let entry = classes[key] else { continue }
+            let held = Self.pad(Self.ms(raced[index + 1] / Double(repeats)) + " ms", 12)
+            let saved = Self.pad(
+                Self.ms((control - raced[index + 1]) / Double(repeats)) + " ms saved", 18)
+            lines.append(
+                "  \(Self.pad("after " + key, 27))\(held)\(saved)"
+                    + "\(Self.pad("\(entry.positions.count) dropped", 14))"
+                    + "\(each(index + 1, entry.positions.count)) us each, "
+                    + "after \(entry.threadgroups / entry.positions.count) threadgroups")
+        }
+        let last = raced.count - 1
+        let held = Self.pad(Self.ms(raced[last] / Double(repeats)) + " ms", 12)
+        let saved = Self.pad(
+            Self.ms((control - raced[last]) / Double(repeats)) + " ms saved", 18)
+        lines.append(
+            "  every barrier dropped      \(held)\(saved)"
+                + "\(Self.pad("\(groups.count - 1) dropped", 14))"
+                + "\(each(last, groups.count - 1)) us each")
+        return lines.joined(separator: "\n")
+    }
+
+    @Test("which of a block's boundaries the schedule term is actually in")
+    func boundaryClasses() async throws {
+        for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+            guard let report = try await boundaryPrices(model: name, context: 800) else { continue }
+            print("[boundary classes]\n\(report)")
+        }
+    }
+
+    /// The region's time as the boundaries are thinned, one in `k` kept.
+    ///
+    /// **The ceiling on any fusion that spans levels, and it is measured rather
+    /// than argued.** A kernel that computed a whole block would remove nine of
+    /// the ten boundaries inside it; one in ten kept is that region, given credit
+    /// for perfect overlap between everything the fusion swallowed and charged
+    /// nothing for the threadgroup memory, the registers or the global
+    /// synchronisation a real one would need. So whatever this says at `k = 10`
+    /// is *more* than a block megakernel could win, and if that is small the
+    /// question is closed without writing one.
+    ///
+    /// The sweep is here rather than a single point because the shape matters:
+    /// if the curve is linear in the boundaries removed then the schedule term
+    /// really is a per-boundary tax and any fold pays its share, and if it is
+    /// convex then most of the 20% lives in overlap between dispatches that no
+    /// legal schedule may overlap at all.
+    private func thinning(model name: String, context: Int) async throws -> String? {
+        guard let (compiled, cache) = try await compile(model: name, context: context) else {
+            return nil
+        }
+        let boundaries = Swift.max(compiled.program.groups.count - 1, 1)
+        let steps = [1, 2, 3, 5, 10, 20, boundaries]
+        // Keep every `k`-th boundary and drop the rest.
+        let arms = steps.map { k in
+            Set((0..<boundaries).filter { ($0 + 1) % k != 0 })
+        }
+        let repeats = 8
+        let raced = try compiled.raceBoundaries(
+            dropping: arms, cache: cache, passes: 21, repeats: repeats)
+        let control = raced[0]
+        var lines = [
+            "\(name) @ \(context): the region as its \(boundaries) boundaries are thinned",
+            "  kept  boundaries  ms a region   saved     % of shipping",
+        ]
+        for (index, k) in steps.enumerated() {
+            let kept = (0..<boundaries).filter { ($0 + 1) % k == 0 }.count
+            let seconds = raced[index] / Double(repeats)
+            let saved = (control - raced[index]) / Double(repeats)
+            lines.append(
+                "  \(Self.pad("1/\(k)", 6))\(Self.pad("\(kept)", 12))"
+                    + "\(Self.pad(Self.ms(seconds) + " ms", 14))"
+                    + "\(Self.pad(Self.ms(saved) + " ms", 10))"
+                    + "\(Self.rounded(saved / control * Double(repeats) * 100, 1))%")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    @Test("what any fusion spanning whole levels could win, before it is written")
+    func boundaryThinning() async throws {
+        for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+            guard let report = try await thinning(model: name, context: 800) else { continue }
+            print("[boundary thinning]\n\(report)")
+        }
     }
 
     @Test("what a decode step's groups cost, and what no barriers would cost")

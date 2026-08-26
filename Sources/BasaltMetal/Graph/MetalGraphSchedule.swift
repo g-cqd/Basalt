@@ -22,6 +22,29 @@ import BasaltCore
 /// the length of the longest chain of conflicts, which is the fewest groups any
 /// order of these steps can have.
 ///
+/// ### The case above no longer arises, and this stays anyway
+///
+/// **Those three bias adds are now folded into the projections that produce
+/// them**, so the emission order they interleaved is `q`, `k`, `v` with nothing
+/// between — which greedy cuts into one group without help. See
+/// ``MetalGraphFusion/Fold/Kind/biasedProjection``. Measured on every checkpoint
+/// of the comparison set at 800 cached positions, the lowering's own order cut
+/// greedily and this schedule now reach the *same* group count:
+///
+///     mlx-qwen               314 groups greedy before the fold, 242 after, 242 here
+///     Qwen2.5-0.5B Q8_0      265 before, 193 after, 193 here
+///     SmolLM2 Q4_0/Q5_K_M    301 either way, before and after
+///
+/// So this pass currently buys nothing on any model this engine is measured on,
+/// and it is kept for two reasons that are not sentiment. It is a *proof* rather
+/// than a heuristic — the objections below are checked on every compilation, so
+/// it cannot be the thing that breaks — and the property it guarantees is about
+/// the graph rather than about the lowering: a shape whose emission order does
+/// interleave conflicting steps gets the minimum here without anyone noticing
+/// that it needed to. What changed is that the *known* such shape was removed
+/// one level up, which is the better place to remove it: a fold takes the launch
+/// as well as the group, and this could only ever take the group.
+///
 /// ### Why this is checked rather than argued
 ///
 /// A reordering that gets a dependency wrong does not crash and does not fail a

@@ -52,13 +52,13 @@ struct MetalDispatchCensusTests {
     private func region(
         backend: MetalBackend, layers: Int, tokenCount: Int,
         width: Int = 576, heads: Int = 9, keyValueHeads: Int = 3, headDimension: Int = 64,
-        feedForward: Int = 1536
+        feedForward: Int = 1536, attentionBiases: Bool = false
     ) throws -> Census {
         var fixture = GraphFixtures(
             width: width, heads: heads, keyValueHeads: keyValueHeads,
             headDimension: headDimension, feedForward: feedForward, layers: layers,
             pairing: .interleaved)
-        fixture.fill()
+        fixture.fill(attentionBiases: attentionBiases)
         let weights = try fixture.build()
         let model = try LanguageModel(
             weights: weights, dispatcher: BackendDispatcher(backends: [ReferenceBackend(), backend]))
@@ -78,10 +78,14 @@ struct MetalDispatchCensusTests {
     ///
     /// - Complexity: two compilations.
     private func coefficients(
-        backend: MetalBackend, tokenCount: Int
+        backend: MetalBackend, tokenCount: Int, attentionBiases: Bool = false
     ) throws -> (perBlock: Census, head: Census) {
-        let three = try region(backend: backend, layers: 3, tokenCount: tokenCount)
-        let four = try region(backend: backend, layers: 4, tokenCount: tokenCount)
+        let three = try region(
+            backend: backend, layers: 3, tokenCount: tokenCount,
+            attentionBiases: attentionBiases)
+        let four = try region(
+            backend: backend, layers: 4, tokenCount: tokenCount,
+            attentionBiases: attentionBiases)
         let perBlock = Census(
             steps: four.steps - three.steps, groups: four.groups - three.groups)
         let head = Census(
@@ -138,6 +142,59 @@ struct MetalDispatchCensusTests {
         print("[census] prefill per-block \(perBlock) | head \(head) | 30 layers: \(derived)")
         #expect(derived.steps == MetalDispatchCensusTests.prefillSteps)
         #expect(derived.groups == MetalDispatchCensusTests.prefillGroups)
+    }
+
+    /// The same geometry with a bias on each of the three attention
+    /// projections, which is Qwen2's shape and not llama's.
+    ///
+    /// **The one census here that is about a level rather than a launch.** The
+    /// three bias adds are mutually independent and read three mutually
+    /// independent projections, so a greedy cut and a level schedule alike put
+    /// them in a group of their own — one of eleven a block had. Folded into the
+    /// projections that produce them, the block is ten groups and fourteen
+    /// launches, which is exactly the llama figure above: a bias costs nothing
+    /// at all once it is read where a residual would have been.
+    ///
+    /// Pinned as an exact integer for the reason the whole suite exists: a
+    /// recogniser that stopped matching would still produce correct text, and
+    /// nothing else in the tree would notice.
+    @Test("a bias on each attention projection costs no launch and no group")
+    func biasedDecodeCensus() throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let (perBlock, head) = try coefficients(
+            backend: backend, tokenCount: 1, attentionBiases: true)
+        let plain = try coefficients(backend: backend, tokenCount: 1)
+        print(
+            "[census] decode with q/k/v biases  per-block \(perBlock) | head \(head) "
+                + "| without \(plain.perBlock)")
+        #expect(perBlock == plain.perBlock)
+        #expect(head == plain.head)
+
+        // And the same shape with the fold switched off, which is the level the
+        // fold removes rather than a number remembered from before it existed.
+        MetalGraphFusion.foldsProjectionBias.withLock { $0 = false }
+        defer { MetalGraphFusion.foldsProjectionBias.withLock { $0 = true } }
+        let apart = try coefficients(
+            backend: backend, tokenCount: 1, attentionBiases: true)
+        print("[census] decode with the bias fold declined  per-block \(apart.perBlock)")
+        #expect(apart.perBlock.steps == perBlock.steps + 3)
+        #expect(apart.perBlock.groups == perBlock.groups + 1)
+    }
+
+    /// Above one position the bias is a real broadcast, so the fold is declined
+    /// and the three adds keep their launches — which is what stops a prompt
+    /// chunk quietly reading one bias row for every position.
+    @Test("a bias above one position keeps its own launch")
+    func biasedPrefillCensus() throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let (perBlock, _) = try coefficients(
+            backend: backend, tokenCount: 8, attentionBiases: true)
+        let plain = try coefficients(backend: backend, tokenCount: 8)
+        print(
+            "[census] prefill with q/k/v biases per-block \(perBlock) "
+                + "| without \(plain.perBlock)")
+        #expect(perBlock.steps == plain.perBlock.steps + 3)
+        #expect(perBlock.groups == plain.perBlock.groups + 1)
     }
 
     /// Whether the census has reached the point where an indirect command buffer

@@ -110,6 +110,73 @@ extension MetalGraphFusion {
             kind: .residual, host: index, absorbed: [next], dropped: [node.output.name])
     }
 
+    /// A projection whose only consumer adds its compiled-in bias to it.
+    ///
+    /// - Complexity: O(1).
+    static func biasFold(
+        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
+    ) -> Fold? {
+        guard let bias = biasAdd(after: index, of: graph, readers: readers, spoken: spoken)
+        else { return nil }
+        return Fold(
+            kind: .biasedProjection, host: index, absorbed: [bias],
+            dropped: [graph.nodes[index].output.name])
+    }
+
+    /// The node after `index` that adds a compiled-in bias row to the projection
+    /// standing there, or `nil`.
+    ///
+    /// **The whole of the bias fold's safety argument is here**, because two
+    /// rules take it — a projection folds its bias on its own, and a projection
+    /// that also evaluates its operand's normalisation folds both — and a second
+    /// spelling of these guards is a second chance to get one of them wrong.
+    ///
+    /// What the GEMV will do with the answer is read one float per output row
+    /// out of buffer 6 and add it to the accumulator before storing. That is
+    /// right exactly when:
+    ///
+    /// - the addend is a **constant**, so the region never writes it and the
+    ///   fold introduces no dependency the grouping would have to express. A
+    ///   value operand is ``residualFold(at:of:readers:spoken:)``'s shape, not
+    ///   this one, and the two are kept apart because the *other* rule that
+    ///   consults this one — ``normalisedProjectionFolds(at:of:readers:spoken:)``
+    ///   — may merge a bias and must decline a residual;
+    /// - the broadcast is **degenerate**: `rowLength` equals the whole output,
+    ///   which at one position it does and above one position it does not.
+    ///   ``GraphAttributes/rowLength`` is stated by the lowering at every width,
+    ///   so this is read rather than inferred from two extents that coincide;
+    /// - the bias has one element per output row, so `residual[row]` is in
+    ///   bounds for every row the kernel writes;
+    /// - the product has exactly **one** reader, this add, because the fold is
+    ///   what stops it being written at all.
+    ///
+    /// - Complexity: O(1).
+    static func biasAdd(
+        after index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
+    ) -> Int? {
+        guard foldsProjectionBias.withLock({ $0 }) else { return nil }
+        let node = graph.nodes[index]
+        guard isProjection(node, of: graph), isOnePosition(node) else { return nil }
+        guard readers.useCount(of: node.output.name) == 1 else { return nil }
+        let next = index + 1
+        guard next < graph.nodes.count, !spoken[next] else { return nil }
+        let add = graph.nodes[next]
+        guard add.operation == .add, add.inputs.count == 2,
+            add.inputs.contains(node.output.name)
+        else { return nil }
+        guard let other = add.inputs.first(where: { $0 != node.output.name }),
+            let bias = graph.constants[other]
+        else { return nil }
+        let width = node.output.shape.elementCount
+        // One row of `width`, added to a product of `width`. Above one position
+        // the sum is `width · tokens` and `rowLength` is `width`, so this is the
+        // check that keeps the fold at the width the GEMV serves.
+        guard add.output.shape.elementCount == width, bias.elementCount == width,
+            (add.attributes.rowLength ?? width) == width
+        else { return nil }
+        return next
+    }
+
     /// A projection whose product an activation of an earlier value gates.
     ///
     /// **The fold the pairwise machinery could not spell.** A gated feed-forward
@@ -322,20 +389,36 @@ extension MetalGraphFusion {
                 let gemv = MetalGraphBuilder.gemvKernel(for: weights.quantisation),
                 gemv.normalising != nil, gemv.normalisingFoldPays
             else { return [] }
-            // Declined rather than taken where the projection has a fold of its
-            // own. A projection whose product the next node adds a residual to
-            // absorbs that add — one launch, exactly what this would save — and
-            // claiming it here would trade one for the other while costing a
-            // barrier. It does not arise in any architecture this engine runs,
+            // Declined rather than taken where the projection has a *residual*
+            // fold of its own. A projection whose product the next node adds a
+            // value to absorbs that add — one launch, exactly what this would
+            // save — and claiming it here would trade one for the other while
+            // costing a barrier, because the addend is something another launch
+            // wrote. It does not arise in any architecture this engine runs,
             // where the projection that ends a sub-block reads the attention
             // output or the gated activation rather than a normalisation; it is
             // checked so that one which did would decline rather than regress.
             guard residualFold(at: consumer, of: graph, readers: readers, spoken: spoken) == nil
             else { return [] }
-            folds.append(
-                Fold(
-                    kind: .normalisedProjection, host: consumer, absorbed: [index],
-                    dropped: [name]))
+            // A *bias* is the opposite case and is merged rather than declined.
+            // Its addend is compiled in, so absorbing it introduces no
+            // dependency and costs no barrier — and the two folds want the same
+            // host, the same launch and two different fields of the same
+            // parameter block. Declining here would leave the three bias adds of
+            // a Qwen block standing as a level of their own; taking only one of
+            // the pair would leave the same level with one launch removed.
+            if let bias = biasAdd(after: consumer, of: graph, readers: readers, spoken: spoken) {
+                folds.append(
+                    Fold(
+                        kind: .normalisedBiasedProjection, host: consumer,
+                        absorbed: [index, bias],
+                        dropped: [name, projection.output.name], replicated: [index]))
+            } else {
+                folds.append(
+                    Fold(
+                        kind: .normalisedProjection, host: consumer, absorbed: [index],
+                        dropped: [name], replicated: [index]))
+            }
         }
         return folds
     }

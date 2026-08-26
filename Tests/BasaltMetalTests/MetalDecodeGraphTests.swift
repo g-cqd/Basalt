@@ -47,13 +47,13 @@ struct MetalDecodeGraphTests {
         keyValueHeads: Int = 2, headDimension: Int = 6, feedForward: Int = 14,
         capacity: Int = 24, pairing: RotaryPairing = .interleaved,
         eviction: KeyValueCacheEviction = .refuse, prefillWidth: Int,
-        weightStorage: TensorDataType = .float32
+        weightStorage: TensorDataType = .float32, attentionBiases: Bool = false
     ) async throws -> Setup? {
         var fixture = GraphFixtures(
             width: heads * headDimension, heads: heads, keyValueHeads: keyValueHeads,
             headDimension: headDimension, feedForward: feedForward, layers: layers,
             pairing: pairing)
-        fixture.fill()
+        fixture.fill(attentionBiases: attentionBiases)
         let weights = try fixture.build(storage: weightStorage)
         let oracle = BackendDispatcher(backends: [ReferenceBackend()])
         let mixed = BackendDispatcher(backends: [ReferenceBackend(), backend])
@@ -175,6 +175,46 @@ struct MetalDecodeGraphTests {
                 weightStorage: .float16)
         else { return }
         _ = try compare(setup, prefill: 7, decode: 9, tolerance: 2e-2)
+    }
+
+    /// **The fold that moves a bias into a GEMV, checked against a backend that
+    /// has never heard of it.** ``MetalGraphFusionTests`` says the plan is the
+    /// one intended and ``MetalDispatchCensusTests`` says it costs a level;
+    /// neither would notice a fold that added the *right* number of values from
+    /// the *wrong* row — a bias read at the residual's stride, or a key
+    /// projection handed the query's bias. Both produce fluent text. Here the
+    /// same weights run through ``ReferenceBackend``, which adds every bias with
+    /// an ordinary elementwise pass, and the two are required to choose the same
+    /// token at every step of a prefill and nine decodes.
+    ///
+    /// Run at both widths on purpose: above one position the fold is declined
+    /// and the adds keep their launches, so the prefill half of this is the
+    /// control and the decode half is the fold.
+    @Test
+    func `a projection that adds its own bias agrees with the oracle`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        guard
+            let setup = try await setup(
+                backend: backend, storage: .none(.float32), prefillWidth: 5,
+                attentionBiases: true)
+        else { return }
+        _ = try compare(setup, prefill: 5, decode: 9, tolerance: 2e-3)
+    }
+
+    /// The same weights with the fold switched off, so that "the biased region
+    /// agrees with the oracle" is not being satisfied by a plan that quietly
+    /// declined to fold anything.
+    @Test
+    func `the same region with the bias fold declined agrees too`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        MetalGraphFusion.foldsProjectionBias.withLock { $0 = false }
+        defer { MetalGraphFusion.foldsProjectionBias.withLock { $0 = true } }
+        guard
+            let setup = try await setup(
+                backend: backend, storage: .none(.float32), prefillWidth: 5,
+                attentionBiases: true)
+        else { return }
+        _ = try compare(setup, prefill: 5, decode: 9, tolerance: 2e-3)
     }
 
     @Test(arguments: [RotaryPairing.interleaved, .halved])
