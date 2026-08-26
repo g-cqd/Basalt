@@ -346,7 +346,11 @@ struct MetalNormalisedGEMVTests {
                 "\(kernel.rawValue) binds a gain it does not declare")
             paired += 1
         }
-        #expect(paired == 12, "\(paired) plain GEMVs were reached, not twelve")
+        // Thirteen and not twelve since ``MetalKernel/gemvMLX4OneRow`` joined
+        // them: the four-bit MLX GEMV's control at one row a simdgroup is a
+        // plain GEMV like any other and carries a twin like any other, so that
+        // this relation stays total whichever geometry a region compiles.
+        #expect(paired == 13, "\(paired) plain GEMVs were reached, not thirteen")
         // A twin is never itself somebody's plain form, so the relation has no
         // cycle and `normalisesItsActivation` and `normalising` cannot both hold.
         for kernel in MetalKernel.allCases where kernel.normalisesItsActivation {
