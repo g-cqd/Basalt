@@ -20,6 +20,7 @@
 // matrix units and needs neither the split nor the combine.
 #include <metal_stdlib>
 #include "AttentionParams.h"
+#include "Rotary.h"
 using namespace metal;
 
 /// 256 threads, eight simdgroups of 32 — the same geometry `Fused.metal` uses,
@@ -31,7 +32,8 @@ using namespace metal;
 
 // --------------------------------------------------------------- attention
 
-/// Writes one step's keys and values into the ring, at `slot`.
+/// Writes one step's keys and values into the ring, at `slot` — turning the keys
+/// on the way in when the rotation that fed it was folded into this launch.
 ///
 /// Both planes are position-major — `[layer][head][position][element]` — unlike
 /// the host cache, which stores values element-major so that its weighted sum
@@ -39,6 +41,27 @@ using namespace metal;
 /// other way round: a simdgroup owns a *position* and its lanes own the
 /// elements, so element-major values would make every lane of a warp-wide read
 /// `capacity` elements apart. See ``MetalKeyValueCache``.
+///
+/// ### The rotation, and why it is here rather than in front
+///
+/// **This is the fold that removes a barrier, and it is the only one of the two
+/// rotations that does.** A block's two rotations are independent and are
+/// co-dispatched, so folding the *query* one into the reduction leaves the key
+/// one standing alone in the group it shared — a launch saved and not a barrier.
+/// Folding the key one into this kernel empties that group instead: what is left
+/// of it joins the append, and a decode step's groups fall from eleven per block
+/// to ten. See ``MetalGraphFusion/Fold/Kind/rotatedAppend``.
+///
+/// **Exact.** `keys` arrives unrotated and this evaluates `Rotary.h`'s own
+/// `rotate_pair` — the expression `rope_apply` evaluates, from one definition
+/// rather than two — on the same fp32 inputs, and stores the result through the
+/// same conversion to the plane's element type. A thread reads both halves of
+/// its pair and keeps the half it owns, which costs one extra load and no
+/// communication: the pair is inside one head, and a head is inside one thread's
+/// own reach.
+///
+/// Values are never rotated, so `valueStore` is written from `values` whatever
+/// `hasRope` says.
 #define APPEND_KERNEL(name, type)                                                   \
     kernel void name(                                                               \
         device const float *keys [[buffer(0)]],                                     \
@@ -46,6 +69,8 @@ using namespace metal;
         device type *keyStore [[buffer(2)]],                                        \
         device type *valueStore [[buffer(3)]],                                      \
         constant CacheParams &p [[buffer(4)]],                                      \
+        device const float *cosine [[buffer(5)]],                                   \
+        device const float *sine [[buffer(6)]],                                     \
         uint gid [[thread_position_in_grid]]) {                                     \
         const uint width = p.headCount * p.headDimension;                           \
         if (gid >= p.tokenCount * width) { return; }                                \
@@ -57,7 +82,18 @@ using namespace metal;
         const ulong offset =                                                        \
             ((ulong)(p.layer * p.headCount + head) * p.capacity + slot)             \
                 * p.headDimension + element;                                        \
-        keyStore[offset] = (type)keys[gid];                                         \
+        float key = keys[gid];                                                      \
+        if (p.hasRope != 0) {                                                       \
+            const uint base = gid - element;                                        \
+            const uint table = p.tableOffset + base;                                \
+            const RotaryPair pairing =                                              \
+                rotary_pair(element, p.headDimension, p.interleaved != 0);          \
+            const float2 turned = rotate_pair(                                      \
+                keys[base + pairing.first], keys[base + pairing.second],            \
+                cosine[table + pairing.angle], sine[table + pairing.angle]);        \
+            key = element == pairing.first ? turned.x : turned.y;                   \
+        }                                                                           \
+        keyStore[offset] = (type)key;                                               \
         valueStore[offset] = (type)values[gid];                                     \
     }
 

@@ -69,10 +69,44 @@ extension MetalGraphBuilder {
     ///   dispatch. Over-cutting here is safe — it only frees a buffer sooner
     ///   than it had to — but it is also the whole point being given away.
     /// - Complexity: O(*nodes* · *operands*).
+    /// Where each node's work is actually encoded: its own position, or the
+    /// position of the fold that computes it.
+    ///
+    /// **A folded node does not read anything where it stands, because nothing
+    /// happens where it stands.** Its operands are read by the launch that
+    /// absorbed it, and that launch is emitted at its host. While every fold was
+    /// an epilogue the distinction was harmless — the host stood *before* what it
+    /// absorbed, so charging the read to the absorbed node held the buffer
+    /// longer than it had to and no more.
+    ///
+    /// ``MetalGraphFusion/Fold/Kind/rotatedAppend`` reaches backwards, and there
+    /// the distinction is the whole difference between a correct region and a
+    /// fluent one: the rotation is folded into an attention node two positions
+    /// later, so charging its read of the key projection to the rotation's own
+    /// index frees that projection's buffer *before* the launch that rotates it
+    /// has been encoded — and the pool then hands the same buffer to the
+    /// attention node's own output. Nothing crashes and no shape check fails.
+    ///
+    /// - Complexity: O(*nodes* · *absorbed*).
+    private static func emissionIndices(of fusion: MetalGraphFusion, count: Int) -> [Int] {
+        var emitter = Array(0..<count)
+        for (index, action) in fusion.actions.enumerated() {
+            guard case .fused(let fold) = action else { continue }
+            for absorbed in fold.absorbed where absorbed < count { emitter[absorbed] = index }
+        }
+        return emitter
+    }
+
     mutating func planLifetimes(of graph: ComputeGraph, fusion: MetalGraphFusion) {
+        let emitter = Self.emissionIndices(of: fusion, count: graph.nodes.count)
         var last: [String: Int] = [:]
         for (index, node) in graph.nodes.enumerated() {
-            for operand in node.inputs { last[operand] = index }
+            // The largest of them, not the last one seen: an operand read by a
+            // node that was folded backwards is read where its host stands,
+            // which can be later than any reader that follows it in the graph.
+            for operand in node.inputs {
+                last[operand] = Swift.max(last[operand] ?? -1, emitter[index])
+            }
         }
         for value in graph.inputs { last.removeValue(forKey: value.name) }
         for value in graph.outputs { last.removeValue(forKey: value.name) }

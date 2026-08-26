@@ -141,10 +141,31 @@ struct MetalDispatchCensusTests {
     }
 
     /// Launches a thirty-layer decode step encodes.
-    static let decodeSteps = 452
+    static let decodeSteps = 422
     /// Groups those fall into — and therefore ``MetalCompiledGraph/barrierCount``
     /// plus one.
-    static let decodeGroups = 332
+    ///
+    /// **332 before the key rotation was folded into the cache append**, and the
+    /// thirty groups between those two numbers are the ones that matter: the ICB
+    /// post-mortem in ``MetalCompiledGraph`` prices its own break-even at about
+    /// 254 groups, so this is the term that decides whether it is worth
+    /// rebuilding.
+    ///
+    /// **Which rotation is folded is not interchangeable, and the arithmetic is
+    /// the opposite of what it looks like.** A block's two rotations are
+    /// independent, so they are co-dispatched into one group. Folding the
+    /// *query* rotation into the attention reduction empties half of that group
+    /// and leaves the key rotation holding it — 422 launches in 332 groups, a
+    /// launch saved and not one barrier. Folding the *key* rotation into the
+    /// append empties it the other way, and the append — which followed that
+    /// group only because the key rotation was in it — becomes free to go out
+    /// beside the query rotation that remains: 422 launches in 302 groups.
+    /// The append and the reduction do not merge and cannot, one writing the
+    /// cache planes the other reads. Taking both is 392
+    /// in 302 — thirty more launches and no further barrier. All four figures
+    /// were measured before either was built, by transforming this region's own
+    /// step list and re-running ``MetalGraphBuilder/groups(of:)``.
+    static let decodeGroups = 302
     /// Launches a thirty-layer prompt chunk encodes.
     ///
     /// Sixty *fewer* than a decode step, which is not obvious and is the sum of
@@ -155,7 +176,11 @@ struct MetalDispatchCensusTests {
     /// kernel, which is one launch where the split form is three; and it folds
     /// the gated feed-forward's multiply into the up projection's epilogue,
     /// which a decode step declines.
-    static let prefillSteps = 392
+    ///
+    /// The key rotation folds into the append at both widths — the append is the
+    /// same kernel over a chunk as over one position — so this moved by the same
+    /// thirty as the decode figure did.
+    static let prefillSteps = 362
     /// Groups those fall into.
     ///
     /// **Unmoved by the gated-projection fold, and that is the whole trade.**
@@ -167,5 +192,8 @@ struct MetalDispatchCensusTests {
     /// arithmetic is also why the same fold is declined at one position, where
     /// there is no pass worth removing — see
     /// ``MetalGraphFusion/gatedProjectionFold(at:of:readers:spoken:)``.
-    static let prefillGroups = 302
+    ///
+    /// Moved from 302 by the key rotation folding into the append, exactly as
+    /// the decode figure did and for the same reason.
+    static let prefillGroups = 272
 }
