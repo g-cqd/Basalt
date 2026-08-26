@@ -10,6 +10,7 @@
 #define BASALT_QUANTISED_DECODERS_H
 
 #include <metal_stdlib>
+#include "Normalisation.h"
 using namespace metal;
 
 // ------------------------------------------------------------------ primitives
@@ -77,6 +78,40 @@ struct DotSink {
         total = fma(weights.y, values.y, total);
         total = fma(weights.z, values.z, total);
         total = fma(weights.w, values.w, total);
+    }
+};
+
+/// The same, against an activation this launch normalises on the way past.
+///
+/// **The activation is normalised where it is read rather than where it was
+/// written**, which is what lets `rms_norm` stop being a launch in front of the
+/// projections that consume it. See
+/// ``MetalGraphFusion/Fold/Kind/normalisedProjection``.
+///
+/// The scale is computed once per threadgroup — all eight simdgroups share the
+/// row, and each has its own output row of the same matrix — so what this adds
+/// to the hot loop is a gain load and the two multiplies in ``rms_apply``. It is
+/// a distinct sink rather than a flag on ``DotSink`` so that a projection which
+/// normalises nothing keeps the loop it had, and it changes no bit of the
+/// arithmetic: `rms_apply` is the expression `rms_norm` stores.
+struct NormDotSink {
+    device const float *x;
+    device const float *gain;
+    float scale;
+    uint hasGain;
+    float total;
+    inline void emit(uint index, float weight) {
+        total = fma(
+            weight, rms_apply(x[index], scale, rms_gain(gain, index, hasGain)), total);
+    }
+    inline void emit4(uint index, float4 weights) {
+        const float4 values = *(device const float4 *)(x + index);
+        const float4 normalised = rms_apply4(
+            values, scale, rms_gain4(gain, index, hasGain));
+        total = fma(weights.x, normalised.x, total);
+        total = fma(weights.y, normalised.y, total);
+        total = fma(weights.z, normalised.z, total);
+        total = fma(weights.w, normalised.w, total);
     }
 };
 

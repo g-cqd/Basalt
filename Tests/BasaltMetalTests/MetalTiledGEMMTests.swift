@@ -271,17 +271,24 @@ struct MetalTiledGEMMTests {
     /// Read out of the compiled function rather than written down here, so that a
     /// kernel that gains an argument fails this test instead of failing on a
     /// machine with validation switched on.
+    ///
+    /// **The placeholder list is asked of the kernel, not of the type**, since a
+    /// normalising twin declares a gain at index 7 that its plain form does not
+    /// have. Reading one list for both would either leave the twin's gain
+    /// unbound — the exact failure this test exists for — or claim the plain
+    /// GEMVs bind an index they never declare, and the second `#expect` below is
+    /// what stops that second mistake being made silently.
     @Test func `every buffer a GEMV kernel declares is one its dispatch binds`() throws {
         guard let backend = MetalFixtures.backend() else { return }
         let context = backend.context
         // What `runGEMV` and the compiled region between them always bind.
         let named: Set<Int> = [0, 1, 2, 3]
         let siblingPlanes: Set<Int> = [4, 5]
-        let placeholders = Set(MetalKernel.gemvPlaceholderBufferIndices)
 
         var checked = 0
         for kernel in MetalKernel.allCases
         where kernel.rawValue.hasPrefix("gemv_") {
+            let placeholders = Set(kernel.placeholderBufferIndices)
             let reflected = declaredBufferIndices(kernel, context: context)
             let declared = try #require(reflected, "no reflection for \(kernel.rawValue)")
             let unbound = declared.subtracting(named).subtracting(siblingPlanes)
@@ -296,7 +303,7 @@ struct MetalTiledGEMMTests {
                 "\(kernel.rawValue) no longer declares \(placeholders.sorted()), so the placeholder list binds a buffer no kernel has")
             checked += 1
         }
-        #expect(checked >= 12, "only \(checked) GEMV kernels were reached")
+        #expect(checked >= 24, "only \(checked) GEMV kernels were reached")
     }
 
     /// The buffer indices `kernel` declares, read from the compiled function.

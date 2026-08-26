@@ -140,16 +140,80 @@ struct MetalDispatchCensusTests {
         #expect(derived.groups == MetalDispatchCensusTests.prefillGroups)
     }
 
+    /// Whether the census has reached the point where an indirect command buffer
+    /// would pay.
+    ///
+    /// **The break-even is a ratio, not a group count, and this suite used to
+    /// carry the wrong shape of it.** The figure quoted everywhere was "254
+    /// groups", from dividing a measured 734 µs of ICB host saving by ~2.9 µs of
+    /// extra barrier per group. But 734 µs is not a property of the ICB — it is
+    /// what the ICB saved on the *452 launches* the region had when it was
+    /// measured. Host encode scales with launches and the barrier penalty with
+    /// groups, so what decides it is `launches / groups`:
+    ///
+    ///     encoder host   1.301 ms / 452 launches  = 2.88 µs a launch
+    ///     ICB host       0.567 ms left over
+    ///     extra device   5.2 − 2.3 µs a boundary  = 2.9 µs a group
+    ///
+    /// Reading the whole 0.567 ms as per-group gives the most favourable model
+    /// the earlier measurement supports, `2.88·L − 4.47·G`, and that needs
+    /// `L / G ≥ 1.552`. It reproduces the −316 µs actually measured at 452/362,
+    /// which is what makes it a model of something rather than a fit.
+    ///
+    /// **The region is at 1.498, so the answer is still no** — by about 37 µs of
+    /// a 6.5 ms token, against 316 µs when the ICB was last reverted. Each fold
+    /// has moved it the right way, because removing `k` launches with their `k`
+    /// barriers raises the ratio whenever there are more launches than groups:
+    /// 1.249, 1.271, 1.397, 1.498.
+    ///
+    /// Asserted as an inequality so that the day a fold crosses it, this fails
+    /// and says so — which is the only way a threshold like this stays true. The
+    /// ICB is otherwise solved; see ``MetalCompiledGraph``.
+    @Test("the census has not yet reached the indirect command buffer's break-even")
+    func indirectCommandBufferIsStillNotWorthIt() {
+        let ratio = Double(Self.decodeSteps) / Double(Self.decodeGroups)
+        // Printed in thousandths rather than formatted: `String(format:)` is an
+        // unsafe construct under this package's strict memory safety, and a
+        // integer division says the same thing.
+        let thousandths = Self.decodeSteps * 1000 / Self.decodeGroups
+        print(
+            "[census] decode  \(Self.decodeSteps)/\(Self.decodeGroups) = \(thousandths)/1000 "
+                + "launches a group, break-even 1552/1000")
+        #expect(ratio < Self.indirectBreakEvenRatio)
+        // Not vacuous, and not a wide margin either: the region is within four
+        // percent of the threshold, which is why the arithmetic above is written
+        // out rather than left as a remembered number.
+        #expect(ratio > 1.4)
+    }
+
+    /// `launches / groups` at which an indirect command buffer stops losing,
+    /// under the most favourable reading of the measurement that reverted it.
+    static let indirectBreakEvenRatio = 1.552
+
     /// Launches a thirty-layer decode step encodes.
-    static let decodeSteps = 422
+    ///
+    /// **422 before the normalisations were folded into their projections**,
+    /// which removed 61 of them — two per block and the region's tail. Twelve
+    /// per block and one for the head.
+    static let decodeSteps = 361
     /// Groups those fall into — and therefore ``MetalCompiledGraph/barrierCount``
     /// plus one.
     ///
+    /// **Under the break-even at last, and by thirteen.** The ICB post-mortem in
+    /// ``MetalCompiledGraph`` prices its own break-even at about 254 groups from
+    /// a measured 734 µs of host saving against ~2.9 µs of extra barrier per
+    /// group; this is the first census below it.
+    ///
+    /// The walk down: 332 with neither rotation folded, 302 once the key
+    /// rotation went into the cache append, and 241 once each normalisation was
+    /// replicated into the two or three projections that read it. That last step
+    /// is worth 61 groups only because the normalisation is *copied* rather than
+    /// moved — folding it into the first of its readers and letting the others
+    /// read what that one wrote saves the same 61 launches and exactly one
+    /// barrier, 301 rather than 241. See ``MetalFoldPricingTests``.
+    ///
     /// **332 before the key rotation was folded into the cache append**, and the
-    /// thirty groups between those two numbers are the ones that matter: the ICB
-    /// post-mortem in ``MetalCompiledGraph`` prices its own break-even at about
-    /// 254 groups, so this is the term that decides whether it is worth
-    /// rebuilding.
+    /// thirty groups between those two numbers are the ones that started this:
     ///
     /// **Which rotation is folded is not interchangeable, and the arithmetic is
     /// the opposite of what it looks like.** A block's two rotations are
@@ -165,10 +229,13 @@ struct MetalDispatchCensusTests {
     /// in 302 — thirty more launches and no further barrier. All four figures
     /// were measured before either was built, by transforming this region's own
     /// step list and re-running ``MetalGraphBuilder/groups(of:)``.
-    static let decodeGroups = 302
+    static let decodeGroups = 241
     /// Launches a thirty-layer prompt chunk encodes.
     ///
-    /// Sixty *fewer* than a decode step, which is not obvious and is the sum of
+    /// **One more than a decode step now, where it used to be sixty fewer.** The
+    /// normalisation fold is a GEMV epilogue and a chunk's projections are tiled
+    /// GEMMs, so nothing about a chunk moved; what changed is the figure it is
+    /// being compared against. The rest of the difference is the sum of
     /// four things pulling two ways: a chunk declines both backwards residual
     /// folds — ``MetalGraphFusion`` takes those only at one position, where the
     /// projection is a GEMV — but it folds both residuals *forwards* into the

@@ -88,11 +88,25 @@ extension MetalGraphBuilder {
     /// attention node's own output. Nothing crashes and no shape check fails.
     ///
     /// - Complexity: O(*nodes* · *absorbed*).
+    /// **The largest host, for a node several launches compute.** A replicating
+    /// fold — see ``MetalGraphFusion/Fold/replicates`` — puts the same
+    /// normalisation inside two or three projections, so its operand is read by
+    /// the last of them and the buffer holding it cannot be recycled before
+    /// that. Taking the maximum rather than the last one seen also stops the
+    /// answer depending on the order the folds happen to be walked in.
     private static func emissionIndices(of fusion: MetalGraphFusion, count: Int) -> [Int] {
         var emitter = Array(0..<count)
+        var claimed = [Bool](repeating: false, count: count)
         for (index, action) in fusion.actions.enumerated() {
             guard case .fused(let fold) = action else { continue }
-            for absorbed in fold.absorbed where absorbed < count { emitter[absorbed] = index }
+            for absorbed in fold.absorbed where absorbed < count {
+                // The maximum over *hosts*, never over the node's own index: a
+                // fold whose host stands before what it absorbs — every
+                // epilogue here — must move the read backwards to the host, and
+                // maximising against the identity would leave it where it was.
+                emitter[absorbed] = claimed[absorbed] ? Swift.max(emitter[absorbed], index) : index
+                claimed[absorbed] = true
+            }
         }
         return emitter
     }

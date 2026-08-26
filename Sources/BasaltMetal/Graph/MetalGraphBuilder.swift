@@ -37,6 +37,10 @@ struct MetalGraphBuilder {
     var slots: [String: Int] = [:]
     var shapes: [String: TensorShape] = [:]
     var constants: [String: TensorView] = [:]
+
+    /// Buffer slots for constants already widened and uploaded, by graph name.
+    /// See ``materialise(_:named:)``.
+    var materialisedConstants: [String: Int] = [:]
     var inputs: [(name: String, buffer: Int, byteCount: Int)] = []
     var attentionLayers: [(layer: Int, tokenCount: Int)] = []
     var requirement: MetalCacheRequirement?
@@ -168,8 +172,18 @@ struct MetalGraphBuilder {
     /// kernel, and one fewer thing to get wrong for a checkpoint that keeps its
     /// normalisation gains in fp16.
     ///
-    /// - Complexity: O(*n*) in the constant's elements.
-    mutating func materialise(_ view: TensorView) throws(EngineError) -> Int {
+    /// - Parameter named: the graph's name for the constant, which makes the
+    ///   upload shared rather than repeated. It became worth having when a
+    ///   normalisation started being folded into every projection that reads it:
+    ///   one gain then reaches three call sites, and without this a region would
+    ///   dequantise and upload the same row three times per block and hold three
+    ///   copies of it. Unnamed callers get a fresh buffer, which is what a
+    ///   caller with no graph value to key on needs.
+    /// - Complexity: O(*n*) in the constant's elements, or O(1) on a repeat.
+    mutating func materialise(
+        _ view: TensorView, named name: String? = nil
+    ) throws(EngineError) -> Int {
+        if let name, let existing = materialisedConstants[name] { return existing }
         var widened = MutableTensor(dataType: .float32, shape: view.shape)
         try BlockDequantiser.dequantise(view, into: &widened)
         guard let buffer = context.copiedBuffer(widened.bytes) else {
@@ -177,6 +191,7 @@ struct MetalGraphBuilder {
         }
         buffers.append(MetalBufferBox(buffer))
         residentByteCount += widened.bytes.count
+        if let name { materialisedConstants[name] = buffers.count - 1 }
         return buffers.count - 1
     }
 

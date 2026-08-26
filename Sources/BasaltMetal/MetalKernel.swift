@@ -64,6 +64,29 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvMLX4 = "gemv_mlx4"
     case gemvMLX8 = "gemv_mlx8"
 
+    // And all twelve again, normalising the activation as they read it, for a
+    // projection that absorbed the `rms_norm` standing in front of it. See
+    // ``MetalGraphFusion/Fold/Kind/normalisedProjection``.
+    //
+    // **Twelve kernels rather than one shared normalisation, and the difference
+    // is 60 barriers.** A single launch that normalised once and stored the row
+    // for its siblings to read was priced at 361 launches in 301 groups against
+    // this form's 361 in 241: a value one launch writes and two others read is
+    // still a read-against-write, so the group that held `rms_norm` alone would
+    // simply hold the query projection alone. See ``MetalFoldPricingTests``.
+    case gemvQ4_0Normalising = "gemv_q4_0_norm"
+    case gemvQ4_1Normalising = "gemv_q4_1_norm"
+    case gemvQ5_0Normalising = "gemv_q5_0_norm"
+    case gemvQ5_1Normalising = "gemv_q5_1_norm"
+    case gemvQ8_0Normalising = "gemv_q8_0_norm"
+    case gemvQ4_KNormalising = "gemv_q4_K_norm"
+    case gemvQ5_KNormalising = "gemv_q5_K_norm"
+    case gemvQ6_KNormalising = "gemv_q6_K_norm"
+    case gemvMLX4Normalising = "gemv_mlx4_norm"
+    case gemvMLX8Normalising = "gemv_mlx8_norm"
+    case gemvFloat16Normalising = "gemv_f16_norm"
+    case gemvFloat32Normalising = "gemv_f32_norm"
+
     case dequantiseQ4_0 = "dequantise_q4_0"
     case dequantiseQ4_1 = "dequantise_q4_1"
     case dequantiseQ5_0 = "dequantise_q5_0"
@@ -192,6 +215,66 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// kernel gaining an argument that the call site is never updated for, and a
     /// list is something a test can compare against what the kernels declare.
     static let gemvPlaceholderBufferIndices = [6]
+
+    /// The index a normalising GEMV takes its gain row at, which the twelve
+    /// plain ones do not declare at all.
+    static let gemvGainBufferIndex = 7
+
+    /// The same list for this kernel, which for a normalising twin is one longer.
+    ///
+    /// A gain is bound whether or not the normalisation carries one, for the
+    /// reason index 6 always is: the kernel declares it either way. Where there
+    /// is none the binding points at the activation, which is why
+    /// ``rms_gain(_:_:_:)`` may load from it unconditionally and select
+    /// afterwards.
+    ///
+    /// - Complexity: O(1).
+    var placeholderBufferIndices: [Int] {
+        normalisesItsActivation
+            ? Self.gemvPlaceholderBufferIndices + [Self.gemvGainBufferIndex]
+            : Self.gemvPlaceholderBufferIndices
+    }
+
+    /// The twin of this GEMV that evaluates its operand's normalisation, or
+    /// `nil` for every other kernel.
+    ///
+    /// **Stated as a mapping rather than derived from the name.** A
+    /// normalisation folded into the wrong packing's kernel would decode the
+    /// right bytes into the wrong outputs — fluent text, not a failure — so the
+    /// pair is written down and ``MetalNormalisedGEMVTests`` checks both halves:
+    /// that every plain GEMV has a twin, and that each twin agrees with
+    /// `rms_norm` followed by *its own* plain form on the device, bit for bit.
+    ///
+    /// - Complexity: O(1).
+    var normalising: MetalKernel? {
+        switch self {
+        case .gemvQ4_0: .gemvQ4_0Normalising
+        case .gemvQ4_1: .gemvQ4_1Normalising
+        case .gemvQ5_0: .gemvQ5_0Normalising
+        case .gemvQ5_1: .gemvQ5_1Normalising
+        case .gemvQ8_0: .gemvQ8_0Normalising
+        case .gemvQ4_K: .gemvQ4_KNormalising
+        case .gemvQ5_K: .gemvQ5_KNormalising
+        case .gemvQ6_K: .gemvQ6_KNormalising
+        case .gemvMLX4: .gemvMLX4Normalising
+        case .gemvMLX8: .gemvMLX8Normalising
+        case .gemvFloat16: .gemvFloat16Normalising
+        case .gemvFloat32: .gemvFloat32Normalising
+        default: nil
+        }
+    }
+
+    /// Whether this kernel normalises the activation it reads, and so declares
+    /// ``gemvGainBufferIndex``.
+    ///
+    /// - Complexity: O(*kernels*), at compile time only.
+    var normalisesItsActivation: Bool {
+        Self.normalisingKernels.contains(self)
+    }
+
+    /// Every twin ``normalising`` names, built once.
+    private static let normalisingKernels: Set<MetalKernel> = Set(
+        MetalKernel.allCases.compactMap(\.normalising))
 
     /// Output rows one threadgroup covers, for the GEMV geometry.
     static let rowsPerThreadgroup = 8

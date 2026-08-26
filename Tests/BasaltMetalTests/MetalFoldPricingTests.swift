@@ -34,6 +34,13 @@ import Testing
 /// a break-even near 254, and the indirect command buffer would have lost a
 /// third time.
 ///
+/// It then decided a second question the same way. A normalisation folded into
+/// the projections that read it can be *moved* into the first of them, which
+/// needs one new kernel, or *copied* into all of them, which needs twelve — one
+/// per GEMV, each reproducing a 256-lane reduction exactly. Priced here before
+/// either existed: 361 launches in **301** groups moved, 361 in **241** copied.
+/// The barrier is the whole point of the fold, so twelve kernels it was.
+///
 /// The remaining candidates are priced here as assertions so that the next fold
 /// starts from an integer rather than a hypothesis.
 @Suite("What each remaining fold is worth")
@@ -99,29 +106,6 @@ struct MetalFoldPricingTests {
             .map { synthetic(from: steps[$0], reads: reads[$0], writes: writes[$0]) }
     }
 
-    /// Replicates every plain `rms_norm` into the projections that read it.
-    private static func foldNorms(_ steps: [MetalGraphStep]) -> [MetalGraphStep] {
-        var reads = steps.map(\.reads)
-        var dropped = Set<Int>()
-        for (index, step) in steps.enumerated() {
-            guard case .norm = step.payload, step.kernel == .fixed(.rmsNorm),
-                let produced = step.writes.first, step.writes.count == 1
-            else { continue }
-            let found = consumers(of: produced, producedAt: index, in: steps)
-            guard !found.isEmpty,
-                found.allSatisfy({
-                    if case .gemv = steps[$0].payload { return true } else { return false }
-                })
-            else { continue }
-            dropped.insert(index)
-            for consumer in found {
-                reads[consumer] = reads[consumer].filter { $0 != produced } + step.reads
-            }
-        }
-        return steps.indices.filter { !dropped.contains($0) }
-            .map { synthetic(from: steps[$0], reads: reads[$0], writes: steps[$0].writes) }
-    }
-
     private func program(
         backend: MetalBackend, layers: Int, tokenCount: Int
     ) throws -> MetalGraphProgram {
@@ -164,19 +148,33 @@ struct MetalFoldPricingTests {
     ///
     /// **The break-even is ~254 groups**, from the indirect command buffer's
     /// measured 734 µs of host saving against ~2.9 µs of extra barrier per
-    /// group. Only the last row reaches it, and it reaches it without the query
-    /// rotation — which is why that fold is not in the tree: thirty launches,
-    /// two kernels, and not one barrier.
+    /// group. The baseline is now *under* it, and the one candidate left does
+    /// not move it at all — thirty launches of host encode and not one barrier.
+    ///
+    /// ### What was priced here and has since been built
+    ///
+    /// Two rows have graduated off this table, and both landed on the figure it
+    /// predicted, which is the check that the transforms above are the grouping
+    /// rather than a model of it.
+    ///
+    /// - The key rotation into the cache append: priced at 422 in 302 against a
+    ///   baseline of 452 in 332, and ``MetalDispatchCensusTests`` measured
+    ///   exactly that.
+    /// - The normalisation replicated into its projections: priced at 361 in 241
+    ///   against 422 in 302, likewise measured. Its *cheap* spelling — one launch
+    ///   normalising and storing the row for its siblings to read — was priced in
+    ///   the same suite at 361 in **301**, sixty barriers worse, which is what
+    ///   decided twelve kernels were worth writing. See
+    ///   ``MetalGraphFusion/Fold/Kind/normalisedProjection``. Neither transform
+    ///   survives here, because neither matches a step list that already
+    ///   contains the fold: the launches they looked for are gone.
     @Test("what a decode step would cost under each remaining fold")
     func decodePricing() throws {
         guard let backend = MetalFixtures.backend() else { return }
         let cases: [(name: String, steps: Int, groups: Int, transform: ([MetalGraphStep]) -> [MetalGraphStep])] = [
-            ("baseline (key rotation already folded)", 422, 302, { $0 }),
-            ("+ query rotation into the reduction", 392, 302,
+            ("baseline (key rotation and normalisation already folded)", 361, 241, { $0 }),
+            ("+ query rotation into the reduction", 331, 241,
                 { Self.foldRopes($0, into: ["attention"]) }),
-            ("+ normalisation into its projections", 361, 241, { Self.foldNorms($0) }),
-            ("+ both", 331, 241,
-                { Self.foldNorms(Self.foldRopes($0, into: ["attention"])) }),
         ]
         for (name, steps, groups, transform) in cases {
             let derived = try derive(backend: backend, tokenCount: 1, transform)
@@ -184,6 +182,15 @@ struct MetalFoldPricingTests {
             #expect(derived.steps == steps, "launches under \(name)")
             #expect(derived.groups == groups, "groups under \(name)")
         }
+        // Stated as the difference rather than left to be read off two rows: the
+        // remaining fold is thirty launches and zero barriers, and the barrier
+        // count is the only term the indirect command buffer is sensitive to.
+        let baseline = try derive(backend: backend, tokenCount: 1) { $0 }
+        let folded = try derive(backend: backend, tokenCount: 1) {
+            Self.foldRopes($0, into: ["attention"])
+        }
+        #expect(baseline.steps - folded.steps == 30)
+        #expect(baseline.groups == folded.groups)
     }
 
     /// *Which* launches share a group once the key rotation is folded away.
@@ -229,21 +236,20 @@ struct MetalFoldPricingTests {
 
     /// The same for a prompt chunk, where the normalisation fold does not apply.
     ///
-    /// A chunk's projections are tiled GEMMs, and the fold that replicates a
-    /// normalisation into its readers is a GEMV epilogue — so it matches
-    /// nothing here, and this records that rather than leaving it to be
-    /// rediscovered. The query rotation is likewise inert: a chunk runs the
-    /// flash kernel, which is one launch where the split form is three.
-    @Test("a prompt chunk is unmoved by both remaining folds")
+    /// The query rotation is inert here: a chunk runs the flash kernel, which is
+    /// one launch where the split form is three, so there is no reduction for a
+    /// rotation to fold into. Recorded rather than left to be rediscovered.
+    @Test("a prompt chunk is unmoved by the remaining fold")
     func prefillPricing() throws {
         guard let backend = MetalFixtures.backend() else { return }
         let baseline = try derive(backend: backend, tokenCount: 8) { $0 }
-        #expect(baseline.steps == 362)
-        #expect(baseline.groups == 272)
+        #expect(baseline.steps == MetalDispatchCensusTests.prefillSteps)
+        #expect(baseline.groups == MetalDispatchCensusTests.prefillGroups)
         let folded = try derive(backend: backend, tokenCount: 8) {
-            Self.foldNorms(Self.foldRopes($0, into: ["attention"]))
+            Self.foldRopes($0, into: ["attention"])
         }
-        print("[pricing] prefill \(folded.steps) steps in \(folded.groups) groups — both folds")
+        print(
+            "[pricing] prefill \(folded.steps) steps in \(folded.groups) groups — query rotation")
         #expect(folded.steps == baseline.steps)
         #expect(folded.groups == baseline.groups)
     }

@@ -258,6 +258,82 @@ extension MetalGraphFusion {
             kind: .rotatedAppend, host: index, absorbed: [rotation], dropped: [keys])
     }
 
+    /// A normalisation every one of whose readers is a projection that can
+    /// evaluate it.
+    ///
+    /// **The one rule keyed on the node being absorbed rather than on a host**,
+    /// because it has no single host: it returns one fold per reader, each
+    /// recomputing the same normalisation, and the launch it removes is the
+    /// normalisation's own. Returning fewer than all the readers would be worse
+    /// than returning none — a value one reader still wants has to be written,
+    /// and then nothing was saved — so every guard below bails out of the whole
+    /// set rather than skipping a reader.
+    ///
+    /// **Sixty-one of them in a decode step, and none in a prompt chunk.** At one
+    /// position a block's residual folds *backwards* into the projection that
+    /// produced it, so the normalisation after it stands alone as a plain
+    /// `rms_norm` — two per block, plus the region's tail. Above one position
+    /// that fold is declined, ``residualNormFold(at:of:spoken:)`` takes the
+    /// normalisation instead, and the projections are tiled GEMMs besides; both
+    /// halves of the guard below therefore refuse a chunk, which is what
+    /// ``MetalFoldPricingTests`` records.
+    ///
+    /// - Complexity: O(*readers*).
+    static func normalisedProjectionFolds(
+        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
+    ) -> [Fold] {
+        let node = graph.nodes[index]
+        guard node.operation == .rmsNorm, node.attributes.epsilon != nil,
+            node.inputs.count == 1 || node.inputs.count == 2
+        else { return [] }
+        // The activation is read by the GEMV and must be a value this region
+        // wrote; the gain is read as one device row and must be a constant, the
+        // same rule ``MetalGraphBuilder/emitNorm(_:)`` enforces.
+        guard graph.constants[node.inputs[0]] == nil else { return [] }
+        if node.inputs.count == 2, graph.constants[node.inputs[1]] == nil { return [] }
+        // One row. A GEMV normalises the whole of the activation it is handed —
+        // it has no row index, because at one position there is one row — so a
+        // normalisation over several would be a different kernel.
+        guard isOnePosition(node) else { return [] }
+        let name = node.output.name
+        let consumers = readers.readers(of: name)
+        // The value stops being written altogether, so the region must not hand
+        // it back and somebody must actually read it.
+        guard !consumers.isEmpty, !readers.escaping.contains(name) else { return [] }
+
+        var folds: [Fold] = []
+        for consumer in consumers {
+            guard consumer > index, !spoken[consumer] else { return [] }
+            let projection = graph.nodes[consumer]
+            // Its *left* operand, not its weights: a normalisation that reached
+            // a matmul as the right operand would be an activation being used as
+            // a weight matrix, which `emitMatmul` refuses anyway.
+            guard isProjection(projection, of: graph), isOnePosition(projection),
+                projection.inputs[0] == name
+            else { return [] }
+            // Never plan what the emitter would have to refuse: a packing with
+            // no GEMV at all, or one whose GEMV has no normalising twin.
+            guard let weights = graph.constants[projection.inputs[1]],
+                MetalGraphBuilder.gemvKernel(for: weights.quantisation)?.normalising != nil
+            else { return [] }
+            // Declined rather than taken where the projection has a fold of its
+            // own. A projection whose product the next node adds a residual to
+            // absorbs that add — one launch, exactly what this would save — and
+            // claiming it here would trade one for the other while costing a
+            // barrier. It does not arise in any architecture this engine runs,
+            // where the projection that ends a sub-block reads the attention
+            // output or the gated activation rather than a normalisation; it is
+            // checked so that one which did would decline rather than regress.
+            guard residualFold(at: consumer, of: graph, readers: readers, spoken: spoken) == nil
+            else { return [] }
+            folds.append(
+                Fold(
+                    kind: .normalisedProjection, host: consumer, absorbed: [index],
+                    dropped: [name]))
+        }
+        return folds
+    }
+
     /// Whether `node` is a linear projection against compiled-in weights.
     ///
     /// - Complexity: O(1).

@@ -40,7 +40,8 @@ extension MetalGraphBuilder {
         case .matmul:
             try emitMatmul(
                 node, residual: fold == .residual ? absorbed.first : nil,
-                gatedBy: fold == .gatedProjection ? absorbed : [])
+                gatedBy: fold == .gatedProjection ? absorbed : [],
+                normalisedBy: fold == .normalisedProjection ? absorbed.first : nil)
         case .rmsNorm: try emitNorm(node)
         case .rope: try emitRope(node)
         case .attention:
