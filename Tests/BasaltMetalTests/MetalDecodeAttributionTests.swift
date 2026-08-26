@@ -41,7 +41,7 @@ struct MetalDecodeAttributionTests {
     /// Attribution for one checkpoint, or `nil` when it is not on this machine.
     ///
     /// - Complexity: one compile, one execution, and two probes per category.
-    private func attribute(model name: String) async throws -> String? {
+    private func attribute(model name: String, context: Int) async throws -> String? {
         let url = Self.models.appendingPathComponent(name)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         guard let backend = MetalFixtures.backend() else { return nil }
@@ -52,7 +52,7 @@ struct MetalDecodeAttributionTests {
             weights: weights,
             dispatcher: BackendDispatcher(backends: [ReferenceBackend(), backend]))
         let shape = try KeyValueCacheShape(
-            architecture: architecture, capacity: 1024,
+            architecture: architecture, capacity: context + 64,
             storage: .none(.float16), eviction: .refuse, budgetBytes: 1 << 32)
         let cache = try MetalKeyValueCache(shape: shape, on: backend)
         let prepared = await model.preparingDecode(over: cache)
@@ -65,8 +65,11 @@ struct MetalDecodeAttributionTests {
 
         // A run of real steps first, so every probe below attends over a
         // plausible ring length and multiplies activations of realistic
-        // magnitude rather than the zeroes a fresh buffer carries.
-        for position in 0..<64 {
+        // magnitude rather than the zeroes a fresh buffer carries. The ring
+        // length is the point of the sweep: everything but the attention
+        // reduction costs the same at 64 positions and at 800, so the share it
+        // takes is the one number here that moves with the prompt.
+        for position in 0..<context {
             _ = try decoder.logits(
                 token: position % architecture.vocabularySize, position: position, cache: cache)
         }
@@ -77,7 +80,8 @@ struct MetalDecodeAttributionTests {
         let flat = try compiled.probeDeviceSeconds(
             omitting: [], cache: cache, iterations: iterations, regrouping: true)
         var lines = [
-            "\(name): \(compiled.stepCount) launches in \(compiled.barrierCount + 1) groups, "
+            "\(name) @ \(context) positions: \(compiled.stepCount) launches in "
+                + "\(compiled.barrierCount + 1) groups, "
                 + "whole step \(Self.milliseconds(whole)) ms "
                 + "(regrouped: \(Self.milliseconds(flat)) ms)"
         ]
@@ -142,9 +146,15 @@ struct MetalDecodeAttributionTests {
             "SmolLM2-135M-Instruct-Q8_0.gguf", "SmolLM2-135M-Instruct-f16.gguf",
             "qwen2.5-0.5b-instruct-q8_0.gguf",
         ] {
-            guard let report = try await attribute(model: name) else { continue }
-            reported = true
-            print("[decode attribution]\n\(report)")
+            // 64 and 800: the benchmark decodes after a 795-token prompt, and
+            // the attention reduction is the only term that knows the difference.
+            for context in [64, 800] {
+                guard let report = try await attribute(model: name, context: context) else {
+                    continue
+                }
+                reported = true
+                print("[decode attribution]\n\(report)")
+            }
         }
         if !reported { print("[decode attribution] no checkpoint of the default set is here") }
     }
