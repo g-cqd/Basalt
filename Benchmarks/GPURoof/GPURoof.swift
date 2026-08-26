@@ -5,11 +5,62 @@
 //     pattern, not a memcpy — the same lane geometry the GEMV uses;
 //   * the marginal cost of a dispatch and of a barrier, by holding the bytes
 //     fixed and varying how many launches move them;
-//   * per-dispatch GPU timestamps through `MTLCounterSampleBuffer`, which give
-//     the bubble between consecutive dispatches directly.
+//   * what a whole decode step's worth of GEMVs reaches over weight bytes that
+//     are never in cache, against a bare read of the same bytes at the same
+//     grid — which separates the decoder's arithmetic from the memory system.
+//
+// `gpuroof roof` runs the roof and launch-pricing sections; `gpuroof decode`
+// runs the model-shaped sweep; `gpuroof variants` prices the candidate
+// geometries in `Variants`. No argument runs all three.
 
 import Foundation
 import Metal
+
+/// One quantisation's block geometry, as `ggml` lays it out.
+struct Packing: Sendable {
+    let name: String
+    let blockElements: Int
+    let blockBytes: Int
+
+    func rowStride(k: Int) -> Int { k / blockElements * blockBytes }
+}
+
+let q4_0 = Packing(name: "Q4_0", blockElements: 32, blockBytes: 18)
+let q4_1 = Packing(name: "Q4_1", blockElements: 32, blockBytes: 20)
+let q5_0 = Packing(name: "Q5_0", blockElements: 32, blockBytes: 22)
+let q5_1 = Packing(name: "Q5_1", blockElements: 32, blockBytes: 24)
+let q8_0 = Packing(name: "Q8_0", blockElements: 32, blockBytes: 34)
+let q4_K = Packing(name: "Q4_K", blockElements: 256, blockBytes: 144)
+let q5_K = Packing(name: "Q5_K", blockElements: 256, blockBytes: 176)
+let q6_K = Packing(name: "Q6_K", blockElements: 256, blockBytes: 210)
+let f16 = Packing(name: "F16", blockElements: 1, blockBytes: 2)
+
+/// A GEMV pipeline: which shader, how it divides a block into units, and how
+/// many output rows one simdgroup takes.
+struct Kernel: Sendable {
+    let function: String
+    let packing: Packing
+    let unitsPerBlock: Int
+    /// Output rows one simdgroup produces. The shipping kernels are all 1.
+    let rows: Int
+
+    func units(k: Int) -> Int { k / packing.blockElements * unitsPerBlock }
+    /// Eight simdgroups per threadgroup throughout.
+    func threadgroups(rows count: Int) -> Int { (count + 8 * rows - 1) / (8 * rows) }
+}
+
+/// The kernels this engine ships, one per packing.
+let shipping: [String: Kernel] = [
+    "Q4_0": Kernel(function: "gemv_q4_0", packing: q4_0, unitsPerBlock: 4, rows: 1),
+    "Q4_1": Kernel(function: "gemv_q4_1", packing: q4_1, unitsPerBlock: 4, rows: 1),
+    "Q5_0": Kernel(function: "gemv_q5_0", packing: q5_0, unitsPerBlock: 4, rows: 1),
+    "Q5_1": Kernel(function: "gemv_q5_1", packing: q5_1, unitsPerBlock: 4, rows: 1),
+    "Q8_0": Kernel(function: "gemv_q8_0", packing: q8_0, unitsPerBlock: 8, rows: 1),
+    "Q4_K": Kernel(function: "gemv_q4_K", packing: q4_K, unitsPerBlock: 32, rows: 1),
+    "Q5_K": Kernel(function: "gemv_q5_K", packing: q5_K, unitsPerBlock: 32, rows: 1),
+    "Q6_K": Kernel(function: "gemv_q6_K", packing: q6_K, unitsPerBlock: 64, rows: 1),
+    "F16": Kernel(function: "gemv_f16", packing: f16, unitsPerBlock: 1, rows: 1),
+]
 
 struct RoofParams {
     var unitsPerRow: UInt32
@@ -29,45 +80,24 @@ struct GEMVParams {
     var hasResidual: UInt32
 }
 
-/// One quantisation's block geometry, as `ggml` lays it out.
-struct Packing {
-    let name: String
-    let kernel: String
-    let blockElements: Int
-    let blockBytes: Int
-    /// Decode units one block is divided into.
-    let unitsPerBlock: Int
-
-    func rowStride(k: Int) -> Int { k / blockElements * blockBytes }
-    func units(k: Int) -> Int { k / blockElements * unitsPerBlock }
-}
-
-let packings: [Packing] = [
-    Packing(name: "Q4_0", kernel: "gemv_q4_0", blockElements: 32, blockBytes: 18, unitsPerBlock: 4),
-    Packing(name: "Q8_0", kernel: "gemv_q8_0", blockElements: 32, blockBytes: 34, unitsPerBlock: 8),
-    Packing(name: "Q4_K", kernel: "gemv_q4_K", blockElements: 256, blockBytes: 144, unitsPerBlock: 32),
-    Packing(name: "Q5_K", kernel: "gemv_q5_K", blockElements: 256, blockBytes: 176, unitsPerBlock: 32),
-    Packing(name: "Q6_K", kernel: "gemv_q6_K", blockElements: 256, blockBytes: 210, unitsPerBlock: 64),
-]
-
 func report(_ s: String) { print(s); fflush(stdout) }
 
 func pad(_ s: String, _ n: Int) -> String {
     s.count >= n ? s : s + String(repeating: " ", count: n - s.count)
 }
 
+func fmt(_ v: Double, _ places: Int = 1) -> String { String(format: "%.\(places)f", v) }
+
 func run() {
+    let modes = Set(CommandLine.arguments.dropFirst())
+    func wants(_ m: String) -> Bool { modes.isEmpty || modes.contains(m) }
+
     guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
         report("no Metal device"); exit(1)
     }
-
     report("device: \(device.name)")
     report("counter sampling: stage=\(device.supportsCounterSampling(.atStageBoundary)) "
-        + "dispatch=\(device.supportsCounterSampling(.atDispatchBoundary)) "
-        + "blit=\(device.supportsCounterSampling(.atBlitBoundary))")
-    for set in device.counterSets ?? [] {
-        report("counterSet \(set.name): \(set.counters.map(\.name).joined(separator: ", "))")
-    }
+        + "dispatch=\(device.supportsCounterSampling(.atDispatchBoundary))")
 
     // ------------------------------------------------------------- library
     let repoRoot = ProcessInfo.processInfo.environment["BASALT_ROOT"]
@@ -84,6 +114,16 @@ func run() {
     let decoders = slurp(metalDir + "/QuantisedDecoders.h")
     let quantised = slurp(metalDir + "/Quantised.metal")
         .replacingOccurrences(of: "#include \"QuantisedDecoders.h\"", with: "")
+    // `Dense.metal` re-declares `GEMVParams` and `add_residual`; take only the
+    // fp16 GEMV out of it.
+    let dense = slurp(metalDir + "/Dense.metal")
+    let f16Kernel: String
+    if let start = dense.range(of: "kernel void gemv_f16("),
+        let end = dense.range(of: "kernel void gemv_f32(") {
+        f16Kernel = String(dense[start.lowerBound..<end.lowerBound])
+    } else {
+        f16Kernel = ""
+    }
 
     let roof = """
     #include <metal_stdlib>
@@ -110,7 +150,7 @@ func run() {
         if (lane == 0) { y[row] = t; }
     }
 
-    // Same geometry, 16-byte unit — four times the bytes in flight per lane.
+    // Same geometry, 16-byte unit.
     kernel void roof_rows_u16(device const uchar *w [[buffer(0)]],
                               device float *y [[buffer(1)]],
                               constant RoofParams &p [[buffer(2)]],
@@ -128,9 +168,8 @@ func run() {
         if (lane == 0) { y[row] = t; }
     }
 
-    // Flat grid stride over the whole buffer, 16 bytes per thread per step. No
-    // row structure, no per-row reduction — the least constrained read this GPU
-    // can be asked for, and therefore the honest upper bound.
+    // Flat grid stride over the whole buffer — the least constrained read this
+    // GPU can be asked for, and therefore the honest upper bound.
     kernel void roof_flat_u16(device const uint4 *w [[buffer(0)]],
                               device float *y [[buffer(1)]],
                               constant RoofParams &p [[buffer(2)]],
@@ -167,31 +206,37 @@ func run() {
     let library: any MTLLibrary
     do {
         library = try device.makeLibrary(
-            source: decoders + "\n" + quantised + "\n" + roof, options: options)
+            source: decoders + "\n" + quantised + "\n" + f16Kernel + "\n" + Variants.source
+                + "\n" + roof,
+            options: options)
     } catch {
         report("shader compile failed: \(error)"); exit(1)
     }
 
+    var pipelineCache: [String: any MTLComputePipelineState] = [:]
     func pipeline(_ name: String) -> any MTLComputePipelineState {
+        if let p = pipelineCache[name] { return p }
         guard let f = library.makeFunction(name: name) else { report("no kernel \(name)"); exit(1) }
         guard let p = try? device.makeComputePipelineState(function: f) else {
             report("pipeline failed for \(name)"); exit(1)
         }
+        pipelineCache[name] = p
         return p
     }
 
     // ------------------------------------------------------------- buffers
-    let maxBytes = 700 * 1_048_576
+    let maxBytes = 640 * 1_048_576
     guard let weights = device.makeBuffer(length: maxBytes, options: .storageModeShared),
         let outputs = device.makeBuffer(length: 8 * 1_048_576, options: .storageModeShared),
+        let reference = device.makeBuffer(length: 8 * 1_048_576, options: .storageModeShared),
         let activation = device.makeBuffer(length: 64 * 1_048_576, options: .storageModeShared)
     else { report("allocation failed"); exit(1) }
 
     let wp = weights.contents().bindMemory(to: UInt32.self, capacity: maxBytes / 4)
-    var s: UInt32 = 0x1234_5678
+    var seed: UInt32 = 0x1234_5678
     for i in 0..<(maxBytes / 4) {
-        s ^= s << 13; s ^= s >> 17; s ^= s << 5
-        wp[i] = (s & 0x0FFF_0FFF) | 0x3000_3000
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5
+        wp[i] = (seed & 0x0FFF_0FFF) | 0x3000_3000
     }
     let ap = activation.contents().bindMemory(to: Float.self, capacity: 16 * 1_048_576)
     for i in 0..<(16 * 1_048_576) { ap[i] = Float(i % 17) * 0.031_25 - 0.25 }
@@ -219,202 +264,300 @@ func run() {
 
     let pRowsU4 = pipeline("roof_rows_u4")
     let pRowsU16 = pipeline("roof_rows_u16")
-    let pFlatU16 = pipeline("roof_flat_u16")
-    let pFlatU4 = pipeline("roof_flat_u4")
     let pEmpty = pipeline("roof_empty")
 
-    // ------------------------------------------------------------- roofs
-    func roofRows(_ pipe: any MTLComputePipelineState, rowCount: Int, unitsPerRow: Int,
-                  unitBytes: Int, label: String, repeats: Int = 1) {
-        let stride = unitsPerRow * unitBytes
-        let bytes = rowCount * stride
-        guard bytes <= maxBytes else { report("\(label): \(bytes) too big"); return }
-        var p = RoofParams(unitsPerRow: UInt32(unitsPerRow), rowCount: UInt32(rowCount),
-                           rowStride: UInt32(stride))
-        let groups = MTLSize(width: (rowCount + 7) / 8, height: 1, depth: 1)
-        let tg = MTLSize(width: 256, height: 1, depth: 1)
-        let t = timeGPU { e in
-            e.setComputePipelineState(pipe)
-            e.setBuffer(weights, offset: 0, index: 0)
-            e.setBuffer(outputs, offset: 0, index: 1)
-            e.setBytes(&p, length: MemoryLayout<RoofParams>.stride, index: 2)
-            for _ in 0..<repeats { e.dispatchThreadgroups(groups, threadsPerThreadgroup: tg) }
-        }
-        report("  \(pad(label, 26)) \(pad(String(format: "%.1f MB", Double(bytes) / 1e6), 11))"
-            + "tg=\(pad("\(groups.width)", 7))\(pad(String(format: "%.4f ms", t * 1e3 / Double(repeats)), 12))"
-            + String(format: "%.1f GB/s", gbps(bytes * repeats, t)))
-    }
-
-    func roofFlat(_ pipe: any MTLComputePipelineState, bytes: Int, unitBytes: Int, label: String,
-                  threads: Int) {
-        var p = RoofParams(unitsPerRow: UInt32(bytes / unitBytes), rowCount: 0, rowStride: 0)
-        let tg = MTLSize(width: 256, height: 1, depth: 1)
-        let groups = MTLSize(width: threads / 256, height: 1, depth: 1)
-        let t = timeGPU { e in
-            e.setComputePipelineState(pipe)
-            e.setBuffer(weights, offset: 0, index: 0)
-            e.setBuffer(outputs, offset: 0, index: 1)
-            e.setBytes(&p, length: MemoryLayout<RoofParams>.stride, index: 2)
-            e.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
-        }
-        report("  \(pad("\(label) threads=\(threads)", 26)) "
-            + "\(pad(String(format: "%.1f MB", Double(bytes) / 1e6), 11))"
-            + "tg=\(pad("\(groups.width)", 7))\(pad(String(format: "%.4f ms", t * 1e3), 12))"
-            + String(format: "%.1f GB/s", gbps(bytes, t)))
-    }
-
-    report("")
-    report("== uncontested read roof ==")
-    for threads in [8192, 32768, 131_072, 262_144] {
-        roofFlat(pFlatU16, bytes: 512 * 1_048_576, unitBytes: 16, label: "flat uint4", threads: threads)
-    }
-    for threads in [32768, 131_072] {
-        roofFlat(pFlatU4, bytes: 512 * 1_048_576, unitBytes: 4, label: "flat uint ", threads: threads)
-    }
-    roofRows(pRowsU16, rowCount: 8192, unitsPerRow: 4096, unitBytes: 16, label: "rows uint4  8192 x 64K")
-    roofRows(pRowsU4, rowCount: 8192, unitsPerRow: 16384, unitBytes: 4, label: "rows uchar4 8192 x 64K")
-    roofRows(pRowsU4, rowCount: 65536, unitsPerRow: 2048, unitBytes: 4, label: "rows uchar4 64K x 8K")
-
-    // ------------------------------------- roof at the shapes decode asks for
-    report("")
-    report("== roof at decode shapes (30 back-to-back dispatches, no barrier) ==")
-    let shapes: [(Int, Int, String)] = [
-        (576, 72, "smol  qkv  576 x 576"),
-        (1536, 72, "smol  up  1536 x 576"),
-        (576, 192, "smol  down 576 x 1536"),
-        (49152, 72, "smol  head 49152x576"),
-        (896, 112, "qwen  qkv  896 x 896"),
-        (4864, 112, "qwen  up  4864 x 896"),
-        (896, 608, "qwen  down 896 x 4864"),
-    ]
-    for (rows, units, tag) in shapes {
-        roofRows(pRowsU4, rowCount: rows, unitsPerRow: units, unitBytes: 4, label: tag, repeats: 30)
-    }
-    report("")
-    report("== same shapes, ONE dispatch each (what a decode step actually does) ==")
-    for (rows, units, tag) in shapes {
-        roofRows(pRowsU4, rowCount: rows, unitsPerRow: units, unitBytes: 4, label: tag, repeats: 1)
-    }
-
-    // ------------------------------------------------------- launch pricing
-    report("")
-    report("== launch and barrier pricing ==")
-    func priceLaunches(_ count: Int, barriers: Bool) -> Double {
-        timeGPU { e in
-            e.setComputePipelineState(pEmpty)
-            e.setBuffer(outputs, offset: 0, index: 1)
-            let one = MTLSize(width: 1, height: 1, depth: 1)
-            let tg = MTLSize(width: 256, height: 1, depth: 1)
-            for i in 0..<count {
-                e.dispatchThreadgroups(one, threadsPerThreadgroup: tg)
-                if barriers, i + 1 < count { e.memoryBarrier(scope: .buffers) }
-            }
-        }
-    }
-    for n in [1, 64, 256, 422] {
-        let plain = priceLaunches(n, barriers: false)
-        let barred = priceLaunches(n, barriers: true)
-        report("  \(pad("\(n) empty dispatches", 26)) "
-            + String(format: "concurrent %.4f ms (%.3f us/launch)   with barrier %.4f ms (%.3f us/pair)",
-                     plain * 1e3, plain * 1e6 / Double(n), barred * 1e3, barred * 1e6 / Double(n)))
-    }
-
-    // A real 8-row-per-threadgroup dispatch, empty of memory work, at the grid
-    // sizes decode uses — prices a launch that actually fills the machine.
-    report("")
-    report("== bytes fixed, launches varied: 96 MB read as N dispatches ==")
-    let totalBytes = 96 * 1_048_576
-    for splits in [1, 2, 8, 32, 128, 422] {
-        let perDispatch = totalBytes / splits
-        // Square-ish rows so the grid stays wide: rows chosen to keep 8 rows/TG.
-        let unitsPerRow = 72
-        let stride = unitsPerRow * 4
-        let rows = perDispatch / stride
-        guard rows >= 8 else { continue }
-        var p = RoofParams(unitsPerRow: UInt32(unitsPerRow), rowCount: UInt32(rows),
-                           rowStride: UInt32(stride))
-        let groups = MTLSize(width: (rows + 7) / 8, height: 1, depth: 1)
-        let tg = MTLSize(width: 256, height: 1, depth: 1)
-        for barriers in [false, true] {
-            let t = timeGPU { e in
-                e.setComputePipelineState(pRowsU4)
-                e.setBuffer(outputs, offset: 0, index: 1)
-                e.setBytes(&p, length: MemoryLayout<RoofParams>.stride, index: 2)
-                for i in 0..<splits {
-                    e.setBuffer(weights, offset: i * perDispatch, index: 0)
-                    e.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
-                    if barriers, i + 1 < splits { e.memoryBarrier(scope: .buffers) }
-                }
-            }
-            report("  \(pad("\(splits) x \(rows) rows", 26)) \(barriers ? "barriers " : "concurrent")"
-                + String(format: "  %.4f ms  %.1f GB/s", t * 1e3, gbps(rows * stride * splits, t)))
-        }
-    }
-
-    // ------------------------------------------------------- the real kernel
-    report("")
-    report("== the engine's own GEMV kernels, one dispatch per shape ==")
-    report("  quant  shape                bytes      tg     ms        GB/s   roof%")
-    let realShapes: [(Int, Int, String)] = [
-        (576, 576, "smol qkv"),
-        (1536, 576, "smol up"),
-        (576, 1536, "smol down"),
-        (49152, 576, "smol head"),
-        (896, 896, "qwen qkv"),
-        (4864, 896, "qwen up"),
-        (896, 4864, "qwen down"),
-        (151936, 896, "qwen head"),
-    ]
-    for packing in packings {
-        for (n, k, tag) in realShapes {
-            guard k % packing.blockElements == 0 else { continue }
-            let stride = packing.rowStride(k: k)
-            let bytes = n * stride
-            guard bytes <= maxBytes else { continue }
-            var p = GEMVParams(
-                columns: UInt32(k), rowCount: UInt32(n), rowStride: UInt32(stride),
-                weightOffset: 0, unitsPerRow: UInt32(packing.units(k: k)),
-                groupSize: UInt32(packing.blockElements),
-                groupsPerRow: UInt32(k / packing.blockElements), hasResidual: 0)
-            let pipe = pipeline(packing.kernel)
-            let groups = MTLSize(width: (n + 7) / 8, height: 1, depth: 1)
+    // =================================================== 1. roofs and launches
+    if wants("roof") {
+        func roofRows(_ pipe: any MTLComputePipelineState, rowCount: Int, unitsPerRow: Int,
+                      unitBytes: Int, label: String, repeats: Int = 1) {
+            let stride = unitsPerRow * unitBytes
+            let bytes = rowCount * stride
+            guard bytes <= maxBytes else { report("\(label): too big"); return }
+            var p = RoofParams(unitsPerRow: UInt32(unitsPerRow), rowCount: UInt32(rowCount),
+                               rowStride: UInt32(stride))
+            let groups = MTLSize(width: (rowCount + 7) / 8, height: 1, depth: 1)
             let tg = MTLSize(width: 256, height: 1, depth: 1)
             let t = timeGPU { e in
                 e.setComputePipelineState(pipe)
                 e.setBuffer(weights, offset: 0, index: 0)
-                e.setBuffer(activation, offset: 0, index: 1)
-                e.setBuffer(outputs, offset: 0, index: 2)
-                e.setBytes(&p, length: MemoryLayout<GEMVParams>.stride, index: 3)
-                e.setBuffer(activation, offset: 0, index: 6)
-                e.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
+                e.setBuffer(outputs, offset: 0, index: 1)
+                e.setBytes(&p, length: MemoryLayout<RoofParams>.stride, index: 2)
+                for _ in 0..<repeats { e.dispatchThreadgroups(groups, threadsPerThreadgroup: tg) }
             }
-            // Roof for the same bytes at the same grid.
-            var rp = RoofParams(unitsPerRow: UInt32(stride / 4), rowCount: UInt32(n),
-                                rowStride: UInt32(stride))
-            let rt = timeGPU { e in
-                e.setComputePipelineState(pRowsU4)
+            report("  \(pad(label, 26)) \(pad(fmt(Double(bytes) / 1e6) + " MB", 11))"
+                + "tg=\(pad("\(groups.width)", 7))\(pad(fmt(t * 1e3 / Double(repeats), 4) + " ms", 12))"
+                + fmt(gbps(bytes * repeats, t)) + " GB/s")
+        }
+
+        func roofFlat(bytes: Int, unitBytes: Int, label: String, threads: Int) {
+            var p = RoofParams(unitsPerRow: UInt32(bytes / unitBytes), rowCount: 0, rowStride: 0)
+            let pipe = unitBytes == 16 ? pipeline("roof_flat_u16") : pipeline("roof_flat_u4")
+            let t = timeGPU { e in
+                e.setComputePipelineState(pipe)
                 e.setBuffer(weights, offset: 0, index: 0)
                 e.setBuffer(outputs, offset: 0, index: 1)
-                e.setBytes(&rp, length: MemoryLayout<RoofParams>.stride, index: 2)
-                e.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
+                e.setBytes(&p, length: MemoryLayout<RoofParams>.stride, index: 2)
+                e.dispatchThreadgroups(MTLSize(width: threads / 256, height: 1, depth: 1),
+                                       threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             }
-            report("  \(pad(packing.name, 6)) \(pad("\(tag) \(n)x\(k)", 20)) "
-                + "\(pad(String(format: "%.1f MB", Double(bytes) / 1e6), 10))"
-                + "\(pad("\(groups.width)", 7))"
-                + String(format: "%-9.4f %6.1f  %5.1f%%", t * 1e3, gbps(bytes, t),
-                         100 * (rt / t)))
+            report("  \(pad("\(label) threads=\(threads)", 26)) "
+                + "\(pad(fmt(Double(bytes) / 1e6) + " MB", 11))"
+                + "tg=\(pad("\(threads / 256)", 7))\(pad(fmt(t * 1e3, 4) + " ms", 12))"
+                + fmt(gbps(bytes, t)) + " GB/s")
+        }
+
+        report("")
+        report("== uncontested read roof (512 MB, cold) ==")
+        for threads in [8192, 32768, 131_072, 262_144] {
+            roofFlat(bytes: 512 * 1_048_576, unitBytes: 16, label: "flat uint4", threads: threads)
+        }
+        for threads in [32768, 131_072] {
+            roofFlat(bytes: 512 * 1_048_576, unitBytes: 4, label: "flat uint ", threads: threads)
+        }
+        roofRows(pRowsU16, rowCount: 8192, unitsPerRow: 4096, unitBytes: 16, label: "rows uint4  8K x 64K")
+        roofRows(pRowsU4, rowCount: 8192, unitsPerRow: 16384, unitBytes: 4, label: "rows uchar4 8K x 64K")
+        roofRows(pRowsU4, rowCount: 65536, unitsPerRow: 2048, unitBytes: 4, label: "rows uchar4 64K x 8K")
+        roofRows(pRowsU4, rowCount: 262_144, unitsPerRow: 512, unitBytes: 4, label: "rows uchar4 256K x 2K")
+
+        report("")
+        report("== launch and barrier pricing (empty kernel) ==")
+        func priceLaunches(_ count: Int, barriers: Bool) -> Double {
+            timeGPU { e in
+                e.setComputePipelineState(pEmpty)
+                e.setBuffer(outputs, offset: 0, index: 1)
+                for i in 0..<count {
+                    e.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                                           threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                    if barriers, i + 1 < count { e.memoryBarrier(scope: .buffers) }
+                }
+            }
+        }
+        for n in [1, 64, 256, 422] {
+            let plain = priceLaunches(n, barriers: false)
+            let barred = priceLaunches(n, barriers: true)
+            report("  \(pad("\(n) dispatches", 26)) concurrent \(fmt(plain * 1e3, 4)) ms "
+                + "(\(fmt(plain * 1e6 / Double(n), 3)) us each)   barriered \(fmt(barred * 1e3, 4)) ms "
+                + "(\(fmt(barred * 1e6 / Double(n), 3)) us each)")
         }
     }
 
-    report("")
-    report("pipeline occupancy: gemv_q4_K maxTotalThreads="
-        + "\(pipeline("gemv_q4_K").maxTotalThreadsPerThreadgroup)"
-        + " execWidth=\(pipeline("gemv_q4_K").threadExecutionWidth)"
-        + " staticTGMem=\(pipeline("gemv_q4_K").staticThreadgroupMemoryLength)")
-    report("pipeline occupancy: roof_rows_u4 maxTotalThreads="
-        + "\(pRowsU4.maxTotalThreadsPerThreadgroup)")
-    _ = pFlatU16
-    _ = pRowsU16
+    // ============================================ 2. a decode step, byte for byte
+    /// Encodes one model's projections at fresh offsets and reports GB/s.
+    ///
+    /// `barrierEvery` of 1 puts a barrier between every dispatch; 0 puts none.
+    func decodeSweep(_ model: ModelShape, kernelFor: (Packing) -> Kernel,
+                     barrierEvery: Int, roofOnly: Bool) -> (seconds: Double, bytes: Int, launches: Int) {
+        var plans: [(kernel: Kernel, rows: Int, columns: Int, offset: Int, bytes: Int)] = []
+        var offset = 0
+        for projection in model.dispatches {
+            let kernel = kernelFor(projection.packing)
+            let stride = projection.packing.rowStride(k: projection.columns)
+            let bytes = projection.rows * stride
+            if offset + bytes > maxBytes { offset = 0 }
+            plans.append((kernel, projection.rows, projection.columns, offset, bytes))
+            offset += bytes
+        }
+        let total = plans.reduce(0) { $0 + $1.bytes }
+        let t = timeGPU(runs: 5, warm: 2) { e in
+            for (index, plan) in plans.enumerated() {
+                let stride = plan.kernel.packing.rowStride(k: plan.columns)
+                if roofOnly {
+                    var rp = RoofParams(unitsPerRow: UInt32(stride / 4), rowCount: UInt32(plan.rows),
+                                        rowStride: UInt32(stride))
+                    e.setComputePipelineState(pRowsU4)
+                    e.setBuffer(weights, offset: plan.offset, index: 0)
+                    e.setBuffer(outputs, offset: 0, index: 1)
+                    e.setBytes(&rp, length: MemoryLayout<RoofParams>.stride, index: 2)
+                    e.dispatchThreadgroups(
+                        MTLSize(width: (plan.rows + 7) / 8, height: 1, depth: 1),
+                        threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                } else {
+                    var gp = GEMVParams(
+                        columns: UInt32(plan.columns), rowCount: UInt32(plan.rows),
+                        rowStride: UInt32(stride), weightOffset: 0,
+                        unitsPerRow: UInt32(plan.kernel.units(k: plan.columns)),
+                        groupSize: UInt32(plan.kernel.packing.blockElements),
+                        groupsPerRow: UInt32(plan.columns / plan.kernel.packing.blockElements),
+                        hasResidual: 0)
+                    e.setComputePipelineState(pipeline(plan.kernel.function))
+                    e.setBuffer(weights, offset: plan.offset, index: 0)
+                    e.setBuffer(activation, offset: 0, index: 1)
+                    e.setBuffer(outputs, offset: 0, index: 2)
+                    e.setBytes(&gp, length: MemoryLayout<GEMVParams>.stride, index: 3)
+                    e.setBuffer(activation, offset: 0, index: 6)
+                    e.dispatchThreadgroups(
+                        MTLSize(width: plan.kernel.threadgroups(rows: plan.rows), height: 1, depth: 1),
+                        threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                }
+                if barrierEvery > 0, (index + 1) % barrierEvery == 0, index + 1 < plans.count {
+                    e.memoryBarrier(scope: .buffers)
+                }
+            }
+        }
+        return (t, total, plans.count)
+    }
+
+    let models: [ModelShape] = [
+        smolLM2(q4_0, head: q8_0),
+        smolLM2(q5_0, head: q8_0),  // what "Q4_K_M" is mostly made of
+        smolLM2(q4_K, head: q8_0),
+        smolLM2(q6_K, head: q8_0),
+        smolLM2(q8_0, head: q8_0),
+        smolLM2(f16, head: f16),
+        qwen25(q8_0),
+    ]
+
+    if wants("decode") {
+        report("")
+        report("== a decode step's GEMVs, cold weights, real kernels ==")
+        report("  model                     launches  MB     roof-noBar  roof-Bar  gemv-noBar  gemv-Bar")
+        for model in models {
+            let bytes = model.streamedBytes
+            guard bytes <= maxBytes else { report("  \(model.name): \(bytes / 1_048_576) MiB too big"); continue }
+            let roofFree = decodeSweep(model, kernelFor: { shipping[$0.name]! }, barrierEvery: 0, roofOnly: true)
+            let roofBar = decodeSweep(model, kernelFor: { shipping[$0.name]! }, barrierEvery: 1, roofOnly: true)
+            let gemvFree = decodeSweep(model, kernelFor: { shipping[$0.name]! }, barrierEvery: 0, roofOnly: false)
+            let gemvBar = decodeSweep(model, kernelFor: { shipping[$0.name]! }, barrierEvery: 1, roofOnly: false)
+            report("  \(pad(model.name, 25)) \(pad("\(roofFree.launches)", 9))"
+                + "\(pad(fmt(Double(bytes) / 1e6, 0), 7))"
+                + "\(pad(fmt(gbps(bytes, roofFree.seconds)), 12))"
+                + "\(pad(fmt(gbps(bytes, roofBar.seconds)), 10))"
+                + "\(pad(fmt(gbps(bytes, gemvFree.seconds)), 12))"
+                + fmt(gbps(bytes, gemvBar.seconds)))
+        }
+    }
+
+    // ============================================== 3. the candidate geometries
+    if wants("variants") {
+        report("")
+        report("== candidate GEMV geometries, cold, one dispatch per shape ==")
+        report("  kernel                 shape             MB      tg      ms       GB/s   vs ship")
+
+        func priceKernel(_ kernel: Kernel, rows: Int, columns: Int, label: String,
+                         baseline: Double?) -> Double {
+            let stride = kernel.packing.rowStride(k: columns)
+            let bytes = rows * stride
+            var gp = GEMVParams(
+                columns: UInt32(columns), rowCount: UInt32(rows), rowStride: UInt32(stride),
+                weightOffset: 0, unitsPerRow: UInt32(kernel.units(k: columns)),
+                groupSize: UInt32(kernel.packing.blockElements),
+                groupsPerRow: UInt32(columns / kernel.packing.blockElements), hasResidual: 0)
+            let groups = MTLSize(width: kernel.threadgroups(rows: rows), height: 1, depth: 1)
+            let t = timeGPU { e in
+                e.setComputePipelineState(pipeline(kernel.function))
+                e.setBuffer(weights, offset: 0, index: 0)
+                e.setBuffer(activation, offset: 0, index: 1)
+                e.setBuffer(outputs, offset: 0, index: 2)
+                e.setBytes(&gp, length: MemoryLayout<GEMVParams>.stride, index: 3)
+                e.setBuffer(activation, offset: 0, index: 6)
+                e.dispatchThreadgroups(groups, threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+            }
+            let ratio = baseline.map { " \(fmt($0 / t, 3))x" } ?? ""
+            report("  \(pad(kernel.function, 22)) \(pad(label, 17)) "
+                + "\(pad(fmt(Double(bytes) / 1e6), 7))\(pad("\(groups.width)", 8))"
+                + "\(pad(fmt(t * 1e3, 4), 9))\(pad(fmt(gbps(bytes, t)), 7))\(ratio)")
+            return t
+        }
+
+        // Shapes big enough that nothing survives in the system level cache.
+        let shapes: [(Int, Int, String)] = [
+            (49152, 576, "49152 x 576"),
+            (151936, 896, "151936 x 896"),
+        ]
+        let families: [(String, [String])] = [
+            ("Q4_0", ["gemv_q4_0", "gemv_q4_0_r2", "gemv_q4_0_r4"]),
+            ("Q5_0", ["gemv_q5_0", "gemv_q5_0_r2", "gemv_q5_0_r4", "gemv_q5_0_wide",
+                      "gemv_q5_0_wide_r2", "gemv_q5_0_wide_r4"]),
+            ("Q5_1", ["gemv_q5_1", "gemv_q5_1_r2", "gemv_q5_1_r4"]),
+            ("Q8_0", ["gemv_q8_0", "gemv_q8_0_r2", "gemv_q8_0_r4", "gemv_q8_0_wide",
+                      "gemv_q8_0_wide_r2", "gemv_q8_0_wide_r4"]),
+            ("Q4_K", ["gemv_q4_K", "gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide",
+                      "gemv_q4_K_wide_r2", "gemv_q4_K_wide_r4"]),
+            ("Q5_K", ["gemv_q5_K", "gemv_q5_K_r2"]),
+            ("Q6_K", ["gemv_q6_K", "gemv_q6_K_r2", "gemv_q6_K_r4"]),
+        ]
+        let unitsFor: [String: Int] = [
+            "gemv_q4_K_wide": 8, "gemv_q4_K_wide_r2": 8, "gemv_q4_K_wide_r4": 8,
+            "gemv_q8_0_wide": 2, "gemv_q8_0_wide_r2": 2, "gemv_q8_0_wide_r4": 2,
+            "gemv_q5_0_wide": 1, "gemv_q5_0_wide_r2": 1, "gemv_q5_0_wide_r4": 1,
+        ]
+        for (rows, columns, label) in shapes {
+            report("  --- \(label) ---")
+            for (family, functions) in families {
+                guard let ship = shipping[family] else { continue }
+                guard columns % ship.packing.blockElements == 0 else { continue }
+                guard rows * ship.packing.rowStride(k: columns) <= maxBytes else { continue }
+                var baseline: Double?
+                for function in functions {
+                    let r = function.hasSuffix("_r2") ? 2 : (function.hasSuffix("_r4") ? 4 : 1)
+                    let kernel = Kernel(
+                        function: function, packing: ship.packing,
+                        unitsPerBlock: unitsFor[function] ?? ship.unitsPerBlock, rows: r)
+                    let t = priceKernel(kernel, rows: rows, columns: columns, label: label,
+                                        baseline: baseline)
+                    if baseline == nil { baseline = t }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------- variant correctness
+    if wants("check") {
+        report("")
+        report("== variant correctness against the shipping kernel ==")
+        let rows = 512, columns = 1536
+        func evaluate(_ kernel: Kernel, into buffer: any MTLBuffer) {
+            let stride = kernel.packing.rowStride(k: columns)
+            var gp = GEMVParams(
+                columns: UInt32(columns), rowCount: UInt32(rows), rowStride: UInt32(stride),
+                weightOffset: 0, unitsPerRow: UInt32(kernel.units(k: columns)),
+                groupSize: UInt32(kernel.packing.blockElements),
+                groupsPerRow: UInt32(columns / kernel.packing.blockElements), hasResidual: 0)
+            _ = timeGPU(runs: 1, warm: 0) { e in
+                e.setComputePipelineState(pipeline(kernel.function))
+                e.setBuffer(weights, offset: 0, index: 0)
+                e.setBuffer(activation, offset: 0, index: 1)
+                e.setBuffer(buffer, offset: 0, index: 2)
+                e.setBytes(&gp, length: MemoryLayout<GEMVParams>.stride, index: 3)
+                e.setBuffer(activation, offset: 0, index: 6)
+                e.dispatchThreadgroups(
+                    MTLSize(width: kernel.threadgroups(rows: rows), height: 1, depth: 1),
+                    threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+            }
+        }
+        let unitsFor: [String: Int] = [
+            "gemv_q4_K_wide": 8, "gemv_q4_K_wide_r2": 8, "gemv_q4_K_wide_r4": 8,
+            "gemv_q8_0_wide": 2, "gemv_q8_0_wide_r2": 2, "gemv_q8_0_wide_r4": 2,
+            "gemv_q5_0_wide": 1, "gemv_q5_0_wide_r2": 1, "gemv_q5_0_wide_r4": 1,
+        ]
+        for (family, functions) in [
+            ("Q4_0", ["gemv_q4_0_r2", "gemv_q4_0_r4"]),
+            ("Q5_0", ["gemv_q5_0_r2", "gemv_q5_0_r4", "gemv_q5_0_wide", "gemv_q5_0_wide_r4"]),
+            ("Q5_1", ["gemv_q5_1_r2", "gemv_q5_1_r4"]),
+            ("Q8_0", ["gemv_q8_0_r2", "gemv_q8_0_r4", "gemv_q8_0_wide", "gemv_q8_0_wide_r4"]),
+            ("Q4_K", ["gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide", "gemv_q4_K_wide_r4"]),
+            ("Q5_K", ["gemv_q5_K_r2"]),
+            ("Q6_K", ["gemv_q6_K_r2", "gemv_q6_K_r4"]),
+        ] {
+            guard let ship = shipping[family] else { continue }
+            evaluate(ship, into: reference)
+            let want = reference.contents().bindMemory(to: Float.self, capacity: rows)
+            for function in functions {
+                let r = function.hasSuffix("_r2") ? 2 : (function.hasSuffix("_r4") ? 4 : 1)
+                let kernel = Kernel(function: function, packing: ship.packing,
+                                    unitsPerBlock: unitsFor[function] ?? ship.unitsPerBlock, rows: r)
+                evaluate(kernel, into: outputs)
+                let got = outputs.contents().bindMemory(to: Float.self, capacity: rows)
+                var worst = 0.0
+                for i in 0..<rows {
+                    let scale = Swift.max(abs(Double(want[i])), 1e-3)
+                    worst = Swift.max(worst, abs(Double(got[i] - want[i])) / scale)
+                }
+                report("  \(pad(function, 24)) relative error \(String(format: "%.3e", worst))"
+                    + (worst < 1e-4 ? "  ok" : "  MISMATCH"))
+            }
+        }
+    }
 }
 
 run()
