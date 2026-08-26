@@ -26,6 +26,35 @@ import Testing
 ///   ``MetalCompiledGraph/probeDeviceSeconds(omitting:cache:iterations:regrouping:barriers:)``.
 ///
 /// Skipped, not failed, when the checkpoint is absent.
+///
+/// ### The ten levels of a block, and what stops each of them merging
+///
+/// **This is the map, and it is the deliverable even where the answer is no.**
+/// `mlx-qwen` at 800 cached positions is 338 launches in 242 groups: ten groups
+/// per block over twenty-four blocks, plus a normalisation and the head. Written
+/// out with what each is, whether it can merge upwards, and the price of the
+/// boundary that follows it as ``boundaryClasses()`` measures it:
+///
+/// | # | the level | merges up? | what stops it | boundary |
+/// |---|-----------|-----------|---------------|----------|
+/// | 1 | `rms_norm` of the residual | into 2 | nothing structural. ``MetalGraphFusion/Fold/Kind/normalisedProjection`` is exactly this fold and it is **declined by measurement** on MLX four-bit: the twin's prologue competes for issue slots and the region measures 0.887×. See ``MetalKernel/normalisingFoldPays``. | 3.2–4.2 µs |
+/// | 2 | q, k, v projections | — | they read level 1 | 2.6–2.8 µs |
+/// | 3 | *the three bias adds* | **merged** | was one whole level; now ``MetalGraphFusion/Fold/Kind/biasedProjection`` | gone |
+/// | 4 | query rotation + cache append | no | reads the projections of level 2. The key rotation is already inside the append (``MetalGraphFusion/Fold/Kind/rotatedAppend``); folding the *query* rotation into level 2 or into level 5 would empty this group only if the append moved too, and the append cannot — it writes the cache planes level 5 reads. | ~0 |
+/// | 5 | attention split | no | **structural.** The append must be complete before any threadgroup reads the plane it wrote, and a dispatch boundary is the only global barrier this hardware has. | 5.7–6.0 µs |
+/// | 6 | attention combine | no | **structural.** The split's chunks are written by different threadgroups and reduced across them. | 5.7–6.0 µs |
+/// | 7 | output projection + residual | no | reads level 6; already absorbs the residual add | 3.4–4.0 µs |
+/// | 8 | `rms_norm` of the residual | into 9 | the same declined fold as level 1 | 3.2–4.2 µs |
+/// | 9 | gate and up projections | — | they read level 8 | 1.6–2.3 µs |
+/// | 10 | `silu(gate) · up` | into 9 | ``MetalGraphFusion/gatedProjectionFold(at:of:readers:spoken:)`` spells it and **declines it at one position**: it makes the up projection read the gate projection, which converts two co-dispatched launches into a chain. The boundary it would remove prices at **zero**, so the trade is a launch for a barrier that costs nothing. | ~0 |
+/// | 11 | down projection + residual | no | reads level 10; already absorbs the residual add | 3.4–4.0 µs |
+///
+/// **Two of the seven boundary classes price at zero** — after the append and
+/// after the gated elementwise — which is the direct evidence that the two folds
+/// still on the table there are correctly declined. Three are structural: the
+/// two attention edges and the cache write that precedes them. The two
+/// normalisations are the only levels a fold could still take, they are worth
+/// about 4 µs apiece, and taking them costs 11% of the region on this packing.
 @Suite("Decode schedule census")
 struct MetalDecodeScheduleTests {
     static let models = URL(fileURLWithPath: "/tmp/basalt-models")
