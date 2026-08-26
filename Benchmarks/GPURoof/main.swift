@@ -1016,7 +1016,16 @@ func run() {
         report("")
         report("== MLX 4-bit candidates, cold, one dispatch per shape ==")
         report("  Ratios are against gemv_mlx4 in the same interleaved pass set: >1 is faster.")
-        let shapes: [(Int, Int)] = [(151_936, 896), (4864, 896), (896, 4864), (49152, 896)]
+        // **(896, 896) and (128, 896) are here because the region says they
+        // decide it and this list did not have them.** Four rows to a simdgroup
+        // divides a dispatch's threadgroup count by four, and at 4864 rows or
+        // 151936 that leaves 152 or 4748 — plenty. At 896 rows it leaves 28 and
+        // at 128 it leaves 4, on a part with eight cores. Every shape this sweep
+        // used to carry was one of the large ones, which is how a kernel that
+        // wins its own benchmark can lose the engine.
+        let shapes: [(Int, Int)] = [
+            (151_936, 896), (4864, 896), (896, 4864), (49152, 896), (896, 896), (128, 896),
+        ]
         for (rows, columns) in shapes {
             let plan: MLXPlan = (rows, columns, 0, 0, 0)
             let bytes = rows * (columns / 2 + columns / model.groupSize * 4)

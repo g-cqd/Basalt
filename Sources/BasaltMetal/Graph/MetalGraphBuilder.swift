@@ -53,11 +53,23 @@ struct MetalGraphBuilder {
     /// sum of the values' own sizes.
     var activationByteCount = 0
 
-    /// Buffers whose value is dead and which the next allocation may take.
-    var free: [Int] = []
+    /// Buffers whose value is dead, each with the level its last reader ran at.
+    ///
+    /// The level is what stops a recycle from serialising two launches that had
+    /// no reason to be serial. See ``take(byteCount:)``.
+    var free: [(slot: Int, level: Int)] = []
 
     /// Values each node is the last to read, filled by ``planLifetimes(of:)``.
     var deadAfter: [[String]] = []
+
+    /// The as-soon-as-possible level of each emitted node, and the level each
+    /// value stops being read at. Both filled by ``planLifetimes(of:fusion:)``.
+    var nodeLevels: [Int] = []
+    var releaseLevels: [String: Int] = [:]
+
+    /// The level of the node being emitted, which is what ``take(byteCount:)``
+    /// compares a pooled buffer's release against.
+    var level = 0
 
     // MARK: - Buffers
 
@@ -255,6 +267,20 @@ struct MetalGraphBuilder {
                     byteCount: value.shape.elementCount * TensorDataType.float32.byteWidth
                 ))
         }
+        // **Before the constants, the encodings or the groups, because all three
+        // are properties of the encode order.** See ``MetalGraphSchedule``: the
+        // steps arrive in the order they were lowered, which is a sound order and
+        // not the one that puts the most independent launches in a group.
+        let order = MetalGraphSchedule.levelled(steps)
+        let scheduled = order.map { steps[$0] }
+        let groups = Self.groups(of: scheduled)
+        let objections = MetalGraphSchedule.objections(to: order, of: steps, cut: groups)
+        guard objections.isEmpty else {
+            throw refusal(
+                "graph \(graph.name): the schedule is unsound and was refused rather than "
+                    + "encoded — \(objections.prefix(8).map(\.description).joined(separator: "; "))")
+        }
+        steps = scheduled
         var table = MetalConstantTable()
         var dynamic: [MetalCompiledGraph.DynamicPayload] = []
         for step in steps {
@@ -283,18 +309,25 @@ struct MetalGraphBuilder {
             inputs: inputs, outputs: outputs,
             attentionLayers: attentionLayers, cacheRequirement: requirement,
             residentByteCount: residentByteCount, activationByteCount: activationByteCount,
-            groups: Self.groups(of: steps))
+            groups: groups, emissionOrder: order)
     }
 
     /// Cuts `steps` into runs that may be dispatched concurrently.
     ///
     /// Greedy and in order: a step joins the run being built unless it conflicts
     /// with something already in it, and a conflict is the ordinary one — a write
-    /// against a read, a read against a write, or two writes. Greedy rather than
-    /// a critical-path schedule because the steps are already in dependency order
-    /// and reordering them would buy a little more overlap for a great deal more
-    /// that can go wrong; what this removes is the ~450 implicit barriers a
-    /// serial encoder inserts, not the handful the graph genuinely needs.
+    /// against a read, a read against a write, or two writes. What this removes
+    /// is the ~450 implicit barriers a serial encoder inserts, not the handful
+    /// the graph genuinely needs.
+    ///
+    /// **Greedy is enough because the order it walks is no longer the lowering's.**
+    /// ``MetalGraphSchedule/levelled(_:)`` has already sorted the steps so that
+    /// everything at one level is mutually independent, and a step at level `L`
+    /// conflicts with something at `L - 1` by construction — so this cut lands on
+    /// the level boundaries and cannot land anywhere else, except to *merge* two
+    /// levels it finds nothing between, which is a saving and not a hazard. Run
+    /// over an unscheduled list it still returns a sound grouping; it just
+    /// returns more of them.
     ///
     /// - Complexity: O(*steps* · *bindings*).
     static func groups(of steps: [MetalGraphStep]) -> [Range<Int>] {
