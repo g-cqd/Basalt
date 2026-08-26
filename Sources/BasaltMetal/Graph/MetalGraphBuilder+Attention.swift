@@ -235,7 +235,9 @@ extension MetalGraphBuilder {
         // and returned here rather than left to accumulate one per block. At 512
         // positions that is 36 MB reused instead of 36 MB held thirty times.
         // Safe because the encoder runs its dispatches in order — see
-        // ``MetalGraphBuilder`` on buffers.
-        give(partials)
+        // ``MetalGraphBuilder`` on buffers. Released at this node's own level:
+        // the combine that reads them is this node, so anything taking the slot
+        // has to run after it.
+        give(partials, releasedAt: level)
     }
 }

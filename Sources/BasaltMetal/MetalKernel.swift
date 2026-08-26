@@ -1,4 +1,5 @@
 import BasaltCore
+import Synchronization
 
 /// Every kernel in this module's `default.metallib`, named once.
 ///
@@ -64,6 +65,11 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvMLX4 = "gemv_mlx4"
     case gemvMLX8 = "gemv_mlx8"
 
+    /// The four-bit MLX GEMV at one row a simdgroup — the control for the four
+    /// rows ``rowsPerSimdgroup`` gives it. See
+    /// ``mlxFourBitRowsPerSimdgroup``.
+    case gemvMLX4OneRow = "gemv_mlx4_r1"
+
     // And all twelve again, normalising the activation as they read it, for a
     // projection that absorbed the `rms_norm` standing in front of it. See
     // ``MetalGraphFusion/Fold/Kind/normalisedProjection``.
@@ -83,6 +89,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvQ5_KNormalising = "gemv_q5_K_norm"
     case gemvQ6_KNormalising = "gemv_q6_K_norm"
     case gemvMLX4Normalising = "gemv_mlx4_norm"
+    case gemvMLX4OneRowNormalising = "gemv_mlx4_r1_norm"
     case gemvMLX8Normalising = "gemv_mlx8_norm"
     case gemvFloat16Normalising = "gemv_f16_norm"
     case gemvFloat32Normalising = "gemv_f32_norm"
@@ -264,6 +271,24 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
         default: 1
         }
     }
+
+    /// Rows the MLX four-bit GEMV gives one simdgroup: four, or one for the
+    /// control.
+    ///
+    /// **Four rows was chosen in isolation and the engine was never asked.** The
+    /// sweep that adopted it raced shapes of 4864, 49152 and 151936 rows, where
+    /// dividing the threadgroup count by four still leaves 152, 1536 and 4748. A
+    /// decode step's projections are 896 rows and 128, which four rows turns into
+    /// 28 threadgroups and 4, on a part with eight cores; and this project has
+    /// already had one kernel that measured 0.64–0.94 in isolation and 1.018
+    /// inside the region.
+    ///
+    /// Setting this to `false` compiles every MLX four-bit projection at one row
+    /// a simdgroup instead, so ``MetalCompiledGraph/race(_:passes:warm:)`` can
+    /// submit both regions alternately. A `Mutex` and not a build flag for that
+    /// reason: two consecutive windows of this machine differ by more than the
+    /// effect.
+    static let mlxFourBitRowsPerSimdgroup = Mutex(4)
 
     /// Simdgroups one GEMV threadgroup holds.
     static let rowsPerThreadgroup = 8

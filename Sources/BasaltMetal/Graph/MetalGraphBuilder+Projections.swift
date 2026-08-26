@@ -248,7 +248,16 @@ extension MetalGraphBuilder {
     ///
     /// - Complexity: O(1).
     static func gemvKernel(for scheme: QuantisationScheme) -> MetalKernel? {
-        if let packing = MetalPacking.of(scheme) { return packing.gemv }
+        if let packing = MetalPacking.of(scheme) {
+            // The one packing whose geometry is still an open question rather
+            // than a settled one. See ``MetalKernel/mlxFourBitRowsPerSimdgroup``.
+            if packing.gemv == .gemvMLX4,
+                MetalKernel.mlxFourBitRowsPerSimdgroup.withLock({ $0 }) == 1
+            {
+                return .gemvMLX4OneRow
+            }
+            return packing.gemv
+        }
         switch scheme {
         case .none(.float16): return .gemvFloat16
         case .none(.float32): return .gemvFloat32

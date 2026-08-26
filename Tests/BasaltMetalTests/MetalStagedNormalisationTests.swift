@@ -77,19 +77,30 @@ struct MetalStagedNormalisationTests {
     /// gated activation and normalises nothing. A file called "Q6_K" therefore
     /// has no normalising Q6_K GEMV in it.
     ///
-    /// Add Q8_0 having no staged form, and what is left is: the Q4_0 file, and
+    /// Add Q8_0 having no staged form, and what was left was: the Q4_0 file, and
     /// the two K-quant files whose 576-wide tensors fall back to Q4_0/Q5_0.
-    /// Qwen2.5 and Qwen3 are Q8_0 throughout and reach none.
+    /// Qwen2.5 and Qwen3 are Q8_0 throughout and reached none.
+    ///
+    /// **None of them reach one now, and that is not a regression — it is the
+    /// same finding taken one step further.** Staging recovers part of what the
+    /// normalising twin's prologue costs, and it has a form exactly where that
+    /// prologue is expensive: the packings whose decoder is busy.
+    /// ``MetalKernel/normalisingFoldPays`` then measured the prologue against
+    /// the launch the fold buys and found that on those same packings the fold
+    /// should not be taken at all — so the twin those checkpoints used to stage
+    /// is a twin they no longer compile. Q6_K keeps both the fold and a staged
+    /// form, and no checkpoint in the set has a *normalising* Q6_K GEMV for the
+    /// block-size reason above.
     ///
     /// The expectation is written as the flag rather than derived, so that a
-    /// checkpoint quietly changing which packing its projections use — or the
+    /// checkpoint quietly changing which packing its projections use — or either
     /// rule quietly changing which packings it admits — fails here instead of
-    /// silently costing the gain.
+    /// silently costing or spending the gain.
     @Test(
         arguments: [
-            ("SmolLM2-135M-Instruct-Q4_0.gguf", true),
-            ("SmolLM2-135M-Instruct-Q4_K_M.gguf", true),
-            ("SmolLM2-135M-Instruct-Q5_K_M.gguf", true),
+            ("SmolLM2-135M-Instruct-Q4_0.gguf", false),
+            ("SmolLM2-135M-Instruct-Q4_K_M.gguf", false),
+            ("SmolLM2-135M-Instruct-Q5_K_M.gguf", false),
             ("SmolLM2-135M-Instruct-Q6_K.gguf", false),
             ("SmolLM2-135M-Instruct-Q8_0.gguf", false),
             ("qwen2.5-0.5b-instruct-q8_0.gguf", false),
@@ -136,6 +147,7 @@ struct MetalStagedNormalisationTests {
         guard width * MemoryLayout<Float>.stride <= MetalKernel.stagedNormalisingByteLimit
         else { return }
 
+        let staged = steps.compactMap(kernel(of:)).count(where: \.stagesItsActivation)
         var checked = 0
         for step in steps {
             guard let named = kernel(of: step) else { continue }
@@ -149,7 +161,15 @@ struct MetalStagedNormalisationTests {
                     "\(named.rawValue) carries a fixed scratch length but stages nothing")
             }
         }
-        #expect(checked > 0, "\(name) had no staged step to check")
+        // Not `checked > 0`. Every decode region in the benchmark set now
+        // compiles zero staged steps, because the fold that produced the twins
+        // they staged is declined for exactly those packings — see
+        // ``MetalKernel/normalisingFoldPays``. What is still worth asserting is
+        // the invariant either way: a step that stages asks for its own row, and
+        // a step that does not stage carries no fixed length at all. The second
+        // half is what would catch a length set on the wrong kernel, and it is
+        // checked above for every step whether or not any of them stage.
+        #expect(checked == staged, "\(name) staged \(staged) steps and checked \(checked)")
     }
 
     /// The staged forms are named consistently, declare their gain, and stage

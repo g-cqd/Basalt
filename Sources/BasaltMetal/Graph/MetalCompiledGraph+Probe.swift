@@ -30,6 +30,149 @@ import Metal
 /// ring on. This is an instrument; ``MetalCompiledGraph/execute(inputs:outputs:cache:)``
 /// is the contract.
 extension MetalCompiledGraph {
+    /// How a probe states the ordering between two groups.
+    ///
+    /// **The shipping choice is `.scoped`, and this exists to say what the other
+    /// two are worth.** `.none` computes nonsense and prices the whole schedule;
+    /// `.resources` is the one alternative Metal offers that nobody here had
+    /// measured — a barrier naming only the buffers the ending group wrote,
+    /// rather than every buffer the encoder has ever seen.
+    enum Ordering: String, Sendable, CaseIterable {
+        /// `memoryBarrier(scope: .buffers)`, which is what ``submit`` encodes.
+        case scoped
+        /// `memoryBarrier(resources:)` over exactly what the ending group wrote.
+        case resources
+        /// Nothing at all. Wrong on purpose: the perfect-overlap floor.
+        case none
+        /// The same steps in the order the lowering emitted them, cut greedily —
+        /// this region's own predecessor, before ``MetalGraphSchedule``. Sound,
+        /// and encoded here so the schedule is raced rather than asserted.
+        case emitted
+    }
+
+    /// Minimum device seconds for this region under each of `orderings`, raced
+    /// pass by pass, and the group count each one encodes.
+    ///
+    /// **Interleaved and reported as minima**, for the reason `GPURoof` states:
+    /// two consecutive windows of this machine differ by more than the effects
+    /// being looked for, and every source of contamination is one-sided.
+    ///
+    /// **Every arm encodes the complete plan, including the one that ships with
+    /// the elided one.** The elision is a host-side saving and the arms here
+    /// differ only in their grouping and their barrier; giving one of them fewer
+    /// encoder calls than the others would put a second variable in the race.
+    ///
+    /// - Returns: one minimum and one group count per entry of `orderings`.
+    /// - Complexity: `passes` submissions per ordering.
+    func raceOrderings(
+        _ orderings: [Ordering], cache: MetalKeyValueCache?, passes: Int = 9, warm: Int = 2
+    ) throws(EngineError) -> [(seconds: Double, groups: Int)] {
+        let plans = try plan(over: cache)
+        patch(plans: plans, capacity: UInt32(cache?.shape.capacity ?? 0))
+        let complete = MetalStepEncoding.plan(
+            program.steps, context: context, buffers: program.buffers,
+            constants: program.constantOffsets, eliding: false)
+        let residency = Residency(cache)
+        let scheduled = program.groups.map(Array.init)
+        // The lowering's own order, recovered by undoing the schedule, cut by
+        // the same greedy rule ``MetalGraphBuilder/groups(of:)`` applies.
+        let emitted = Self.runs(
+            of: program.steps.indices.sorted {
+                program.emissionOrder[$0] < program.emissionOrder[$1]
+            }, in: program)
+        func runs(_ ordering: Ordering) -> [[Int]] {
+            ordering == .emitted ? emitted : scheduled
+        }
+        let written = scheduled.map { group in
+            Self.resources(writtenBy: group, in: program, residency: residency)
+        }
+        var best = [Double](repeating: .infinity, count: orderings.count)
+        for pass in 0..<(passes + warm) {
+            for (arm, ordering) in orderings.enumerated() {
+                guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
+                    let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
+                else {
+                    throw refusal("the queue refused a command encoder for a probe")
+                }
+                let cut = runs(ordering)
+                for (position, group) in cut.enumerated() {
+                    for index in group {
+                        encode(index, on: encoder, residency: residency, using: complete)
+                    }
+                    guard position + 1 < cut.count else { continue }
+                    switch ordering {
+                    case .scoped, .emitted: encoder.memoryBarrier(scope: .buffers)
+                    case .resources:
+                        if !written[position].isEmpty {
+                            encoder.memoryBarrier(resources: written[position])
+                        }
+                    case .none: break
+                    }
+                }
+                encoder.endEncoding()
+                commands.commit()
+                commands.waitUntilCompleted()
+                if let error = commands.error {
+                    throw refusal("a probe submission failed: \(error.localizedDescription)")
+                }
+                if pass >= warm {
+                    best[arm] = Swift.min(
+                        best[arm], Swift.max(commands.gpuEndTime - commands.gpuStartTime, 0))
+                }
+            }
+        }
+        return orderings.enumerated().map { (best[$0.offset], runs($0.element).count) }
+    }
+
+    /// Minimum device seconds for each of `arms`, submitted pass by pass.
+    ///
+    /// **Two whole regions, alternated in one window.** A build decision — a
+    /// fold taken or declined, a kernel chosen — cannot be raced by
+    /// ``raceOrderings(_:cache:passes:warm:)``, because it is settled before the
+    /// region exists. The only honest comparison is then two compiled regions
+    /// submitted alternately, which is what this does and what the indirect
+    /// command buffer was judged by when it was judged properly.
+    ///
+    /// - Parameter arms: a region and the cache it was warmed against. Each
+    ///   region is submitted with its own groups and its own barriers, exactly
+    ///   as ``submit(plans:cache:)`` would.
+    /// - Complexity: `passes` submissions per arm.
+    static func race(
+        _ arms: [(region: MetalCompiledGraph, cache: MetalKeyValueCache?)],
+        passes: Int = 9, warm: Int = 2
+    ) throws(EngineError) -> [Double] {
+        var best = [Double](repeating: .infinity, count: arms.count)
+        for pass in 0..<(passes + warm) {
+            for (index, arm) in arms.enumerated() {
+                let seconds = try arm.region.probeStepsSeconds(
+                    arm.region.program.steps.indices, cache: arm.cache, iterations: 1,
+                    grouped: true)
+                if pass >= warm { best[index] = Swift.min(best[index], seconds) }
+            }
+        }
+        return best
+    }
+
+    /// The device resources a group writes, for a barrier that names them.
+    ///
+    /// - Complexity: O(*steps in the group* · *writes*).
+    private static func resources(
+        writtenBy group: some Sequence<Int>, in program: MetalGraphProgram, residency: Residency
+    ) -> [any MTLResource] {
+        var seen: Set<MetalGraphStep.Source> = []
+        var found: [any MTLResource] = []
+        for index in group {
+            for source in program.steps[index].writes where seen.insert(source).inserted {
+                switch source {
+                case .buffer(let slot): found.append(program.buffers[slot].buffer)
+                case .cacheKeys: if let keys = residency.keys { found.append(keys) }
+                case .cacheValues: if let values = residency.values { found.append(values) }
+                }
+            }
+        }
+        return found
+    }
+
     /// Mean device seconds for a submission of this region with `omitted` left
     /// out, over `iterations` submissions.
     ///
@@ -49,13 +192,21 @@ extension MetalCompiledGraph {
     ///     `true` also credits the barriers the removed steps were forcing,
     ///     which is what a fusion actually removes — and which can put hundreds
     ///     of kernels into one concurrent group, so it is not the default.
+    ///   - barriers: whether the runs are separated at all. `false` encodes
+    ///     every surviving dispatch onto one concurrent encoder with no ordering
+    ///     between any of them, which computes nonsense — and which is the point:
+    ///     it is the only way on this part to measure **what this region's work
+    ///     would cost if every dispatch overlapped perfectly**, the floor a
+    ///     scheduler is trying to reach. Nothing else here can produce that
+    ///     number, because `MTLCounterSampleBuffer` is unavailable on this M1 and
+    ///     a schedule cannot be simulated without per-dispatch device times.
     /// - Returns: the GPU's own clock, `gpuEndTime - gpuStartTime`, averaged.
     /// - Throws: ``EngineError/unsupportedOperation(backend:operation:)`` when
     ///   the queue refuses an encoder or a submission reports a failure.
     /// - Complexity: `iterations` submissions of O(*steps*) host work each.
     func probeDeviceSeconds(
         omitting omitted: Set<MetalGraphStep.Category>, cache: MetalKeyValueCache?,
-        iterations: Int = 8, regrouping: Bool = false
+        iterations: Int = 8, regrouping: Bool = false, barriers: Bool = true
     ) throws(EngineError) -> Double {
         let steps = program.steps
         let keep = { (index: Int) in !omitted.contains(steps[index].category) }
@@ -89,7 +240,7 @@ extension MetalCompiledGraph {
             }
             for (position, run) in runs.enumerated() {
                 for index in run { encode(index, on: encoder, residency: residency, using: complete) }
-                if position + 1 < runs.count { encoder.memoryBarrier(scope: .buffers) }
+                if barriers, position + 1 < runs.count { encoder.memoryBarrier(scope: .buffers) }
             }
             encoder.endEncoding()
             commands.commit()
@@ -100,6 +251,92 @@ extension MetalCompiledGraph {
             total += Swift.max(commands.gpuEndTime - commands.gpuStartTime, 0)
         }
         return total / Double(iterations)
+    }
+
+    /// Minimum device seconds for a submission holding only `indices`, over
+    /// `iterations` submissions.
+    ///
+    /// **The unit of the schedule question, priced one at a time.** Removing a
+    /// category says what a category costs; it cannot say what *one group* costs,
+    /// and a group is what a barrier separates. Encoding a single group alone
+    /// gives the cost the machine pays for it starting from empty — dispatch
+    /// ramp included, which is exactly the term under investigation — and the sum
+    /// of those against the whole region's own time says how much the barriers
+    /// between them are worth.
+    ///
+    /// Minima rather than a mean because the contamination is one-sided: nothing
+    /// finishes faster than the hardware allows. A group is microseconds, so a
+    /// single scheduling hiccup dominates a mean of eight.
+    ///
+    /// - Parameters:
+    ///   - indices: steps to encode, in this order. Callers pass one of
+    ///     ``MetalGraphProgram/groups``.
+    ///   - grouped: whether the region's own barriers are put back between the
+    ///     groups the indices fall in. `false` — the default, and what a group
+    ///     census wants — encodes them all concurrently.
+    /// - Complexity: `iterations` submissions of O(*indices*) host work each.
+    func probeStepsSeconds(
+        _ indices: some Sequence<Int>, cache: MetalKeyValueCache?, iterations: Int = 8,
+        grouped: Bool = false
+    ) throws(EngineError) -> Double {
+        let kept = Array(indices)
+        guard !kept.isEmpty, iterations > 0 else { return 0 }
+        let plans = try plan(over: cache)
+        patch(plans: plans, capacity: UInt32(cache?.shape.capacity ?? 0))
+        let complete = MetalStepEncoding.plan(
+            program.steps, context: context, buffers: program.buffers,
+            constants: program.constantOffsets, eliding: false)
+        let residency = Residency(cache)
+        let held = Set(kept)
+        let runs =
+            grouped
+            ? program.groups.map { $0.filter(held.contains) }.filter { !$0.isEmpty } : [kept]
+        var best = Double.infinity
+        for _ in 0..<iterations {
+            guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
+                let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
+            else {
+                throw refusal("the queue refused a command encoder for a probe")
+            }
+            for (position, run) in runs.enumerated() {
+                for index in run {
+                    encode(index, on: encoder, residency: residency, using: complete)
+                }
+                if position + 1 < runs.count { encoder.memoryBarrier(scope: .buffers) }
+            }
+            encoder.endEncoding()
+            commands.commit()
+            commands.waitUntilCompleted()
+            if let error = commands.error {
+                throw refusal("a probe submission failed: \(error.localizedDescription)")
+            }
+            best = Swift.min(best, Swift.max(commands.gpuEndTime - commands.gpuStartTime, 0))
+        }
+        return best
+    }
+
+    /// Minimum device seconds for a submission that encodes nothing.
+    ///
+    /// Every ``probeStepsSeconds(_:cache:iterations:)`` reading carries this,
+    /// because `gpuEndTime - gpuStartTime` is not zero for an empty command
+    /// buffer and a group costs microseconds. Subtracting it is what makes a sum
+    /// over 265 groups comparable with the region's own single submission.
+    ///
+    /// - Complexity: `iterations` submissions.
+    func probeEmptySeconds(iterations: Int = 32) throws(EngineError) -> Double {
+        var best = Double.infinity
+        for _ in 0..<iterations {
+            guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
+                let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
+            else {
+                throw refusal("the queue refused a command encoder for a probe")
+            }
+            encoder.endEncoding()
+            commands.commit()
+            commands.waitUntilCompleted()
+            best = Swift.min(best, Swift.max(commands.gpuEndTime - commands.gpuStartTime, 0))
+        }
+        return best
     }
 
     /// Groups this region *would* have if it held only `kept`.

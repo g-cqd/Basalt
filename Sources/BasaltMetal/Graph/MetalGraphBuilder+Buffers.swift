@@ -111,7 +111,90 @@ extension MetalGraphBuilder {
         return emitter
     }
 
+    /// The level each emitted node sits at, and the level each value stops being
+    /// read at.
+    ///
+    /// **This is the same as-soon-as-possible walk ``MetalGraphSchedule`` makes,
+    /// one level up — over value names rather than buffer slots — and it has to
+    /// happen here because the allocator is what would otherwise destroy it.**
+    ///
+    /// A block's query, key and value projections are mutually independent and
+    /// belong in one group. They were not in one, and no reordering could put
+    /// them there, because they were *the same buffer*: the pool freed the query
+    /// projection's slot once the bias that reads it had been emitted, handed
+    /// that slot to the key projection, freed it again, and handed it to the
+    /// value projection. Three independent launches, one piece of storage, two
+    /// write-after-read hazards the graph never asked for — and the grouping is
+    /// right to serialise them, because at that point they really are dependent.
+    ///
+    /// So a slot is only handed to a value whose level is **strictly greater**
+    /// than the level of the last node that read what the slot held. Recycling
+    /// then never introduces an edge that was not already there, and the step
+    /// schedule can reach the value graph's own critical path. The cost is at
+    /// most one level's worth of extra buffers held at once — the same bound the
+    /// run-end rule above already accepts, and for the same reason.
+    ///
+    /// **A value a fold drops is invisible here, and getting that wrong made this
+    /// walk say the opposite of the truth.** ``MetalGraphFusion/Fold/replicates``
+    /// puts one normalisation inside each of the three projections that read it,
+    /// so three separate launches each cover the same node and each *produce* its
+    /// output. Publishing that output as though it were a real value made the
+    /// query's copy available at level 1, which put the key at level 1 because it
+    /// "read" it, which put the value projection at 2 — three siblings turned
+    /// into a chain, by a value that never reaches a buffer. Anything a fold
+    /// drops is therefore neither an input for the level it lands at nor an
+    /// output that becomes available at all.
+    ///
+    /// **This cannot make a region wrong, only slower or larger.** Correctness of
+    /// the pool rests on ``planLifetimes(of:fusion:)`` — a buffer is returned
+    /// after its last reader and not before — and correctness of the concurrency
+    /// rests on ``MetalGraphProgram/groups``, which reads the slots that were
+    /// actually assigned. A level that is too low refuses a reuse and costs a
+    /// buffer; one that is too high permits a reuse and costs a barrier.
+    ///
+    /// - Complexity: O(*nodes* · *operands*).
+    private static func levels(
+        of graph: ComputeGraph, fusion: MetalGraphFusion
+    ) -> (node: [Int], release: [String: Int]) {
+        var available: [String: Int] = [:]
+        var node = [Int](repeating: 0, count: graph.nodes.count)
+        var release: [String: Int] = [:]
+        for index in graph.nodes.indices {
+            let covered: [Int]
+            var hidden: Set<String> = []
+            switch fusion.actions[index] {
+            case .folded: continue
+            case .emit: covered = [index]
+            case .fused(let fold):
+                covered = fold.covered
+                hidden = Set(fold.dropped)
+            }
+            let members = covered.filter { graph.nodes.indices.contains($0) }
+            var at = 0
+            for member in members {
+                for operand in graph.nodes[member].inputs where !hidden.contains(operand) {
+                    at = Swift.max(at, available[operand] ?? 0)
+                }
+            }
+            node[index] = at
+            for member in members {
+                let name = graph.nodes[member].output.name
+                guard !hidden.contains(name) else { continue }
+                available[name] = Swift.max(available[name] ?? 0, at + 1)
+            }
+            for member in members {
+                for operand in graph.nodes[member].inputs where !hidden.contains(operand) {
+                    release[operand] = Swift.max(release[operand] ?? 0, at)
+                }
+            }
+        }
+        return (node, release)
+    }
+
     mutating func planLifetimes(of graph: ComputeGraph, fusion: MetalGraphFusion) {
+        let levelling = Self.levels(of: graph, fusion: fusion)
+        nodeLevels = levelling.node
+        releaseLevels = levelling.release
         let emitter = Self.emissionIndices(of: fusion, count: graph.nodes.count)
         var last: [String: Int] = [:]
         for (index, node) in graph.nodes.enumerated() {
@@ -184,11 +267,14 @@ extension MetalGraphBuilder {
     mutating func take(byteCount: Int) throws(EngineError) -> Int {
         let bytes = Swift.max(byteCount, 1)
         var best: (position: Int, slot: Int, length: Int)?
-        for (position, slot) in free.enumerated() {
-            let length = buffers[slot].buffer.length
+        for (position, entry) in free.enumerated() {
+            // The level guard, and it is the only thing between a pooled buffer
+            // and a barrier the graph never asked for. See ``levels(of:fusion:)``.
+            guard entry.level < level else { continue }
+            let length = buffers[entry.slot].buffer.length
             guard length >= bytes else { continue }
             if best == nil || length < (best?.length ?? .max) {
-                best = (position, slot, length)
+                best = (position, entry.slot, length)
             }
         }
         if let best {
@@ -207,15 +293,15 @@ extension MetalGraphBuilder {
         return buffers.count - 1
     }
 
-    /// Returns `slot` to the pool.
+    /// Returns `slot` to the pool, tagged with the level its last reader ran at.
     ///
-    /// - Complexity: O(1).
-    mutating func give(_ slot: Int) {
+    /// - Complexity: O(*free*), which is a handful.
+    mutating func give(_ slot: Int, releasedAt level: Int) {
         // Guarded rather than trusted: handing the same slot back twice would
         // put one buffer under two live values, which is the failure this whole
         // file is organised against and the only one it cannot detect later.
-        guard !free.contains(slot) else { return }
-        free.append(slot)
+        guard !free.contains(where: { $0.slot == slot }) else { return }
+        free.append((slot: slot, level: level))
     }
 
     /// Returns the buffers of every value node `index` was the last to read.
@@ -228,7 +314,7 @@ extension MetalGraphBuilder {
         guard index < deadAfter.count else { return }
         for name in deadAfter[index] {
             guard let slot = slots[name] else { continue }
-            give(slot)
+            give(slot, releasedAt: releaseLevels[name] ?? 0)
         }
     }
 }

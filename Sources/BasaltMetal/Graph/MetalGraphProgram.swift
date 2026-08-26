@@ -95,6 +95,18 @@ struct MetalGraphProgram: Sendable {
     /// that reasoned about names would call those independent and let them race.
     let groups: [Range<Int>]
 
+    /// Where each step stood before ``MetalGraphSchedule/levelled(_:)`` sorted
+    /// them — `emissionOrder[i]` is the lowering's index for `steps[i]`.
+    ///
+    /// **Kept for one reason: it is what lets the schedule be raced against its
+    /// own predecessor in one process.** Undoing this permutation recovers the
+    /// order the lowering emitted, and running the same greedy cut over that
+    /// recovers the grouping this region would have had — so both arms can be
+    /// submitted pass by pass on the same machine in the same window, which is
+    /// the only comparison this project accepts. See
+    /// ``MetalCompiledGraph/raceOrderings(_:cache:passes:warm:)``.
+    let emissionOrder: [Int]
+
     /// Resolves `graph` against `context`.
     ///
     /// - Throws: ``EngineError/unsupportedOperation(backend:operation:)`` naming
@@ -134,6 +146,11 @@ struct MetalGraphProgram: Sendable {
         builder.planLifetimes(of: graph, fusion: fusion)
         try builder.resolveInputs(of: graph)
         for (index, node) in graph.nodes.enumerated() {
+            // Before the emit, because every allocation this node makes is
+            // judged against it: a pooled buffer may only be handed to a value
+            // whose level is past the level its last reader ran at. See
+            // ``MetalGraphBuilder/take(byteCount:)``.
+            builder.level = index < builder.nodeLevels.count ? builder.nodeLevels[index] : 0
             switch fusion.actions[index] {
             case .folded: break
             case .emit: try builder.emit(node)
