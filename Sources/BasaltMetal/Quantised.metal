@@ -445,6 +445,21 @@ GEMV_MLX_KERNEL(gemv_mlx4, decodeMLX4, MLX4_ROWS_PER_SIMDGROUP)
 GEMV_MLX_KERNEL(gemv_mlx8, decodeMLX8, MLX8_ROWS_PER_SIMDGROUP)
 GEMV_MLX_NORM_KERNEL(gemv_mlx4_norm, decodeMLX4, MLX4_ROWS_PER_SIMDGROUP)
 GEMV_MLX_NORM_KERNEL(gemv_mlx8_norm, decodeMLX8, MLX8_ROWS_PER_SIMDGROUP)
+
+/// The four-bit pair again at one row a simdgroup — **the control for
+/// `MLX4_ROWS_PER_SIMDGROUP`, kept because an isolated benchmark is not the
+/// engine.**
+///
+/// Four rows was adopted on a shape sweep whose smallest matrix was 4864 rows,
+/// where it is 1.79x. A decode step's own projections are 896 rows and 128, and
+/// four rows divides the threadgroup count by four: 896 rows is 28 threadgroups
+/// on a part with eight cores, and 128 rows is four. The isolated sweep says the
+/// four-row form still wins at 896 (1.24x) and loses at 128 (0.72x); this pair
+/// exists so ``MetalKernel/mlxFourBitRowsPerSimdgroup`` can put the same
+/// question to a compiled region with its real barriers, which is the only
+/// authority this project accepts. It changes no bit either way.
+GEMV_MLX_KERNEL(gemv_mlx4_r1, decodeMLX4, 1)
+GEMV_MLX_NORM_KERNEL(gemv_mlx4_r1_norm, decodeMLX4, 1)
 DEQUANTISE_MLX_KERNEL(dequantise_mlx4, decodeMLX4)
 DEQUANTISE_MLX_KERNEL(dequantise_mlx8, decodeMLX8)
 DEQUANTISE_MLX_HALF_KERNEL(dequantise_half_mlx4, decodeMLX4)

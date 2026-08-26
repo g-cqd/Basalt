@@ -1,4 +1,5 @@
 import BasaltCore
+import Synchronization
 
 /// Which nodes this backend can emit as one kernel launch instead of several.
 ///
@@ -223,6 +224,24 @@ struct MetalGraphFusion: Sendable {
     /// One action per node, in the graph's own order.
     let actions: [Action]
 
+    /// Whether ``Fold/Kind/normalisedProjection`` is planned at all.
+    ///
+    /// **The one fold here that is not free, and the only way to find that out
+    /// is to build both regions and alternate them.** Every other fold removes a
+    /// launch and changes nothing about the launches that remain. This one
+    /// changes the *kernel*: five of a block's seven projections become their
+    /// normalising twin, and a twin has to read the whole activation row and
+    /// reduce it before its first weight load can issue. `GPURoof`'s `norm` mode
+    /// prices that at 1.28–1.58× on the kernel alone, against two dispatches and
+    /// two barriers a block saved — which are quantities in different units, so
+    /// neither number decides it.
+    ///
+    /// A `Mutex` rather than an environment variable because the comparison has
+    /// to happen in one window: two consecutive runs of this machine differ by
+    /// more than the effect. See
+    /// ``MetalCompiledGraph/race(_:passes:warm:)``.
+    static let replicatesNormalisation = Mutex(true)
+
     /// Takes a plan as given, without checking it.
     ///
     /// The initialiser a test uses to hand this type a plan it would never
@@ -277,8 +296,10 @@ struct MetalGraphFusion: Sendable {
         // add, an activation or a projection. It is also the only one planned
         // from the absorbed node rather than from a host, so reaching it first
         // is what lets the projections it claims still be unspoken.
-        let normalised = normalisedProjectionFolds(
-            at: index, of: graph, readers: readers, spoken: spoken)
+        let normalised =
+            replicatesNormalisation.withLock { $0 }
+            ? normalisedProjectionFolds(at: index, of: graph, readers: readers, spoken: spoken)
+            : []
         if !normalised.isEmpty { return normalised }
         return fold(at: index, of: graph, readers: readers, spoken: spoken).map { [$0] } ?? []
     }

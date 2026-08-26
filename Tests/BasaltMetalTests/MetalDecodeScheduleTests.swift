@@ -246,6 +246,62 @@ struct MetalDecodeScheduleTests {
         return "\(sign)\(magnitude / Int(scale)).\(fraction)"
     }
 
+    /// The two builds of one checkpoint, alternated.
+    ///
+    /// The normalising twin trades bandwidth for launches and the exchange rate
+    /// is not knowable from either side alone: `GPURoof`'s `norm` mode says the
+    /// twin is 1.28–1.58× slower per byte, and the census says the fold removes
+    /// two dispatches and two barriers a block. Only the region can add those up.
+    private func foldTrade(model name: String, context: Int) async throws -> String? {
+        MetalGraphFusion.replicatesNormalisation.withLock { $0 = true }
+        guard let folded = try await compile(model: name, context: context) else { return nil }
+        MetalGraphFusion.replicatesNormalisation.withLock { $0 = false }
+        defer { MetalGraphFusion.replicatesNormalisation.withLock { $0 = true } }
+        guard let apart = try await compile(model: name, context: context) else { return nil }
+        let raced = try MetalCompiledGraph.race([
+            (folded.compiled, folded.cache), (apart.compiled, apart.cache),
+        ])
+        return "\(name) @ \(context): the normalisation folded into its readers, or not\n"
+            + "  folded     \(Self.pad("\(folded.compiled.stepCount) launches", 15))"
+            + "\(Self.pad("\(folded.compiled.barrierCount + 1) groups", 12))"
+            + "\(Self.ms(raced[0])) ms\n"
+            + "  apart      \(Self.pad("\(apart.compiled.stepCount) launches", 15))"
+            + "\(Self.pad("\(apart.compiled.barrierCount + 1) groups", 12))"
+            + "\(Self.ms(raced[1])) ms   "
+            + "\(Self.rounded(raced[1] / raced[0], 4))x"
+    }
+
+    @Test("what the normalising twin costs the region that folded it in")
+    func normalisationFold() async throws {
+        for name in [
+            "SmolLM2-135M-Instruct-Q4_0.gguf", "SmolLM2-135M-Instruct-Q4_K_M.gguf",
+            "SmolLM2-135M-Instruct-Q5_K_M.gguf", "SmolLM2-135M-Instruct-Q6_K.gguf",
+            "SmolLM2-135M-Instruct-Q8_0.gguf", "SmolLM2-135M-Instruct-f16.gguf",
+            "qwen2.5-0.5b-instruct-q8_0.gguf", "Qwen3-0.6B-Q8_0.gguf", "mlx-qwen",
+        ] {
+            guard let report = try await foldTrade(model: name, context: 800) else { continue }
+            print("[fold trade]\n\(report)")
+        }
+    }
+
+    @Test("whether four rows a simdgroup still wins inside a compiled region")
+    func mlxRowsPerSimdgroup() async throws {
+        let name = "mlx-qwen"
+        MetalKernel.mlxFourBitRowsPerSimdgroup.withLock { $0 = 4 }
+        guard let four = try await compile(model: name, context: 800) else { return }
+        MetalKernel.mlxFourBitRowsPerSimdgroup.withLock { $0 = 1 }
+        defer { MetalKernel.mlxFourBitRowsPerSimdgroup.withLock { $0 = 4 } }
+        guard let one = try await compile(model: name, context: 800) else { return }
+        let raced = try MetalCompiledGraph.race([
+            (four.compiled, four.cache), (one.compiled, one.cache),
+        ])
+        print(
+            "[rows per simdgroup]\n\(name) @ 800: the MLX four-bit GEMV's geometry, in the region\n"
+                + "  four rows  \(Self.ms(raced[0])) ms\n"
+                + "  one row    \(Self.ms(raced[1])) ms   "
+                + "\(Self.rounded(raced[1] / raced[0], 4))x")
+    }
+
     @Test("what a decode step's groups cost, and what no barriers would cost")
     func schedule() async throws {
         var reported = false

@@ -50,10 +50,60 @@ extension MetalKernel {
         case .gemvQ5_K: .gemvQ5_KNormalising
         case .gemvQ6_K: .gemvQ6_KNormalising
         case .gemvMLX4: .gemvMLX4Normalising
+        case .gemvMLX4OneRow: .gemvMLX4OneRowNormalising
         case .gemvMLX8: .gemvMLX8Normalising
         case .gemvFloat16: .gemvFloat16Normalising
         case .gemvFloat32: .gemvFloat32Normalising
         default: nil
+        }
+    }
+
+    /// Whether turning this GEMV into its twin is worth the launch and the
+    /// barrier that buys.
+    ///
+    /// **Five of a block's seven projections take the twin, and on four packings
+    /// that is a loss the fold's own accounting could not see.**
+    /// ``MetalGraphFusion/Fold/Kind/normalisedProjection`` was priced as every
+    /// other fold is — a launch removed, a value no longer written — and those
+    /// are both real. What it also does is change the *kernel*: a twin has to
+    /// read the whole activation row and reduce it before its first weight load
+    /// can issue, and whether that reduction is hidden depends on what the
+    /// packing was bound by.
+    ///
+    /// Measured in the engine, two whole regions compiled from one checkpoint
+    /// and submitted alternately, minima over nine passes at 800 cached
+    /// positions. **Below one means the region that did *not* fold is faster**:
+    ///
+    ///     Q4_0   0.848     Q4_K   0.938     Q6_K   0.996     f16    0.999
+    ///     MLX4   0.887     Q5_K   0.941     Q8_0   1.024
+    ///
+    ///     Q8_0 again, on the two architectures that are Q8_0 throughout:
+    ///     Qwen2.5-0.5B 0.995      Qwen3-0.6B 0.995
+    ///
+    /// The fingerprint is the one ``stagedNormalising`` already found and it is
+    /// the same mechanism read from the other end: the twin's prologue competes
+    /// for *issue slots*, so it costs where the decoder is busy — Q4_0, the
+    /// K-quants, MLX four-bit — and vanishes where the kernel is sitting on the
+    /// memory roof waiting for DRAM, which is Q8_0 and fp16. Q6_K is the
+    /// exception that confirms the size of the effect rather than its direction:
+    /// its decoder is the busiest of all, and it reads as a wash because the
+    /// dispatch and barrier the fold saves are worth as much as the prologue it
+    /// costs.
+    ///
+    /// Q4_1, Q5_0 and Q5_1 have no checkpoint in the benchmark set and follow
+    /// Q4_0 on structure, exactly as they do above: they are Q4_0 with a bias or
+    /// a fifth bit, decoded by the same loop, and `GPURoof`'s `norm` mode puts
+    /// Q5_0's twin at 1.28–1.35× the plain kernel against Q4_0's 1.28–1.58×.
+    /// MLX eight-bit follows Q8_0 for the same reason it took one row a
+    /// simdgroup where MLX four-bit took four: it is already at the roof.
+    ///
+    /// - Complexity: O(1).
+    var normalisingFoldPays: Bool {
+        switch self {
+        case .gemvQ4_0, .gemvQ4_1, .gemvQ5_0, .gemvQ5_1, .gemvQ4_K, .gemvQ5_K, .gemvMLX4,
+            .gemvMLX4OneRow:
+            false
+        default: true
         }
     }
 

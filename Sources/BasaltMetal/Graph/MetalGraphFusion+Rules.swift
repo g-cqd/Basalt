@@ -312,9 +312,15 @@ extension MetalGraphFusion {
                 projection.inputs[0] == name
             else { return [] }
             // Never plan what the emitter would have to refuse: a packing with
-            // no GEMV at all, or one whose GEMV has no normalising twin.
+            // no GEMV at all, or one whose GEMV has no normalising twin. And
+            // never plan what the region would rather not have: a twin whose
+            // prologue costs more than the launch this removes. See
+            // ``MetalKernel/normalisingFoldPays``, which is a measured table and
+            // the reason this fold is no longer taken on four of the packings it
+            // used to be taken on.
             guard let weights = graph.constants[projection.inputs[1]],
-                MetalGraphBuilder.gemvKernel(for: weights.quantisation)?.normalising != nil
+                let gemv = MetalGraphBuilder.gemvKernel(for: weights.quantisation),
+                gemv.normalising != nil, gemv.normalisingFoldPays
             else { return [] }
             // Declined rather than taken where the projection has a fold of its
             // own. A projection whose product the next node adds a residual to
