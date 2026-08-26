@@ -25,8 +25,12 @@ struct GGUFHostileInputTests {
     /// *returns*, and a helper that rethrows would make "did not crash" and
     /// "did not throw" the same observation.
     private func load(_ bytes: Data) throws -> Result<ModelWeights, EngineError> {
-        try GGUFHeaderWriter.withTemporaryFile(bytes) { url in
-            do { return .success(try GGUFFormat.load(at: url)) } catch { return .failure(error) }
+        try GGUFHeaderWriter.withTemporaryFile(bytes) { url -> Result<ModelWeights, EngineError> in
+            do {
+                return .success(try GGUFFormat.load(at: url))
+            } catch let error as EngineError {
+                return .failure(error)
+            }
         }
     }
 
@@ -48,7 +52,7 @@ struct GGUFHostileInputTests {
         // Without this every test in the suite would pass against a writer that
         // produces garbage: everything would be refused, and the refusals would
         // be about the writer rather than about the corruption.
-        let weights = try #require(try load(.minimalLlama()).get())
+        let weights = try load(.minimalLlama()).get()
         #expect(weights.architecture.architecture == "llama")
         #expect(weights.architecture.layerCount == 2)
         #expect(weights.tensorCount == 1)
@@ -267,21 +271,42 @@ struct GGUFHostileInputTests {
 
     // MARK: - Alignment, which shifts every tensor when it is wrong
 
-    @Test(arguments: [0, -8, 1, 3, 7, 12, 100])
+    @Test(arguments: [Int32(0), -8, -1, 1, 3, 7, 12, 100, .min])
     func `an alignment that is not a positive multiple of eight is refused`(
-        alignment: Int
+        alignment: Int32
     ) throws {
         // Getting the padding wrong shifts every tensor by a few bytes and
         // produces plausible-looking noise rather than a crash, which is why the
-        // value is checked rather than used. Zero is the sharpest case: it would
-        // make the padding arithmetic divide by zero.
+        // value is checked rather than used. Zero and `Int32.min` are the two
+        // sharp ones: zero would make the padding arithmetic divide by zero, and
+        // a negated `Int32.min` is not representable.
+        //
+        // Written as a *signed* field, because that is the only way a file can
+        // state a negative number a reader will read back as one.
         var writer = GGUFHeaderWriter.minimalLlama()
-        writer.pairs.append(
-            GGUFHeaderWriter.uint64("general.alignment", UInt64(bitPattern: Int64(alignment))))
+        writer.pairs.append(GGUFHeaderWriter.int32("general.alignment", alignment))
         guard case .malformedField = try #require(try refusal(writer)) else {
             Issue.record("alignment \(alignment) was not refused")
             return
         }
+    }
+
+    @Test func `an alignment too large for the machine's word falls back to the default`()
+        throws
+    {
+        // A characterisation of the one alignment shape that is *not* refused.
+        // `general.alignment` is unsigned on the wire, and a value past
+        // `Int.max` reads as no integer at all — ``MetadataValue/intValue``
+        // returns `nil` rather than wrapping it negative — so the lookup takes
+        // its default of 32 and the file loads.
+        //
+        // That is the safe direction: the alternative, wrapping, would produce a
+        // negative alignment and shift every tensor. Recorded so that a future
+        // change to `intValue` has to come past this test.
+        var writer = GGUFHeaderWriter.minimalLlama()
+        writer.pairs.append(GGUFHeaderWriter.uint64("general.alignment", .max))
+        let weights = try load(writer).get()
+        #expect(weights.tensorCount == 1)
     }
 
     @Test(arguments: [8, 16, 32, 64, 128, 256, 4096])
@@ -295,7 +320,7 @@ struct GGUFHostileInputTests {
         var writer = GGUFHeaderWriter.minimalLlama()
         writer.alignment = alignment
         writer.pairs.append(GGUFHeaderWriter.uint64("general.alignment", UInt64(alignment)))
-        let weights = try #require(try load(writer).get())
+        let weights = try load(writer).get()
         let view = try weights.view(of: "token_embd.weight")
         #expect(view.bytes.count == 64 * 8 * 4)
     }
@@ -317,7 +342,7 @@ struct GGUFHostileInputTests {
         }
     }
 
-    @Test(arguments: [UInt64(1) << 40, 1 << 32, (64 << 20) + 1])
+    @Test(arguments: [UInt64(1) << 40, UInt64(1) << 32, UInt64(64 << 20) + 1])
     func `a string longer than any legitimate field is refused before it is allocated`(
         length: UInt64
     ) throws {

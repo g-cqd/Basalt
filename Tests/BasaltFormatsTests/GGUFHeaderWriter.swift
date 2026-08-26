@@ -48,6 +48,14 @@ struct GGUFHeaderWriter {
     /// longer than its tensors need.
     var trailingBytes = 0
 
+    /// The most data this writer will actually put behind the header.
+    ///
+    /// A test that states an absurd offset — the whole point of several below —
+    /// asks for a data section that cannot be allocated, and a writer that
+    /// obliged would kill the process before the parser saw the file. The cap
+    /// makes such a file *short*, which is exactly what the parser must refuse.
+    static let dataSectionLimit = 1 << 20
+
     // MARK: - Values
 
     static func string(_ key: String, _ value: String) -> Pair {
@@ -60,6 +68,12 @@ struct GGUFHeaderWriter {
 
     static func uint64(_ key: String, _ value: UInt64) -> Pair {
         Pair(key: key, type: 10, payload: littleEndian(value))
+    }
+
+    /// A *signed* 32-bit value, which is the only way a file can state a
+    /// negative number a reader will read back as one.
+    static func int32(_ key: String, _ value: Int32) -> Pair {
+        Pair(key: key, type: 5, payload: littleEndian(value))
     }
 
     static func float32(_ key: String, _ value: Float) -> Pair {
@@ -116,8 +130,15 @@ struct GGUFHeaderWriter {
             let padding = (alignment - bytes.count % alignment) % alignment
             bytes.append(Data(repeating: 0, count: padding))
         }
-        let needed = descriptors.map { Int($0.offset) + $0.byteCount }.max() ?? 0
-        bytes.append(Data(repeating: 0, count: needed + trailingBytes))
+        // Clamped rather than converted: an offset a test made absurd on purpose
+        // is not a request for that many bytes.
+        let ends = descriptors.map { descriptor -> Int in
+            let start = Int(clamping: descriptor.offset)
+            let (end, overflow) = start.addingReportingOverflow(descriptor.byteCount)
+            return overflow ? Int.max : end
+        }
+        let needed = Swift.min(ends.max() ?? 0, Self.dataSectionLimit)
+        bytes.append(Data(repeating: 0, count: Swift.max(needed, 0) + trailingBytes))
         return bytes
     }
 
@@ -171,10 +192,10 @@ struct GGUFHeaderWriter {
     ) -> Self {
         var writer = Self()
         writer.pairs = [
-            .string("general.architecture", family),
-            .uint32("\(family).block_count", 2),
-            .uint32("\(family).embedding_length", 64),
-            .uint32("\(family).attention.head_count", 4),
+            Self.string("general.architecture", family),
+            Self.uint32("\(family).block_count", 2),
+            Self.uint32("\(family).embedding_length", 64),
+            Self.uint32("\(family).attention.head_count", 4),
         ]
         let elements = dimensions.reduce(UInt64(1), *)
         writer.descriptors = [
