@@ -241,8 +241,9 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// **Stated as a mapping rather than derived from the name.** A
     /// normalisation folded into the wrong packing's kernel would decode the
     /// right bytes into the wrong outputs — fluent text, not a failure — so the
-    /// pair is written down and ``MetalKernelTwinTests`` checks that every GEMV
-    /// has one.
+    /// pair is written down and ``MetalNormalisedGEMVTests`` checks both halves:
+    /// that every plain GEMV has a twin, and that each twin agrees with
+    /// `rms_norm` followed by *its own* plain form on the device, bit for bit.
     ///
     /// - Complexity: O(1).
     var normalising: MetalKernel? {
