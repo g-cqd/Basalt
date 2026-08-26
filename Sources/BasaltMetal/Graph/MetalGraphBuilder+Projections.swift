@@ -123,6 +123,18 @@ extension MetalGraphBuilder {
                         + "absorb the normalisation the plan folded into it")
             }
             kernel = twin
+            // And the staged form of that twin where the operand is narrow
+            // enough to hold in threadgroup memory without starving the core of
+            // resident threadgroups. Bit-identical either way — the staged form
+            // stores exactly what the twin recomputes — so this is a speed
+            // choice and nothing else, and a packing with no staged form or an
+            // operand too wide for one simply keeps the twin.
+            // See ``MetalKernel/stagedNormalisingByteLimit``.
+            if inner * MemoryLayout<Float>.stride <= MetalKernel.stagedNormalisingByteLimit,
+                let staged = twin.stagedNormalising
+            {
+                kernel = staged
+            }
         }
         let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
         let packing = MetalPacking.of(scheme)
@@ -208,7 +220,13 @@ extension MetalGraphBuilder {
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: MetalKernel.rowsPerThreadgroup),
                     height: 1, depth: 1),
-                writes: [.buffer(destination)]))
+                // The staged twin's operand row, and only it: every other kernel
+                // here declares whatever threadgroup memory it needs statically,
+                // and `.none` leaves whatever length the step before set alone
+                // rather than restating it.
+                writes: [.buffer(destination)],
+                scratch: kernel.stagesItsActivation
+                    ? .fixed(inner * MemoryLayout<Float>.stride) : .none))
     }
 
     /// The operand of a folded residual add that is not the projection's own

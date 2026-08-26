@@ -115,6 +115,41 @@ struct NormDotSink {
     }
 };
 
+/// The same again, against an operand the threadgroup has already normalised
+/// into threadgroup memory.
+///
+/// **What this removes is a factor of eight.** ``NormDotSink`` normalises at the
+/// point of use, and a threadgroup's eight simdgroups each walk the *whole*
+/// operand — one output row of the same matrix each — so `x[i]` is loaded eight
+/// times, `gain[i]` is loaded eight times and `value * scale * gain` is
+/// evaluated eight times, for every element of every row. A head projection
+/// dispatches 6144 threadgroups and each does its row eight ways.
+///
+/// Measured against the shipping twin, cold, on an M1: **1.09x** at 576 and 896
+/// columns, 1.06x at 1536, and *slower* past that — 0.85x at 3072 and 0.76x at
+/// 4864, because `columns * 4` bytes of threadgroup memory is what decides how
+/// many threadgroups a core can hold and 32 KB is all there is. So this is not
+/// the sink a projection uses; it is the sink a *narrow* projection uses, and
+/// ``MetalKernel/stagedNormalisingByteLimit`` is where the width is decided.
+///
+/// It changes no bit. The value staged is `rms_apply`'s, computed by the same
+/// call the shipping twin makes, and `fma(weight, operand, total)` is then the
+/// same instruction on the same operands in the same order.
+struct StagedDotSink {
+    threadgroup const float *x;
+    float total;
+    inline void emit(uint index, float weight) {
+        total = fma(weight, x[index], total);
+    }
+    inline void emit4(uint index, float4 weights) {
+        const float4 values = *(threadgroup const float4 *)(x + index);
+        total = fma(weights.x, values.x, total);
+        total = fma(weights.y, values.y, total);
+        total = fma(weights.z, values.z, total);
+        total = fma(weights.w, values.w, total);
+    }
+};
+
 /// Writes decoded weights out — the dequantise consumer, and the one that lets a
 /// decoder be checked element for element against the Swift reference before any
 /// reduction can hide an error.

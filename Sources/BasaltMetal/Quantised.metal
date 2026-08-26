@@ -146,6 +146,59 @@ struct DequantiseParams {
         }                                                                           \
     }
 
+/// The same again, applying the normalisation **once per threadgroup** into
+/// threadgroup memory rather than once per simdgroup at the point of use.
+///
+/// The reduction is untouched — it was already threadgroup-wide, and it was
+/// never the redundant part. What moves is the *application*: the same 256
+/// threads that reduced then write `rms_apply` of their own share of the row
+/// into `staged`, and the eight simdgroups read that instead of re-deriving it.
+/// See ``StagedDotSink`` for what it is worth and where it stops being worth it.
+///
+/// **Two barriers now, and both are required.** `rms_total` ends with one, so
+/// every thread has the total before any computes the scale; this adds a second
+/// after the staging loop, so every element is written before any simdgroup
+/// reads it. Both are reached by the whole threadgroup for the reason the row
+/// guard is still below them: `row >= p.rowCount` is true for some simdgroups of
+/// the last threadgroup whenever the output width is not a multiple of eight,
+/// and a barrier only some of a threadgroup reaches is undefined behaviour.
+///
+/// The staging loop needs no such care — it is indexed by
+/// `thread_index_in_threadgroup` and strides by `RMS_THREADS`, so it covers the
+/// row exactly once however many simdgroups go on to return.
+#define GEMV_NORM_STAGED_KERNEL(name, decoder)                                      \
+    kernel void name(                                                               \
+        device const uchar *weightBytes [[buffer(0)]],                              \
+        device const float *x [[buffer(1)]],                                        \
+        device float *y [[buffer(2)]],                                              \
+        constant GEMVParams &p [[buffer(3)]],                                       \
+        device const float *residual [[buffer(6)]],                                 \
+        device const float *gain [[buffer(7)]],                                     \
+        threadgroup float *staged [[threadgroup(0)]],                               \
+        uint group [[threadgroup_position_in_grid]],                                \
+        uint tid [[thread_index_in_threadgroup]],                                   \
+        uint simdgroup [[simdgroup_index_in_threadgroup]],                          \
+        uint lane [[thread_index_in_simdgroup]]) {                                  \
+        threadgroup float partial[RMS_SIMDGROUPS];                                  \
+        const float scale = rms_scale(                                              \
+            rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),        \
+            p.columns, p.epsilon);                                                  \
+        for (uint i = tid; i < p.columns; i += RMS_THREADS) {                       \
+            staged[i] = rms_apply(x[i], scale, rms_gain(gain, i, p.hasGain));       \
+        }                                                                           \
+        threadgroup_barrier(mem_flags::mem_threadgroup);                            \
+        const uint row = group * ROWS_PER_THREADGROUP + simdgroup;                  \
+        if (row >= p.rowCount) { return; }                                          \
+        device const uchar *w =                                                     \
+            weightBytes + p.weightOffset + (ulong)row * p.rowStride;                \
+        StagedDotSink sink{staged, 0.0f};                                           \
+        for (uint u = lane; u < p.unitsPerRow; u += 32) { decoder(w, u, sink); }    \
+        const float total = simd_sum(sink.total);                                   \
+        if (lane == 0) {                                                            \
+            y[row] = add_residual(total, residual, row, p.hasResidual);             \
+        }                                                                           \
+    }
+
 /// Unpacks one ggml packing into fp32, one thread per unit.
 #define DEQUANTISE_KERNEL(name, decoder)                                            \
     kernel void name(                                                               \
@@ -191,6 +244,15 @@ GEMV_NORM_KERNEL(gemv_q8_0_norm, decodeQ8_0)
 GEMV_NORM_KERNEL(gemv_q4_K_norm, decodeQ4_K)
 GEMV_NORM_KERNEL(gemv_q5_K_norm, decodeQ5_K)
 GEMV_NORM_KERNEL(gemv_q6_K_norm, decodeQ6_K)
+
+GEMV_NORM_STAGED_KERNEL(gemv_q4_0_norm_staged, decodeQ4_0)
+GEMV_NORM_STAGED_KERNEL(gemv_q4_1_norm_staged, decodeQ4_1)
+GEMV_NORM_STAGED_KERNEL(gemv_q5_0_norm_staged, decodeQ5_0)
+GEMV_NORM_STAGED_KERNEL(gemv_q5_1_norm_staged, decodeQ5_1)
+GEMV_NORM_STAGED_KERNEL(gemv_q8_0_norm_staged, decodeQ8_0)
+GEMV_NORM_STAGED_KERNEL(gemv_q4_K_norm_staged, decodeQ4_K)
+GEMV_NORM_STAGED_KERNEL(gemv_q5_K_norm_staged, decodeQ5_K)
+GEMV_NORM_STAGED_KERNEL(gemv_q6_K_norm_staged, decodeQ6_K)
 
 DEQUANTISE_KERNEL(dequantise_q4_0, decodeQ4_0)
 DEQUANTISE_KERNEL(dequantise_q4_1, decodeQ4_1)
