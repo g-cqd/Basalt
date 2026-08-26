@@ -33,6 +33,51 @@
 //     └── boundary            gather, rope, read-back, widen    [profile window]
 //     └── sampling            distribution and draw             [profile window]
 //     └── stream overhead     whatever is left                  [residual]
+//
+// ### What it says, now that decode chains eight steps to a submission
+//
+// The claim this mode was built to test — that a large model leaves 2.5-3.9 ms
+// a token, 18-27%, off the device and unattributed — **is no longer true, and
+// chaining is what closed it.** Qwen2.5-0.5B Q8_0, 810-token prompt, 64 tokens,
+// `--decode-batch 8`, per token:
+//
+//     wall step (mean)   13.32 ms
+//     ├── device         11.78 ms   88.4%
+//     ├── encode          0.77 ms    5.8%
+//     └── round trip      0.74 ms    5.6%
+//     residual            0.02 ms    the stream itself, and it is nothing
+//
+// The boundary and the sampler do not appear because in a chained generation
+// they are not host work at all: the gather and the argmax are encoded into the
+// submission, so what the profile window measures for them — 0.135 ms and
+// 0.145 ms — is what the *unchained* path would pay. That is why the wall step
+// and the submission agree to within 0.02 ms.
+//
+// ### Which half of the host term is fixed, from the chain width
+//
+// Sweeping `--decode-batch` separates a per-submission cost from a per-token
+// one without any new instrument, because chaining divides the first by N and
+// leaves the second alone. Per token, Qwen2.5 then SmolLM2 Q4_0:
+//
+//     batch      1       2       4       8      16
+//     Qwen encode   0.912   0.894   0.821   0.879   0.779
+//     Qwen resid    0.555   0.798   0.609   0.449   0.428
+//     Smol encode   0.652   0.753   0.473   0.443   0.359
+//     Smol resid    0.478   0.319   0.162   0.108   0.069
+//
+// **Encode does not fall, and that is the point of the table.** A chain encodes
+// N copies of the region, so encode is per token by construction and chaining
+// can never touch it. The residual behaves differently on the two models: on
+// SmolLM2 it falls like 1/N, which is a fixed per-submission cost of about
+// 0.4 ms; on Qwen it barely falls, so most of it is per token and is not a wake
+// latency at all.
+//
+// So the addressable host term is **encode, at 5.8% of a Qwen2.5 step and 9.0%
+// of a SmolLM2 Q4_0 one**, and the device is 88-90%. Concurrent encoding across
+// two command buffers — what llama.cpp does with `dispatch_apply` — competes for
+// that 5.8%, not for the 18-27% the framing assumed. It is still the largest
+// single host item and it is still worth taking; it is no longer larger than
+// every kernel in the budget.
 
 import BasaltCore
 import Foundation
