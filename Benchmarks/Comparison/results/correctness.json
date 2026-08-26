@@ -1,10 +1,10 @@
 {
   "kind": "correctness",
   "provenance": {
-    "harness_sha256": "9d692dfea96feea18de9f7a107eaa389e759bb30b5ecad43012badcbcc2022a1",
-    "basalt_commit": "0aad51c8a9ca63e20492fab7fe5211dc31e18964-dirty",
-    "basalt_run_sha256": "0d47f79402703e2a778760c3bf68644f992cb35d3b9f3b64d397ad80faa2de98",
-    "basalt_run_built_at": "2026-08-26T12:41:39.442921",
+    "harness_sha256": "ad9190baa4c5d86c1e2faee6b6bba8c6f1a4b1e4e1e7c22fc1f9474efb923d65",
+    "basalt_commit": "07ce42567f250009d1a0433da42d8cd6b088f839-dirty",
+    "basalt_run_sha256": "580f27eda1838bf41e8c0a3cdea6aeeed7ed4e049ff014c09c58bd1fc641248b",
+    "basalt_run_built_at": "2026-08-26T13:40:20.151884",
     "llamacpp_commit": "c060ca974c773c7c3d17fd1b66dc9d312bc292c0",
     "llamacpp_build_flags": "CMAKE_BUILD_TYPE:STRING=Release;GGML_ACCELERATE:BOOL=ON;GGML_BLAS:BOOL=OFF;GGML_METAL:BOOL=ON;GGML_METAL_EMBED_LIBRARY:BOOL=ON;LLAMA_CURL:UNINITIALIZED=OFF",
     "os": {

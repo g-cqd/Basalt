@@ -1187,52 +1187,94 @@ def energy_summary(
     }
 
 
-def measure_cell(
+def one_repetition(
     cell: Cell,
+    index: int,
+    calibration: dict[str, Any] | None,
+    dry_run: bool,
+) -> dict[str, Any]:
+    """Runs one engine once, gated before and after."""
+    runner = run_basalt if cell.engine == "basalt" else run_llama
+    energy_dir = RESULTS / "energy"
+    energy_dir.mkdir(parents=True, exist_ok=True)
+
+    before = read_die_state(calibration["probe_ns"] if calibration else 0)
+    problems = gate(before, calibration, include_load_average=False)
+    if problems and not dry_run:
+        raise Refusal(
+            f"machine became unfit before {cell.engine} repetition {index}:\n  - "
+            + "\n  - ".join(problems)
+        )
+
+    energy_json = energy_dir / f"{cell.engine}-{cell.model.stem}-{index}.json"
+    record = runner(cell, energy_json)
+    record["energy_whole_soc"] = json.loads(energy_json.read_text())
+
+    after = read_die_state(calibration["probe_ns"] if calibration else 0)
+    after_problems = gate(after, calibration, include_load_average=False)
+    # Checked after as well as before: a daemon that woke up during the run
+    # would otherwise contaminate the sample invisibly. The cell is marked
+    # rather than silently dropped, so the record shows what happened.
+    record["contaminated"] = bool(after_problems)
+    record["contamination_reasons"] = after_problems
+    record["die_state_before"] = before
+    record["die_state_after"] = after
+    # The first run is a different population: cold page cache, cold dyld,
+    # cold Metal pipeline state. Kept and labelled, never pooled.
+    record["is_cold"] = index == 0
+
+    if after_problems and not dry_run:
+        raise Refusal(
+            f"machine became unfit DURING {cell.engine} repetition {index}:\n  - "
+            + "\n  - ".join(after_problems)
+            + "\n  That repetition is discarded; the run is not salvageable."
+        )
+    return record
+
+
+def race(
+    cells: list[Cell],
     repetitions: int,
     calibration: dict[str, Any] | None,
     dry_run: bool,
     idle_watts: float,
-) -> dict[str, Any]:
-    runner = run_basalt if cell.engine == "basalt" else run_llama
-    runs = []
-    energy_dir = RESULTS / "energy"
-    energy_dir.mkdir(parents=True, exist_ok=True)
+) -> list[dict[str, Any]]:
+    """Runs the engines against each other one repetition at a time.
 
+    **The alternative is what this replaces, and it was quietly wrong.**
+    Running every repetition of one engine and then every repetition of the
+    other puts minutes of machine drift between the two halves of a ratio, and
+    all of that drift lands on one side. It showed: the same cell, with no
+    change to either engine, moved from 1.027 to 1.157 between two sessions
+    that were each internally gated and valid — one taken on a cold quiet
+    machine at 0.33 W idle, the other on a warm one at 4.05 W.
+
+    So the engines alternate within a repetition, and **which of them goes
+    first alternates too**, because whichever runs second inherits a die the
+    other just warmed. Over an even number of repetitions each engine takes
+    that position equally often, and the ratio stops being a statement about
+    the order they were run in.
+
+    - Complexity: O(*repetitions* × *cells*) process launches.
+    """
+    runs: dict[str, list[dict[str, Any]]] = {cell.engine: [] for cell in cells}
     for index in range(repetitions):
-        before = read_die_state(calibration["probe_ns"] if calibration else 0)
-        problems = gate(before, calibration, include_load_average=False)
-        if problems and not dry_run:
-            raise Refusal(
-                f"machine became unfit before {cell.engine} repetition {index}:\n  - "
-                + "\n  - ".join(problems)
-            )
+        # Reversed on odd repetitions: second place is worth something, and
+        # neither engine should hold it every time.
+        order = cells if index % 2 == 0 else list(reversed(cells))
+        for cell in order:
+            runs[cell.engine].append(one_repetition(cell, index, calibration, dry_run))
+    return [
+        summarise_cell(cell, runs[cell.engine], repetitions, idle_watts) for cell in cells
+    ]
 
-        energy_json = energy_dir / f"{cell.engine}-{cell.model.stem}-{index}.json"
-        record = runner(cell, energy_json)
-        record["energy_whole_soc"] = json.loads(energy_json.read_text())
 
-        after = read_die_state(calibration["probe_ns"] if calibration else 0)
-        after_problems = gate(after, calibration, include_load_average=False)
-        # Checked after as well as before: a daemon that woke up during the run
-        # would otherwise contaminate the sample invisibly. The cell is marked
-        # rather than silently dropped, so the record shows what happened.
-        record["contaminated"] = bool(after_problems)
-        record["contamination_reasons"] = after_problems
-        record["die_state_before"] = before
-        record["die_state_after"] = after
-        # The first run is a different population: cold page cache, cold dyld,
-        # cold Metal pipeline state. Kept and labelled, never pooled.
-        record["is_cold"] = index == 0
-        runs.append(record)
-
-        if after_problems and not dry_run:
-            raise Refusal(
-                f"machine became unfit DURING {cell.engine} repetition {index}:\n  - "
-                + "\n  - ".join(after_problems)
-                + "\n  That repetition is discarded; the run is not salvageable."
-            )
-
+def summarise_cell(
+    cell: Cell,
+    runs: list[dict[str, Any]],
+    repetitions: int,
+    idle_watts: float,
+) -> dict[str, Any]:
     warm = [r for r in runs if not r["is_cold"]]
     cold = [r for r in runs if r["is_cold"]]
 
@@ -1392,17 +1434,16 @@ def command_measure(args: argparse.Namespace) -> int:
 
     cells = []
     for model in models:
-        for engine in ("basalt", "llama.cpp"):
-            print(f"  measuring {engine} on {model.name} ...")
-            cells.append(
-                measure_cell(
-                    cell_for(engine, model),
-                    args.repetitions,
-                    calibration,
-                    args.dry_run,
-                    idle_watts,
-                )
+        print(f"  racing basalt against llama.cpp on {model.name} ...")
+        cells.extend(
+            race(
+                [cell_for("basalt", model), cell_for("llama.cpp", model)],
+                args.repetitions,
+                calibration,
+                args.dry_run,
+                idle_watts,
             )
+        )
 
     bad_baseline = [c["engine"] for c in cells if c["energy"].get("baseline_invalid")]
     invalid = bool(problems) or any(c["any_contaminated"] for c in cells)
