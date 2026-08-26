@@ -64,6 +64,75 @@ enum MLXVariants {
     static let source = """
     // ------------------------------------------------- MLX 4-bit candidates
 
+    /// `gemv_mlx4` and `gemv_mlx8` as they stood before this sweep: one output
+    /// row per simdgroup, and a weight address derived from a group and a part
+    /// rather than from the unit.
+    ///
+    /// **Preserved here because the shipping kernels are no longer the
+    /// baseline.** `GEMV_MLX_KERNEL` now generates the four-row form, so
+    /// `gemv_mlx4` measures the *new* geometry and a race against it would
+    /// report 1.00x and prove nothing. A benchmark that cannot still produce
+    /// the number it was used to justify is a benchmark that has to be taken on
+    /// trust; these two kernels are what keep the 1.65x re-derivable.
+    template <typename Sink>
+    inline void decodeMLX4Legacy(device const uchar *row, device const uchar *scales,
+                                 device const uchar *biases, uint groupBase,
+                                 uint groupSize, uint unit, thread Sink &sink) {
+        const uint unitsPerGroup = groupSize >> 3;
+        const uint group = unit / unitsPerGroup, part = unit % unitsPerGroup;
+        device const uchar *q = row + (ulong)group * (groupSize >> 1) + part * 4;
+        const float scale = loadHalf(scales + (ulong)(groupBase + group) * 2);
+        const float bias = loadHalf(biases + (ulong)(groupBase + group) * 2);
+        const uchar4 packed = load4(q);
+        const uint out = group * groupSize + part * 8;
+        const float4 low = float4(packed & 0x0F) * scale + bias;
+        const float4 high = float4(packed >> 4) * scale + bias;
+        sink.emit4(out, float4(low.x, high.x, low.y, high.y));
+        sink.emit4(out + 4, float4(low.z, high.z, low.w, high.w));
+    }
+
+    template <typename Sink>
+    inline void decodeMLX8Legacy(device const uchar *row, device const uchar *scales,
+                                 device const uchar *biases, uint groupBase,
+                                 uint groupSize, uint unit, thread Sink &sink) {
+        const uint unitsPerGroup = groupSize >> 2;
+        const uint group = unit / unitsPerGroup, part = unit % unitsPerGroup;
+        device const uchar *q = row + (ulong)group * groupSize + part * 4;
+        const float scale = loadHalf(scales + (ulong)(groupBase + group) * 2);
+        const float bias = loadHalf(biases + (ulong)(groupBase + group) * 2);
+        sink.emit4(group * groupSize + part * 4, float4(load4(q)) * scale + bias);
+    }
+
+    #define GEMV_MLX_LEGACY_KERNEL(name, decoder)                               \\
+        kernel void name(                                                       \\
+            device const uchar *weightBytes [[buffer(0)]],                      \\
+            device const float *x [[buffer(1)]],                                \\
+            device float *y [[buffer(2)]],                                      \\
+            constant GEMVParams &p [[buffer(3)]],                               \\
+            device const uchar *scales [[buffer(4)]],                           \\
+            device const uchar *biases [[buffer(5)]],                           \\
+            device const float *residual [[buffer(6)]],                         \\
+            uint group [[threadgroup_position_in_grid]],                        \\
+            uint simdgroup [[simdgroup_index_in_threadgroup]],                  \\
+            uint lane [[thread_index_in_simdgroup]]) {                          \\
+            const uint row = group * ROWS_PER_THREADGROUP + simdgroup;          \\
+            if (row >= p.rowCount) { return; }                                  \\
+            device const uchar *w =                                             \\
+                weightBytes + p.weightOffset + (ulong)row * p.rowStride;        \\
+            DotSink sink{x, 0.0f};                                              \\
+            const uint groupBase = row * p.groupsPerRow;                        \\
+            for (uint u = lane; u < p.unitsPerRow; u += 32) {                   \\
+                decoder(w, scales, biases, groupBase, p.groupSize, u, sink);    \\
+            }                                                                   \\
+            const float total = simd_sum(sink.total);                           \\
+            if (lane == 0) {                                                    \\
+                y[row] = add_residual(total, residual, row, p.hasResidual);     \\
+            }                                                                   \\
+        }
+
+    GEMV_MLX_LEGACY_KERNEL(mlx4_legacy, decodeMLX4Legacy)
+    GEMV_MLX_LEGACY_KERNEL(mlx8_legacy, decodeMLX8Legacy)
+
     /// One arm of the MLX 4-bit GEMV.
     ///
     /// The loop body is ordered so that the activation is loaded once and
@@ -261,5 +330,79 @@ enum MLXVariants {
     MLX4_ARM(mlx4_b4_r4_sg8, 4, 4, 8, false, false, false)
     MLX4_ARM(mlx4_b4_r2_sg4_al, 4, 2, 4, false, true, false)
     MLX4_ARM(mlx4_b4_r4_sg4_al, 4, 4, 4, false, true, false)
+
+    // ------------------------------------------------- MLX 8-bit candidates
+    //
+    // **Eight bits is not four bits with a different mask, and the reason `R`
+    // paid at four is exactly the reason it might not here.** A four-byte unit
+    // is eight weights at four bits and *four* at eight, so an eight-bit unit
+    // reads one `float4` of activation where a four-bit one reads two — the
+    // activation is one load of four rather than two of five, and there is a
+    // quarter as much to save. Meanwhile the packing moves twice the bytes per
+    // weight, which puts it where `Q8_0` already is: at the roof, with nothing
+    // to give. `Q8_0` measured 0.96 at `R = 4`. This says whether MLX8 does too.
+
+    template <int ROWS, int SIMDGROUPS>
+    inline void mlx8_arm(
+        device const uchar *weightBytes, device const float *x, device float *y,
+        constant GEMVParams &p, device const uchar *scales, device const uchar *biases,
+        device const float *residual, uint group, uint simdgroup, uint lane)
+    {
+        const uint base = (group * SIMDGROUPS + simdgroup) * ROWS;
+        if (base >= p.rowCount) { return; }
+        const uint unitsPerGroup = p.groupSize >> 2;
+
+        device const uchar *rowBase[ROWS];
+        uint groupBase[ROWS];
+        for (short r = 0; r < ROWS; ++r) {
+            const uint row = min(base + (uint)r, p.rowCount - 1);
+            rowBase[r] = weightBytes + p.weightOffset + (ulong)row * p.rowStride;
+            groupBase[r] = row * p.groupsPerRow;
+        }
+        float acc[ROWS];
+        for (short r = 0; r < ROWS; ++r) { acc[r] = 0.0f; }
+
+        for (uint u = lane; u < p.unitsPerRow; u += 32) {
+            const uint g = u / unitsPerGroup;
+            const float4 v = *(device const float4 *)(x + u * 4);
+            for (short r = 0; r < ROWS; ++r) {
+                const uchar4 packed = load4(rowBase[r] + (ulong)u * 4);
+                const float scale = loadHalf(scales + (ulong)(groupBase[r] + g) * 2);
+                const float bias = loadHalf(biases + (ulong)(groupBase[r] + g) * 2);
+                const float4 d = float4(packed) * scale + bias;
+                float t = acc[r];
+                t = fma(d.x, v.x, t); t = fma(d.y, v.y, t);
+                t = fma(d.z, v.z, t); t = fma(d.w, v.w, t);
+                acc[r] = t;
+            }
+        }
+        for (short r = 0; r < ROWS; ++r) {
+            const float total = simd_sum(acc[r]);
+            const uint row = base + (uint)r;
+            if (lane == 0 && row < p.rowCount) {
+                y[row] = add_residual(total, residual, row, p.hasResidual);
+            }
+        }
+    }
+
+    #define MLX8_ARM(name, ROWS, SIMDGROUPS)                                    \\
+        kernel void name(                                                       \\
+            device const uchar *weightBytes [[buffer(0)]],                      \\
+            device const float *x [[buffer(1)]],                                \\
+            device float *y [[buffer(2)]],                                      \\
+            constant GEMVParams &p [[buffer(3)]],                               \\
+            device const uchar *scales [[buffer(4)]],                           \\
+            device const uchar *biases [[buffer(5)]],                           \\
+            device const float *residual [[buffer(6)]],                         \\
+            uint group [[threadgroup_position_in_grid]],                        \\
+            uint simdgroup [[simdgroup_index_in_threadgroup]],                  \\
+            uint lane [[thread_index_in_simdgroup]]) {                          \\
+            mlx8_arm<ROWS, SIMDGROUPS>(weightBytes, x, y, p, scales, biases,    \\
+                                       residual, group, simdgroup, lane);       \\
+        }
+
+    MLX8_ARM(mlx8_r1_sg8, 1, 8)
+    MLX8_ARM(mlx8_r2_sg8, 2, 8)
+    MLX8_ARM(mlx8_r4_sg8, 4, 8)
     """
 }

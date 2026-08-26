@@ -124,6 +124,39 @@ struct MetalMatrixMultiplyTests {
         #expect(worstRelativeError(gpu, reference) < 1e-5)
     }
 
+    /// The same question for the MLX pair, whose threadgroup is not eight rows.
+    ///
+    /// **`gemv_mlx4` covers thirty-two rows to a threadgroup** — four to a
+    /// simdgroup, and eight simdgroups — so the row counts that catch an
+    /// off-by-one there are a different set from the ones above, and the ones
+    /// above would all have passed against a kernel that got this wrong. A
+    /// simdgroup whose four rows straddle the end of the matrix clamps its row
+    /// index so it reads bytes the tensor owns and drops the store; a count of
+    /// 33 puts one row in a threadgroup that is otherwise entirely past the
+    /// end, and a count of 5 puts the whole matrix inside one simdgroup's four.
+    ///
+    /// `gemv_mlx8` takes one row per simdgroup and eight per threadgroup, and is
+    /// here so that the two geometries the same macro generates are both held to
+    /// the same tail.
+    @Test(arguments: [1, 3, 5, 8, 17, 31, 32, 33, 40, 65], MetalFixtures.mlxSchemes)
+    func `an MLX GEMV whose row count is not a multiple of its threadgroup is right`(
+        rows: Int, scheme: QuantisationScheme
+    ) throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let inner = scheme.blockElementCount * 4
+        let input = try MetalFixtures.tensor(
+            shape: [inner, 1], scheme: .none(.float32), seed: 89)
+        let weights = try MetalFixtures.tensor(
+            shape: [inner, rows], scheme: scheme, seed: 97)
+
+        let (gpu, reference) = try compare(
+            input: input, weights: weights, backend: backend)
+        #expect(gpu.count == rows)
+        #expect(
+            worstRelativeError(gpu, reference) < 1e-5,
+            "\(scheme) GEMV drifted from the oracle at \(rows) rows")
+    }
+
     @Test(arguments: [4, 12, 36, 100])
     func `a dense GEMV whose row length is not a multiple of four is right`(
         inner: Int

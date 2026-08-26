@@ -91,14 +91,18 @@ struct MLXArm: Sendable {
 }
 
 enum MLXArms {
-    /// The shipping kernel, and the template restating it — the control that
-    /// prices the template itself.
+    /// The four-bit MLX GEMV as it stood before this sweep — one output row per
+    /// simdgroup — kept as a kernel of its own because `gemv_mlx4` is now the
+    /// four-row form and racing that against itself proves nothing.
     static let baseline = MLXArm(
-        function: "gemv_mlx4", rowsPerSimdgroup: 1, simdgroups: 8, exact: true)
+        function: "mlx4_legacy", rowsPerSimdgroup: 1, simdgroups: 8, exact: true)
 
     /// Every candidate, in the order the axes were opened.
     static let all: [MLXArm] = [
         baseline,
+        // What ships, so the sweep says whether the kernel in the library is
+        // still the one the sweep chose.
+        MLXArm(function: "gemv_mlx4", rowsPerSimdgroup: 4, simdgroups: 8, exact: true),
         MLXArm(function: "mlx4_b4_r1_sg8", rowsPerSimdgroup: 1, simdgroups: 8, exact: true),
         MLXArm(function: "mlx4_b4_r1_sg8_al", rowsPerSimdgroup: 1, simdgroups: 8, exact: true),
         MLXArm(function: "mlx4_b4_r2_sg8_al", rowsPerSimdgroup: 2, simdgroups: 8, exact: true),
@@ -124,5 +128,27 @@ enum MLXArms {
         MLXArm(function: "mlx4_b4_r4_sg8", rowsPerSimdgroup: 4, simdgroups: 8, exact: true),
         MLXArm(function: "mlx4_b4_r2_sg4_al", rowsPerSimdgroup: 2, simdgroups: 4, exact: true),
         MLXArm(function: "mlx4_b4_r4_sg4_al", rowsPerSimdgroup: 4, simdgroups: 4, exact: true),
+    ]
+
+    /// The eight-bit family, whose baseline is the pre-sweep one-row kernel for
+    /// the same reason the four-bit one is.
+    ///
+    /// **This exists because the four-bit result was applied to eight bits
+    /// without being measured there.** `GEMV_MLX_KERNEL` generates both, so
+    /// giving `gemv_mlx4` four rows gave `gemv_mlx8` four rows as well — on a
+    /// packing whose GGUF analogue, `Q8_0`, measured **0.96** at `R = 4`
+    /// because it is already at the DRAM roof. No MLX 8-bit checkpoint is in
+    /// the default set, so nothing else in this project would have caught it.
+    ///
+    /// It did lose: 64.3 GB/s at one row against 63.6 at four, with the gap
+    /// widening to 58.9 against 56.0 under a barrier between every launch. So
+    /// `gemv_mlx8` keeps one row and takes only the address arithmetic, which
+    /// is 1.15x on its own.
+    static let eightBit: [MLXArm] = [
+        MLXArm(function: "mlx8_legacy", rowsPerSimdgroup: 1, simdgroups: 8, exact: true),
+        MLXArm(function: "gemv_mlx8", rowsPerSimdgroup: 1, simdgroups: 8, exact: true),
+        MLXArm(function: "mlx8_r1_sg8", rowsPerSimdgroup: 1, simdgroups: 8, exact: true),
+        MLXArm(function: "mlx8_r2_sg8", rowsPerSimdgroup: 2, simdgroups: 8, exact: true),
+        MLXArm(function: "mlx8_r4_sg8", rowsPerSimdgroup: 4, simdgroups: 8, exact: true),
     ]
 }

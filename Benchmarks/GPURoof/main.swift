@@ -908,11 +908,14 @@ func run() {
         typealias MLXPlan = (
             rows: Int, columns: Int, weightOffset: Int, planeOffset: Int, bytes: Int
         )
-        func mlxPlans() -> [MLXPlan] {
+        /// Bytes one row of `columns` weights occupies at `bits` bits.
+        func mlxRowStride(_ columns: Int, bits: Int) -> Int { columns * bits / 8 }
+
+        func mlxPlans(bits: Int) -> [MLXPlan] {
             var plans: [MLXPlan] = []
             var weightAt = 0, planeAt = 0
             for projection in model.dispatches {
-                let w = projection.rows * projection.rowStride
+                let w = projection.rows * mlxRowStride(projection.columns, bits: bits)
                 let g = projection.rows * projection.groups(model.groupSize) * 2
                 if weightAt + w > maxBytes { weightAt = 0 }
                 if planeAt + g > planeBytes { planeAt = 0 }
@@ -926,12 +929,16 @@ func run() {
         /// One dispatch of `arm` over one projection.
         func encodeMLX(
             _ arm: MLXArm, _ plan: MLXPlan, into e: any MTLComputeCommandEncoder,
-            output: any MTLBuffer, activationAt: Int = 0
+            output: any MTLBuffer, activationAt: Int = 0, bits: Int = 4
         ) {
+            // Four packed bytes are a unit whatever the width; what changes is
+            // how many weights they decode to and therefore how many units a row
+            // is made of.
             var gp = GEMVParams(
                 columns: UInt32(plan.columns), rowCount: UInt32(plan.rows),
-                rowStride: UInt32(plan.columns / 2), weightOffset: 0,
-                unitsPerRow: UInt32(plan.columns / 8), groupSize: UInt32(model.groupSize),
+                rowStride: UInt32(mlxRowStride(plan.columns, bits: bits)), weightOffset: 0,
+                unitsPerRow: UInt32(mlxRowStride(plan.columns, bits: bits) / 4),
+                groupSize: UInt32(model.groupSize),
                 groupsPerRow: UInt32(plan.columns / model.groupSize), hasResidual: 0)
             e.setComputePipelineState(pipeline(arm.function))
             e.setBuffer(weights, offset: plan.weightOffset, index: 0)
@@ -1017,31 +1024,66 @@ func run() {
             + "\(fmt(Double(model.weightBytes) / 1e6)) MB packed + "
             + "\(fmt(Double(model.planeBytes) / 1e6)) MB of sibling planes.")
         report("  barrierEvery=0 is every launch concurrent, =1 a barrier between every pair.")
-        let plans = mlxPlans()
-        let stepBytes = model.streamedBytes
-        for barrierEvery in [0, 2, 1] {
+        /// The whole decode step at `bits`, every arm interleaved pass by pass.
+        func raceStep(_ arms: [MLXArm], bits: Int) {
+            let plans = mlxPlans(bits: bits)
+            let stepBytes = plans.reduce(0) { $0 + $1.bytes }
             report("")
-            report("  --- barrierEvery = \(barrierEvery) ---")
-            let live = MLXArms.all.filter { !rejected.contains($0.function) }
-            let best = raceArms(
-                live.map { arm in
-                    (name: arm.function,
-                     body: { (e: any MTLComputeCommandEncoder) in
-                        for (index, plan) in plans.enumerated() {
-                            encodeMLX(arm, plan, into: e, output: outputs)
-                            if barrierEvery > 0, (index + 1) % barrierEvery == 0,
-                                index + 1 < plans.count {
-                                e.memoryBarrier(scope: .buffers)
+            report("  \(model.name) at \(bits) bits: \(plans.count) projections, "
+                + "\(fmt(Double(stepBytes) / 1e6)) MB with both sibling planes.")
+            for barrierEvery in [0, 2, 1] {
+                report("")
+                report("  --- barrierEvery = \(barrierEvery) ---")
+                let live = arms.filter { !rejected.contains($0.function) }
+                let best = raceArms(
+                    live.map { arm in
+                        (name: arm.function,
+                         body: { (e: any MTLComputeCommandEncoder) in
+                            for (index, plan) in plans.enumerated() {
+                                encodeMLX(arm, plan, into: e, output: outputs, bits: bits)
+                                if barrierEvery > 0, (index + 1) % barrierEvery == 0,
+                                    index + 1 < plans.count {
+                                    e.memoryBarrier(scope: .buffers)
+                                }
                             }
-                        }
-                     })
-                }, passes: 5)
-            for (index, arm) in live.enumerated() {
-                report("    \(pad(arm.function, 24))\(pad(fmt(best[index] * 1e3, 3) + " ms", 12))"
-                    + "\(pad(fmt(gbps(stepBytes, best[index])) + " GB/s", 14))"
-                    + (index == 0 ? "" : fmt(best[0] / best[index], 3) + "x"))
+                         })
+                    }, passes: 5)
+                for (index, arm) in live.enumerated() {
+                    report("    \(pad(arm.function, 24))"
+                        + "\(pad(fmt(best[index] * 1e3, 3) + " ms", 12))"
+                        + "\(pad(fmt(gbps(stepBytes, best[index])) + " GB/s", 14))"
+                        + (index == 0 ? "" : fmt(best[0] / best[index], 3) + "x"))
+                }
             }
         }
+        raceStep(MLXArms.all, bits: 4)
+
+        // -------------------------------------------------------- eight bits
+        report("")
+        report("== the same checkpoint's shapes at eight bits ==")
+        report("  No MLX 8-bit model is in the default set, so this is the only place the")
+        report("  four-row geometry `GEMV_MLX_KERNEL` also gave `gemv_mlx8` is measured.")
+        let eightCheck: MLXPlan = (checkRows, checkColumns, 0, 0, 0)
+        _ = timeGPU(runs: 1, warm: 0) { e in
+            encodeMLX(
+                MLXArms.eightBit[0], eightCheck, into: e, output: reference,
+                activationAt: rough, bits: 8)
+        }
+        let want8 = Array(
+            UnsafeBufferPointer(
+                start: reference.contents().bindMemory(to: Float.self, capacity: checkRows),
+                count: checkRows))
+        for arm in MLXArms.eightBit.dropFirst() {
+            _ = timeGPU(runs: 1, warm: 0) { e in
+                encodeMLX(arm, eightCheck, into: e, output: outputs, activationAt: rough, bits: 8)
+            }
+            let got = outputs.contents().bindMemory(to: Float.self, capacity: checkRows)
+            let bits = (0..<checkRows).count { got[$0].bitPattern != want8[$0].bitPattern }
+            if bits > 0 { rejected.insert(arm.function) }
+            report("  \(pad(arm.function, 24)) \(bits)/\(checkRows) bits differ"
+                + (bits == 0 ? "  ok" : "  MISMATCH"))
+        }
+        raceStep(MLXArms.eightBit, bits: 8)
     }
 
     // ================================================ 5. the bubble, per barrier

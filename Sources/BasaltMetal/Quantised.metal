@@ -273,32 +273,36 @@ DEQUANTISE_HALF_KERNEL(dequantise_half_q6_K, decodeQ6_K)
 
 /// Output rows one simdgroup of an MLX GEMV produces.
 ///
-/// **Four, where every other packing here takes one, and it is worth 1.65x on
-/// the whole MLX decode step** — from 38.0 GB/s to 62.8, which is the M1's
-/// measured 62.9 GB/s read roof. It is the difference `GPURoof mlx` exists to
-/// have measured, and the reason it pays here and nowhere else is a ratio.
+/// **Four at four bits, one at eight, and the difference was measured rather
+/// than reasoned.** Four rows takes the whole four-bit MLX decode step from
+/// 38.0 GB/s to 62.8 — the M1's measured 62.9 GB/s read roof, and 1.65x — and
+/// takes the same shapes at eight bits from 64.3 GB/s to 63.6, which is a loss.
+/// See `GPURoof mlx`.
 ///
-/// A lane's activation loads are amortised over the rows it produces, so `R`
-/// rows means a quarter of the `float4` loads per row. What that is worth
-/// depends on how much of the kernel the activation loads *were*. Per four
-/// packed bytes `decodeMLX4` issues one weight load, four sibling-plane byte
-/// loads and two `float4` activation loads — the activation is two of five, and
-/// removing three quarters of it is 1.41x. `decodeQ4_K` issues thirteen loads
-/// for its four bytes because it re-derives a super-block's scale pair every
-/// time, so the same change is 1.06x there; and `decodeQ8_0` is already at the
-/// roof and has nothing to give at all. Both were measured, in
-/// ``Benchmarks/GPURoof`` under `shared`, and both came back a wash — so this
-/// number is *not* a general fact about rows per simdgroup, and the GGUF
-/// kernels keep one row each.
+/// The reason is a ratio, and it is the same ratio that decides why this is not
+/// a general fact about rows per simdgroup. A lane's activation loads are
+/// amortised over the rows it produces, so four rows is a quarter of the
+/// `float4` loads per row; what that is worth depends on how much of the kernel
+/// the activation loads *were*. Per four packed bytes `decodeMLX4` issues one
+/// weight load, four sibling-plane byte loads and two `float4` activation loads
+/// — the activation is two of five, and removing three quarters of it is 1.41x.
+/// `decodeMLX8`'s four bytes are four weights, so it reads *one* `float4`, the
+/// activation is one of six, and there is a quarter as much to take; and the
+/// packing moves twice the bytes per weight, which puts it at the roof already.
+/// `decodeQ4_K` issues thirteen loads for its four bytes because it re-derives
+/// a super-block's scale pair every time, so the same change is 1.06x there,
+/// and `decodeQ8_0` is at the roof like MLX8. Both GGUF families were measured
+/// under `GPURoof shared` and both came back a wash, so the GGUF kernels keep
+/// one row each.
 ///
 /// **It changes no bit.** Each row is decoded by the same decoder over the same
 /// units in the same order and folded by the same `simd_sum` over the same
 /// thirty-two lanes; only which simdgroup holds which row moves.
-#define MLX_ROWS_PER_SIMDGROUP 4
-#define MLX_ROWS_PER_THREADGROUP (ROWS_PER_THREADGROUP * MLX_ROWS_PER_SIMDGROUP)
+#define MLX4_ROWS_PER_SIMDGROUP 4
+#define MLX8_ROWS_PER_SIMDGROUP 1
 
-/// Row bases and sibling-plane bases for the `MLX_ROWS_PER_SIMDGROUP` rows a
-/// simdgroup starting at `base` owns.
+/// Row bases and sibling-plane bases for the `R` rows a simdgroup starting at
+/// `base` owns.
 ///
 /// **The row index is clamped rather than guarded**, because a threadgroup that
 /// overhangs the matrix must still read bytes the matrix owns: reading row
@@ -306,16 +310,18 @@ DEQUANTISE_HALF_KERNEL(dequantise_half_q6_K, decodeQ6_K)
 /// discards, where reading past the tensor is a fault. `spare` is the largest
 /// offset from `base` that is still a row, and `base < rowCount` is the caller's
 /// guard, so it never underflows.
+template <int R>
 struct MLXRowBases {
-    device const uchar *row[MLX_ROWS_PER_SIMDGROUP];
-    uint groupBase[MLX_ROWS_PER_SIMDGROUP];
+    device const uchar *row[R];
+    uint groupBase[R];
 };
 
-inline MLXRowBases mlx_row_bases(device const uchar *weightBytes,
-                                 constant GEMVParams &p, uint base) {
-    MLXRowBases bases;
+template <int R>
+inline MLXRowBases<R> mlx_row_bases(device const uchar *weightBytes,
+                                    constant GEMVParams &p, uint base) {
+    MLXRowBases<R> bases;
     const uint spare = p.rowCount - 1 - base;
-    for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {
+    for (short r = 0; r < R; ++r) {
         const uint row = base + min((uint)r, spare);
         bases.row[r] = weightBytes + p.weightOffset + (ulong)row * p.rowStride;
         bases.groupBase[r] = row * p.groupsPerRow;
@@ -324,7 +330,7 @@ inline MLXRowBases mlx_row_bases(device const uchar *weightBytes,
 }
 
 /// MLX needs the two sibling planes as well, so its kernels take three buffers.
-#define GEMV_MLX_KERNEL(name, decoder)                                              \
+#define GEMV_MLX_KERNEL(name, decoder, R)                                           \
     kernel void name(                                                               \
         device const uchar *weightBytes [[buffer(0)]],                              \
         device const float *x [[buffer(1)]],                                        \
@@ -336,21 +342,18 @@ inline MLXRowBases mlx_row_bases(device const uchar *weightBytes,
         uint group [[threadgroup_position_in_grid]],                                \
         uint simdgroup [[simdgroup_index_in_threadgroup]],                          \
         uint lane [[thread_index_in_simdgroup]]) {                                  \
-        const uint base =                                                           \
-            (group * ROWS_PER_THREADGROUP + simdgroup) * MLX_ROWS_PER_SIMDGROUP;    \
+        const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * (R);         \
         if (base >= p.rowCount) { return; }                                         \
-        const MLXRowBases bases = mlx_row_bases(weightBytes, p, base);              \
-        DotSink sinks[MLX_ROWS_PER_SIMDGROUP];                                      \
-        for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {                        \
-            sinks[r] = DotSink{x, 0.0f};                                            \
-        }                                                                           \
+        const MLXRowBases<R> bases = mlx_row_bases<R>(weightBytes, p, base);        \
+        DotSink sinks[R];                                                           \
+        for (short r = 0; r < (R); ++r) { sinks[r] = DotSink{x, 0.0f}; }            \
         for (uint u = lane; u < p.unitsPerRow; u += 32) {                           \
-            for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {                    \
+            for (short r = 0; r < (R); ++r) {                                       \
                 decoder(bases.row[r], scales, biases, bases.groupBase[r],           \
                         p.groupSize, u, sinks[r]);                                  \
             }                                                                       \
         }                                                                           \
-        for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {                        \
+        for (short r = 0; r < (R); ++r) {                                           \
             const float total = simd_sum(sinks[r].total);                           \
             const uint row = base + (uint)r;                                        \
             if (lane == 0 && row < p.rowCount) {                                    \
@@ -370,7 +373,7 @@ inline MLXRowBases mlx_row_bases(device const uchar *weightBytes,
 /// partials in index order, so a threadgroup of another width computes a
 /// different normalisation, and this file's whole claim is that the fold
 /// changes no bit. See ``Normalisation.h``.
-#define GEMV_MLX_NORM_KERNEL(name, decoder)                                         \
+#define GEMV_MLX_NORM_KERNEL(name, decoder, R)                                      \
     kernel void name(                                                               \
         device const uchar *weightBytes [[buffer(0)]],                              \
         device const float *x [[buffer(1)]],                                        \
@@ -388,21 +391,20 @@ inline MLXRowBases mlx_row_bases(device const uchar *weightBytes,
         const float scale = rms_scale(                                              \
             rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),        \
             p.columns, p.epsilon);                                                  \
-        const uint base =                                                           \
-            (group * ROWS_PER_THREADGROUP + simdgroup) * MLX_ROWS_PER_SIMDGROUP;    \
+        const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * (R);         \
         if (base >= p.rowCount) { return; }                                         \
-        const MLXRowBases bases = mlx_row_bases(weightBytes, p, base);              \
-        NormDotSink sinks[MLX_ROWS_PER_SIMDGROUP];                                  \
-        for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {                        \
+        const MLXRowBases<R> bases = mlx_row_bases<R>(weightBytes, p, base);        \
+        NormDotSink sinks[R];                                                       \
+        for (short r = 0; r < (R); ++r) {                                           \
             sinks[r] = NormDotSink{x, gain, scale, p.hasGain, 0.0f};                \
         }                                                                           \
         for (uint u = lane; u < p.unitsPerRow; u += 32) {                           \
-            for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {                    \
+            for (short r = 0; r < (R); ++r) {                                       \
                 decoder(bases.row[r], scales, biases, bases.groupBase[r],           \
                         p.groupSize, u, sinks[r]);                                  \
             }                                                                       \
         }                                                                           \
-        for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {                        \
+        for (short r = 0; r < (R); ++r) {                                           \
             const float total = simd_sum(sinks[r].total);                           \
             const uint row = base + (uint)r;                                        \
             if (lane == 0 && row < p.rowCount) {                                    \
@@ -439,10 +441,10 @@ inline MLXRowBases mlx_row_bases(device const uchar *weightBytes,
                 sink);                                                              \
     }
 
-GEMV_MLX_KERNEL(gemv_mlx4, decodeMLX4)
-GEMV_MLX_KERNEL(gemv_mlx8, decodeMLX8)
-GEMV_MLX_NORM_KERNEL(gemv_mlx4_norm, decodeMLX4)
-GEMV_MLX_NORM_KERNEL(gemv_mlx8_norm, decodeMLX8)
+GEMV_MLX_KERNEL(gemv_mlx4, decodeMLX4, MLX4_ROWS_PER_SIMDGROUP)
+GEMV_MLX_KERNEL(gemv_mlx8, decodeMLX8, MLX8_ROWS_PER_SIMDGROUP)
+GEMV_MLX_NORM_KERNEL(gemv_mlx4_norm, decodeMLX4, MLX4_ROWS_PER_SIMDGROUP)
+GEMV_MLX_NORM_KERNEL(gemv_mlx8_norm, decodeMLX8, MLX8_ROWS_PER_SIMDGROUP)
 DEQUANTISE_MLX_KERNEL(dequantise_mlx4, decodeMLX4)
 DEQUANTISE_MLX_KERNEL(dequantise_mlx8, decodeMLX8)
 DEQUANTISE_MLX_HALF_KERNEL(dequantise_half_mlx4, decodeMLX4)
