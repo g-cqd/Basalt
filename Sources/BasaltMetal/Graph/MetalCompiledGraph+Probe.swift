@@ -124,6 +124,103 @@ extension MetalCompiledGraph {
         return orderings.enumerated().map { (best[$0.offset], runs($0.element).count) }
     }
 
+    /// Minimum device seconds for this region with each of `dropping`'s barrier
+    /// sets left out, raced pass by pass.
+    ///
+    /// **The schedule term is not spread evenly over the boundaries, and this is
+    /// what says where it is.** ``raceOrderings(_:cache:passes:warm:)`` prices
+    /// every barrier against none of them and divides, which gives a *mean* —
+    /// 6.2 µs on `mlx-qwen`. That mean is the wrong number to plan with: a
+    /// barrier drains whatever is in flight, so one standing after a group of
+    /// six threadgroups cannot cost what one standing after a hundred and fifty
+    /// does, and a fold aimed at the cheap one buys a fraction of what the
+    /// arithmetic promised. Folding the three bias adds away removed 24 of 265
+    /// boundaries — 9% of them — and moved the region by about 1%.
+    ///
+    /// So a caller names a *class* of boundary, gets every instance of it
+    /// dropped at once, and reads the difference. A region is twenty-four
+    /// identical blocks, so one boundary per block is twenty-four of them
+    /// together, which is the smallest quantity this machine will resolve.
+    ///
+    /// **What comes back is the barrier and the overlap together, on purpose.**
+    /// A dropped barrier does not merely stop costing; it also lets the two
+    /// groups it separated run at once. That sum is what merging the two levels
+    /// would actually be worth, which is the question a fold is asking, and it
+    /// is why this is the right instrument for it rather than an overstatement.
+    ///
+    /// Wrong on purpose in the same way ``Ordering/none`` is: a region missing a
+    /// barrier reads buffers before the launches that fill them.
+    ///
+    /// **The region is encoded `repeats` times into one submission, and that is
+    /// the difference between this reading something and reading noise.** A
+    /// class of boundary is twenty-four instances of about six microseconds
+    /// against a seven-millisecond region — two parts in a thousand, where two
+    /// consecutive minima of this machine differ by ten. More passes do not fix
+    /// that: a minimum converges on the floor slowly and both arms have their
+    /// own. Encoding the whole group list eight times multiplies the *effect* by
+    /// eight while the submission's own overhead stays where it was, and at
+    /// twenty-one passes that is enough to put every class above zero.
+    ///
+    /// The repeats compute nonsense on top of nonsense — the ring does not
+    /// advance and each pass overwrites the last — which this probe was already
+    /// doing, and every arm is repeated identically.
+    ///
+    /// - Parameter dropping: one set of group indices per arm; the barrier that
+    ///   would follow each named group is not encoded. An empty set is the
+    ///   control, and callers should include one.
+    /// - Returns: seconds for the whole submission, `repeats` regions and all.
+    /// - Complexity: `passes` submissions of `repeats` regions per arm.
+    func raceBoundaries(
+        dropping: [Set<Int>], cache: MetalKeyValueCache?, passes: Int = 21, warm: Int = 2,
+        repeats: Int = 8
+    ) throws(EngineError) -> [Double] {
+        let plans = try plan(over: cache)
+        patch(plans: plans, capacity: UInt32(cache?.shape.capacity ?? 0))
+        let complete = MetalStepEncoding.plan(
+            program.steps, context: context, buffers: program.buffers,
+            constants: program.constantOffsets, eliding: false)
+        let residency = Residency(cache)
+        let groups = program.groups
+        var best = [Double](repeating: .infinity, count: dropping.count)
+        for pass in 0..<(passes + warm) {
+            for (arm, omitted) in dropping.enumerated() {
+                guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
+                    let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
+                else {
+                    throw refusal("the queue refused a command encoder for a probe")
+                }
+                for repetition in 0..<Swift.max(repeats, 1) {
+                    for (position, group) in groups.enumerated() {
+                        for index in group {
+                            encode(index, on: encoder, residency: residency, using: complete)
+                        }
+                        // The join between two repetitions keeps its barrier
+                        // whatever the arm says, so an arm that drops the last
+                        // group's boundary is not also dropping a barrier the
+                        // control has.
+                        guard position + 1 < groups.count else { continue }
+                        guard !omitted.contains(position) else { continue }
+                        encoder.memoryBarrier(scope: .buffers)
+                    }
+                    if repetition + 1 < Swift.max(repeats, 1) {
+                        encoder.memoryBarrier(scope: .buffers)
+                    }
+                }
+                encoder.endEncoding()
+                commands.commit()
+                commands.waitUntilCompleted()
+                if let error = commands.error {
+                    throw refusal("a probe submission failed: \(error.localizedDescription)")
+                }
+                if pass >= warm {
+                    best[arm] = Swift.min(
+                        best[arm], Swift.max(commands.gpuEndTime - commands.gpuStartTime, 0))
+                }
+            }
+        }
+        return best
+    }
+
     /// Minimum device seconds for each of `arms`, submitted pass by pass.
     ///
     /// **Two whole regions, alternated in one window.** A build decision — a

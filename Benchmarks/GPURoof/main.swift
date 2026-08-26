@@ -477,6 +477,20 @@ func run() {
         roofRows(pRowsU4, rowCount: 65536, unitsPerRow: 2048, unitBytes: 4, label: "rows uchar4 64K x 8K")
         roofRows(pRowsU4, rowCount: 262_144, unitsPerRow: 512, unitBytes: 4, label: "rows uchar4 256K x 2K")
 
+        // **How much of this machine one threadgroup can reach**, which is the
+        // whole price of a fused block. Metal has no grid-wide barrier, so a
+        // kernel that computes a transformer block from its normalisation to its
+        // residual — where attention must not read a cache plane before the
+        // append has finished writing it — can synchronise only inside a
+        // threadgroup. One threadgroup is one core, and the sweep below says
+        // what that costs against the whole part. 64 MB rather than 512 so the
+        // narrow end finishes.
+        report("")
+        report("== read roof against threadgroup count (64 MB, cold) ==")
+        for threads in [256, 512, 1024, 2048, 4096, 8192, 32768, 131_072] {
+            roofFlat(bytes: 64 * 1_048_576, unitBytes: 16, label: "flat uint4", threads: threads)
+        }
+
         report("")
         report("== launch and barrier pricing (empty kernel) ==")
         func priceLaunches(_ count: Int, barriers: Bool) -> Double {

@@ -353,6 +353,158 @@ struct MetalDecodeScheduleTests {
                 + "\(Self.rounded(raced[1] / raced[0], 4))x")
     }
 
+    /// What each *kind* of boundary in a block is worth, by dropping every
+    /// instance of it at once.
+    ///
+    /// **The deliverable is which levels are worth attacking**, and the mean
+    /// boundary cost cannot say. A block is ten groups and they are wildly
+    /// unequal — a lone normalisation of one threadgroup, two projections of a
+    /// hundred and fifty-two — so the barrier after each of them drains a
+    /// different amount of machine. A fold aimed at the wrong one buys a
+    /// fraction of what `(scoped − none) / boundaries` promises, which is what
+    /// the bias fold found the expensive way.
+    ///
+    /// Boundaries are classed by what the group *before* them holds, because
+    /// that is what a barrier drains. Two groups of the same signature in one
+    /// block — the two lone normalisations, the two lone projections, the split
+    /// and the combine — are one class here, which is a loss of resolution
+    /// bought deliberately: the effect at 24 instances is already near the noise
+    /// floor and halving it would put it under.
+    private func boundaryPrices(model name: String, context: Int) async throws -> String? {
+        guard let (compiled, cache) = try await compile(model: name, context: context) else {
+            return nil
+        }
+        let program = compiled.program
+        let groups = program.groups
+        // The signature of the group a boundary follows: what it launches and
+        // how wide. The last group has no boundary after it.
+        func signature(_ group: Range<Int>) -> String {
+            let kinds = group.map { program.steps[$0].category.rawValue }.sorted()
+            var counted: [String] = []
+            for kind in kinds {
+                if counted.last?.hasSuffix(kind) == true { continue }
+                let repeats = kinds.filter { $0 == kind }.count
+                counted.append(repeats == 1 ? kind : "\(repeats)x\(kind)")
+            }
+            return counted.joined(separator: "+")
+        }
+        var classes: [String: (positions: Set<Int>, threadgroups: Int)] = [:]
+        for (position, group) in groups.enumerated() where position + 1 < groups.count {
+            let width = group.reduce(0) {
+                $0 + program.steps[$1].threadgroups.width * program.steps[$1].threadgroups.height
+            }
+            var entry = classes[signature(group)] ?? ([], 0)
+            entry.positions.insert(position)
+            entry.threadgroups += width
+            classes[signature(group)] = entry
+        }
+        // Largest class first, so the arms that can move the clock are read
+        // before the ones that cannot.
+        let names = classes.keys.sorted { (classes[$0]?.positions.count ?? 0)
+            > (classes[$1]?.positions.count ?? 0) }
+        let arms: [Set<Int>] = [[]] + names.map { classes[$0]?.positions ?? [] }
+            + [Set(0..<Swift.max(groups.count - 1, 0))]
+        let repeats = 8
+        let raced = try compiled.raceBoundaries(
+            dropping: arms, cache: cache, passes: 21, repeats: repeats)
+        let control = raced[0]
+        // Per region, so the figures read against everything else this suite
+        // prints; the microseconds below are already per boundary per region.
+        func each(_ arm: Int, _ instances: Int) -> String {
+            Self.rounded(
+                (control - raced[arm]) * 1e6 / Double(instances * repeats), 2)
+        }
+        var lines = [
+            "\(name) @ \(context): what each class of boundary is worth, dropped together "
+                + "(\(repeats) regions a submission)",
+            "  all barriers held          \(Self.ms(control / Double(repeats))) ms a region   "
+                + "(\(groups.count - 1) boundaries)",
+        ]
+        for (index, key) in names.enumerated() {
+            guard let entry = classes[key] else { continue }
+            let held = Self.pad(Self.ms(raced[index + 1] / Double(repeats)) + " ms", 12)
+            let saved = Self.pad(
+                Self.ms((control - raced[index + 1]) / Double(repeats)) + " ms saved", 18)
+            lines.append(
+                "  \(Self.pad("after " + key, 27))\(held)\(saved)"
+                    + "\(Self.pad("\(entry.positions.count) dropped", 14))"
+                    + "\(each(index + 1, entry.positions.count)) us each, "
+                    + "after \(entry.threadgroups / entry.positions.count) threadgroups")
+        }
+        let last = raced.count - 1
+        let held = Self.pad(Self.ms(raced[last] / Double(repeats)) + " ms", 12)
+        let saved = Self.pad(
+            Self.ms((control - raced[last]) / Double(repeats)) + " ms saved", 18)
+        lines.append(
+            "  every barrier dropped      \(held)\(saved)"
+                + "\(Self.pad("\(groups.count - 1) dropped", 14))"
+                + "\(each(last, groups.count - 1)) us each")
+        return lines.joined(separator: "\n")
+    }
+
+    @Test("which of a block's boundaries the schedule term is actually in")
+    func boundaryClasses() async throws {
+        for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+            guard let report = try await boundaryPrices(model: name, context: 800) else { continue }
+            print("[boundary classes]\n\(report)")
+        }
+    }
+
+    /// The region's time as the boundaries are thinned, one in `k` kept.
+    ///
+    /// **The ceiling on any fusion that spans levels, and it is measured rather
+    /// than argued.** A kernel that computed a whole block would remove nine of
+    /// the ten boundaries inside it; one in ten kept is that region, given credit
+    /// for perfect overlap between everything the fusion swallowed and charged
+    /// nothing for the threadgroup memory, the registers or the global
+    /// synchronisation a real one would need. So whatever this says at `k = 10`
+    /// is *more* than a block megakernel could win, and if that is small the
+    /// question is closed without writing one.
+    ///
+    /// The sweep is here rather than a single point because the shape matters:
+    /// if the curve is linear in the boundaries removed then the schedule term
+    /// really is a per-boundary tax and any fold pays its share, and if it is
+    /// convex then most of the 20% lives in overlap between dispatches that no
+    /// legal schedule may overlap at all.
+    private func thinning(model name: String, context: Int) async throws -> String? {
+        guard let (compiled, cache) = try await compile(model: name, context: context) else {
+            return nil
+        }
+        let boundaries = Swift.max(compiled.program.groups.count - 1, 1)
+        let steps = [1, 2, 3, 5, 10, 20, boundaries]
+        // Keep every `k`-th boundary and drop the rest.
+        let arms = steps.map { k in
+            Set((0..<boundaries).filter { ($0 + 1) % k != 0 })
+        }
+        let repeats = 8
+        let raced = try compiled.raceBoundaries(
+            dropping: arms, cache: cache, passes: 21, repeats: repeats)
+        let control = raced[0]
+        var lines = [
+            "\(name) @ \(context): the region as its \(boundaries) boundaries are thinned",
+            "  kept  boundaries  ms a region   saved     % of shipping",
+        ]
+        for (index, k) in steps.enumerated() {
+            let kept = (0..<boundaries).filter { ($0 + 1) % k == 0 }.count
+            let seconds = raced[index] / Double(repeats)
+            let saved = (control - raced[index]) / Double(repeats)
+            lines.append(
+                "  \(Self.pad("1/\(k)", 6))\(Self.pad("\(kept)", 12))"
+                    + "\(Self.pad(Self.ms(seconds) + " ms", 14))"
+                    + "\(Self.pad(Self.ms(saved) + " ms", 10))"
+                    + "\(Self.rounded(saved / control * Double(repeats) * 100, 1))%")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    @Test("what any fusion spanning whole levels could win, before it is written")
+    func boundaryThinning() async throws {
+        for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+            guard let report = try await thinning(model: name, context: 800) else { continue }
+            print("[boundary thinning]\n\(report)")
+        }
+    }
+
     @Test("what a decode step's groups cost, and what no barriers would cost")
     func schedule() async throws {
         var reported = false
