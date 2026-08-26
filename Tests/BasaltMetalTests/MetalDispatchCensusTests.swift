@@ -140,6 +140,56 @@ struct MetalDispatchCensusTests {
         #expect(derived.groups == MetalDispatchCensusTests.prefillGroups)
     }
 
+    /// Whether the census has reached the point where an indirect command buffer
+    /// would pay.
+    ///
+    /// **The break-even is a ratio, not a group count, and this suite used to
+    /// carry the wrong shape of it.** The figure quoted everywhere was "254
+    /// groups", from dividing a measured 734 µs of ICB host saving by ~2.9 µs of
+    /// extra barrier per group. But 734 µs is not a property of the ICB — it is
+    /// what the ICB saved on the *452 launches* the region had when it was
+    /// measured. Host encode scales with launches and the barrier penalty with
+    /// groups, so what decides it is `launches / groups`:
+    ///
+    ///     encoder host   1.301 ms / 452 launches  = 2.88 µs a launch
+    ///     ICB host       0.567 ms left over
+    ///     extra device   5.2 − 2.3 µs a boundary  = 2.9 µs a group
+    ///
+    /// Reading the whole 0.567 ms as per-group gives the most favourable model
+    /// the earlier measurement supports, `2.88·L − 4.47·G`, and that needs
+    /// `L / G ≥ 1.552`. It reproduces the −316 µs actually measured at 452/362,
+    /// which is what makes it a model of something rather than a fit.
+    ///
+    /// **The region is at 1.498, so the answer is still no** — by about 37 µs of
+    /// a 6.5 ms token, against 316 µs when the ICB was last reverted. Each fold
+    /// has moved it the right way, because removing `k` launches with their `k`
+    /// barriers raises the ratio whenever there are more launches than groups:
+    /// 1.249, 1.271, 1.397, 1.498.
+    ///
+    /// Asserted as an inequality so that the day a fold crosses it, this fails
+    /// and says so — which is the only way a threshold like this stays true. The
+    /// ICB is otherwise solved; see ``MetalCompiledGraph``.
+    @Test("the census has not yet reached the indirect command buffer's break-even")
+    func indirectCommandBufferIsStillNotWorthIt() {
+        let ratio = Double(Self.decodeSteps) / Double(Self.decodeGroups)
+        // Printed in thousandths rather than formatted: `String(format:)` is an
+        // unsafe construct under this package's strict memory safety, and a
+        // integer division says the same thing.
+        let thousandths = Self.decodeSteps * 1000 / Self.decodeGroups
+        print(
+            "[census] decode  \(Self.decodeSteps)/\(Self.decodeGroups) = \(thousandths)/1000 "
+                + "launches a group, break-even 1552/1000")
+        #expect(ratio < Self.indirectBreakEvenRatio)
+        // Not vacuous, and not a wide margin either: the region is within four
+        // percent of the threshold, which is why the arithmetic above is written
+        // out rather than left as a remembered number.
+        #expect(ratio > 1.4)
+    }
+
+    /// `launches / groups` at which an indirect command buffer stops losing,
+    /// under the most favourable reading of the measurement that reverted it.
+    static let indirectBreakEvenRatio = 1.552
+
     /// Launches a thirty-layer decode step encodes.
     ///
     /// **422 before the normalisations were folded into their projections**,

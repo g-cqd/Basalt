@@ -272,30 +272,63 @@ public final class MetalCompiledGraph: CompiledGraph {
     /// fifths serial, and what the concurrent encoder buys is removed barriers
     /// rather than a flat command stream.
     ///
-    /// ### Where that number stands now, and what is left
+    /// ### Where that number stands now, and why "254 groups" was the wrong shape
     ///
-    /// **302**, and the break-even is near 254. Two folds have taken it there:
-    /// the residual-and-normalisation pair, and
-    /// ``MetalGraphFusion/Fold/Kind/rotatedAppend``, which folds a block's key
-    /// rotation into the cache append that stores it. Sixty groups remain, and
-    /// they are in one place — a normalisation replicated into the projections
-    /// that read it, which ``MetalFoldPricingTests`` prices at 361 launches in
-    /// **241** groups without any further fold. That is under break-even, and it
-    /// is the whole of what the ICB is waiting for.
+    /// The census has reached **361 launches in 241 groups**, from 452 in 362
+    /// when the ICB was last measured. Three folds took it there: the
+    /// residual-and-normalisation pair, ``MetalGraphFusion/Fold/Kind/rotatedAppend``,
+    /// and ``MetalGraphFusion/Fold/Kind/normalisedProjection``. 241 is under the
+    /// 254 this file has been quoting — **and the ICB still does not pay, because
+    /// 254 was an absolute threshold derived from a saving that is not absolute.**
     ///
-    /// **The query rotation is not part of it, and that is worth recording
-    /// because it looks as though it should be.** Folding it into the reduction
+    /// The threshold came from dividing a measured 734 µs of host saving by
+    /// ~2.9 µs of extra barrier per group. But that 734 µs is not a property of
+    /// the ICB; it is what the ICB saved *on 452 launches*. Host encode scales
+    /// with launches and the barrier penalty with groups, so the break-even is a
+    /// **ratio**, and every term of it is in the numbers already measured here:
+    ///
+    ///     encoder host   1.301 ms / 452 launches   = 2.88 µs a launch
+    ///     ICB host       0.567 ms                  = what is left after
+    ///     extra device   5.2 - 2.3 µs a boundary   = 2.9 µs a group
+    ///
+    /// Net = 2.88·launches − 2.9·groups − (whatever of the 0.567 ms is fixed
+    /// rather than per-group). Both readings of that residual reproduce the
+    /// −316 µs actually measured at 452/362, and they bracket today:
+    ///
+    ///     all of it per-group   net = 2.88·L − 4.47·G   →  −37 µs at 361/241
+    ///     all of it fixed       net = 2.88·L − 2.9·G − 568 µs  →  −227 µs
+    ///
+    /// So the ICB is somewhere between a wash and a clear loss, and it was not
+    /// rebuilt on the strength of that. As a ratio the break-even is
+    /// `launches / groups ≥ 1.55` at best; the region is at 1.50.
+    ///
+    /// **The direction of travel is right, which is why this is a near miss
+    /// rather than a dead end.** Removing `k` launches together with their `k`
+    /// barriers *raises* `L/G` whenever `L > G`, so each fold has helped:
+    /// 1.249 at 452/362, 1.271 at 422/332, 1.397 at 422/302, 1.498 now. What
+    /// would finish it is a fold that removes a barrier without removing a
+    /// launch, and there is no such thing here — a barrier exists because of a
+    /// launch's dependencies — or a cheaper way to state the ordering than
+    /// either `setBarrier` or one execution range per group, which is the thing
+    /// two attempts already failed to find.
+    ///
+    /// **The query rotation would move it backwards, and that is worth recording
+    /// because it looks as though it should help.** Folding it into the reduction
     /// removes thirty launches and no barriers at all: it and the key rotation
     /// are independent, so they share a group, and emptying one half leaves the
     /// other holding it. Only the key half empties the group, because what is
-    /// left of it then joins the append it has come to depend on.
+    /// left of it then joins the append it has come to depend on. Thirty fewer
+    /// launches at the same group count is `L/G` **1.373**, further from
+    /// break-even than today — so the one fold still on the table is a host-encode
+    /// win that costs the ICB its case.
     ///
     /// Nothing else
     /// about it needs solving: the constants are already in a buffer, residency
     /// is one `MTLResidencySet` handed to the command buffer, and an argument a
     /// kernel declares but a step does not bind — a GEMV's absent residual at
-    /// index 6 — only needs a placeholder buffer, since an index no step names
-    /// is an index no kernel reads.
+    /// index 6, or a normalising twin's absent gain at index 7 — only needs a
+    /// placeholder buffer, since an index no step names is an index no kernel
+    /// reads.
     ///
     /// - Returns: what the GPU's own clock says the submission took, and what
     ///   the host spent describing it, so a caller can tell the three terms of a
