@@ -154,11 +154,6 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case attentionFloat16 = "attention_split_f16"
     case attentionFloat32 = "attention_split_f32"
     case attentionCombine = "attention_combine"
-    /// The same reduction over *one* chunk, normalising as it writes — so the
-    /// combine that would have reduced its single record does not exist, and
-    /// neither does the boundary between them. See `Attention.metal`.
-    case attentionSingleFloat16 = "attention_single_f16"
-    case attentionSingleFloat32 = "attention_single_f32"
 
     // The same contraction on the matrix units, for a chunk of positions rather
     // than one. A different kernel and not a wider dispatch of the two above:
@@ -196,7 +191,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// a 2x2 arrangement over a 64x64 tile, and the flash attention kernel runs
     /// 128 as four simdgroups of eight query rows each. The dequantise kernels
     /// are flat and 256 is simply a good occupancy. The fused kernels are 256
-    /// for the first reason again: `rms_norm` and the four split attention
+    /// for the first reason again: `rms_norm` and the two split attention
     /// kernels carve threadgroup memory by simdgroup and assume eight of them.
     var threadsPerThreadgroup: Int {
         switch self {

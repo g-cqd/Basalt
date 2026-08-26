@@ -186,13 +186,16 @@ extension MetalGraphBuilder {
         // **The split exists because a decode step has too few threadgroups, and
         // a batch does not.** One threadgroup per (position, query head) is nine
         // of them at one token on a GPU with tens of cores, which is why the
-        // cached positions are cut eight ways there. At 512 positions the same
+        // cached positions are cut four ways there. At 512 positions the same
         // arrangement is already 4608 threadgroups, so splitting again would
         // multiply the partials — 512 · 9 · 8 · 66 floats is 9.7 MB per block,
         // 292 MB across the model — to subdivide work that is not short of
         // parallelism. The chunk count is therefore a property of the node's own
         // width rather than a constant.
         let chunks = tokens == 1 ? AttentionParams.chunks.withLock({ $0 }) : 1
+        // One record of `headDimension + 2` floats per (token, head, chunk): the
+        // chunk's weighted sum, then its own maximum and denominator.
+        let partials = try scratch(elements: tokens * heads * chunks * (headDimension + 2))
         let parameters = AttentionParams(
             headCount: UInt32(heads), keyValueHeadCount: UInt32(keyValueHeads),
             headDimension: UInt32(headDimension), length: 0, tokenCount: UInt32(tokens),
@@ -203,32 +206,6 @@ extension MetalGraphBuilder {
         let scratchBytes =
             (headDimension * (1 + Self.simdgroupsPerThreadgroup)
                 + 2 * Self.simdgroupsPerThreadgroup) * MemoryLayout<Float>.stride
-        // **One chunk needs no combine, and this is the branch that says so.**
-        // The combine reduces `chunkCount` records; at one record it evaluates
-        // `fma(x, exp(0), 0)` and divides, which is a division — so
-        // `attention_single` does it in the epilogue that produced the record,
-        // bit for bit, and the block loses a launch and a level rather than only
-        // a launch. See `Attention.metal`.
-        guard chunks > 1 else {
-            let output = try activation(node.output)
-            steps.append(
-                MetalGraphStep(
-                    kernel: .attentionSingle,
-                    bindings: [
-                        queries, MetalGraphStep.Binding(.cacheKeys, at: 1),
-                        MetalGraphStep.Binding(.cacheValues, at: 2),
-                        MetalGraphStep.Binding(.buffer(output), at: 3),
-                    ],
-                    payload: .attention(parameters), payloadIndex: 4,
-                    threadgroups: MTLSize(width: heads, height: tokens, depth: 1),
-                    writes: [.buffer(output)], scratch: .fixed(scratchBytes),
-                    layer: layer))
-            return
-        }
-
-        // One record of `headDimension + 2` floats per (token, head, chunk): the
-        // chunk's weighted sum, then its own maximum and denominator.
-        let partials = try scratch(elements: tokens * heads * chunks * (headDimension + 2))
         steps.append(
             MetalGraphStep(
                 kernel: .attention,

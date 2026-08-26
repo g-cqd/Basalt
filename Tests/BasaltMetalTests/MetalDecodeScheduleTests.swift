@@ -540,10 +540,8 @@ struct MetalDecodeScheduleTests {
     /// **The old sweep charged the combine to neither arm.** It read the
     /// reduction's share against the split's own grid and concluded eight, which
     /// is the best split — and the split is not the unit. A chunk count also
-    /// decides whether the block has a combining launch and the barrier in front
-    /// of it, and at one chunk it has neither, because `attention_single`
-    /// normalises in the epilogue that produced the record. So this prints, per
-    /// arm, the three terms that actually trade against each other:
+    /// fixes how many records the combine walks serially in nine threadgroups. So
+    /// this prints, per arm, the three terms that actually trade:
     ///
     /// * **split + combine**, the dispatches alone with every barrier still
     ///   standing — `whole` minus the region with the reduction's launches
@@ -551,11 +549,21 @@ struct MetalDecodeScheduleTests {
     /// * **+ boundary**, the same removal with the survivors re-cut, which also
     ///   credits the barriers those launches were forcing. The difference
     ///   between the two columns *is* the boundary term;
-    /// * the whole region, four builds submitted alternately, which is the only
-    ///   number that decides anything.
+    /// * the whole region, one build per count submitted alternately, which is
+    ///   the only number that decides anything.
+    ///
+    /// **The one-chunk arm here is not the one-chunk arm that was measured.**
+    /// Reducing a single record is dividing by it, so a variant that normalised
+    /// in the split's own epilogue needed no combine and no barrier — 314
+    /// launches in 218 groups against 338 in 242, a whole level off every block.
+    /// It lost by 28% at 800 positions and was reverted; see
+    /// ``AttentionParams/chunks``. What one chunk costs *here* is that arm plus
+    /// the combine it no longer had, so the column below understates it, and it
+    /// still loses.
     private func chunkTrade(model name: String, context: Int, counts: [Int]) async throws
         -> String?
     {
+        let shipping = AttentionParams.chunks.withLock { $0 }
         var arms: [(region: MetalCompiledGraph, cache: MetalKeyValueCache)] = []
         var shares: [(dispatches: Double, folded: Double, whole: Double)] = []
         for count in counts {
@@ -563,7 +571,7 @@ struct MetalDecodeScheduleTests {
             guard let built = try await compile(model: name, context: context) else { return nil }
             arms.append((region: built.compiled, cache: built.cache))
         }
-        AttentionParams.chunks.withLock { $0 = 8 }
+        AttentionParams.chunks.withLock { $0 = shipping }
         for arm in arms {
             let whole = try arm.region.probeDeviceSeconds(
                 omitting: [], cache: arm.cache, iterations: 16)
@@ -579,10 +587,12 @@ struct MetalDecodeScheduleTests {
         // differ by a few percent and nine passes of this machine spread wider
         // than that.
         let raced = try MetalCompiledGraph.race(arms, passes: 41)
-        let blocks = Double(arms[0].region.program.steps.count(where: { $0.category == .gemv }))
+        // Ratios against the count this engine ships, so a reader sees what
+        // moving off it would cost rather than a ratio against the sweep's edge.
+        let reference = counts.firstIndex(of: shipping).map { raced[$0] } ?? raced[0]
         var lines = [
             "\(name) @ \(context): the chunk count, priced as split + combine + boundary",
-            "  chunks  launches  groups   split+combine   +boundary   region      vs 8",
+            "  chunks  launches  groups   split+combine   +boundary   region      vs \(shipping)",
         ]
         for (index, count) in counts.enumerated() {
             let program = arms[index].region.program
@@ -592,18 +602,26 @@ struct MetalDecodeScheduleTests {
                     + "\(Self.pad(Self.ms(shares[index].dispatches) + " ms", 16))"
                     + "\(Self.pad(Self.ms(shares[index].folded) + " ms", 12))"
                     + "\(Self.pad(Self.ms(raced[index]) + " ms", 12))"
-                    + "\(Self.rounded(raced[counts.count - 1] / raced[index], 4))x")
+                    + "\(Self.rounded(reference / raced[index], 4))x")
         }
-        _ = blocks
         return lines.joined(separator: "\n")
     }
 
     @Test("what the attention chunk count costs the region, combine and barrier included")
     func attentionChunkTrade() async throws {
-        for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
-            guard let report = try await chunkTrade(model: name, context: 800, counts: [1, 2, 4, 8])
-            else { continue }
-            print("[chunk trade]\n\(report)")
+        // Both ends of the sweep the old constant was chosen across. The
+        // benchmark decodes after a 795-token prompt, so 800 is the operating
+        // point; 64 is where the old note said eight was wrong by half a
+        // millisecond, and a constant that wins one and loses the other is not a
+        // constant.
+        for context in [64, 800] {
+            for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+                guard
+                    let report = try await chunkTrade(
+                        model: name, context: context, counts: [1, 2, 4, 8, 16])
+                else { continue }
+                print("[chunk trade]\n\(report)")
+            }
         }
     }
 

@@ -203,48 +203,48 @@ struct AttentionParams: Sendable {
 
     /// Threadgroups the cached positions are split across.
     ///
-    /// **Eight, and the number is a measurement rather than a guess.** A decode
-    /// step has one token, so one threadgroup per query head is nine of them for
-    /// this model — on a GPU with tens of cores, and the reduction measured
-    /// 8 GB/s against a 68 GB/s roof at that shape, which is latency, not
-    /// bandwidth. Eight chunks makes it 72 threadgroups. It is fixed rather
-    /// than chosen per token because the grid is resolved when the region is
-    /// compiled, and an empty chunk costs one threadgroup that reads its
-    /// parameters and returns.
+    /// **Four, and the number that used to be here was eight because it was read
+    /// off the wrong instrument.** A decode step has one token, so one
+    /// threadgroup per query head is nine of them for this model — on a GPU with
+    /// tens of cores, and the reduction measured 8 GB/s against a 68 GB/s roof at
+    /// that shape, which is latency, not bandwidth. Splitting the positions fixes
+    /// that. How far to split it was settled by sweeping the split kernel's own
+    /// share, which charged the combining launch to neither arm and gave eight:
     ///
-    /// **Overridable so the number can be re-measured against a long context,
-    /// which is where it was never taken.** `MetalDecodeAttributionTests` puts
-    /// the reduction at 28–34% of a SmolLM2 Q4_0 decode step's device time at
-    /// 800 cached positions, for 3% of the bytes the step reads — 1.34 ms
-    /// against the 0.30 ms its 18.4 MB of keys and values cost at the 62.4 GB/s
-    /// roof `GPURoof` measures. That is **13.8 GB/s, 22% of roof**, and it is
-    /// the worst-performing kernel in the engine by a wide margin.
+    ///     chunks                8      16      32     (SmolLM2 Q4_0, split alone)
+    ///     64 cached positions  0.928   0.495   0.414
+    ///     800                  1.338   1.558   2.903
     ///
-    /// **Raising it does not fix that, and the sweep says why.** Attention's
-    /// share, SmolLM2 Q4_0, milliseconds:
+    /// **A chunk count is not a property of one kernel.** It also fixes how many
+    /// records the combine reduces serially in `heads × tokens` threadgroups, and
+    /// — at one chunk — whether the combine and the barrier in front of it exist
+    /// at all. So the comparison that decides it is split *plus* combine *plus*
+    /// boundary, which only a whole region can take:
+    /// ``MetalDecodeScheduleTests/attentionChunkTrade()`` builds one region per
+    /// count and submits them alternately, 41 passes, minima. Milliseconds a
+    /// region, this machine idle:
     ///
-    ///     chunks     8      16      32
-    ///     64 pos   0.928   0.495   0.414
-    ///     800 pos  1.338   1.558   2.903
+    ///     chunks                    1       2       4       8      16
+    ///     mlx-qwen        @ 64    5.894   5.862   5.923   6.094   6.304
+    ///                     @ 800   8.799   7.342   6.850   7.040   7.322
+    ///     qwen2.5 Q8_0    @ 64    9.524   9.515   9.519   9.778   9.987
+    ///                     @ 800  12.406  10.955  10.484  10.700  11.009
     ///
-    /// The optimum moves *against* the context: more chunks is more parallelism
-    /// for the split and more records for the combine, and the combine is
-    /// `heads × tokens` threadgroups — nine of them, each reducing `chunks`
-    /// records serially. Eight is right at 800 and wrong at 64 by half a
-    /// millisecond, so the fix is not a bigger constant but a count chosen from
-    /// the cached length — which the grid cannot express today because it is
-    /// resolved when the region is compiled. llama.cpp fans the same reduction
-    /// out to `nwg = 32` unconditionally and pays for it with a dedicated
-    /// `flash_attn_ext_vec_reduce` kernel rather than a nine-threadgroup one.
+    /// Four is the best at 800 on both checkpoints — 2.7% and 2.0% under eight —
+    /// and at 64 it is inside a tenth of a percent of the best. Two wins 64 by
+    /// 1% and loses 800 by 7%, so it is not the constant. The optimum still moves
+    /// against the context, which is why the sweep is taken at both ends; what
+    /// changed is that the *whole curve* sits lower than the split's own sweep
+    /// said, because past four chunks the combine's serial walk grows faster than
+    /// the split's parallelism helps.
     ///
-    /// **That sweep priced the split alone, which is the wrong number.** A chunk
-    /// count is not a property of one kernel: it decides whether the block needs
-    /// a combining launch at all, and at one chunk it does not — see
-    /// ``MetalGraphBuilder/emitAttention(_:rotatingKeysBy:)``, which then emits
-    /// the whole reduction as `attention_single` and a block falls from ten
-    /// levels to nine. The comparison that decides the constant is therefore
-    /// split *plus* combine *plus* the boundary between them, which only a whole
-    /// region can take.
+    /// **One chunk was built and measured rather than argued about.** Reducing a
+    /// single record is dividing by it, so a variant that normalised in the
+    /// epilogue removed the combine, its barrier, and a whole level of every
+    /// block: 314 launches in **218** groups against 338 in 242. It lost anyway,
+    /// by 28% at 800 positions — nine threadgroups cannot fill this GPU, and 24
+    /// boundaries at ~6 µs do not buy back 2 ms. That is the measured price of
+    /// being one level in attention, and it is why this engine is two.
     ///
     /// A `Mutex` for the reason ``MetalGraphFusion/replicatesNormalisation`` is
     /// one: two consecutive windows of this machine differ by more than the
@@ -252,5 +252,5 @@ struct AttentionParams: Sendable {
     /// alternately. Seeded from the environment so a whole `bench.py` run can be
     /// taken at another setting without a rebuild.
     static let chunks = Mutex(
-        Int(ProcessInfo.processInfo.environment["BASALT_ATTENTION_CHUNKS"] ?? "") ?? 8)
+        Int(ProcessInfo.processInfo.environment["BASALT_ATTENTION_CHUNKS"] ?? "") ?? 4)
 }
