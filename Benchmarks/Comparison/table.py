@@ -2,8 +2,17 @@
 
 `summarise.py` reads a different shape — the per-step list a decode probe
 writes — so this reads the measurement record itself and reports, per model,
-the ratio of Basalt's median to llama.cpp's for prefill and for a decode step.
-Below one is a win, because both are *times*.
+the ratio of Basalt's median to its opponent's for prefill and for a decode
+step. Below one is a win, because both are *times*.
+
+**The opponent is per row, not per table, and that is a property of the
+engines.** llama.cpp has no safetensors reader and `mlx_lm.gguf` only exports,
+so a GGUF row is Basalt against llama.cpp and an MLX row is Basalt against
+mlx-lm. This script used to take `llama.cpp` from every row and print
+`missing ['basalt', 'mlx-lm']` for the one row that had the other opponent —
+which dropped the fairest comparison in the record, the one where the opponent
+is the format's own reference implementation, out of the summary of it. The
+opponent now comes from the cell, and the column says which it was.
 """
 
 import json
@@ -36,35 +45,40 @@ for cell in record["cells"]:
     by_model.setdefault(cell["model"], {})[cell["engine"]] = cell
 
 header = (
-    f"{'model':<34} {'pp ms':>8} {'llama':>8} {'ratio':>7}   "
-    f"{'tg ms':>8} {'llama':>8} {'ratio':>7}"
+    f"{'model':<34} {'vs':<10} {'pp ms':>8} {'them':>8} {'ratio':>7}   "
+    f"{'tg ms':>8} {'them':>8} {'ratio':>7}"
 )
 print(header)
 print("-" * len(header))
 wins = []
 for model, engines in by_model.items():
-    basalt, llama = engines.get("basalt"), engines.get("llama.cpp")
-    if not basalt or not llama:
+    basalt = engines.get("basalt")
+    opponents = sorted(name for name in engines if name != "basalt")
+    if not basalt or len(opponents) != 1:
         print(f"{model:<34} missing {sorted(engines)}")
         continue
+    name = opponents[0]
+    them = engines[name]
 
     def median(cell, field):
         return cell["warm"][field]["median"]
 
     pp = median(basalt, "prefill_seconds") * 1000
-    lpp = median(llama, "prefill_seconds") * 1000
+    tpp = median(them, "prefill_seconds") * 1000
     tg = median(basalt, "decode_step_seconds") * 1000
-    ltg = median(llama, "decode_step_seconds") * 1000
+    ttg = median(them, "decode_step_seconds") * 1000
     print(
-        f"{model:<34} {pp:>8.1f} {lpp:>8.1f} {pp / lpp:>7.3f}   "
-        f"{tg:>8.3f} {ltg:>8.3f} {tg / ltg:>7.3f}"
+        f"{model:<34} {name:<10} {pp:>8.1f} {tpp:>8.1f} {pp / tpp:>7.3f}   "
+        f"{tg:>8.3f} {ttg:>8.3f} {tg / ttg:>7.3f}"
     )
-    if pp / lpp < 1:
-        wins.append(f"{model} prefill {pp / lpp:.3f}")
-    if tg / ltg < 1:
-        wins.append(f"{model} decode {tg / ltg:.3f}")
+    if pp / tpp < 1:
+        wins.append(f"{model} prefill {pp / tpp:.3f} vs {name}")
+    if tg / ttg < 1:
+        wins.append(f"{model} decode {tg / ttg:.3f} vs {name}")
 
 print()
 print("cells below 1.000 (Basalt faster):")
 for win in wins:
     print("  ", win)
+if not wins:
+    print("   none")
