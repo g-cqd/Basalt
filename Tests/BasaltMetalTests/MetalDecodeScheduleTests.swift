@@ -305,7 +305,10 @@ struct MetalDecodeScheduleTests {
     @Test("what a decode step's groups cost, and what no barriers would cost")
     func schedule() async throws {
         var reported = false
-        for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+        for name in [
+            "mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf", "SmolLM2-135M-Instruct-Q8_0.gguf",
+            "SmolLM2-135M-Instruct-Q4_0.gguf", "SmolLM2-135M-Instruct-Q5_K_M.gguf",
+        ] {
             guard let report = try await census(model: name, context: 800) else { continue }
             reported = true
             print("[decode schedule]\n\(report)")
