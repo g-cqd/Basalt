@@ -151,4 +151,68 @@ struct MetalStagedNormalisationTests {
         }
         #expect(checked > 0, "\(name) had no staged step to check")
     }
+
+    /// The staged forms are named consistently, declare their gain, and stage
+    /// nothing that is not one of them.
+    ///
+    /// **Two of these three assertions guard a silent wrong answer rather than a
+    /// crash.** A staged form left out of ``MetalKernel/normalisesItsActivation``
+    /// would leave buffer 7 unbound on a kernel that reads it, and a kernel that
+    /// claimed ``MetalKernel/stagesItsActivation`` without reading threadgroup
+    /// memory would have a length set for it and quietly evict a neighbour's
+    /// occupancy. Both produce output, and neither produces an error.
+    @Test func `every staged form is a normalising twin's, and says so`() throws {
+        var staged = 0
+        for kernel in MetalKernel.allCases {
+            guard let form = kernel.stagedNormalising else { continue }
+            #expect(
+                kernel.normalisesItsActivation,
+                "\(kernel.rawValue) has a staged form but does not normalise")
+            #expect(form.rawValue == kernel.rawValue + "_staged")
+            #expect(form.stagesItsActivation, "\(form.rawValue) does not declare its staging")
+            let unbound =
+                "\(form.rawValue) stages a normalised row but is not counted as normalising, "
+                + "so its gain at index 7 would go unbound"
+            #expect(form.normalisesItsActivation, "\(unbound)")
+            #expect(
+                form.placeholderBufferIndices.contains(MetalKernel.gemvGainBufferIndex),
+                "\(form.rawValue) does not bind its gain")
+            #expect(form.stagedNormalising == nil, "\(form.rawValue) claims a staged form")
+            staged += 1
+        }
+        #expect(staged == 7, "\(staged) twins have a staged form, not seven")
+        // Nothing outside that set claims to stage, so the length is set for
+        // exactly the kernels that read one.
+        let claiming = MetalKernel.allCases.filter(\.stagesItsActivation)
+        #expect(claiming.count == 7, "\(claiming.count) kernels claim to stage, not seven")
+        for kernel in claiming {
+            #expect(kernel.rawValue.hasSuffix("_norm_staged"), "\(kernel.rawValue) stages")
+        }
+    }
+
+    /// The width rule admits every normalising projection of the checkpoints
+    /// this engine is measured on, and refuses the width where staging was
+    /// measured to lose.
+    ///
+    /// Written as the shapes rather than as the constant, because the constant
+    /// is meaningless on its own: what makes 6144 the right number is that
+    /// SmolLM2, Qwen2.5 and Qwen3 normalise at 576, 896 and 1024 columns, and
+    /// that a 3072-wide operand measured 0.85x and a 4864-wide one 0.76x.
+    @Test func `the staging width rule takes every model in the suite and stops before the cliff`()
+    {
+        func stages(columns: Int) -> Bool {
+            columns * MemoryLayout<Float>.stride <= MetalKernel.stagedNormalisingByteLimit
+        }
+        // The embedding widths every normalising projection in the suite reads.
+        #expect(stages(columns: 576), "SmolLM2 would not stage")
+        #expect(stages(columns: 896), "Qwen2.5 would not stage")
+        #expect(stages(columns: 1024), "Qwen3 would not stage")
+        // The last width measured at or above parity, and the first two below.
+        #expect(stages(columns: 1536))
+        #expect(!stages(columns: 3072), "3072 columns measured 0.85x and must be refused")
+        #expect(!stages(columns: 4864), "4864 columns measured 0.76x and must be refused")
+        // Whatever the limit is, it has to fit in what the part will give a
+        // threadgroup at all — 32 KB on every Apple GPU this runs on.
+        #expect(MetalKernel.stagedNormalisingByteLimit <= 32768)
+    }
 }
