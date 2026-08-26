@@ -111,6 +111,10 @@ struct RoofParams {
     var pad: UInt32 = 0
 }
 
+/// Field for field what `Quantised.metal` declares, including the two the
+/// normalising twins added. A struct that stopped one field short would still
+/// compile and would hand every normalising kernel an epsilon of whatever
+/// followed the buffer.
 struct GEMVParams {
     var columns: UInt32
     var rowCount: UInt32
@@ -120,6 +124,8 @@ struct GEMVParams {
     var groupSize: UInt32
     var groupsPerRow: UInt32
     var hasResidual: UInt32
+    var hasGain: UInt32 = 0
+    var epsilon: Float = 1e-5
 }
 
 func report(_ s: String) { print(s); fflush(stdout) }
@@ -142,8 +148,17 @@ func run() {
         + "dispatch=\(device.supportsCounterSampling(.atDispatchBoundary))")
 
     // ------------------------------------------------------------- library
+    // Derived from this file's own path rather than hardcoded, because this
+    // executable exists to read `BasaltMetal`'s `.metal` sources off disk and a
+    // literal absolute path is wrong the moment the tree is checked out
+    // anywhere else — including in every agent worktree. `BASALT_ROOT` still
+    // wins, so the probe can be pointed at another checkout on purpose.
     let repoRoot = ProcessInfo.processInfo.environment["BASALT_ROOT"]
-        ?? "/Users/gc/Public/RP/.claude/worktrees/agent-a8d1fc106f7968b89/basalt"
+        ?? URL(fileURLWithPath: #filePath)  // Benchmarks/GPURoof/main.swift
+            .deletingLastPathComponent()  // Benchmarks/GPURoof
+            .deletingLastPathComponent()  // Benchmarks
+            .deletingLastPathComponent()  // the package root
+            .path
     let metalDir = repoRoot + "/Sources/BasaltMetal"
 
     func slurp(_ path: String) -> String {
@@ -153,7 +168,14 @@ func run() {
         return s
     }
 
+    // The include graph, flattened by hand, because `makeLibrary(source:)`
+    // compiles a string with no include path and every quoted `#include` in it
+    // is therefore a compile error. Order is the graph's own: the normalisation
+    // is what the decoders' normalising sink calls, and the decoders are what
+    // the GEMVs call.
+    let normalisation = slurp(metalDir + "/Normalisation.h")
     let decoders = slurp(metalDir + "/QuantisedDecoders.h")
+        .replacingOccurrences(of: "#include \"Normalisation.h\"", with: "")
     let quantised = slurp(metalDir + "/Quantised.metal")
         .replacingOccurrences(of: "#include \"QuantisedDecoders.h\"", with: "")
     // `Dense.metal` re-declares `GEMVParams` and `add_residual`; take only the
@@ -248,8 +270,8 @@ func run() {
     let library: any MTLLibrary
     do {
         library = try device.makeLibrary(
-            source: decoders + "\n" + quantised + "\n" + f16Kernel + "\n" + Variants.source
-                + "\n" + roof,
+            source: normalisation + "\n" + decoders + "\n" + quantised + "\n" + f16Kernel
+                + "\n" + Variants.source + "\n" + roof,
             options: options)
     } catch {
         report("shader compile failed: \(error)"); exit(1)
@@ -284,22 +306,61 @@ func run() {
     for i in 0..<(16 * 1_048_576) { ap[i] = Float(i % 17) * 0.031_25 - 0.25 }
 
     // ------------------------------------------------------------- timing
+
+    /// One submission of `body`, timed on the device's own clock.
+    ///
+    /// - Complexity: one commit and one wait.
+    func submitOnce(_ body: (any MTLComputeCommandEncoder) -> Void) -> Double {
+        guard let cb = queue.makeCommandBufferWithUnretainedReferences(),
+            let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)
+        else { report("no encoder"); exit(1) }
+        body(e)
+        e.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        if let err = cb.error { report("submission failed: \(err)"); exit(1) }
+        return cb.gpuEndTime - cb.gpuStartTime
+    }
+
     func timeGPU(runs: Int = 9, warm: Int = 3,
                  _ body: (any MTLComputeCommandEncoder) -> Void) -> Double {
         var samples: [Double] = []
         for i in 0..<(runs + warm) {
-            guard let cb = queue.makeCommandBufferWithUnretainedReferences(),
-                let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)
-            else { report("no encoder"); exit(1) }
-            body(e)
-            e.endEncoding()
-            cb.commit()
-            cb.waitUntilCompleted()
-            if let err = cb.error { report("submission failed: \(err)"); exit(1) }
-            if i >= warm { samples.append(cb.gpuEndTime - cb.gpuStartTime) }
+            let t = submitOnce(body)
+            if i >= warm { samples.append(t) }
         }
         samples.sort()
         return samples[samples.count / 2]
+    }
+
+    /// Every arm timed against every other, pass by pass, reported as minima.
+    ///
+    /// **A median over consecutive passes of one arm cannot decide these.** The
+    /// spread between two passes of the *same* arm on this machine reaches ten
+    /// per cent — larger than most of the differences being looked for — and it
+    /// drifts, so running arm A's nine passes and then arm B's nine compares two
+    /// different windows of the machine as much as two kernels. Interleaving
+    /// puts every arm in every window.
+    ///
+    /// Minima rather than medians because the contamination here is one-sided:
+    /// nothing makes a submission finish faster than the hardware allows, and
+    /// everything that interferes makes it slower. The fastest pass an arm ever
+    /// managed is the closest available estimate of what it costs; a median is
+    /// that plus however much interference the window happened to carry.
+    ///
+    /// - Complexity: `passes` submissions per arm.
+    func raceArms(
+        _ arms: [(name: String, body: (any MTLComputeCommandEncoder) -> Void)],
+        passes: Int = 7, warm: Int = 2
+    ) -> [Double] {
+        var best = [Double](repeating: .infinity, count: arms.count)
+        for pass in 0..<(passes + warm) {
+            for (index, arm) in arms.enumerated() {
+                let t = submitOnce(arm.body)
+                if pass >= warm { best[index] = Swift.min(best[index], t) }
+            }
+        }
+        return best
     }
 
     func gbps(_ bytes: Int, _ seconds: Double) -> Double { Double(bytes) / seconds / 1e9 }
@@ -387,20 +448,45 @@ func run() {
     /// Encodes one model's projections at fresh offsets and reports GB/s.
     ///
     /// `barrierEvery` of 1 puts a barrier between every dispatch; 0 puts none.
-    func decodeSweep(_ model: ModelShape, kernelFor: (Packing) -> Kernel,
-                     barrierEvery: Int, roofOnly: Bool) -> (seconds: Double, bytes: Int, launches: Int) {
-        var plans: [(kernel: Kernel, rows: Int, columns: Int, offset: Int, bytes: Int)] = []
+    ///
+    /// `kernelFor` is handed the whole ``Projection`` and not only its packing,
+    /// because the question this file exists to answer about `R` is whether it
+    /// should be *chosen from the row count* — and a rule that cannot see the
+    /// row count cannot be measured.
+    typealias DecodePlan = (kernel: Kernel, rows: Int, columns: Int, offset: Int, bytes: Int)
+
+    /// Where each of a model's projections lands in the weight buffer, and which
+    /// kernel reads it.
+    ///
+    /// Laid out afresh at ascending offsets so that no two projections of one
+    /// step share bytes, which is what makes the step's read cold.
+    ///
+    /// - Complexity: O(*dispatches*).
+    func decodePlans(_ model: ModelShape, kernelFor: (Projection) -> Kernel) -> [DecodePlan] {
+        var plans: [DecodePlan] = []
         var offset = 0
         for projection in model.dispatches {
-            let kernel = kernelFor(projection.packing)
+            let kernel = kernelFor(projection)
             let stride = projection.packing.rowStride(k: projection.columns)
             let bytes = projection.rows * stride
             if offset + bytes > maxBytes { offset = 0 }
             plans.append((kernel, projection.rows, projection.columns, offset, bytes))
             offset += bytes
         }
-        let total = plans.reduce(0) { $0 + $1.bytes }
-        let t = timeGPU(runs: 5, warm: 2) { e in
+        return plans
+    }
+
+    /// Encodes one whole decode step's GEMVs onto `e`.
+    ///
+    /// Separated from the timing so that ``raceArms`` can interleave two
+    /// geometries pass by pass rather than run one arm's passes and then the
+    /// other's.
+    ///
+    /// - Complexity: O(*plans*) encoder calls.
+    func encodeDecode(_ plans: [DecodePlan], barrierEvery: Int, roofOnly: Bool)
+        -> (any MTLComputeCommandEncoder) -> Void
+    {
+        { e in
             for (index, plan) in plans.enumerated() {
                 let stride = plan.kernel.packing.rowStride(k: plan.columns)
                 if roofOnly {
@@ -436,6 +522,13 @@ func run() {
                 }
             }
         }
+    }
+
+    func decodeSweep(_ model: ModelShape, kernelFor: (Projection) -> Kernel,
+                     barrierEvery: Int, roofOnly: Bool) -> (seconds: Double, bytes: Int, launches: Int) {
+        let plans = decodePlans(model, kernelFor: kernelFor)
+        let total = plans.reduce(0) { $0 + $1.bytes }
+        let t = timeGPU(runs: 5, warm: 2, encodeDecode(plans, barrierEvery: barrierEvery, roofOnly: roofOnly))
         return (t, total, plans.count)
     }
 
@@ -456,10 +549,10 @@ func run() {
         for model in models {
             let bytes = model.streamedBytes
             guard bytes <= maxBytes else { report("  \(model.name): \(bytes / 1_048_576) MiB too big"); continue }
-            let roofFree = decodeSweep(model, kernelFor: { shipping[$0.name]! }, barrierEvery: 0, roofOnly: true)
-            let roofBar = decodeSweep(model, kernelFor: { shipping[$0.name]! }, barrierEvery: 1, roofOnly: true)
-            let gemvFree = decodeSweep(model, kernelFor: { shipping[$0.name]! }, barrierEvery: 0, roofOnly: false)
-            let gemvBar = decodeSweep(model, kernelFor: { shipping[$0.name]! }, barrierEvery: 1, roofOnly: false)
+            let roofFree = decodeSweep(model, kernelFor: { shipping[$0.packing.name]! }, barrierEvery: 0, roofOnly: true)
+            let roofBar = decodeSweep(model, kernelFor: { shipping[$0.packing.name]! }, barrierEvery: 1, roofOnly: true)
+            let gemvFree = decodeSweep(model, kernelFor: { shipping[$0.packing.name]! }, barrierEvery: 0, roofOnly: false)
+            let gemvBar = decodeSweep(model, kernelFor: { shipping[$0.packing.name]! }, barrierEvery: 1, roofOnly: false)
             report("  \(pad(model.name, 25)) \(pad("\(roofFree.launches)", 9))"
                 + "\(pad(fmt(Double(bytes) / 1e6, 0), 7))"
                 + "\(pad(fmt(gbps(bytes, roofFree.seconds)), 12))"
@@ -469,33 +562,167 @@ func run() {
         }
     }
 
+    /// The `R`-row variant of a packing's shipping kernel, or the shipping
+    /// kernel itself when there is no such variant.
+    ///
+    /// fp16 has none — `Variants.swift` widens only the quantised families —
+    /// and Q5_K stops at two, so both fall back rather than naming a function
+    /// the library does not define.
+    func widen(_ packing: Packing, _ r: Int) -> Kernel {
+        let ship = shipping[packing.name]!
+        let effective = packing.name == "Q5_K" ? Swift.min(r, 2) : r
+        guard effective > 1, packing.name != "F16" else { return ship }
+        return Kernel(function: "\(ship.function)_r\(effective)", packing: packing,
+                      unitsPerBlock: ship.unitsPerBlock, rows: effective)
+    }
+
     // ================================ 4. the whole model under a wider geometry
     if wants("wide") {
         report("")
         report("== the same decode step with R rows per simdgroup ==")
-        report("  model                     R=1 noBar  R=2 noBar  R=4 noBar   R=1 Bar  R=2 Bar  R=4 Bar")
-        func widen(_ packing: Packing, _ r: Int) -> Kernel {
-            let ship = shipping[packing.name]!
-            guard r > 1, packing.name != "F16" else { return ship }
-            return Kernel(function: "\(ship.function)_r\(r)", packing: packing,
-                          unitsPerBlock: ship.unitsPerBlock, rows: r)
-        }
-        for model in models {
-            let bytes = model.streamedBytes
-            guard bytes <= maxBytes else { continue }
-            var cells: [String] = []
-            for barrierEvery in [0, 1] {
+        report("  barrierEvery=0 is every launch concurrent, =1 a barrier between every pair.")
+        report("  The shipping region is between them: 361 launches in 241 groups, so about")
+        report("  two thirds of a barrier per launch — which =2 brackets from below.")
+        for barrierEvery in [0, 2, 1] {
+            report("")
+            report("  --- barrierEvery = \(barrierEvery) ---")
+            report("  model                     R=1        R=2        R=4")
+            for model in models {
+                let bytes = model.streamedBytes
+                guard bytes <= maxBytes else { continue }
+                var cells: [String] = []
                 for r in [1, 2, 4] {
-                    // Q5_K ships no four-row variant; fall back to two.
-                    let effective = { (p: Packing) in
-                        widen(p, p.name == "Q5_K" ? Swift.min(r, 2) : r)
-                    }
-                    let s = decodeSweep(model, kernelFor: effective, barrierEvery: barrierEvery,
-                                        roofOnly: false)
-                    cells.append(pad(fmt(gbps(bytes, s.seconds)), r == 4 ? 12 : 11))
+                    let s = decodeSweep(model, kernelFor: { widen($0.packing, r) },
+                                        barrierEvery: barrierEvery, roofOnly: false)
+                    cells.append(pad(fmt(gbps(bytes, s.seconds)), 11))
                 }
+                report("  \(pad(model.name, 25)) \(cells.joined())")
             }
-            report("  \(pad(model.name, 25)) \(cells.joined())")
+        }
+    }
+
+    // ====================================== 4b. R chosen from the row count
+    //
+    // The rule the whole exercise is for. `R > 1` gives a lane `R` independent
+    // weight streams and so more memory-level parallelism, and it pays for that
+    // by dividing the threadgroup count by `R` — so it can only win where there
+    // were threadgroups to spare. A constant `R`, which is what llama.cpp's
+    // `N_R0` is, has to be right at both ends of a model's shape range at once
+    // and cannot be; a *threshold* on the row count can.
+    if wants("rule") {
+        report("")
+        report("== R chosen from the row count, arms interleaved, minima ==")
+        report("  A projection of `rows` rows gets R=2 (or R=4) when rows >= T, else R=1.")
+        report("  Reported as a ratio to the R=1 arm of the same pass set: >1 is faster.")
+        let rules: [(String, Int, Int)] =
+            [("R=1", 1, Int.max)]
+            + [1024, 2048, 4096, 8192, 16384].map { ("2@\($0)", 2, $0) }
+            + [1024, 4096, 16384].map { ("4@\($0)", 4, $0) }
+        for barrierEvery in [0, 2, 1] {
+            report("")
+            report("  --- barrierEvery = \(barrierEvery) ---")
+            report("  model                     "
+                + rules.map { pad($0.0, 10) }.joined())
+            for model in models {
+                let bytes = model.streamedBytes
+                guard bytes <= maxBytes else { continue }
+                let arms = rules.map { rule in
+                    (name: rule.0,
+                     body: encodeDecode(
+                        decodePlans(model) { widen($0.packing, $0.rows >= rule.2 ? rule.1 : 1) },
+                        barrierEvery: barrierEvery, roofOnly: false))
+                }
+                let best = raceArms(arms)
+                let cells = best.enumerated().map { index, seconds in
+                    pad(fmt(gbps(bytes, seconds)) + (index == 0 ? "" : " \(fmt(best[0] / seconds, 3))"),
+                        10)
+                }
+                report("  \(pad(model.name, 25)) \(cells.joined())")
+            }
+        }
+    }
+
+    // ================================ 4c. what the normalisation fold costs
+    //
+    // The fold replaced one launch that normalised a row and stored it with
+    // twelve GEMVs that each normalise their own operand, and it was taken on a
+    // barrier count rather than on this: **every one of a threadgroup's eight
+    // simdgroups walks the whole operand**, so the row is loaded and normalised
+    // eight times over. Whether that is worth removing is the difference
+    // between the two normalising arms below; whether it was worth folding at
+    // all is the difference between the plain arm and either of them.
+    if wants("norm") {
+        report("")
+        report("== the normalising twin, and the row staged once per threadgroup ==")
+        report("  plain = gemv_X, norm = the shipping twin, staged = the prototype.")
+        report("  Ratios are against `norm`: >1 means the arm is faster than what ships.")
+        report("  kernel   shape              tg      staged KB   plain      norm       staged")
+
+        /// One GEMV arm, at whichever of the three forms `function` names.
+        func gemvArm(_ function: String, _ kernel: Kernel, rows: Int, columns: Int)
+            -> (any MTLComputeCommandEncoder) -> Void
+        {
+            let stride = kernel.packing.rowStride(k: columns)
+            let staged = function.hasSuffix("_staged") ? columns * 4 : 0
+            var gp = GEMVParams(
+                columns: UInt32(columns), rowCount: UInt32(rows), rowStride: UInt32(stride),
+                weightOffset: 0, unitsPerRow: UInt32(kernel.units(k: columns)),
+                groupSize: UInt32(kernel.packing.blockElements),
+                groupsPerRow: UInt32(columns / kernel.packing.blockElements),
+                hasResidual: 0, hasGain: 1, epsilon: 1e-5)
+            let pipe = pipeline(function)
+            let groups = MTLSize(width: kernel.threadgroups(rows: rows), height: 1, depth: 1)
+            return { e in
+                e.setComputePipelineState(pipe)
+                e.setBuffer(weights, offset: 0, index: 0)
+                e.setBuffer(activation, offset: 0, index: 1)
+                e.setBuffer(outputs, offset: 0, index: 2)
+                e.setBytes(&gp, length: MemoryLayout<GEMVParams>.stride, index: 3)
+                e.setBuffer(activation, offset: 0, index: 6)
+                // The gain plane, taken from a different part of the activation
+                // buffer so it is a distinct row rather than the operand again.
+                e.setBuffer(activation, offset: 1 << 20, index: 7)
+                if staged > 0 { e.setThreadgroupMemoryLength(staged, index: 0) }
+                e.dispatchThreadgroups(
+                    groups, threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+            }
+        }
+
+        // The shapes a decode step's *normalising* projections actually have:
+        // SmolLM2's gate/up and head, and Qwen2.5's. Large enough that the
+        // weights are never in the system level cache.
+        // The last three exist only to find the crossover: 32 KB of threadgroup
+        // memory divided by `columns * 4` is how many threadgroups can be
+        // resident on a core at once, and it falls 13, 8, 5, 4, 2, 1 across
+        // this list.
+        let shapes: [(rows: Int, columns: Int)] = [
+            (49152, 576), (151936, 896), (49152, 1536), (24576, 2048),
+            (24576, 3072), (24576, 4096), (24576, 4864),
+        ]
+        for family in ["Q4_0", "Q5_0", "Q8_0", "Q4_K", "Q5_K", "Q6_K"] {
+            guard let ship = shipping[family] else { continue }
+            for shape in shapes {
+                guard shape.columns % ship.packing.blockElements == 0 else { continue }
+                let stride = ship.packing.rowStride(k: shape.columns)
+                let bytes = shape.rows * stride
+                guard bytes <= maxBytes else { continue }
+                // 32 KB is the M1's threadgroup allocation; past it the pipeline
+                // is refused outright rather than merely crowded.
+                guard shape.columns * 4 <= 32768 else { continue }
+                let arms = ["", "_norm", "_norm_staged"].map { suffix in
+                    (name: ship.function + suffix,
+                     body: gemvArm(ship.function + suffix, ship, rows: shape.rows,
+                                   columns: shape.columns))
+                }
+                let best = raceArms(arms)
+                let groups = ship.threadgroups(rows: shape.rows)
+                report("  \(pad(family, 8)) \(pad("\(shape.rows) x \(shape.columns)", 18)) "
+                    + "\(pad("\(groups)", 8))\(pad(fmt(Double(shape.columns) * 4 / 1024), 12))"
+                    + best.enumerated().map { index, seconds in
+                        pad(fmt(gbps(bytes, seconds))
+                            + (index == 1 ? "" : " \(fmt(best[1] / seconds, 3))"), 11)
+                    }.joined())
+            }
         }
     }
 
@@ -602,9 +829,9 @@ func run() {
             let bytes = model.streamedBytes
             guard bytes <= maxBytes else { continue }
             for (label, roofOnly) in [("bare read", true), ("real GEMV", false)] {
-                let free = decodeSweep(model, kernelFor: { shipping[$0.name]! },
+                let free = decodeSweep(model, kernelFor: { shipping[$0.packing.name]! },
                                        barrierEvery: 0, roofOnly: roofOnly)
-                let barred = decodeSweep(model, kernelFor: { shipping[$0.name]! },
+                let barred = decodeSweep(model, kernelFor: { shipping[$0.packing.name]! },
                                          barrierEvery: 1, roofOnly: roofOnly)
                 let barriers = Double(free.launches - 1)
                 report("  \(pad("\(model.name) \(label)", 25)) \(pad("\(free.launches - 1)", 10))"
@@ -621,20 +848,24 @@ func run() {
         report("")
         report("== variant correctness against the shipping kernel ==")
         let rows = 512, columns = 1536
-        func evaluate(_ kernel: Kernel, into buffer: any MTLBuffer) {
+        func evaluate(_ function: String, _ kernel: Kernel, into buffer: any MTLBuffer) {
             let stride = kernel.packing.rowStride(k: columns)
+            let staged = function.hasSuffix("_staged") ? columns * 4 : 0
             var gp = GEMVParams(
                 columns: UInt32(columns), rowCount: UInt32(rows), rowStride: UInt32(stride),
                 weightOffset: 0, unitsPerRow: UInt32(kernel.units(k: columns)),
                 groupSize: UInt32(kernel.packing.blockElements),
-                groupsPerRow: UInt32(columns / kernel.packing.blockElements), hasResidual: 0)
+                groupsPerRow: UInt32(columns / kernel.packing.blockElements), hasResidual: 0,
+                hasGain: 1, epsilon: 1e-5)
             _ = timeGPU(runs: 1, warm: 0) { e in
-                e.setComputePipelineState(pipeline(kernel.function))
+                e.setComputePipelineState(pipeline(function))
                 e.setBuffer(weights, offset: 0, index: 0)
                 e.setBuffer(activation, offset: 0, index: 1)
                 e.setBuffer(buffer, offset: 0, index: 2)
                 e.setBytes(&gp, length: MemoryLayout<GEMVParams>.stride, index: 3)
                 e.setBuffer(activation, offset: 0, index: 6)
+                e.setBuffer(activation, offset: 1 << 20, index: 7)
+                if staged > 0 { e.setThreadgroupMemoryLength(staged, index: 0) }
                 e.dispatchThreadgroups(
                     MTLSize(width: kernel.threadgroups(rows: rows), height: 1, depth: 1),
                     threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
@@ -655,13 +886,13 @@ func run() {
             ("Q6_K", ["gemv_q6_K_r2", "gemv_q6_K_r4"]),
         ] {
             guard let ship = shipping[family] else { continue }
-            evaluate(ship, into: reference)
+            evaluate(ship.function, ship, into: reference)
             let want = reference.contents().bindMemory(to: Float.self, capacity: rows)
             for function in functions {
                 let r = function.hasSuffix("_r2") ? 2 : (function.hasSuffix("_r4") ? 4 : 1)
                 let kernel = Kernel(function: function, packing: ship.packing,
                                     unitsPerBlock: unitsFor[function] ?? ship.unitsPerBlock, rows: r)
-                evaluate(kernel, into: outputs)
+                evaluate(function, kernel, into: outputs)
                 let got = outputs.contents().bindMemory(to: Float.self, capacity: rows)
                 var worst = 0.0
                 for i in 0..<rows {
@@ -671,6 +902,27 @@ func run() {
                 report("  \(pad(function, 24)) relative error \(String(format: "%.3e", worst))"
                     + (worst < 1e-4 ? "  ok" : "  MISMATCH"))
             }
+        }
+
+        // The staged normalising twin is judged against the *normalising*
+        // kernel and at zero tolerance, not against the plain one at 1e-4. Its
+        // whole claim is that lifting the application out of the inner loop
+        // changes no bit; "close" would be a different claim, and on a project
+        // whose gate is byte-identical output against llama.cpp it would be the
+        // wrong one.
+        report("")
+        report("== the staged normalising twin, against the shipping twin, exactly ==")
+        for family in ["Q4_0", "Q5_0", "Q5_1", "Q8_0", "Q4_K", "Q5_K", "Q6_K"] {
+            guard let ship = shipping[family] else { continue }
+            evaluate(ship.function + "_norm", ship, into: reference)
+            let want = reference.contents().bindMemory(to: Float.self, capacity: rows)
+            let expected = Array(UnsafeBufferPointer(start: want, count: rows))
+            evaluate(ship.function + "_norm_staged", ship, into: outputs)
+            let got = outputs.contents().bindMemory(to: Float.self, capacity: rows)
+            let differing = (0..<rows).filter { got[$0].bitPattern != expected[$0].bitPattern }
+            report("  \(pad(ship.function + "_norm_staged", 24)) "
+                + "\(differing.count) of \(rows) rows differ in any bit"
+                + (differing.isEmpty ? "  ok" : "  MISMATCH"))
         }
     }
 }
