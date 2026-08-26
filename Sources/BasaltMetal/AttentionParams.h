@@ -17,6 +17,13 @@ struct CacheParams {
     uint slot;          // ring slot this step's first position goes into
     uint layer;
     uint tokenCount;
+    // The three the append needs only when the key rotation was folded into it.
+    // Appended rather than inserted: `Flash.metal` reads this same layout, and a
+    // field added in the middle of one copy reinterprets every field after it
+    // and produces fluent output rather than failing to compile.
+    uint hasRope;       // whether buffers 5 and 6 are this step's rotation tables
+    uint interleaved;   // (i, i+1) rather than (i, i + headDimension/2)
+    uint tableOffset;   // element offset at which this step's tables begin
 };
 
 struct AttentionParams {

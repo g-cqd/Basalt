@@ -260,18 +260,24 @@ struct MetalDecodeGraphTests {
         // is about. A node is not a kernel launch, in either direction. Attention
         // needs *three* — the append, the split reduction and the combine —
         // because a dispatch has no global barrier and only the boundary between
-        // two does, which would make a block eighteen launches. Three of those
+        // two does, which would make a block eighteen launches. Four of those
         // eighteen are then folded away by ``MetalGraphFusion``: the activation
-        // and the multiply that gates it become one, and each of the two residual
-        // adds is folded into the projection that feeds it. Fifteen a block, all
-        // encoded into one command buffer, committed once.
+        // and the multiply that gates it become one, each of the two residual
+        // adds is folded into the projection that feeds it, and the key rotation
+        // is folded into the attention launch that reads it. Fourteen a block,
+        // all encoded into one command buffer, committed once.
+        //
+        // The key rotation is the one that also removes a *barrier*, which is
+        // worth more than the launch: it was the only node between the append
+        // and the reduction, so folding it lets those join one group. See
+        // ``MetalDispatchCensusTests``, which pins groups rather than launches.
         //
         // Pinned rather than derived, because the whole point of the fusion is
-        // that this number goes down: at ~3.1 µs of host encode each, the ninety
-        // launches it removes from a thirty-block step are ~0.28 ms of a token
-        // measured at 6.5.
+        // that this number goes down: at ~3.1 µs of host encode each, the launches
+        // it removes from a thirty-block step are ~0.37 ms of a token measured
+        // at 6.5.
         let compiled = try await backend.compile(graph)
-        #expect((compiled as? MetalCompiledGraph)?.stepCount == 3 * 15 + 2)
+        #expect((compiled as? MetalCompiledGraph)?.stepCount == 3 * 14 + 2)
         #expect(compiled.coveredNodes == 0..<graph.nodes.count)
     }
 

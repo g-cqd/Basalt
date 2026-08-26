@@ -79,6 +79,32 @@ struct MetalGraphFusion: Sendable {
             /// already fp32 and `u` was already stored from it without rounding,
             /// so `silu(g) · acc` is `silu(g) · u` evaluated on the same bits.
             case gatedProjection
+            /// A key rotation computed by the cache append that stores it.
+            ///
+            /// **The first fold whose absorbed node runs *before* its host**, and
+            /// the reason ``Fold/covered`` is ascending rather than host-first.
+            /// An attention node lowers to three dispatches, the first of which
+            /// writes this step's keys into the ring; the rotation in front of it
+            /// exists only to produce what that dispatch stores. So the host is
+            /// the attention node, it absorbs a node two positions *earlier*, and
+            /// the kernel evaluates what it absorbed first.
+            ///
+            /// **It is the rope fold that pays, and that is a measurement rather
+            /// than a preference.** A block's two rotations are independent and
+            /// are therefore co-dispatched. Folding the *query* rotation into the
+            /// reduction leaves the key rotation standing alone in the group they
+            /// shared: one launch fewer and the same number of barriers. Folding
+            /// the key rotation into the append empties that group — what is left
+            /// of it joins the append — and a decode step falls from eleven
+            /// groups a block to ten. Measured on the census: query-into-reduction
+            /// alone is 422 launches in 332 groups against a baseline of 452 in
+            /// 332, and key-into-append alone is 422 in **302**.
+            ///
+            /// **Exact.** `Rotary.h` holds one copy of the pairing and the
+            /// rotation, which `rope_apply` and the append both evaluate, so the
+            /// folded form is not a second spelling of the same formula that fast
+            /// math is free to contract differently.
+            case rotatedAppend
         }
 
         let kind: Kind
@@ -101,10 +127,34 @@ struct MetalGraphFusion: Sendable {
         let dropped: [String]
 
         /// Every node this launch covers, in the order the kernel evaluates
-        /// them: the host, then what it absorbed.
+        /// them — which is **graph order**, not the host first.
         ///
-        /// - Complexity: O(*absorbed*).
-        var covered: [Int] { [host] + absorbed }
+        /// It was host-first while every fold was an epilogue: the host computed
+        /// its own product and then whatever read it, so the two orders agreed.
+        /// ``Kind/rotatedAppend`` absorbs a node that stands *earlier* than its
+        /// host and whose output the host consumes, and there the two orders
+        /// disagree — the kernel has to rotate before it stores. Graph order is
+        /// the one that is right for both, and it is what makes
+        /// ``objections(against:readers:)`` mean what it says: walking `covered`
+        /// and remembering what has been written is a check that no member reads
+        /// something no earlier member has produced.
+        ///
+        /// - Complexity: O(*absorbed*) — `absorbed` is ascending, so this is one
+        ///   merge rather than a sort.
+        var covered: [Int] {
+            var ordered: [Int] = []
+            ordered.reserveCapacity(absorbed.count + 1)
+            var inserted = false
+            for node in absorbed {
+                if !inserted, host < node {
+                    ordered.append(host)
+                    inserted = true
+                }
+                ordered.append(node)
+            }
+            if !inserted { ordered.append(host) }
+            return ordered
+        }
     }
 
     /// What to do with the node at each index.
@@ -160,6 +210,13 @@ struct MetalGraphFusion: Sendable {
     private static func fold(
         at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
     ) -> Fold? {
+        // First, and it cannot collide with any of the others: its host is an
+        // attention node, and every rule below hosts an add, an activation or a
+        // projection. Checked here rather than last only so that the one fold
+        // that reaches backwards is read before the ones that do not.
+        if let fold = rotatedAppendFold(at: index, of: graph, readers: readers, spoken: spoken) {
+            return fold
+        }
         // Checked before the single-reader folds below, because it is the one
         // that does not need the rule: this pair's intermediate is stored, so a
         // second reader is served exactly as it was.

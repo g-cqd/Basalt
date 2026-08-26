@@ -129,7 +129,7 @@ struct ElementwiseParams: Sendable {
     }
 }
 
-/// `CacheParams` in `Fused.metal`.
+/// `CacheParams` in `AttentionParams.h`.
 struct CacheParams: Sendable {
     var headCount: UInt32
     var headDimension: UInt32
@@ -137,6 +137,26 @@ struct CacheParams: Sendable {
     var slot: UInt32
     var layer: UInt32
     var tokenCount: UInt32
+
+    /// Whether the append turns its keys, because the rotation that used to
+    /// feed it was folded into its launch.
+    ///
+    /// Zero for every region compiled before that fold matched, and for the
+    /// per-operation path, which appends keys something else already rotated.
+    /// See ``MetalGraphFusion/Fold/Kind/rotatedAppend``.
+    ///
+    /// **Zero does not mean buffers 5 and 6 may be left unbound.** The kernel
+    /// declares them either way, and an argument a kernel declares and a
+    /// dispatch does not bind fails Metal's validation layer even though no
+    /// result changes — the same rule ``GEMVParams/hasResidual`` follows.
+    var hasRope: UInt32 = 0
+
+    /// Interleaved `(i, i+1)` rather than halved `(i, i + headDimension/2)`.
+    var interleaved: UInt32 = 0
+
+    /// Where in the cosine and sine buffers this step's tables begin. Non-zero
+    /// only for a chained decode; see ``RopeParams/tableOffset``.
+    var tableOffset: UInt32 = 0
 }
 
 /// `AttentionParams` in `Fused.metal`.

@@ -43,7 +43,9 @@ extension MetalGraphBuilder {
                 gatedBy: fold == .gatedProjection ? absorbed : [])
         case .rmsNorm: try emitNorm(node)
         case .rope: try emitRope(node)
-        case .attention: try emitAttention(node)
+        case .attention:
+            try emitAttention(
+                node, rotatingKeysBy: fold == .rotatedAppend ? absorbed.first : nil)
         case .add:
             if fold == .residualNorm, let norm = absorbed.first {
                 try emitResidualNorm(node, normalisedBy: norm)

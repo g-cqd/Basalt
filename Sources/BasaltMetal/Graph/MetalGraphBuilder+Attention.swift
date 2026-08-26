@@ -30,11 +30,42 @@ extension MetalGraphBuilder {
     ///   attention node in the same region — thirty blocks share one cache, so
     ///   they must agree about its shape.
     /// - Complexity: O(1) to encode; O(*length* · *headDim*) bytes at run.
-    mutating func emitAttention(_ node: GraphNode) throws(EngineError) {
+    /// - Parameter rotatingKeysBy: the `rope` node folded into this one, whose
+    ///   rotation the append evaluates as it stores. Its output is never
+    ///   written, so this reads *its* activation where it would otherwise read
+    ///   the rotated keys. See ``MetalGraphFusion/Fold/Kind/rotatedAppend``.
+    mutating func emitAttention(
+        _ node: GraphNode, rotatingKeysBy rotation: GraphNode? = nil
+    ) throws(EngineError) {
         guard node.inputs.count == 3 else {
             throw refusal(
                 "attention \(node.output.name) takes three operands — this step's rotated queries, "
                     + "keys and values")
+        }
+        // Where the append's keys come from. With the rotation folded in, the
+        // node's own key operand is a value nothing writes; what the append
+        // reads is what the rotation read.
+        var keySource = node.inputs[1]
+        var rotationTables: (cosine: String, sine: String)?
+        var interleavedKeys = false
+        if let rotation {
+            guard rotation.operation == .rope, rotation.inputs.count == 3,
+                rotation.output.name == node.inputs[1]
+            else {
+                throw refusal(
+                    "attention \(node.output.name) was planned with a folded key rotation that "
+                        + "does not produce its keys. MetalGraphFusion.rotatedAppendFold requires "
+                        + "both, so reaching this means the plan and the emitter disagree")
+            }
+            guard let pairing = rotation.attributes.pairing else {
+                throw refusal(
+                    "rope \(rotation.output.name) has no pairing. Interleaved (i, i+1) and halved "
+                        + "(i, i + headDim/2) are both in the wild at identical shapes, and "
+                        + "choosing wrongly gives fluent output that ignores word order")
+            }
+            interleavedKeys = pairing == .interleaved
+            keySource = rotation.inputs[0]
+            rotationTables = (cosine: rotation.inputs[1], sine: rotation.inputs[2])
         }
         guard let headDimension = node.attributes.headDimension,
             let heads = node.attributes.headCount,
@@ -61,10 +92,21 @@ extension MetalGraphBuilder {
         }
         let tokens = node.output.shape.elementCount / queryWidth
         let keyWidth = keyValueHeads * headDimension
-        for operand in node.inputs.dropFirst() {
+        // `keySource` rather than the node's key operand, which a folded
+        // rotation leaves unwritten — and the rotation's own activation is the
+        // one the append will address, so it is the one that has to fit.
+        for operand in [keySource, node.inputs[2]] {
             guard try elementCount(of: operand) == tokens * keyWidth else {
                 throw EngineError.shapeMismatch(
                     expected: [tokens * keyWidth], actual: [try elementCount(of: operand)])
+            }
+        }
+        if let rotationTables {
+            for table in [rotationTables.cosine, rotationTables.sine] {
+                guard try elementCount(of: table) == tokens * keyWidth else {
+                    throw EngineError.shapeMismatch(
+                        expected: [tokens * keyWidth], actual: [try elementCount(of: table)])
+                }
             }
         }
         guard try elementCount(of: node.inputs[0]) == tokens * queryWidth else {
@@ -97,20 +139,36 @@ extension MetalGraphBuilder {
         }
         attentionLayers.append((layer: layer, tokenCount: tokens))
 
+        // Buffers 5 and 6 are bound whether or not the rotation was folded in:
+        // the kernel declares them either way, and an argument a kernel declares
+        // and a dispatch does not bind fails Metal's validation layer even
+        // though `hasRope` keeps it unread. The keys are the cheapest thing to
+        // point them at, exactly as a GEMV points its absent residual at its own
+        // activation.
+        let keyBinding = try binding(of: keySource).at(0)
+        var cosineBinding = keyBinding.at(5)
+        var sineBinding = keyBinding.at(6)
+        if let rotationTables {
+            cosineBinding = try binding(of: rotationTables.cosine).at(5)
+            sineBinding = try binding(of: rotationTables.sine).at(6)
+        }
         steps.append(
             MetalGraphStep(
                 kernel: .cacheAppend,
                 bindings: [
-                    try binding(of: node.inputs[1]).at(0),
+                    keyBinding,
                     try binding(of: node.inputs[2]).at(1),
                     MetalGraphStep.Binding(.cacheKeys, at: 2),
                     MetalGraphStep.Binding(.cacheValues, at: 3),
+                    cosineBinding, sineBinding,
                 ],
                 payload: .append(
                     CacheParams(
                         headCount: UInt32(keyValueHeads), headDimension: UInt32(headDimension),
                         capacity: 0, slot: 0, layer: UInt32(layer),
-                        tokenCount: UInt32(tokens))),
+                        tokenCount: UInt32(tokens),
+                        hasRope: rotationTables == nil ? 0 : 1,
+                        interleaved: interleavedKeys ? 1 : 0)),
                 payloadIndex: 4,
                 threadgroups: MTLSize(
                     width: (tokens * keyWidth).dividedRoundingUp(by: Self.threadsPerThreadgroup),

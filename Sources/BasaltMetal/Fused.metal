@@ -18,6 +18,7 @@
 // beside them, so a value passes between them with no conversion.
 #include <metal_stdlib>
 #include "Activation.h"
+#include "Rotary.h"
 using namespace metal;
 
 /// 256 threads, eight simdgroups of 32. The reduction kernels below carve
@@ -212,17 +213,18 @@ kernel void rope_apply(
     // staged end to end because the host cannot write between two dispatches of
     // a command buffer it has already committed.
     const uint table = p.tableOffset + base;
-    // Interleaved (i, i+1) is GGUF's `norm`; halved (i, i + headDim/2) is what
-    // Hugging Face and MLX write. Both are in the wild at identical shapes and
-    // choosing wrongly gives fluent text that ignores word order.
-    const uint first = p.interleaved != 0 ? 2 * pair : pair;
-    const uint second = p.interleaved != 0 ? 2 * pair + 1 : pair + halfWidth;
-    const float c = cosine[table + first];
-    const float s = sine[table + first];
-    const float a = x[base + first];
-    const float b = x[base + second];
-    y[base + first] = a * c - b * s;
-    y[base + second] = a * s + b * c;
+    // The pairing and the rotation both come from `Rotary.h`, which the cache
+    // append also reads: the fold that lets a key rotation stop being a launch
+    // is a bit-exactness claim, and it holds because there is one copy of this
+    // arithmetic rather than two. See ``MetalGraphFusion/Fold/Kind/rotatedAppend``.
+    const bool interleaved = p.interleaved != 0;
+    const RotaryPair pairing =
+        rotary_pair(interleaved ? 2 * pair : pair, p.headDimension, interleaved);
+    const float2 turned = rotate_pair(
+        x[base + pairing.first], x[base + pairing.second],
+        cosine[table + pairing.angle], sine[table + pairing.angle]);
+    y[base + pairing.first] = turned.x;
+    y[base + pairing.second] = turned.y;
 }
 
 // -------------------------------------------------------------- elementwise

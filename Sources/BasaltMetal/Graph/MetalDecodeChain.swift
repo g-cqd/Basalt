@@ -268,10 +268,24 @@ extension MetalDecodeChain {
     ///
     /// - Complexity: O(1).
     private static func turning(_ step: MetalGraphStep, at index: Int) -> MetalGraphStep.Payload {
-        guard case .rope(var parameters) = step.payload else { return step.payload }
-        parameters.tableOffset =
-            UInt32(index) * parameters.headCount * parameters.headDimension
-            * parameters.tokenCount
-        return .rope(parameters)
+        switch step.payload {
+        case .rope(var parameters):
+            parameters.tableOffset =
+                UInt32(index) * parameters.headCount * parameters.headDimension
+                * parameters.tokenCount
+            return .rope(parameters)
+        // A cache append that absorbed its key rotation turns the same tables
+        // and needs the same offset. It is a separate case rather than a shared
+        // one because the two payloads carry the head count under the same name
+        // and different meanings — an append's is the *key/value* head count,
+        // which is exactly the width its own rotation covered.
+        case .append(var parameters) where parameters.hasRope != 0:
+            parameters.tableOffset =
+                UInt32(index) * parameters.headCount * parameters.headDimension
+                * parameters.tokenCount
+            return .append(parameters)
+        default:
+            return step.payload
+        }
     }
 }

@@ -194,6 +194,70 @@ extension MetalGraphFusion {
             dropped: [node.output.name, activatedName])
     }
 
+    /// An attention node whose keys are rotated by the node in front of it.
+    ///
+    /// **The one fold here that reaches backwards.** Everything else absorbs a
+    /// consumer; this absorbs a *producer*, because the launch worth removing
+    /// stands before the launch that survives. An attention node lowers to three
+    /// dispatches and the first of them writes this step's keys into the ring —
+    /// so the rotation that produced those keys can be evaluated inside it, and
+    /// the rotation's own launch stops existing.
+    ///
+    /// **Only the keys.** The rotated *queries* are read by the reduction, which
+    /// is the second of the three dispatches, and folding them there removes a
+    /// launch and no barrier — the two rotations were co-dispatched, so emptying
+    /// one of them leaves the other holding the group. Emptying *both* would do
+    /// it, but the query half buys nothing on its own and costs a second kernel;
+    /// see ``MetalGraphFusion/Fold/Kind/rotatedAppend`` for the measured counts.
+    ///
+    /// The rotation must have exactly one reader — this attention node — because
+    /// the fold is what stops its output being written at all, and it must be
+    /// the *keys* operand rather than the queries, which is what
+    /// ``GraphOperation/attention`` puts at index one.
+    ///
+    /// - Complexity: O(1).
+    static func rotatedAppendFold(
+        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
+    ) -> Fold? {
+        let node = graph.nodes[index]
+        guard node.operation == .attention, node.inputs.count == 3 else { return nil }
+        let keys = node.inputs[1]
+        guard readers.useCount(of: keys) == 1, !readers.escaping.contains(keys),
+            let rotation = readers.producer(of: keys), !spoken[rotation], rotation < index
+        else { return nil }
+        let rope = graph.nodes[rotation]
+        guard rope.operation == .rope, rope.inputs.count == 3 else { return nil }
+        // The append addresses its keys as `[token][head][element]` and the
+        // rotation addresses its activation the same way, so the two agree only
+        // if they describe the same elements at the same head width. Checked
+        // against the attention node's own geometry rather than against the
+        // rope's declared shape alone, because it is the append that will read
+        // these bytes and its stride comes from there.
+        guard let headDimension = rope.attributes.headDimension,
+            headDimension == node.attributes.headDimension, headDimension > 0,
+            rope.attributes.pairing != nil,
+            let heads = node.attributes.headCount,
+            let keyValueHeads = node.attributes.keyValueHeadCount,
+            heads > 0, keyValueHeads > 0
+        else { return nil }
+        let queryWidth = heads * headDimension
+        guard queryWidth > 0, node.output.shape.elementCount % queryWidth == 0 else { return nil }
+        let tokens = node.output.shape.elementCount / queryWidth
+        guard rope.output.shape.elementCount == keyValueHeads * headDimension * tokens,
+            rope.output.shape.leadingDimension == keyValueHeads * headDimension
+        else { return nil }
+        // What the rotation reads has to exist where the attention node stands.
+        // Its activation is produced earlier by construction — a rope reads a
+        // projection — and its two tables are region inputs, which have no
+        // producer at all; this states it rather than assuming it.
+        for operand in rope.inputs {
+            guard let producer = readers.producer(of: operand) else { continue }
+            guard producer < index else { return nil }
+        }
+        return Fold(
+            kind: .rotatedAppend, host: index, absorbed: [rotation], dropped: [keys])
+    }
+
     /// Whether `node` is a linear projection against compiled-in weights.
     ///
     /// - Complexity: O(1).

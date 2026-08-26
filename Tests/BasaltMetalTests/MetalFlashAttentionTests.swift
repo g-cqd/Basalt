@@ -298,21 +298,23 @@ struct MetalFlashAttentionTests {
             return (try await backend.compile(graph) as? MetalCompiledGraph)?.stepCount ?? 0
         }
         // Sixteen nodes a block for the llama shape, and the two paths fold a
-        // different three of them.
+        // different four of them.
         //
         // A decode step folds the gated activation and both residual adds
-        // *backwards* into the GEMVs that produce them — thirteen nodes — and
-        // spends three launches on attention where the graph has one node, so
-        // fifteen a block, plus the final normalisation and the head.
+        // *backwards* into the GEMVs that produce them — thirteen nodes — folds
+        // the key rotation into the attention launch that reads it, and spends
+        // three launches on attention where the graph has one node, so fourteen
+        // a block, plus the final normalisation and the head.
         //
         // A chunk cannot take those two backwards folds: a residual is folded
         // into a GEMV and not into a GEMM. It folds both residuals *forwards*
         // into the normalisations that read them instead, it folds the gated
         // multiply into the up projection's epilogue rather than into the
         // activation — which removes a launch the decode fold does not, because
-        // the up projection's output stops being written at all — and it spends
-        // *two* launches on attention, the append and this kernel. Twelve nodes,
-        // so thirteen a block, plus the normalisation and no head.
+        // the up projection's output stops being written at all — it takes the
+        // same key rotation fold, and it spends *two* launches on attention, the
+        // append and this kernel. Twelve a block, plus the normalisation and no
+        // head.
         //
         // Pinned rather than derived, and cross-checked: ``MetalDispatchCensusTests``
         // reaches the same two coefficients by differencing two depths, so a
@@ -320,8 +322,8 @@ struct MetalFlashAttentionTests {
         // as here.
         let decode = try await steps(atWidth: 1, head: "output.weight")
         let chunk = try await steps(atWidth: 24, head: nil)
-        #expect(decode == 3 * 15 + 2)
-        #expect(chunk == 3 * 13 + 1)
+        #expect(decode == 3 * 14 + 2)
+        #expect(chunk == 3 * 12 + 1)
     }
 
     @Test

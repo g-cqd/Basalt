@@ -267,11 +267,30 @@ public final class MetalCompiledGraph: CompiledGraph {
     /// Moving the ordering back onto the encoder, one `executeCommandsInBuffer`
     /// per group with a `memoryBarrier` between, costs the same again: an
     /// execution range has its own fixed cost, about 5.8 µs. Either way this
-    /// region pays it 361 times, because a decode step's 452 launches fall into
-    /// 362 groups — the graph is four fifths serial, and what the concurrent
-    /// encoder buys is 90 removed barriers rather than a flat command stream.
+    /// region pays it once per group boundary, and when that was measured a
+    /// decode step's 452 launches fell into 362 groups — the graph is four
+    /// fifths serial, and what the concurrent encoder buys is removed barriers
+    /// rather than a flat command stream.
     ///
-    /// The ICB becomes worth rebuilding when that number falls. Nothing else
+    /// ### Where that number stands now, and what is left
+    ///
+    /// **302**, and the break-even is near 254. Two folds have taken it there:
+    /// the residual-and-normalisation pair, and
+    /// ``MetalGraphFusion/Fold/Kind/rotatedAppend``, which folds a block's key
+    /// rotation into the cache append that stores it. Sixty groups remain, and
+    /// they are in one place — a normalisation replicated into the projections
+    /// that read it, which ``MetalFoldPricingTests`` prices at 361 launches in
+    /// **241** groups without any further fold. That is under break-even, and it
+    /// is the whole of what the ICB is waiting for.
+    ///
+    /// **The query rotation is not part of it, and that is worth recording
+    /// because it looks as though it should be.** Folding it into the reduction
+    /// removes thirty launches and no barriers at all: it and the key rotation
+    /// are independent, so they share a group, and emptying one half leaves the
+    /// other holding it. Only the key half empties the group, because what is
+    /// left of it then joins the append it has come to depend on.
+    ///
+    /// Nothing else
     /// about it needs solving: the constants are already in a buffer, residency
     /// is one `MTLResidencySet` handed to the command buffer, and an argument a
     /// kernel declares but a step does not bind — a GEMV's absent residual at

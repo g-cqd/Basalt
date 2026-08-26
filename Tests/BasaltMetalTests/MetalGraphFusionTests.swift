@@ -265,6 +265,98 @@ struct MetalGraphFusionTests {
                 == [.wrongLength(actions: 2, nodes: 4)])
     }
 
+    // MARK: - The fold that reaches backwards
+
+    /// A block's two rotations and the attention node that reads both.
+    ///
+    /// - Complexity: O(1).
+    private func rotations() throws -> ComputeGraph {
+        let headDimension = 4, heads = 2, keyValueHeads = 1
+        let queryWidth = heads * headDimension, keyWidth = keyValueHeads * headDimension
+        let rotation = GraphAttributes(
+            theta: 10000, pairing: .interleaved, headDimension: headDimension)
+        return ComputeGraph(
+            name: "attn",
+            inputs: [
+                try value("q", queryWidth, 1), try value("k", keyWidth, 1),
+                try value("v", keyWidth, 1),
+                try value("qcos", queryWidth, 1), try value("qsin", queryWidth, 1),
+                try value("kcos", keyWidth, 1), try value("ksin", keyWidth, 1),
+            ],
+            outputs: [try value("attended", queryWidth, 1)], constants: [:],
+            nodes: [
+                node(.rope, ["q", "qcos", "qsin"], try value("qr", queryWidth, 1), rotation),
+                node(.rope, ["k", "kcos", "ksin"], try value("kr", keyWidth, 1), rotation),
+                node(
+                    .attention, ["qr", "kr", "v"], try value("attended", queryWidth, 1),
+                    GraphAttributes(
+                        scale: 0.5, headDimension: headDimension, headCount: heads,
+                        keyValueHeadCount: keyValueHeads, layerIndex: 0)),
+            ])
+    }
+
+    /// The key rotation is absorbed by the attention node that stores it, and
+    /// the query rotation is deliberately left alone.
+    ///
+    /// **Both halves of that are the point.** The two rotations are
+    /// interchangeable to look at and are not interchangeable to fold: the key
+    /// one empties the group they share, and the query one would leave the key
+    /// one holding it. See ``MetalFoldPricingTests``, which prices both.
+    @Test("the key rotation folds into the attention node and the query one does not")
+    func keyRotationIsAbsorbed() throws {
+        let graph = try rotations()
+        let readers = MetalValueReaders(of: graph)
+        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        #expect(fusion.actions[0] == .emit)
+        #expect(fusion.actions[1] == .folded)
+        guard case .fused(let fold) = fusion.actions[2] else {
+            Issue.record("the attention node is not a fold host: \(fusion.actions)")
+            return
+        }
+        #expect(fold.kind == .rotatedAppend)
+        #expect(fold.host == 2)
+        #expect(fold.absorbed == [1])
+        #expect(fold.dropped == ["kr"])
+        #expect(fusion.objections(against: graph, readers: readers).isEmpty)
+    }
+
+    /// The absorbed node comes *before* the host, so the launch evaluates it
+    /// first — and ``MetalGraphFusion/Fold/covered`` has to say so.
+    ///
+    /// Checked apart from the plan because it is what makes the availability
+    /// objection mean anything for this fold: walking `covered` in graph order
+    /// is what lets "no member reads what no earlier member wrote" be a real
+    /// test rather than a vacuous one.
+    @Test("a fold that reaches backwards is covered in graph order")
+    func coveredIsGraphOrder() throws {
+        let graph = try rotations()
+        let readers = MetalValueReaders(of: graph)
+        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        guard case .fused(let fold) = fusion.actions[2] else { return }
+        #expect(fold.covered == [1, 2])
+        // And the epilogue folds are unmoved by the same change.
+        let feed = try feedForward(tokens: 16)
+        let plan = MetalGraphFusion(of: feed, readers: MetalValueReaders(of: feed))
+        guard case .fused(let gated) = plan.actions[1] else { return }
+        #expect(gated.covered == [1, 2, 3])
+    }
+
+    /// A second reader of the rotated keys means they must exist, so the fold
+    /// that stops writing them is declined.
+    @Test("a key rotation read twice is not folded away")
+    func twiceReadRotationIsDeclined() throws {
+        var graph = try rotations()
+        graph = ComputeGraph(
+            name: graph.name, inputs: graph.inputs,
+            outputs: graph.outputs + [try value("kr", 4, 1)], constants: graph.constants,
+            nodes: graph.nodes)
+        let readers = MetalValueReaders(of: graph)
+        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        #expect(fusion.actions[1] == .emit)
+        #expect(fusion.actions[2] == .emit)
+        #expect(fusion.objections(against: graph, readers: readers).isEmpty)
+    }
+
     // MARK: - The reader analysis underneath
 
     /// The two counts are different questions and give different answers.
