@@ -9,8 +9,30 @@
 //     are never in cache, against a bare read of the same bytes at the same
 //     grid — which separates the decoder's arithmetic from the memory system.
 //
-// Modes: `roof`, `decode`, `wide`, `variants`, `bubble`, `check`. No argument
-// runs all of them.
+// Modes: `roof`, `decode`, `wide`, `rule`, `norm`, `variants`, `shared`, `mlx`,
+// `bubble`, `check`. No argument runs all of them.
+//
+// ### What `mlx` found, and why it does not generalise
+//
+// **The MLX four-bit GEMV was at 38.0 GB/s and is now at 62.6, which is the
+// roof.** One simdgroup now takes four output rows instead of one, and the
+// weight address is `unit * 4` instead of a group and a part — an integer
+// division and a modulo per unit. 1.41x and 1.15x, and both change no bit.
+//
+// **The same change is a wash on every GGUF packing and a loss at MLX eight
+// bits**, and the `shared` mode is where that was established rather than
+// assumed. The quantity that decides it is what fraction of a kernel's loads
+// the activation is: two of five for `decodeMLX4`, one of six for `decodeMLX8`,
+// two of thirteen for `decodeQ4_K` — and `Q8_0` and MLX8 are at the DRAM roof
+// already, where a cheaper instruction stream buys nothing at all.
+//
+// **`shared` also killed the hypothesis it was built for.** The GGUF sweep's
+// `R > 1` arms call the decoder once per row and each call re-reads the
+// activation, which looked like the reason they were a wash where MLX's `qmv`
+// — which loads the activation once for its four rows — is not. It is not the
+// reason: an arm with the loops nested the losing way measures 1.655x against
+// the sharing form's 1.656x, because nothing in the loop stores through `y` and
+// the compiler common-subexpressions the loads either way.
 //
 // ### What it found, on an M1 on AC, load ~3.3
 //
