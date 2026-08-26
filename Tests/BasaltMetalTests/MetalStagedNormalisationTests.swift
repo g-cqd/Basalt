@@ -63,21 +63,40 @@ struct MetalStagedNormalisationTests {
         return nil
     }
 
-    /// Every checkpoint in the benchmark set normalises at a width the rule
-    /// admits, so every one of them compiles to staged GEMVs.
+    /// Which checkpoints in the benchmark set actually reach a staged GEMV, and
+    /// which reach none — stated per file, because the answer is surprising and
+    /// the surprise is the point.
     ///
-    /// The width is read off the architecture rather than written down, so a
-    /// checkpoint whose embedding is wider than the rule allows reports that it
-    /// was skipped instead of failing — which is the honest outcome, since
-    /// refusing to stage is what the rule is *for* at those widths.
+    /// **Three of the eight stage anything at all, and the reason is the block
+    /// size rather than the rule.** A K-quant super-block is 256 weights, so a
+    /// tensor whose reduction length is not a multiple of 256 cannot be one.
+    /// SmolLM2's embedding is 576 wide and 576 is not — so in *every* SmolLM2
+    /// file the q, k, v, gate, up and head tensors, which are the ones that
+    /// normalise, fall back to a 32-block packing, and the only tensor that can
+    /// be Q4_K or Q6_K is the down projection at 1536 wide, which consumes a
+    /// gated activation and normalises nothing. A file called "Q6_K" therefore
+    /// has no normalising Q6_K GEMV in it.
+    ///
+    /// Add Q8_0 having no staged form, and what is left is: the Q4_0 file, and
+    /// the two K-quant files whose 576-wide tensors fall back to Q4_0/Q5_0.
+    /// Qwen2.5 and Qwen3 are Q8_0 throughout and reach none.
+    ///
+    /// The expectation is written as the flag rather than derived, so that a
+    /// checkpoint quietly changing which packing its projections use — or the
+    /// rule quietly changing which packings it admits — fails here instead of
+    /// silently costing the gain.
     @Test(
         arguments: [
-            "SmolLM2-135M-Instruct-Q4_0.gguf", "SmolLM2-135M-Instruct-Q4_K_M.gguf",
-            "SmolLM2-135M-Instruct-Q6_K.gguf", "SmolLM2-135M-Instruct-Q8_0.gguf",
-            "qwen2.5-0.5b-instruct-q8_0.gguf", "Qwen3-0.6B-Q8_0.gguf",
+            ("SmolLM2-135M-Instruct-Q4_0.gguf", true),
+            ("SmolLM2-135M-Instruct-Q4_K_M.gguf", true),
+            ("SmolLM2-135M-Instruct-Q5_K_M.gguf", true),
+            ("SmolLM2-135M-Instruct-Q6_K.gguf", false),
+            ("SmolLM2-135M-Instruct-Q8_0.gguf", false),
+            ("qwen2.5-0.5b-instruct-q8_0.gguf", false),
+            ("Qwen3-0.6B-Q8_0.gguf", false),
         ])
     func `a real checkpoint compiles its normalising GEMVs to the staged form`(
-        name: String
+        name: String, expected: Bool
     ) async throws {
         guard let (steps, width) = try await steps(of: name) else { return }
         let limit = MetalKernel.stagedNormalisingByteLimit
@@ -85,16 +104,16 @@ struct MetalStagedNormalisationTests {
 
         let kernels = steps.compactMap(kernel(of:))
         let staged = kernels.filter(\.stagesItsActivation)
-        // The unstaged twins that remain are the dense and MLX ones, which have
-        // no staged form at all. A quantised twin left behind would mean the
-        // builder saw a staged form and declined it.
+        // A twin left behind that *has* a staged form would mean the builder saw
+        // one and declined it — the rule failing open, which costs the gain and
+        // changes no output.
         let unstagedWithAForm = kernels.filter {
             $0.normalisesItsActivation && !$0.stagesItsActivation
                 && $0.stagedNormalising != nil
         }
         #expect(
-            !staged.isEmpty,
-            "\(name) compiled no staged normalising GEMV at \(width) columns")
+            !staged.isEmpty == expected,
+            "\(name) compiled \(staged.count) staged GEMVs at \(width) columns")
         #expect(
             unstagedWithAForm.isEmpty,
             "\(name) kept \(unstagedWithAForm.count) normalising GEMVs that have a staged form")
@@ -109,7 +128,7 @@ struct MetalStagedNormalisationTests {
     /// instead of the reduction length — which is right for a square projection
     /// and wrong for every other one.
     @Test(
-        arguments: ["SmolLM2-135M-Instruct-Q4_0.gguf", "qwen2.5-0.5b-instruct-q8_0.gguf"])
+        arguments: ["SmolLM2-135M-Instruct-Q4_0.gguf", "SmolLM2-135M-Instruct-Q5_K_M.gguf"])
     func `every staged step is handed its own row of threadgroup memory`(
         name: String
     ) async throws {

@@ -83,29 +83,40 @@ extension MetalKernel {
     /// The form of this normalising twin that applies the normalisation once per
     /// threadgroup rather than once per simdgroup, or `nil` where there is none.
     ///
-    /// **Eight of the twelve twins have one, and the four that do not are a
-    /// finding rather than an omission.** The two fp16/fp32 twins and the two
-    /// MLX twins are left alone because staging only pays where the kernel is
+    /// **Seven of the twelve twins have one, and the five that do not are a
+    /// finding rather than an omission.** Staging only pays where the kernel is
     /// *decoder*-bound: the redundant work it removes is operand loads and two
     /// multiplies per element, and a kernel already sitting on the memory roof
     /// has no issue slots to give back. Measured on an M1 at the shapes a decode
-    /// step runs, the staged form against the shipping twin:
+    /// step runs, one kernel at a time over cold weights, the staged form
+    /// against the shipping twin:
     ///
     ///     columns   Q4_0    Q5_0    Q4_K    Q5_K    Q6_K    Q8_0
     ///     576       1.092   1.066   -       -       -       0.996
     ///     896       1.092   1.060   -       -       -       1.004
     ///     1536      1.057   1.058   1.083   1.034   1.069   0.990
     ///
-    /// Q8_0 is the control and reads as a wash at every width, which is the same
-    /// fingerprint the fold itself left — largest where the decoder is busiest,
-    /// absent where the kernel is already memory-bound. fp16 sits further onto
-    /// the roof than Q8_0 does (63.6 GB/s of 62.4 for a plain read), so there is
-    /// less than nothing there, and a kernel that cannot pay for itself is a
-    /// kernel that still has to be kept correct.
+    /// Q8_0 is the control and reads as a wash at every width — the same
+    /// fingerprint the fold itself left, largest where the decoder is busiest
+    /// and absent where the kernel is already memory-bound. fp16 sits further
+    /// onto the roof than Q8_0 does (63.6 GB/s of 62.4 for a plain read), so
+    /// there is less than nothing there. Q4_1 and Q5_1 have no checkpoint in the
+    /// benchmark set and are included on structure rather than on a measurement:
+    /// they are Q4_0 and Q5_0 with a bias, decoded by the same loop.
     ///
-    /// Q8_0 *is* here despite reading as a wash, because Qwen2.5 and Qwen3 are
-    /// Q8_0 checkpoints and excluding it would mean the rule had a packing in it
-    /// as well as a width. One table is easier to keep true than two.
+    /// **Q8_0 had a staged form and it was taken out on the engine's own
+    /// evidence.** One kernel at a time it reads as parity; inside a compiled
+    /// region it is a small loss. Two BasaltRun binaries differing in nothing
+    /// else, interleaved pass by pass with the order alternating, minima over
+    /// eight passes:
+    ///
+    ///     Qwen2.5-0.5B Q8_0    device 11.863 ms staged / 11.653 twin = 1.018
+    ///     SmolLM2 Q4_0         device  4.164 ms staged /  4.240 twin = 0.982
+    ///
+    /// Qwen2.5 and Qwen3 are Q8_0 throughout, so a rule that staged Q8_0 cost
+    /// them 1.8% of device time to buy nothing. With the form removed the same
+    /// comparison on Qwen2.5 returns 1.002, which is the noise floor of the
+    /// experiment, and Q4_0 keeps its 0.981.
     ///
     /// - Complexity: O(1).
     var stagedNormalising: MetalKernel? {
@@ -114,7 +125,6 @@ extension MetalKernel {
         case .gemvQ4_1Normalising: .gemvQ4_1Staged
         case .gemvQ5_0Normalising: .gemvQ5_0Staged
         case .gemvQ5_1Normalising: .gemvQ5_1Staged
-        case .gemvQ8_0Normalising: .gemvQ8_0Staged
         case .gemvQ4_KNormalising: .gemvQ4_KStaged
         case .gemvQ5_KNormalising: .gemvQ5_KStaged
         case .gemvQ6_KNormalising: .gemvQ6_KStaged

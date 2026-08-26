@@ -383,11 +383,11 @@ struct MetalNormalisedGEMVTests {
             #expect(form.stagedNormalising == nil, "\(form.rawValue) claims a staged form")
             staged += 1
         }
-        #expect(staged == 8, "\(staged) twins have a staged form, not eight")
+        #expect(staged == 7, "\(staged) twins have a staged form, not seven")
         // Nothing outside that set claims to stage, so the length is set for
         // exactly the kernels that read one.
         let claiming = MetalKernel.allCases.filter(\.stagesItsActivation)
-        #expect(claiming.count == 8, "\(claiming.count) kernels claim to stage, not eight")
+        #expect(claiming.count == 7, "\(claiming.count) kernels claim to stage, not seven")
         for kernel in claiming {
             #expect(kernel.rawValue.hasSuffix("_norm_staged"), "\(kernel.rawValue) stages")
         }

@@ -87,15 +87,14 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvFloat16Normalising = "gemv_f16_norm"
     case gemvFloat32Normalising = "gemv_f32_norm"
 
-    // And eight of those twelve a third time, applying the normalisation once
+    // And seven of those twelve a third time, applying the normalisation once
     // per threadgroup into threadgroup memory instead of once per simdgroup at
-    // the point of use. Eight and not twelve: see
+    // the point of use. Seven and not twelve: see
     // ``MetalKernel/stagedNormalising``.
     case gemvQ4_0Staged = "gemv_q4_0_norm_staged"
     case gemvQ4_1Staged = "gemv_q4_1_norm_staged"
     case gemvQ5_0Staged = "gemv_q5_0_norm_staged"
     case gemvQ5_1Staged = "gemv_q5_1_norm_staged"
-    case gemvQ8_0Staged = "gemv_q8_0_norm_staged"
     case gemvQ4_KStaged = "gemv_q4_K_norm_staged"
     case gemvQ5_KStaged = "gemv_q5_K_norm_staged"
     case gemvQ6_KStaged = "gemv_q6_K_norm_staged"
