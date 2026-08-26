@@ -141,15 +141,29 @@ struct MetalDispatchCensusTests {
     }
 
     /// Launches a thirty-layer decode step encodes.
-    static let decodeSteps = 422
+    ///
+    /// **422 before the normalisations were folded into their projections**,
+    /// which removed 61 of them — two per block and the region's tail. Twelve
+    /// per block and one for the head.
+    static let decodeSteps = 361
     /// Groups those fall into — and therefore ``MetalCompiledGraph/barrierCount``
     /// plus one.
     ///
+    /// **Under the break-even at last, and by thirteen.** The ICB post-mortem in
+    /// ``MetalCompiledGraph`` prices its own break-even at about 254 groups from
+    /// a measured 734 µs of host saving against ~2.9 µs of extra barrier per
+    /// group; this is the first census below it.
+    ///
+    /// The walk down: 332 with neither rotation folded, 302 once the key
+    /// rotation went into the cache append, and 241 once each normalisation was
+    /// replicated into the two or three projections that read it. That last step
+    /// is worth 61 groups only because the normalisation is *copied* rather than
+    /// moved — folding it into the first of its readers and letting the others
+    /// read what that one wrote saves the same 61 launches and exactly one
+    /// barrier, 301 rather than 241. See ``MetalFoldPricingTests``.
+    ///
     /// **332 before the key rotation was folded into the cache append**, and the
-    /// thirty groups between those two numbers are the ones that matter: the ICB
-    /// post-mortem in ``MetalCompiledGraph`` prices its own break-even at about
-    /// 254 groups, so this is the term that decides whether it is worth
-    /// rebuilding.
+    /// thirty groups between those two numbers are the ones that started this:
     ///
     /// **Which rotation is folded is not interchangeable, and the arithmetic is
     /// the opposite of what it looks like.** A block's two rotations are
@@ -162,10 +176,13 @@ struct MetalDispatchCensusTests {
     /// in 302 — thirty more launches and no further barrier. All four figures
     /// were measured before either was built, by transforming this region's own
     /// step list and re-running ``MetalGraphBuilder/groups(of:)``.
-    static let decodeGroups = 302
+    static let decodeGroups = 241
     /// Launches a thirty-layer prompt chunk encodes.
     ///
-    /// Sixty *fewer* than a decode step, which is not obvious and is the sum of
+    /// **One more than a decode step now, where it used to be sixty fewer.** The
+    /// normalisation fold is a GEMV epilogue and a chunk's projections are tiled
+    /// GEMMs, so nothing about a chunk moved; what changed is the figure it is
+    /// being compared against. The rest of the difference is the sum of
     /// four things pulling two ways: a chunk declines both backwards residual
     /// folds — ``MetalGraphFusion`` takes those only at one position, where the
     /// projection is a GEMV — but it folds both residuals *forwards* into the

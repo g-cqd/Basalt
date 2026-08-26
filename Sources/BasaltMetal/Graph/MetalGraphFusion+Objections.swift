@@ -32,7 +32,14 @@ extension MetalGraphFusion {
         case absorbedItsHost(host: Int)
         /// A fold's absorbed nodes are not in graph order, or repeat.
         case absorbedOutOfOrder(host: Int)
-        /// Two folds claim the same node.
+        /// Two folds claim the same node, and at least one of them claims it
+        /// exclusively.
+        ///
+        /// **Relaxed for ``Fold/replicates``, and only for it.** Two launches
+        /// that each *recompute* a node are fine — that is the whole shape of
+        /// ``Fold/Kind/normalisedProjection`` — while two launches that each
+        /// claim to have *moved* it means one of them is not computing what it
+        /// says it is.
         case absorbedTwice(node: Int, by: Int, and: Int)
         /// A fold absorbs a node the plan did not mark as folded.
         case absorbedButNotFolded(node: Int, host: Int)
@@ -89,12 +96,16 @@ extension MetalGraphFusion {
             return [.wrongLength(actions: actions.count, nodes: graph.nodes.count)]
         }
         var found: [Objection] = []
-        var claimedBy: [Int: Int] = [:]
+        var claimedBy: [Int: (host: Int, replicated: Bool)] = [:]
+        // Which hosts share each node, needed before any drop can be judged: a
+        // replicating fold's dropped value is private to *all* of them together
+        // and to none of them alone.
+        let replicatedBy = replication()
         for (index, action) in actions.enumerated() {
             guard case .fused(let fold) = action else { continue }
             found += structure(of: fold, at: index, in: graph, claimedBy: &claimedBy)
             found += availability(of: fold, in: graph, readers: readers)
-            found += drops(of: fold, in: graph, readers: readers)
+            found += drops(of: fold, in: graph, readers: readers, replicatedBy: replicatedBy)
         }
         for (index, action) in actions.enumerated()
         where action == .folded && claimedBy[index] == nil {
@@ -103,12 +114,25 @@ extension MetalGraphFusion {
         return found
     }
 
+    /// The hosts of every replicating fold, by the node they share.
+    ///
+    /// - Complexity: O(*nodes* · *absorbed*).
+    private func replication() -> [Int: Set<Int>] {
+        var shared: [Int: Set<Int>] = [:]
+        for action in actions {
+            guard case .fused(let fold) = action, fold.replicates else { continue }
+            for node in fold.absorbed { shared[node, default: []].insert(fold.host) }
+        }
+        return shared
+    }
+
     /// That the fold names nodes this graph has, exactly once each, and that the
     /// plan agrees they are folded.
     ///
     /// - Complexity: O(*absorbed*).
     private func structure(
-        of fold: Fold, at index: Int, in graph: ComputeGraph, claimedBy: inout [Int: Int]
+        of fold: Fold, at index: Int, in graph: ComputeGraph,
+        claimedBy: inout [Int: (host: Int, replicated: Bool)]
     ) -> [Objection] {
         var found: [Objection] = []
         if fold.host != index { found.append(.hostIsElsewhere(index: index, host: fold.host)) }
@@ -122,9 +146,15 @@ extension MetalGraphFusion {
             if node <= previous { found.append(.absorbedOutOfOrder(host: index)) }
             previous = node
             if let earlier = claimedBy[node] {
-                found.append(.absorbedTwice(node: node, by: earlier, and: index))
+                // Two launches that each *recompute* a node are what a
+                // replicating fold is; two that each claim to have moved it are
+                // a plan where one of them is wrong. Either claim being
+                // exclusive is enough to object.
+                if !earlier.replicated || !fold.replicates {
+                    found.append(.absorbedTwice(node: node, by: earlier.host, and: index))
+                }
             } else {
-                claimedBy[node] = index
+                claimedBy[node] = (index, fold.replicates)
             }
             if actions[node] != .folded {
                 found.append(.absorbedButNotFolded(node: node, host: index))
@@ -160,12 +190,19 @@ extension MetalGraphFusion {
     /// That every value the fold stops writing belongs to it and is wanted by
     /// nobody else.
     ///
+    /// - Parameter replicatedBy: the hosts sharing each replicated node. A
+    ///   replicating fold's dropped value is read by *every* launch that
+    ///   recomputes it, so "inside" is the union of them — a normalisation folded
+    ///   into two of its three projections would leave the third reading a value
+    ///   nothing writes, and that is what this catches.
     /// - Complexity: O(*dropped* · *readers*).
     private func drops(
-        of fold: Fold, in graph: ComputeGraph, readers: MetalValueReaders
+        of fold: Fold, in graph: ComputeGraph, readers: MetalValueReaders,
+        replicatedBy: [Int: Set<Int>]
     ) -> [Objection] {
         var found: [Objection] = []
-        let inside = Set(fold.covered)
+        var inside = Set(fold.covered)
+        for node in fold.absorbed { inside.formUnion(replicatedBy[node] ?? []) }
         let produced = Set(
             fold.covered.compactMap { graph.nodes.indices.contains($0) ? $0 : nil }
                 .map { graph.nodes[$0].output.name })

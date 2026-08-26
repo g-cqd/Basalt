@@ -34,6 +34,13 @@ import Testing
 /// a break-even near 254, and the indirect command buffer would have lost a
 /// third time.
 ///
+/// It then decided a second question the same way. A normalisation folded into
+/// the projections that read it can be *moved* into the first of them, which
+/// needs one new kernel, or *copied* into all of them, which needs twelve — one
+/// per GEMV, each reproducing a 256-lane reduction exactly. Priced here before
+/// either existed: 361 launches in **301** groups moved, 361 in **241** copied.
+/// The barrier is the whole point of the fold, so twelve kernels it was.
+///
 /// The remaining candidates are priced here as assertions so that the next fold
 /// starts from an integer rather than a hypothesis.
 @Suite("What each remaining fold is worth")
@@ -99,76 +106,6 @@ struct MetalFoldPricingTests {
             .map { synthetic(from: steps[$0], reads: reads[$0], writes: writes[$0]) }
     }
 
-    /// Whether `step` is a plain `rms_norm` whose every consumer is a GEMV, and
-    /// who those consumers are.
-    ///
-    /// The shape both normalisation transforms below recognise, factored out so
-    /// that the two differ only in what they then do with it — which is the
-    /// comparison the suite is making.
-    private static func normalisedProjections(
-        at index: Int, of steps: [MetalGraphStep]
-    ) -> (produced: MetalGraphStep.Source, consumers: [Int])? {
-        let step = steps[index]
-        guard case .norm = step.payload, step.kernel == .fixed(.rmsNorm),
-            let produced = step.writes.first, step.writes.count == 1
-        else { return nil }
-        let found = consumers(of: produced, producedAt: index, in: steps)
-        guard !found.isEmpty,
-            found.allSatisfy({
-                if case .gemv = steps[$0].payload { return true } else { return false }
-            })
-        else { return nil }
-        return (produced, found)
-    }
-
-    /// Replicates every plain `rms_norm` into the projections that read it.
-    private static func foldNorms(_ steps: [MetalGraphStep]) -> [MetalGraphStep] {
-        var reads = steps.map(\.reads)
-        var dropped = Set<Int>()
-        for index in steps.indices {
-            guard let (produced, found) = normalisedProjections(at: index, of: steps) else {
-                continue
-            }
-            dropped.insert(index)
-            for consumer in found {
-                reads[consumer] = reads[consumer].filter { $0 != produced } + steps[index].reads
-            }
-        }
-        return steps.indices.filter { !dropped.contains($0) }
-            .map { synthetic(from: steps[$0], reads: reads[$0], writes: steps[$0].writes) }
-    }
-
-    /// Moves every plain `rms_norm` into the *first* projection that reads it,
-    /// which stores the normalised row for the others to read unchanged.
-    ///
-    /// **The alternative to twelve kernels, priced rather than argued.** A
-    /// normalising variant of a GEMV has to reproduce `rms_norm`'s 256-lane
-    /// reduction exactly, and there are twelve GEMVs; one launch that normalises
-    /// once and hands the row to its siblings needs a single reduction and a
-    /// single new kernel. What it does not do is remove the barrier, and this is
-    /// where that is measured instead of asserted.
-    private static func foldNormsIntoFirstReader(
-        _ steps: [MetalGraphStep]
-    ) -> [MetalGraphStep] {
-        var reads = steps.map(\.reads)
-        var writes = steps.map(\.writes)
-        var dropped = Set<Int>()
-        for index in steps.indices {
-            guard let (produced, found) = normalisedProjections(at: index, of: steps),
-                let first = found.first
-            else { continue }
-            dropped.insert(index)
-            // The first reader gains the normalisation's operands and its
-            // destination. Every other reader is untouched: it reads the same
-            // slot it always read, from a launch that now stands where the
-            // normalisation used to.
-            reads[first] = reads[first].filter { $0 != produced } + steps[index].reads
-            writes[first] = writes[first] + [produced]
-        }
-        return steps.indices.filter { !dropped.contains($0) }
-            .map { synthetic(from: steps[$0], reads: reads[$0], writes: writes[$0]) }
-    }
-
     private func program(
         backend: MetalBackend, layers: Int, tokenCount: Int
     ) throws -> MetalGraphProgram {
@@ -211,19 +148,33 @@ struct MetalFoldPricingTests {
     ///
     /// **The break-even is ~254 groups**, from the indirect command buffer's
     /// measured 734 µs of host saving against ~2.9 µs of extra barrier per
-    /// group. Only the last row reaches it, and it reaches it without the query
-    /// rotation — which is why that fold is not in the tree: thirty launches,
-    /// two kernels, and not one barrier.
+    /// group. The baseline is now *under* it, and the one candidate left does
+    /// not move it at all — thirty launches of host encode and not one barrier.
+    ///
+    /// ### What was priced here and has since been built
+    ///
+    /// Two rows have graduated off this table, and both landed on the figure it
+    /// predicted, which is the check that the transforms above are the grouping
+    /// rather than a model of it.
+    ///
+    /// - The key rotation into the cache append: priced at 422 in 302 against a
+    ///   baseline of 452 in 332, and ``MetalDispatchCensusTests`` measured
+    ///   exactly that.
+    /// - The normalisation replicated into its projections: priced at 361 in 241
+    ///   against 422 in 302, likewise measured. Its *cheap* spelling — one launch
+    ///   normalising and storing the row for its siblings to read — was priced in
+    ///   the same suite at 361 in **301**, sixty barriers worse, which is what
+    ///   decided twelve kernels were worth writing. See
+    ///   ``MetalGraphFusion/Fold/Kind/normalisedProjection``. Neither transform
+    ///   survives here, because neither matches a step list that already
+    ///   contains the fold: the launches they looked for are gone.
     @Test("what a decode step would cost under each remaining fold")
     func decodePricing() throws {
         guard let backend = MetalFixtures.backend() else { return }
         let cases: [(name: String, steps: Int, groups: Int, transform: ([MetalGraphStep]) -> [MetalGraphStep])] = [
-            ("baseline (key rotation already folded)", 422, 302, { $0 }),
-            ("+ query rotation into the reduction", 392, 302,
+            ("baseline (key rotation and normalisation already folded)", 361, 241, { $0 }),
+            ("+ query rotation into the reduction", 331, 241,
                 { Self.foldRopes($0, into: ["attention"]) }),
-            ("+ normalisation into its projections", 361, 241, { Self.foldNorms($0) }),
-            ("+ both", 331, 241,
-                { Self.foldNorms(Self.foldRopes($0, into: ["attention"])) }),
         ]
         for (name, steps, groups, transform) in cases {
             let derived = try derive(backend: backend, tokenCount: 1, transform)
@@ -231,66 +182,33 @@ struct MetalFoldPricingTests {
             #expect(derived.steps == steps, "launches under \(name)")
             #expect(derived.groups == groups, "groups under \(name)")
         }
+        // Stated as the difference rather than left to be read off two rows: the
+        // remaining fold is thirty launches and zero barriers, and the barrier
+        // count is the only term the indirect command buffer is sensitive to.
+        let baseline = try derive(backend: backend, tokenCount: 1) { $0 }
+        let folded = try derive(backend: backend, tokenCount: 1) {
+            Self.foldRopes($0, into: ["attention"])
+        }
+        #expect(baseline.steps - folded.steps == 30)
+        #expect(baseline.groups == folded.groups)
     }
 
-    /// What the cheap spelling of the normalisation fold is worth, which is the
-    /// launches and none of the barriers.
+    /// The same for a prompt chunk, where the remaining fold does not apply.
     ///
-    /// **The whole reason twelve kernels get written.** A normalising GEMV must
-    /// reproduce `rms_norm`'s 256-lane, 8-simdgroup reduction exactly, and there
-    /// are twelve GEMVs to give one to — ten packings and two dense. The obvious
-    /// way out is to keep one reduction: let the *first* projection normalise and
-    /// store the row, and let its siblings read it as they always did. One new
-    /// kernel instead of twelve.
-    ///
-    /// It removes the same 61 launches and **one** barrier of the 61, and the
-    /// reason is visible in ``MetalGraphBuilder/groups(of:)``: a value one launch
-    /// writes and two others read is a read-against-write, so the siblings are cut
-    /// into the next group exactly as they were cut off from the normalisation
-    /// before. The group that used to hold `rms_norm` alone now holds the query
-    /// projection alone. Nothing moved but a name.
-    ///
-    /// The single barrier it does win is the region's *tail* normalisation, which
-    /// has one reader — the head projection — so "the first reader" and "every
-    /// reader" are the same launch there and the two spellings agree. Sixty
-    /// block normalisations have two or three readers and keep their barrier.
-    ///
-    /// **302 → 301 against a break-even of ~254.** Only replicating the reduction
-    /// into every reader — so that no launch in the trio writes anything another
-    /// reads — empties the boundary, and that is the row above.
-    @Test("normalising in the first projection saves the launches and one barrier")
-    func sharedNormalisationPricing() throws {
-        guard let backend = MetalFixtures.backend() else { return }
-        let shared = try derive(backend: backend, tokenCount: 1, Self.foldNormsIntoFirstReader)
-        let replicated = try derive(backend: backend, tokenCount: 1, Self.foldNorms)
-        print(
-            "[pricing] decode  \(shared.steps) steps in \(shared.groups) groups"
-                + "  — normalisation into its first reader only")
-        #expect(shared.steps == replicated.steps, "both spellings remove the same launches")
-        #expect(shared.steps == 361)
-        #expect(shared.groups == 301)
-        // The whole difference, stated as the difference: sixty block
-        // normalisations' worth of barrier, which is what reaches the break-even.
-        #expect(shared.groups - replicated.groups == 60)
-    }
-
-    /// The same for a prompt chunk, where the normalisation fold does not apply.
-    ///
-    /// A chunk's projections are tiled GEMMs, and the fold that replicates a
-    /// normalisation into its readers is a GEMV epilogue — so it matches
-    /// nothing here, and this records that rather than leaving it to be
-    /// rediscovered. The query rotation is likewise inert: a chunk runs the
-    /// flash kernel, which is one launch where the split form is three.
-    @Test("a prompt chunk is unmoved by both remaining folds")
+    /// The query rotation is inert here: a chunk runs the flash kernel, which is
+    /// one launch where the split form is three, so there is no reduction for a
+    /// rotation to fold into. Recorded rather than left to be rediscovered.
+    @Test("a prompt chunk is unmoved by the remaining fold")
     func prefillPricing() throws {
         guard let backend = MetalFixtures.backend() else { return }
         let baseline = try derive(backend: backend, tokenCount: 8) { $0 }
-        #expect(baseline.steps == 362)
-        #expect(baseline.groups == 272)
+        #expect(baseline.steps == MetalDispatchCensusTests.prefillSteps)
+        #expect(baseline.groups == MetalDispatchCensusTests.prefillGroups)
         let folded = try derive(backend: backend, tokenCount: 8) {
-            Self.foldNorms(Self.foldRopes($0, into: ["attention"]))
+            Self.foldRopes($0, into: ["attention"])
         }
-        print("[pricing] prefill \(folded.steps) steps in \(folded.groups) groups — both folds")
+        print(
+            "[pricing] prefill \(folded.steps) steps in \(folded.groups) groups — query rotation")
         #expect(folded.steps == baseline.steps)
         #expect(folded.groups == baseline.groups)
     }

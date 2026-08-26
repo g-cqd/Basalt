@@ -264,20 +264,28 @@ struct MetalDecodeGraphTests {
         // eighteen are then folded away by ``MetalGraphFusion``: the activation
         // and the multiply that gates it become one, each of the two residual
         // adds is folded into the projection that feeds it, and the key rotation
-        // is folded into the attention launch that reads it. Fourteen a block,
-        // all encoded into one command buffer, committed once.
+        // is folded into the attention launch that reads it. Fourteen a block —
+        // and then *twelve*, because each of the two normalisations is
+        // replicated into the two or three projections that read it and stops
+        // being a launch of its own. The region's tail normalisation goes the
+        // same way into the head projection, which is why the constant term is
+        // one rather than two. All encoded into one command buffer, committed
+        // once.
         //
-        // The key rotation is the one that also removes a *barrier*, which is
-        // worth more than the launch: it was the only node between the append
-        // and the reduction, so folding it lets those join one group. See
-        // ``MetalDispatchCensusTests``, which pins groups rather than launches.
+        // Two of those folds also remove a *barrier*, which is worth more than
+        // the launch. The key rotation was the only node between the append and
+        // the reduction, so folding it lets those join one group; and a
+        // normalisation replicated into all of its readers leaves nothing in the
+        // trio writing what another reads, which empties the boundary in front
+        // of them. See ``MetalDispatchCensusTests``, which pins groups rather
+        // than launches.
         //
         // Pinned rather than derived, because the whole point of the fusion is
         // that this number goes down: at ~3.1 µs of host encode each, the launches
         // it removes from a thirty-block step are ~0.37 ms of a token measured
         // at 6.5.
         let compiled = try await backend.compile(graph)
-        #expect((compiled as? MetalCompiledGraph)?.stepCount == 3 * 14 + 2)
+        #expect((compiled as? MetalCompiledGraph)?.stepCount == 3 * 12 + 1)
         #expect(compiled.coveredNodes == 0..<graph.nodes.count)
     }
 

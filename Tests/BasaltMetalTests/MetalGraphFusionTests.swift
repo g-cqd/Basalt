@@ -357,6 +357,149 @@ struct MetalGraphFusionTests {
         #expect(fusion.objections(against: graph, readers: readers).isEmpty)
     }
 
+    // MARK: - A node computed by more than one launch
+
+    /// A normalisation and the two projections that read it.
+    ///
+    /// - Complexity: O(1).
+    private func normalisedPair(tokens: Int) throws -> ComputeGraph {
+        let width = 8
+        let inner = 4
+        let weights = try MetalFixtures.tensor(
+            shape: [inner, width], scheme: .none(.float32), seed: 7, name: "w")
+        let gain = try MetalFixtures.tensor(
+            shape: [inner], scheme: .none(.float32), seed: 9, name: "gain")
+        return ComputeGraph(
+            name: "attn", inputs: [try value("h", inner, tokens)],
+            outputs: [try value("q", width, tokens), try value("k", width, tokens)],
+            constants: ["wq": weights, "wk": weights, "gain": gain],
+            nodes: [
+                node(
+                    .rmsNorm, ["h", "gain"], try value("n", inner, tokens),
+                    GraphAttributes(epsilon: 1e-5)),
+                node(
+                    .matmul, ["n", "wq"], try value("q", width, tokens),
+                    GraphAttributes(transposeRight: true)),
+                node(
+                    .matmul, ["n", "wk"], try value("k", width, tokens),
+                    GraphAttributes(transposeRight: true)),
+            ])
+    }
+
+    /// Both projections become hosts of the *same* absorbed normalisation, which
+    /// is the shape no earlier fold here could take.
+    @Test("a normalisation is replicated into every projection that reads it")
+    func normalisationIsReplicated() throws {
+        let graph = try normalisedPair(tokens: 1)
+        let readers = MetalValueReaders(of: graph)
+        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        #expect(fusion.actions[0] == .folded)
+        for host in [1, 2] {
+            guard case .fused(let fold) = fusion.actions[host] else {
+                Issue.record("node \(host) is not a fold host: \(fusion.actions)")
+                return
+            }
+            #expect(fold.kind == .normalisedProjection)
+            #expect(fold.host == host)
+            #expect(fold.absorbed == [0])
+            #expect(fold.dropped == ["n"])
+            #expect(fold.replicates)
+            // Graph order, as for every fold: the normalisation is evaluated
+            // before the projection that consumes it.
+            #expect(fold.covered == [0, host])
+        }
+        #expect(fusion.objections(against: graph, readers: readers).isEmpty)
+    }
+
+    /// Above one position the projections are tiled GEMMs and the fold is a GEMV
+    /// epilogue, so nothing is planned — which is what keeps a prompt chunk's
+    /// census where ``MetalFoldPricingTests`` says it is.
+    @Test("a normalisation above one position is left alone")
+    func normalisationAboveOnePositionIsDeclined() throws {
+        let graph = try normalisedPair(tokens: 16)
+        let readers = MetalValueReaders(of: graph)
+        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        #expect(fusion.actions[0] == .emit)
+        #expect(fusion.actions[1] == .emit)
+        #expect(fusion.actions[2] == .emit)
+        #expect(fusion.objections(against: graph, readers: readers).isEmpty)
+    }
+
+    /// A reader outside the set means the value still has to be written, so the
+    /// whole set is declined rather than part of it taken.
+    @Test("a normalisation the region hands back is not folded")
+    func escapingNormalisationIsDeclined() throws {
+        let base = try normalisedPair(tokens: 1)
+        let graph = ComputeGraph(
+            name: base.name, inputs: base.inputs,
+            outputs: base.outputs + [try value("n", 4, 1)], constants: base.constants,
+            nodes: base.nodes)
+        let readers = MetalValueReaders(of: graph)
+        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        #expect(fusion.actions.allSatisfy { $0 == .emit })
+        #expect(fusion.objections(against: graph, readers: readers).isEmpty)
+    }
+
+    /// **The objection the replication exists to still be checked by.** Two
+    /// launches sharing a node is now legal, and the thing that must not become
+    /// legal with it is dropping a value one of its readers was left out of.
+    ///
+    /// The plan below folds the normalisation into the query projection only and
+    /// still drops its output, so the key projection would read a buffer nothing
+    /// writes — fluent text, thirty blocks deep. No recogniser builds this; the
+    /// checker is handed it directly, which is how the relaxation is shown to
+    /// have been narrow.
+    @Test("a normalisation replicated into only some of its readers is named")
+    func partialReplicationIsRefused() throws {
+        let graph = try normalisedPair(tokens: 1)
+        let readers = MetalValueReaders(of: graph)
+        let plan = MetalGraphFusion(actions: [
+            .folded,
+            .fused(
+                MetalGraphFusion.Fold(
+                    kind: .normalisedProjection, host: 1, absorbed: [0], dropped: ["n"])),
+            .emit,
+        ])
+        let objections = plan.objections(against: graph, readers: readers)
+        #expect(objections.contains(.droppedButStillRead(host: 1, value: "n")))
+        // And the complete plan, which differs only in covering the second
+        // reader, is accepted — so the objection above is about the coverage and
+        // not about replication as such.
+        let whole = MetalGraphFusion(actions: [
+            .folded,
+            .fused(
+                MetalGraphFusion.Fold(
+                    kind: .normalisedProjection, host: 1, absorbed: [0], dropped: ["n"])),
+            .fused(
+                MetalGraphFusion.Fold(
+                    kind: .normalisedProjection, host: 2, absorbed: [0], dropped: ["n"])),
+        ])
+        #expect(whole.objections(against: graph, readers: readers).isEmpty)
+    }
+
+    /// Two folds may share a node only when *both* say they are recomputing it.
+    ///
+    /// A replicating fold and an exclusive one claiming the same node is a plan
+    /// where one of the two is not doing what it says, and it stays an
+    /// objection.
+    @Test("a shared node claimed exclusively by either fold is still named")
+    func mixedClaimsAreRefused() throws {
+        let graph = try normalisedPair(tokens: 1)
+        let readers = MetalValueReaders(of: graph)
+        let plan = MetalGraphFusion(actions: [
+            .folded,
+            .fused(
+                MetalGraphFusion.Fold(
+                    kind: .normalisedProjection, host: 1, absorbed: [0], dropped: ["n"])),
+            .fused(
+                MetalGraphFusion.Fold(
+                    kind: .residual, host: 2, absorbed: [0], dropped: ["n"])),
+        ])
+        #expect(
+            plan.objections(against: graph, readers: readers)
+                .contains(.absorbedTwice(node: 0, by: 1, and: 2)))
+    }
+
     // MARK: - The reader analysis underneath
 
     /// The two counts are different questions and give different answers.

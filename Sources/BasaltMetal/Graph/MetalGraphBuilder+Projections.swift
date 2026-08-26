@@ -28,8 +28,12 @@ extension MetalGraphBuilder {
     ///   it can hold the cache.
     /// - Complexity: O(1) to encode; O(*n* · *k*) bytes at run, plus one unpack
     ///   at compile for a quantised weight a batched region reads.
+    /// - Parameter normalisedBy: the ``GraphOperation/rmsNorm`` node folded into
+    ///   this projection, whose *operand* this step reads in place of its own.
+    ///   See ``MetalGraphFusion/Fold/Kind/normalisedProjection``.
     mutating func emitMatmul(
-        _ node: GraphNode, residual: GraphNode?, gatedBy gated: [GraphNode] = []
+        _ node: GraphNode, residual: GraphNode?, gatedBy gated: [GraphNode] = [],
+        normalisedBy normalisation: GraphNode? = nil
     ) throws(EngineError) {
         guard node.inputs.count == 2 else {
             throw refusal("matmul \(node.output.name) takes two operands")
@@ -45,7 +49,15 @@ extension MetalGraphBuilder {
                 "matmul \(node.output.name) asks for an untransposed right operand; this engine's "
                     + "layout contract is C = A · Bᵀ, weights stored n rows of k")
         }
-        let inputShape = try shape(of: node.inputs[0])
+        // A folded normalisation's output is never allocated, so its shape comes
+        // from the node the fold named rather than from the buffer pool. The two
+        // are the same declared shape; only one of them still exists.
+        let inputShape: TensorShape
+        if let normalisation {
+            inputShape = normalisation.output.shape
+        } else {
+            inputShape = try shape(of: node.inputs[0])
+        }
         let inner = inputShape.leadingDimension
         guard weights.shape.leadingDimension == inner, inner > 0 else {
             throw EngineError.shapeMismatch(
@@ -60,8 +72,17 @@ extension MetalGraphBuilder {
                         + "on purpose — see MetalGraphFusion.gatedProjectionFold — so reaching "
                         + "this means the plan and the emitter disagree")
             }
-            try emitGEMV(node, weights: weights, inner: inner, residual: residual)
+            try emitGEMV(
+                node, weights: weights, inner: inner, residual: residual,
+                normalisation: normalisation)
         } else {
+            guard normalisation == nil else {
+                throw refusal(
+                    "matmul \(node.output.name) was planned with a folded normalisation above "
+                        + "one position, where the projection is a tiled GEMM against an operand "
+                        + "the staging rounds to fp16. The fold is a GEMV epilogue and is "
+                        + "declined there — see MetalGraphFusion.normalisedProjectionFolds")
+            }
             guard residual == nil else {
                 throw refusal(
                     "matmul \(node.output.name) was planned with a folded residual above one "
@@ -80,20 +101,38 @@ extension MetalGraphBuilder {
     /// - Parameter residual: the ``GraphOperation/add`` node folded into this
     ///   projection, whose output this step writes instead of its own. See
     ///   ``MetalGraphFusion``.
+    /// - Parameter normalisation: the ``GraphOperation/rmsNorm`` node folded into
+    ///   this projection. Its operand is what this step reads, its gain is bound
+    ///   at ``MetalKernel/gemvGainBufferIndex``, and its own output is never
+    ///   written — by this launch or by any other. The kernel becomes the
+    ///   normalising twin of whatever the packing would otherwise have used.
     /// - Complexity: O(1) to encode.
     private mutating func emitGEMV(
-        _ node: GraphNode, weights: TensorView, inner: Int, residual: GraphNode?
+        _ node: GraphNode, weights: TensorView, inner: Int, residual: GraphNode?,
+        normalisation: GraphNode? = nil
     ) throws(EngineError) {
         let scheme = weights.quantisation
-        guard let kernel = Self.gemvKernel(for: scheme) else {
+        guard let plain = Self.gemvKernel(for: scheme) else {
             throw EngineError.unsupportedQuantisation("no Metal GEMV reads \(scheme)")
+        }
+        var kernel = plain
+        if normalisation != nil {
+            guard let twin = plain.normalising else {
+                throw EngineError.unsupportedQuantisation(
+                    "\(plain.rawValue) has no normalising twin, so \(node.output.name) cannot "
+                        + "absorb the normalisation the plan folded into it")
+            }
+            kernel = twin
         }
         let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
         let packing = MetalPacking.of(scheme)
         let blockSize = Swift.max(scheme.blockElementCount, 1)
         let stride = try MetalBackend.rowStride(of: scheme, inner: inner)
 
-        let activationBinding = try binding(of: node.inputs[0]).at(1)
+        // The operand is the normalisation's own, where one was folded in: the
+        // value it would have written no longer exists.
+        let source = normalisation?.inputs[0] ?? node.inputs[0]
+        let activationBinding = try binding(of: source).at(1)
         let weightBinding = try wrap(weights)
         var bindings = [
             MetalGraphStep.Binding(.buffer(weightBinding.buffer), at: 0), activationBinding,
@@ -120,6 +159,37 @@ extension MetalGraphBuilder {
         // read. The activation is the cheapest thing to point it at.
         if hasResidual == 0 { bindings.append(activationBinding.at(6)) }
 
+        // The same rule one index along, for the twelve twins that declare a
+        // gain. A normalisation with none binds the activation there, which is
+        // at least as long as the row `rms_gain` may load from before
+        // discarding what it loaded.
+        var hasGain: UInt32 = 0
+        var epsilon: Float = 0
+        if let normalisation {
+            guard let value = normalisation.attributes.epsilon else {
+                throw refusal(
+                    "rmsNorm \(normalisation.output.name) has no epsilon. 1e-5 and 1e-6 give "
+                        + "visibly different logits, so it is never defaulted")
+            }
+            epsilon = value
+            var gain = activationBinding.at(MetalKernel.gemvGainBufferIndex)
+            if normalisation.inputs.count == 2 {
+                guard let view = constants[normalisation.inputs[1]] else {
+                    throw refusal(
+                        "rmsNorm \(normalisation.output.name): the gain must be a constant")
+                }
+                guard view.elementCount == inner else {
+                    throw EngineError.shapeMismatch(
+                        expected: [inner], actual: [view.elementCount])
+                }
+                gain = MetalGraphStep.Binding(
+                    .buffer(try materialise(view, named: normalisation.inputs[1])),
+                    at: MetalKernel.gemvGainBufferIndex)
+                hasGain = 1
+            }
+            bindings.append(gain)
+        }
+
         let written = residual?.output ?? node.output
         let destination = try activation(written)
         bindings.append(MetalGraphStep.Binding(.buffer(destination), at: 2))
@@ -133,7 +203,7 @@ extension MetalGraphBuilder {
                         unitsPerRow: UInt32(packing?.unitCount(forElements: inner) ?? inner),
                         groupSize: UInt32(blockSize),
                         groupsPerRow: UInt32(inner / blockSize),
-                        hasResidual: hasResidual)),
+                        hasResidual: hasResidual, hasGain: hasGain, epsilon: epsilon)),
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: MetalKernel.rowsPerThreadgroup),

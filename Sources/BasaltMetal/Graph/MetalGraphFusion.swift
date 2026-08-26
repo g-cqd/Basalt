@@ -105,6 +105,39 @@ struct MetalGraphFusion: Sendable {
             /// folded form is not a second spelling of the same formula that fast
             /// math is free to contract differently.
             case rotatedAppend
+            /// A projection that evaluates the normalisation of its own operand.
+            ///
+            /// **The first fold whose absorbed node is computed by more than one
+            /// launch**, and the reason ``replicates`` exists. Every other fold
+            /// here *moves* work: exactly one launch ends up doing it, and the
+            /// value between them stops being written. A normalisation is read
+            /// by two or three projections at once, so moving it into one of
+            /// them leaves the other two reading what that one wrote — which is
+            /// a read against a write, and therefore still a barrier.
+            ///
+            /// So this one *copies* it. All three projections reduce the same
+            /// row, none of them writes anything another reads, and the group
+            /// boundary in front of them disappears. What it costs is the
+            /// reduction done three times over — 256 lanes over
+            /// `embeddingDimension` against the projection's own `n · k` — and
+            /// twelve kernels instead of one.
+            ///
+            /// **Both halves of that are measurements.** The shared spelling was
+            /// priced at 361 launches in **301** groups and this one at 361 in
+            /// **241**, against an indirect command buffer's break-even near 254;
+            /// see ``MetalFoldPricingTests``. And the fold is worth 61 of each
+            /// because a decode step's normalisations are all plain `rms_norm` —
+            /// the residual in front of them folds *backwards* into the
+            /// projection that produced it, so ``residualNorm`` never matches at
+            /// one position.
+            ///
+            /// **Exact.** Not by argument but by construction: `Normalisation.h`
+            /// holds one copy of the reduction and of the pointwise application,
+            /// with the association pinned against fast math, and `rms_norm` and
+            /// all twelve twins call it. ``MetalNormalisedGEMVTests`` checks each
+            /// twin against `rms_norm` followed by its plain form on the device,
+            /// bit for bit.
+            case normalisedProjection
         }
 
         let kind: Kind
@@ -125,6 +158,26 @@ struct MetalGraphFusion: Sendable {
         /// absorbed node's. Every one of these is checked to have no reader
         /// outside the fold before the plan is accepted.
         let dropped: [String]
+
+        /// Whether this launch computes what it absorbed *alongside* other
+        /// launches computing the same nodes, rather than claiming them.
+        ///
+        /// **What "absorbed" means, split in two.** For every other kind it
+        /// means "moved here": exactly one launch computes the node and
+        /// ``Objection/absorbedTwice(node:by:and:)`` is what enforces that. A
+        /// replicating fold means "computed here as well", so several folds name
+        /// the same node and the objection is relaxed for them — and only for
+        /// them, because two *non*-replicating claims on one node is still a
+        /// launch computing something another launch also computes, at a
+        /// different destination.
+        ///
+        /// It also changes what "dropped" has to prove. A value is dropped when
+        /// nothing outside the fold reads it, and for a replicating fold the
+        /// fold is not one launch but all the launches that share the node — so
+        /// ``drops(of:in:readers:replicatedBy:)`` tests the union.
+        ///
+        /// - Complexity: O(1).
+        var replicates: Bool { kind == .normalisedProjection }
 
         /// Every node this launch covers, in the order the kernel evaluates
         /// them — which is **graph order**, not the host first.
@@ -187,24 +240,50 @@ struct MetalGraphFusion: Sendable {
     /// than of the order the recognisers happen to be written in. A node already
     /// spoken for — as a host or as something absorbed — is skipped.
     ///
+    /// **A recogniser decides a set of launches, not one.** It returned a single
+    /// fold while every rule named one host; ``Fold/Kind/normalisedProjection``
+    /// names one *absorbed* node and every launch that reads it, and it has to
+    /// be all of them or none — a normalisation with one reader left over is a
+    /// normalisation that still has to be written, and then the launch it would
+    /// have saved is still there. So the whole set is planned at the absorbed
+    /// node's own index, in one step, and the walk skips its hosts afterwards.
+    ///
     /// - Complexity: O(*nodes* · *operands*).
     init(of graph: ComputeGraph, readers: MetalValueReaders) {
         var actions = [Action](repeating: .emit, count: graph.nodes.count)
         var spoken = [Bool](repeating: false, count: graph.nodes.count)
         for index in graph.nodes.indices where !spoken[index] {
-            guard let fold = Self.fold(at: index, of: graph, readers: readers, spoken: spoken)
-            else { continue }
-            actions[index] = .fused(fold)
-            spoken[index] = true
-            for absorbed in fold.absorbed {
-                actions[absorbed] = .folded
-                spoken[absorbed] = true
+            let planned = Self.folds(at: index, of: graph, readers: readers, spoken: spoken)
+            for fold in planned {
+                actions[fold.host] = .fused(fold)
+                spoken[fold.host] = true
+                for absorbed in fold.absorbed {
+                    actions[absorbed] = .folded
+                    spoken[absorbed] = true
+                }
             }
         }
         self.actions = actions
     }
 
-    /// The first fold that fits at `index`, or `nil`.
+    /// The launches the first matching rule at `index` wants, or none.
+    ///
+    /// - Complexity: O(*operands* · *readers*).
+    private static func folds(
+        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
+    ) -> [Fold] {
+        // First, and it collides with nothing below: it is keyed on a
+        // normalisation, and every rule after it hosts an attention node, an
+        // add, an activation or a projection. It is also the only one planned
+        // from the absorbed node rather than from a host, so reaching it first
+        // is what lets the projections it claims still be unspoken.
+        let normalised = normalisedProjectionFolds(
+            at: index, of: graph, readers: readers, spoken: spoken)
+        if !normalised.isEmpty { return normalised }
+        return fold(at: index, of: graph, readers: readers, spoken: spoken).map { [$0] } ?? []
+    }
+
+    /// The first single-host fold that fits at `index`, or `nil`.
     ///
     /// - Complexity: O(*operands*).
     private static func fold(
