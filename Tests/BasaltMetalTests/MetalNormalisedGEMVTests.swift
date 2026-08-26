@@ -125,7 +125,7 @@ struct MetalNormalisedGEMVTests {
         parameters.hasGain = gain == nil ? 0 : 1
         parameters.epsilon = epsilon
         let error = context.dispatch(
-            kernel, threadgroups: rows.dividedRoundingUp(by: MetalKernel.rowsPerThreadgroup)
+            kernel, threadgroups: rows.dividedRoundingUp(by: kernel.rowsPerThreadgroup)
         ) { encoder in
             encoder.setBuffer(operands.weights, offset: 0, index: 0)
             encoder.setBuffer(activation, offset: 0, index: 1)

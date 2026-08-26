@@ -271,6 +271,58 @@ DEQUANTISE_HALF_KERNEL(dequantise_half_q4_K, decodeQ4_K)
 DEQUANTISE_HALF_KERNEL(dequantise_half_q5_K, decodeQ5_K)
 DEQUANTISE_HALF_KERNEL(dequantise_half_q6_K, decodeQ6_K)
 
+/// Output rows one simdgroup of an MLX GEMV produces.
+///
+/// **Four, where every other packing here takes one, and it is worth 1.65x on
+/// the whole MLX decode step** — from 38.0 GB/s to 62.8, which is the M1's
+/// measured 62.9 GB/s read roof. It is the difference `GPURoof mlx` exists to
+/// have measured, and the reason it pays here and nowhere else is a ratio.
+///
+/// A lane's activation loads are amortised over the rows it produces, so `R`
+/// rows means a quarter of the `float4` loads per row. What that is worth
+/// depends on how much of the kernel the activation loads *were*. Per four
+/// packed bytes `decodeMLX4` issues one weight load, four sibling-plane byte
+/// loads and two `float4` activation loads — the activation is two of five, and
+/// removing three quarters of it is 1.41x. `decodeQ4_K` issues thirteen loads
+/// for its four bytes because it re-derives a super-block's scale pair every
+/// time, so the same change is 1.06x there; and `decodeQ8_0` is already at the
+/// roof and has nothing to give at all. Both were measured, in
+/// ``Benchmarks/GPURoof`` under `shared`, and both came back a wash — so this
+/// number is *not* a general fact about rows per simdgroup, and the GGUF
+/// kernels keep one row each.
+///
+/// **It changes no bit.** Each row is decoded by the same decoder over the same
+/// units in the same order and folded by the same `simd_sum` over the same
+/// thirty-two lanes; only which simdgroup holds which row moves.
+#define MLX_ROWS_PER_SIMDGROUP 4
+#define MLX_ROWS_PER_THREADGROUP (ROWS_PER_THREADGROUP * MLX_ROWS_PER_SIMDGROUP)
+
+/// Row bases and sibling-plane bases for the `MLX_ROWS_PER_SIMDGROUP` rows a
+/// simdgroup starting at `base` owns.
+///
+/// **The row index is clamped rather than guarded**, because a threadgroup that
+/// overhangs the matrix must still read bytes the matrix owns: reading row
+/// `rowCount - 1` twice costs nothing and produces a total that the store then
+/// discards, where reading past the tensor is a fault. `spare` is the largest
+/// offset from `base` that is still a row, and `base < rowCount` is the caller's
+/// guard, so it never underflows.
+struct MLXRowBases {
+    device const uchar *row[MLX_ROWS_PER_SIMDGROUP];
+    uint groupBase[MLX_ROWS_PER_SIMDGROUP];
+};
+
+inline MLXRowBases mlx_row_bases(device const uchar *weightBytes,
+                                 constant GEMVParams &p, uint base) {
+    MLXRowBases bases;
+    const uint spare = p.rowCount - 1 - base;
+    for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {
+        const uint row = base + min((uint)r, spare);
+        bases.row[r] = weightBytes + p.weightOffset + (ulong)row * p.rowStride;
+        bases.groupBase[r] = row * p.groupsPerRow;
+    }
+    return bases;
+}
+
 /// MLX needs the two sibling planes as well, so its kernels take three buffers.
 #define GEMV_MLX_KERNEL(name, decoder)                                              \
     kernel void name(                                                               \
@@ -284,24 +336,40 @@ DEQUANTISE_HALF_KERNEL(dequantise_half_q6_K, decodeQ6_K)
         uint group [[threadgroup_position_in_grid]],                                \
         uint simdgroup [[simdgroup_index_in_threadgroup]],                          \
         uint lane [[thread_index_in_simdgroup]]) {                                  \
-        const uint row = group * ROWS_PER_THREADGROUP + simdgroup;                  \
-        if (row >= p.rowCount) { return; }                                          \
-        device const uchar *w =                                                     \
-            weightBytes + p.weightOffset + (ulong)row * p.rowStride;                \
-        DotSink sink{x, 0.0f};                                                      \
-        const uint groupBase = row * p.groupsPerRow;                                \
-        for (uint u = lane; u < p.unitsPerRow; u += 32) {                           \
-            decoder(w, scales, biases, groupBase, p.groupSize, u, sink);            \
+        const uint base =                                                           \
+            (group * ROWS_PER_THREADGROUP + simdgroup) * MLX_ROWS_PER_SIMDGROUP;    \
+        if (base >= p.rowCount) { return; }                                         \
+        const MLXRowBases bases = mlx_row_bases(weightBytes, p, base);              \
+        DotSink sinks[MLX_ROWS_PER_SIMDGROUP];                                      \
+        for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {                        \
+            sinks[r] = DotSink{x, 0.0f};                                            \
         }                                                                           \
-        const float total = simd_sum(sink.total);                                   \
-        if (lane == 0) {                                                            \
-            y[row] = add_residual(total, residual, row, p.hasResidual);             \
+        for (uint u = lane; u < p.unitsPerRow; u += 32) {                           \
+            for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {                    \
+                decoder(bases.row[r], scales, biases, bases.groupBase[r],           \
+                        p.groupSize, u, sinks[r]);                                  \
+            }                                                                       \
+        }                                                                           \
+        for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {                        \
+            const float total = simd_sum(sinks[r].total);                           \
+            const uint row = base + (uint)r;                                        \
+            if (lane == 0 && row < p.rowCount) {                                    \
+                y[row] = add_residual(total, residual, row, p.hasResidual);         \
+            }                                                                       \
         }                                                                           \
     }
 
 /// The MLX pair again, normalising. Buffer 7 is the gain, after the two sibling
 /// planes and the residual, so that every GEMV in this module declares the same
 /// index for the same thing.
+///
+/// **The threadgroup stays 256 threads and the reduction is untouched.** Four
+/// simdgroups at 128 threads measured faster still — 1.56x against this form's
+/// 1.47x under a barrier every second launch — and it is not available here:
+/// `rms_sum` strides by `RMS_THREADS` and `rms_total` folds `RMS_SIMDGROUPS`
+/// partials in index order, so a threadgroup of another width computes a
+/// different normalisation, and this file's whole claim is that the fold
+/// changes no bit. See ``Normalisation.h``.
 #define GEMV_MLX_NORM_KERNEL(name, decoder)                                         \
     kernel void name(                                                               \
         device const uchar *weightBytes [[buffer(0)]],                              \
@@ -320,18 +388,26 @@ DEQUANTISE_HALF_KERNEL(dequantise_half_q6_K, decodeQ6_K)
         const float scale = rms_scale(                                              \
             rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),        \
             p.columns, p.epsilon);                                                  \
-        const uint row = group * ROWS_PER_THREADGROUP + simdgroup;                  \
-        if (row >= p.rowCount) { return; }                                          \
-        device const uchar *w =                                                     \
-            weightBytes + p.weightOffset + (ulong)row * p.rowStride;                \
-        NormDotSink sink{x, gain, scale, p.hasGain, 0.0f};                          \
-        const uint groupBase = row * p.groupsPerRow;                                \
-        for (uint u = lane; u < p.unitsPerRow; u += 32) {                           \
-            decoder(w, scales, biases, groupBase, p.groupSize, u, sink);            \
+        const uint base =                                                           \
+            (group * ROWS_PER_THREADGROUP + simdgroup) * MLX_ROWS_PER_SIMDGROUP;    \
+        if (base >= p.rowCount) { return; }                                         \
+        const MLXRowBases bases = mlx_row_bases(weightBytes, p, base);              \
+        NormDotSink sinks[MLX_ROWS_PER_SIMDGROUP];                                  \
+        for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {                        \
+            sinks[r] = NormDotSink{x, gain, scale, p.hasGain, 0.0f};                \
         }                                                                           \
-        const float total = simd_sum(sink.total);                                   \
-        if (lane == 0) {                                                            \
-            y[row] = add_residual(total, residual, row, p.hasResidual);             \
+        for (uint u = lane; u < p.unitsPerRow; u += 32) {                           \
+            for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {                    \
+                decoder(bases.row[r], scales, biases, bases.groupBase[r],           \
+                        p.groupSize, u, sinks[r]);                                  \
+            }                                                                       \
+        }                                                                           \
+        for (short r = 0; r < MLX_ROWS_PER_SIMDGROUP; ++r) {                        \
+            const float total = simd_sum(sinks[r].total);                           \
+            const uint row = base + (uint)r;                                        \
+            if (lane == 0 && row < p.rowCount) {                                    \
+                y[row] = add_residual(total, residual, row, p.hasResidual);         \
+            }                                                                       \
         }                                                                           \
     }
 

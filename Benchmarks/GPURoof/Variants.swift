@@ -131,6 +131,124 @@ enum Variants {
         }
     }
 
+    // ------------------------------------- R rows sharing one loaded activation
+
+    /// The same accumulation ``DotSink`` performs, against activations already
+    /// in registers rather than against `x`.
+    ///
+    /// **`LOAD` is which of `R` rows this is.** The first row of a simdgroup's
+    /// group loads the unit's activations and keeps them; the rest read the
+    /// registers. Every packing works, whatever its output indices look like,
+    /// because the sink is driven by the decoder's *emit order* rather than by
+    /// an index — which is what lets `Q6_K`, whose four outputs are 32 apart,
+    /// and `Q4_0`, whose two halves are 16 apart, use the same machinery as a
+    /// contiguous one.
+    ///
+    /// A `cursor` and not an index: a decoder emits the same sequence of
+    /// positions for a given unit whatever row it is reading, so the *n*-th
+    /// emit of row `r` is always the *n*-th emit of row 0.
+    template <bool LOAD>
+    struct SharedDotSink {
+        device const float *x;
+        thread float *cache;
+        short cursor;
+        float total;
+        inline float value(uint index) {
+            if (LOAD) { cache[cursor] = x[index]; }
+            return cache[cursor];
+        }
+        inline void emit(uint index, float weight) {
+            total = fma(weight, value(index), total);
+            cursor += 1;
+        }
+        inline void emit4(uint index, float4 weights) {
+            float4 v;
+            if (LOAD) {
+                v = *(device const float4 *)(x + index);
+                cache[cursor] = v.x; cache[cursor + 1] = v.y;
+                cache[cursor + 2] = v.z; cache[cursor + 3] = v.w;
+            } else {
+                v = float4(cache[cursor], cache[cursor + 1], cache[cursor + 2],
+                           cache[cursor + 3]);
+            }
+            total = fma(weights.x, v.x, total);
+            total = fma(weights.y, v.y, total);
+            total = fma(weights.z, v.z, total);
+            total = fma(weights.w, v.w, total);
+            cursor += 4;
+        }
+    };
+
+    /// `R` output rows per simdgroup, loading each unit's activations once.
+    ///
+    /// This is `GEMV_ROWS_KERNEL` with the two loops swapped. That kernel gave a
+    /// lane `R` weight streams and `R` times the activation loads with them, and
+    /// measured a wash on every GGUF packing but `Q4_0`; this one gives the same
+    /// `R` weight streams and *one* set of activation loads, which is the shape
+    /// MLX's `qmv` has and the shape that turned out to be worth 1.4x on the MLX
+    /// packing. Whether it carries to a packing whose scales live inside the
+    /// block is exactly what this exists to measure.
+    ///
+    /// Eight floats of cache: the widest unit any decoder here emits is two
+    /// `emit4`s, which `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q4_K` and `Q5_K` all
+    /// have; `Q8_0` and `Q6_K` emit four values and use half of it.
+    ///
+    /// Bit-identical to `GEMV_KERNEL` per row: the same decoder emits the same
+    /// weights against the same activations in the same order, and `simd_sum`
+    /// folds the same lanes.
+    #define GEMV_SHARED_KERNEL(name, decoder, R)                                \\
+        kernel void name(                                                       \\
+            device const uchar *weightBytes [[buffer(0)]],                      \\
+            device const float *x [[buffer(1)]],                                \\
+            device float *y [[buffer(2)]],                                      \\
+            constant GEMVParams &p [[buffer(3)]],                               \\
+            device const float *residual [[buffer(6)]],                         \\
+            uint group [[threadgroup_position_in_grid]],                        \\
+            uint simdgroup [[simdgroup_index_in_threadgroup]],                  \\
+            uint lane [[thread_index_in_simdgroup]]) {                          \\
+            const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * R;   \\
+            if (base >= p.rowCount) { return; }                                 \\
+            device const uchar *w =                                             \\
+                weightBytes + p.weightOffset + (ulong)base * p.rowStride;       \\
+            const uint spare = p.rowCount - 1 - base;                           \\
+            float totals[R];                                                    \\
+            for (short r = 0; r < R; ++r) { totals[r] = 0.0f; }                 \\
+            float cache[8];                                                     \\
+            for (uint u = lane; u < p.unitsPerRow; u += 32) {                   \\
+                SharedDotSink<true> first{x, cache, 0, totals[0]};              \\
+                decoder(w, u, first);                                           \\
+                totals[0] = first.total;                                        \\
+                for (short r = 1; r < R; ++r) {                                 \\
+                    SharedDotSink<false> next{x, cache, 0, totals[r]};          \\
+                    decoder(w + (ulong)min((uint)r, spare) * p.rowStride, u,    \\
+                            next);                                              \\
+                    totals[r] = next.total;                                     \\
+                }                                                               \\
+            }                                                                   \\
+            for (short r = 0; r < R; ++r) {                                     \\
+                const float total = simd_sum(totals[r]);                        \\
+                if (lane == 0 && base + r < p.rowCount) {                       \\
+                    y[base + r] = add_residual(total, residual, base + r,        \\
+                                               p.hasResidual);                  \\
+                }                                                               \\
+            }                                                                   \\
+        }
+
+    GEMV_SHARED_KERNEL(gemv_q8_0_s2, decodeQ8_0, 2)
+    GEMV_SHARED_KERNEL(gemv_q8_0_s4, decodeQ8_0, 4)
+    GEMV_SHARED_KERNEL(gemv_q4_0_s2, decodeQ4_0, 2)
+    GEMV_SHARED_KERNEL(gemv_q4_0_s4, decodeQ4_0, 4)
+    GEMV_SHARED_KERNEL(gemv_q5_0_s2, decodeQ5_0, 2)
+    GEMV_SHARED_KERNEL(gemv_q5_0_s4, decodeQ5_0, 4)
+    GEMV_SHARED_KERNEL(gemv_q5_1_s2, decodeQ5_1, 2)
+    GEMV_SHARED_KERNEL(gemv_q5_1_s4, decodeQ5_1, 4)
+    GEMV_SHARED_KERNEL(gemv_q4_K_s2, decodeQ4_K, 2)
+    GEMV_SHARED_KERNEL(gemv_q4_K_s4, decodeQ4_K, 4)
+    GEMV_SHARED_KERNEL(gemv_q5_K_s2, decodeQ5_K, 2)
+    GEMV_SHARED_KERNEL(gemv_q5_K_s4, decodeQ5_K, 4)
+    GEMV_SHARED_KERNEL(gemv_q6_K_s2, decodeQ6_K, 2)
+    GEMV_SHARED_KERNEL(gemv_q6_K_s4, decodeQ6_K, 4)
+
     GEMV_KERNEL(gemv_q4_K_wide, decodeQ4_K_wide)
     GEMV_KERNEL(gemv_q8_0_wide, decodeQ8_0_wide)
     GEMV_KERNEL(gemv_q5_0_wide, decodeQ5_0_wide)

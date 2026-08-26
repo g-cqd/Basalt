@@ -233,7 +233,34 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     static let gemvPlaceholderBufferIndices = [6]
 
     /// Output rows one threadgroup covers, for the GEMV geometry.
+    ///
+    /// Eight — one per simdgroup — for every packing whose scale lives inside
+    /// the block, and **thirty-two for the four MLX kernels**, which give a
+    /// simdgroup four rows apiece. See ``MLX_ROWS_PER_SIMDGROUP`` in
+    /// `Quantised.metal` for why that is worth 1.65x there and a wash on GGUF.
+    ///
+    /// A property rather than a constant because the two dispatch sites — the
+    /// standalone GEMV and the compiled region's projection step — must both ask
+    /// the kernel rather than assume, and a kernel whose grid disagrees with its
+    /// geometry writes some rows twice and others not at all.
+    ///
+    /// - Complexity: O(1).
+    var rowsPerThreadgroup: Int {
+        switch self {
+        case .gemvMLX4, .gemvMLX8, .gemvMLX4Normalising, .gemvMLX8Normalising:
+            Self.rowsPerThreadgroup * MetalKernel.mlxRowsPerSimdgroup
+        default: Self.rowsPerThreadgroup
+        }
+    }
+
+    /// Output rows one simdgroup covers, for the GEMV geometry.
     static let rowsPerThreadgroup = 8
+
+    /// Output rows one simdgroup of an MLX GEMV covers.
+    ///
+    /// Must equal `MLX_ROWS_PER_SIMDGROUP` in `Quantised.metal`;
+    /// ``MetalQuantisedGEMVTests`` is what says so on the device.
+    static let mlxRowsPerSimdgroup = 4
 
     /// The square tile edge the GEMMs cover, in output elements.
     static let tileEdge = 64

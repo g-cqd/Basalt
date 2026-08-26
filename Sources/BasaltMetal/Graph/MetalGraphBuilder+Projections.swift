@@ -218,7 +218,7 @@ extension MetalGraphBuilder {
                         hasResidual: hasResidual, hasGain: hasGain, epsilon: epsilon)),
                 payloadIndex: 3,
                 threadgroups: MTLSize(
-                    width: columns.dividedRoundingUp(by: MetalKernel.rowsPerThreadgroup),
+                    width: columns.dividedRoundingUp(by: kernel.rowsPerThreadgroup),
                     height: 1, depth: 1),
                 // The staged twin's operand row, and only it: every other kernel
                 // here declares whatever threadgroup memory it needs statically,

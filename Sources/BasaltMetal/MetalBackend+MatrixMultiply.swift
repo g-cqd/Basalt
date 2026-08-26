@@ -121,7 +121,7 @@ extension MetalBackend {
             parameters.weightOffset = UInt32(offset)
             failure = context.dispatch(
                 kernel,
-                threadgroups: shape.columns.dividedRoundingUp(by: MetalKernel.rowsPerThreadgroup)
+                threadgroups: shape.columns.dividedRoundingUp(by: kernel.rowsPerThreadgroup)
             ) { encoder in
                 encoder.setBuffer(weights, offset: 0, index: 0)
                 encoder.setBuffer(x, offset: 0, index: 1)
