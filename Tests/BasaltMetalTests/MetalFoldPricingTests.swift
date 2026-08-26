@@ -186,6 +186,47 @@ struct MetalFoldPricingTests {
         }
     }
 
+    /// *Which* launches share a group once the key rotation is folded away.
+    ///
+    /// **The count is the evidence and the mechanism is the explanation, and an
+    /// explanation that is never checked is how a wrong one survives.** The
+    /// obvious reading of "folding the key rotation removes a barrier" is that
+    /// the append and the reduction it feeds have merged. They have not, and
+    /// they cannot: the append writes the cache planes and the reduction reads
+    /// them, so ``MetalGraphBuilder/groups(of:)`` will always cut between them.
+    ///
+    /// What actually happens is one step to the left. The append used to follow
+    /// the group holding both rotations, because the key rotation was in it.
+    /// With that rotation folded into the append itself, the append's operands
+    /// are the key projection's output and the rotation tables — all written
+    /// two groups earlier — so it is free to be dispatched beside the *query*
+    /// rotation, which was never anything to do with it.
+    @Test("the append joins the query rotation's group and not the reduction's")
+    func appendJoinsTheQueryRotation() throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let program = try program(backend: backend, layers: 1, tokenCount: 1)
+        func group(containing predicate: (MetalGraphStep) -> Bool) -> Int? {
+            program.groups.firstIndex { range in
+                range.contains { predicate(program.steps[$0]) }
+            }
+        }
+        let append = group { if case .append = $0.payload { return true } else { return false } }
+        let rotation = group { if case .rope = $0.payload { return true } else { return false } }
+        let reduction = group {
+            if case .attention = $0.payload { return true } else { return false }
+        }
+        // Exactly one rotation survives — the query one — and it is dispatched
+        // with the append rather than before it.
+        let rotations = program.steps.filter {
+            if case .rope = $0.payload { return true } else { return false }
+        }
+        #expect(rotations.count == 1)
+        #expect(append != nil)
+        #expect(append == rotation)
+        #expect(reduction != nil)
+        #expect(append != reduction)
+    }
+
     /// The same for a prompt chunk, where the normalisation fold does not apply.
     ///
     /// A chunk's projections are tiled GEMMs, and the fold that replicates a

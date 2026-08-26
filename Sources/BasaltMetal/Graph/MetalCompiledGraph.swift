@@ -287,8 +287,11 @@ public final class MetalCompiledGraph: CompiledGraph {
     /// because it looks as though it should be.** Folding it into the reduction
     /// removes thirty launches and no barriers at all: it and the key rotation
     /// are independent, so they share a group, and emptying one half leaves the
-    /// other holding it. Only the key half empties the group, because what is
-    /// left of it then joins the append it has come to depend on.
+    /// other holding it. Only the key half empties the group, and it does so by
+    /// changing what the *append* waits for: the append followed that group
+    /// because the key rotation was in it, and once the rotation is folded away
+    /// the append depends on the key projection two groups earlier — so it is
+    /// free to go out alongside the query rotation that remains.
     ///
     /// Nothing else
     /// about it needs solving: the constants are already in a buffer, residency

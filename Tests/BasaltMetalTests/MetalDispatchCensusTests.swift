@@ -157,8 +157,11 @@ struct MetalDispatchCensusTests {
     /// *query* rotation into the attention reduction empties half of that group
     /// and leaves the key rotation holding it — 422 launches in 332 groups, a
     /// launch saved and not one barrier. Folding the *key* rotation into the
-    /// append empties it the other way, and what remains of the group joins the
-    /// append it now depends on: 422 launches in 302 groups. Taking both is 392
+    /// append empties it the other way, and the append — which followed that
+    /// group only because the key rotation was in it — becomes free to go out
+    /// beside the query rotation that remains: 422 launches in 302 groups.
+    /// The append and the reduction do not merge and cannot, one writing the
+    /// cache planes the other reads. Taking both is 392
     /// in 302 — thirty more launches and no further barrier. All four figures
     /// were measured before either was built, by transforming this region's own
     /// step list and re-running ``MetalGraphBuilder/groups(of:)``.

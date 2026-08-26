@@ -268,9 +268,16 @@ struct MetalDecodeGraphTests {
         // all encoded into one command buffer, committed once.
         //
         // The key rotation is the one that also removes a *barrier*, which is
-        // worth more than the launch: it was the only node between the append
-        // and the reduction, so folding it lets those join one group. See
-        // ``MetalDispatchCensusTests``, which pins groups rather than launches.
+        // worth more than the launch — and not because it stood between the
+        // append and the reduction. It did not, and those two can never share a
+        // group: the append writes the cache planes and the reduction reads
+        // them. It stood beside the *query* rotation, which is independent of it
+        // and was co-dispatched with it. The append waited on that group only
+        // because the key rotation was in it; with the rotation folded away the
+        // append depends on the key projection instead, which is two groups
+        // earlier, so the append and the query rotation now go out together.
+        // See ``MetalDispatchCensusTests``, which pins groups rather than
+        // launches.
         //
         // Pinned rather than derived, because the whole point of the fusion is
         // that this number goes down: at ~3.1 µs of host encode each, the launches
