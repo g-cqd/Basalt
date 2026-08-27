@@ -10,7 +10,7 @@
 //     grid — which separates the decoder's arithmetic from the memory system.
 //
 // Modes: `roof`, `decode`, `wide`, `rule`, `norm`, `variants`, `shared`, `mlx`,
-// `bubble`, `check`. No argument runs all of them.
+// `why`, `bubble`, `check`. No argument runs all of them.
 //
 // ### What `mlx` found, and why it does not generalise
 //
@@ -293,7 +293,8 @@ func run() {
     do {
         library = try device.makeLibrary(
             source: normalisation + "\n" + decoders + "\n" + quantised + "\n" + f16Kernel
-                + "\n" + Variants.source + "\n" + MLXVariants.source + "\n" + roof,
+                + "\n" + Variants.source + "\n" + MLXVariants.source + "\n"
+                + Diagnosis.source + "\n" + roof,
             options: options)
     } catch {
         report("shader compile failed: \(error)"); exit(1)
@@ -1129,6 +1130,346 @@ func run() {
                 + (bits == 0 ? "  ok" : "  MISMATCH"))
         }
         raceStep(MLXArms.eightBit, bits: 8)
+    }
+
+    // ============================== 6b. why the MLX 4-bit dispatch costs what it does
+    //
+    // The `mlx` mode races MLX arms against MLX arms, so it can name a winner and
+    // cannot say whether the winner is at its shape's roof. This mode adds the
+    // two things that decide that:
+    //
+    //   * **a bare read at the same grid over the same bytes**, built up one load
+    //     stream at a time, so the gap between the shipping kernel and its own
+    //     bound is visible and attributable;
+    //   * **the same dispatch replicated**, at distinct cold offsets, with no
+    //     barriers — which is what a region *group* is. One dispatch alone in a
+    //     command buffer is measured against the command buffer's own floor, and
+    //     at 0.45 MB that floor is most of the number.
+    if wants("why") {
+        let model = mlxQwen25()
+        let groupSize = model.groupSize
+        let windows = Int(ProcessInfo.processInfo.environment["GPUROOF_WINDOWS"] ?? "") ?? 5
+
+        // The interleaved packing needs a buffer of its own. 192 MB holds the
+        // head at one copy and every other shape at the replication cap.
+        let fusedBytes = 192 * 1_048_576
+        guard let fused = device.makeBuffer(length: fusedBytes, options: .storageModeShared)
+        else { report("fused allocation failed"); exit(1) }
+
+        /// Rewrites `count` copies of one shape's three planes into the fused
+        /// buffer, group header first.
+        ///
+        /// - Complexity: O(*copies* · *rows* · *columns*).
+        func fill(rows: Int, columns: Int, copies: Int) -> Int {
+            let stride = Diagnosis.fusedRowStride(columns: columns, groupSize: groupSize)
+            let groups = columns / groupSize
+            let packedPerGroup = groupSize / 2
+            let source = weights.contents().assumingMemoryBound(to: UInt8.self)
+            let scaleSource = scalePlane.contents().assumingMemoryBound(to: UInt8.self)
+            let biasSource = biasPlane.contents().assumingMemoryBound(to: UInt8.self)
+            let destination = fused.contents().assumingMemoryBound(to: UInt8.self)
+            for copy in 0..<copies {
+                let at = copy * rows * stride
+                for row in 0..<rows {
+                    let out = at + row * stride
+                    let packedRow = row * (columns / 2)
+                    let planeRow = row * groups * 2
+                    for g in 0..<groups {
+                        let header = out + g * (packedPerGroup + 4)
+                        unsafe destination[header] = scaleSource[planeRow + g * 2]
+                        unsafe destination[header + 1] = scaleSource[planeRow + g * 2 + 1]
+                        unsafe destination[header + 2] = biasSource[planeRow + g * 2]
+                        unsafe destination[header + 3] = biasSource[planeRow + g * 2 + 1]
+                        for byte in 0..<packedPerGroup {
+                            unsafe destination[header + 4 + byte] =
+                                source[packedRow + g * packedPerGroup + byte]
+                        }
+                    }
+                }
+            }
+            return stride
+        }
+
+        /// One arm's encoder: `copies` dispatches of `function` at ascending
+        /// cold offsets, concurrent, no barriers.
+        ///
+        /// **`seat` is not decoration.** ``raceArms`` interleaves arms so that
+        /// each meets the same window of the machine, and if every arm reads the
+        /// same offset then each one finds the previous arm's bytes in the
+        /// 8 MB system level cache. Every shape below `gate/up` fits in it whole.
+        /// Seating arm `i` at copy `i` makes the read cold for all of them.
+        func encode(
+            _ function: String, rows: Int, columns: Int, copies: Int, seat: Int, slots: Int,
+            rowsPerSimdgroup: Int, simdgroups: Int, bits: Int, fusedRows: Bool
+        ) -> (any MTLComputeCommandEncoder) -> Void {
+            let stride = fusedRows
+                ? Diagnosis.fusedRowStride(columns: columns, groupSize: groupSize)
+                : columns * bits / 8
+            let weightSpan = rows * stride
+            let planeSpan = rows * (columns / groupSize) * 2
+            var gp = GEMVParams(
+                columns: UInt32(columns), rowCount: UInt32(rows), rowStride: UInt32(stride),
+                weightOffset: 0, unitsPerRow: UInt32(columns * bits / 8 / 4),
+                groupSize: UInt32(groupSize), groupsPerRow: UInt32(columns / groupSize),
+                hasResidual: 0)
+            let pipe = pipeline(function)
+            let buffer = fusedRows ? fused : weights
+            let grid = MTLSize(
+                width: (rows + rowsPerSimdgroup * simdgroups - 1)
+                    / (rowsPerSimdgroup * simdgroups), height: 1, depth: 1)
+            let width = MTLSize(width: simdgroups * 32, height: 1, depth: 1)
+            return { e in
+                e.setComputePipelineState(pipe)
+                e.setBuffer(activation, offset: 0, index: 1)
+                e.setBuffer(outputs, offset: 0, index: 2)
+                e.setBytes(&gp, length: MemoryLayout<GEMVParams>.stride, index: 3)
+                e.setBuffer(activation, offset: 0, index: 6)
+                for copy in 0..<copies {
+                    let slot = (seat + copy) % slots
+                    e.setBuffer(buffer, offset: slot * weightSpan, index: 0)
+                    e.setBuffer(scalePlane, offset: slot * planeSpan, index: 4)
+                    e.setBuffer(biasPlane, offset: slot * planeSpan, index: 5)
+                    e.dispatchThreadgroups(grid, threadsPerThreadgroup: width)
+                }
+            }
+        }
+
+        /// One arm of the ladder: which kernel, at which geometry, over which
+        /// bytes, and whether it reads the fused buffer.
+        struct Arm {
+            let name: String
+            let rows: Int
+            let simdgroups: Int
+            /// Bytes one dispatch actually reads of the weight and plane buffers.
+            let planes: Bool
+            let bits: Int
+            let fusedRows: Bool
+            let note: String
+        }
+
+        report("")
+        report("== why: the MLX 4-bit dispatch taken apart, at the region's real shapes ==")
+        report("  Every arm at the shipping geometry (4 rows a simdgroup, 8 simdgroups)")
+        report("  unless its name says otherwise.")
+        report("")
+        report("  **`1x` is the number a per-dispatch measurement reports, and it is not a")
+        report("  rate.** One dispatch alone in a command buffer is timed against that command")
+        report("  buffer's own floor. `Nx` encodes N copies at distinct cold offsets on one")
+        report("  concurrent encoder; `marginal` is (t(N) - t(1)) / (N - 1), which is what the")
+        report("  N-th dispatch cost, and `floor` is t(1) - marginal, which is what the first")
+        report("  one paid for being alone. GB/s is computed on `marginal`, over the bytes")
+        report("  that arm reads — never across two packings, because two packings at one")
+        report("  shape do not move the same bytes.")
+        report("")
+        report("  Minima over \(windows) interleaved windows: a single window's spread between")
+        report("  two passes of the same arm reaches 1.5x on this machine.")
+
+        let arms: [Arm] = [
+            Arm(name: "roof_mlx_w", rows: 4, simdgroups: 8, planes: false, bits: 4,
+                fusedRows: false, note: "packed plane only, no arithmetic"),
+            Arm(name: "roof_mlx_wp", rows: 4, simdgroups: 8, planes: true, bits: 4,
+                fusedRows: false, note: "+ both planes as uchar pairs"),
+            Arm(name: "roof_mlx_wpa", rows: 4, simdgroups: 8, planes: true, bits: 4,
+                fusedRows: false, note: "+ both planes as half"),
+            Arm(name: "roof_mlx_wpax", rows: 4, simdgroups: 8, planes: true, bits: 4,
+                fusedRows: false, note: "+ the activation"),
+            Arm(name: "roof_mlx_wpax3", rows: 4, simdgroups: 8, planes: true, bits: 4,
+                fusedRows: false, note: "+ the divide replaced by a shift"),
+            Arm(name: "gemv_mlx4", rows: 4, simdgroups: 8, planes: true, bits: 4,
+                fusedRows: false, note: "the shipping kernel"),
+            Arm(name: "roof_mlx_fused_r4", rows: 4, simdgroups: 8, planes: false, bits: 4,
+                fusedRows: true, note: "one interleaved stream, no arithmetic"),
+            Arm(name: "mlx4_fused_r4", rows: 4, simdgroups: 8, planes: false, bits: 4,
+                fusedRows: true, note: "one interleaved stream, decoded"),
+            Arm(name: "mlx4_fused_r2", rows: 2, simdgroups: 8, planes: false, bits: 4,
+                fusedRows: true, note: "the same at two rows"),
+            Arm(name: "mlx4_fused_r1", rows: 1, simdgroups: 8, planes: false, bits: 4,
+                fusedRows: true, note: "the same at one row"),
+            Arm(name: "mlx4_fused_r8", rows: 8, simdgroups: 8, planes: false, bits: 4,
+                fusedRows: true, note: "the same at eight rows"),
+        ]
+
+        let shapes: [(rows: Int, columns: Int, label: String)] = [
+            (896, 896, "q / o"), (128, 896, "k / v"), (4864, 896, "gate / up"),
+            (896, 4864, "down"), (151_936, 896, "head"),
+        ]
+
+        for shape in shapes {
+            let planeSpan = shape.rows * (shape.columns / groupSize) * 2
+            let mlxSpan = shape.rows * shape.columns / 2
+            let fusedSpan = shape.rows
+                * Diagnosis.fusedRowStride(columns: shape.columns, groupSize: groupSize)
+            let streamed = mlxSpan + 2 * planeSpan
+            var copies = 32
+            copies = Swift.min(copies, 128 * 1_048_576 / mlxSpan)
+            copies = Swift.min(copies, fusedBytes / fusedSpan)
+            copies = Swift.min(copies, planeBytes / planeSpan)
+            copies = Swift.max(copies, 1)
+            // Arm `i` is seated at copy `i`, so the interleaved race does not
+            // hand each arm the previous one's bytes warm. There are more slots
+            // than arms at every shape but the head, which is ten times the
+            // system level cache and cannot be warmed anyway.
+            let slots = copies
+            _ = fill(rows: shape.rows, columns: shape.columns, copies: copies)
+
+            // The correctness gate for the interleaved packing, before any of its
+            // timings are believed: the fused kernel against the shipping one,
+            // bit for bit, on the full-mantissa region of the activation.
+            let rough = roughAt * MemoryLayout<Float>.stride
+            var differing = -1
+            if shape.rows <= 8192 {
+                _ = timeGPU(runs: 1, warm: 0) { e in
+                    var gp = GEMVParams(
+                        columns: UInt32(shape.columns), rowCount: UInt32(shape.rows),
+                        rowStride: UInt32(shape.columns / 2), weightOffset: 0,
+                        unitsPerRow: UInt32(shape.columns / 8), groupSize: UInt32(groupSize),
+                        groupsPerRow: UInt32(shape.columns / groupSize), hasResidual: 0)
+                    e.setComputePipelineState(pipeline("gemv_mlx4"))
+                    e.setBuffer(weights, offset: 0, index: 0)
+                    e.setBuffer(activation, offset: rough, index: 1)
+                    e.setBuffer(reference, offset: 0, index: 2)
+                    e.setBytes(&gp, length: MemoryLayout<GEMVParams>.stride, index: 3)
+                    e.setBuffer(scalePlane, offset: 0, index: 4)
+                    e.setBuffer(biasPlane, offset: 0, index: 5)
+                    e.setBuffer(activation, offset: rough, index: 6)
+                    e.dispatchThreadgroups(
+                        MTLSize(width: (shape.rows + 31) / 32, height: 1, depth: 1),
+                        threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                }
+                let want = Array(
+                    UnsafeBufferPointer(
+                        start: reference.contents().bindMemory(
+                            to: Float.self, capacity: shape.rows), count: shape.rows))
+                _ = timeGPU(runs: 1, warm: 0) { e in
+                    var gp = GEMVParams(
+                        columns: UInt32(shape.columns), rowCount: UInt32(shape.rows),
+                        rowStride: UInt32(
+                            Diagnosis.fusedRowStride(
+                                columns: shape.columns, groupSize: groupSize)),
+                        weightOffset: 0, unitsPerRow: UInt32(shape.columns / 8),
+                        groupSize: UInt32(groupSize),
+                        groupsPerRow: UInt32(shape.columns / groupSize), hasResidual: 0)
+                    e.setComputePipelineState(pipeline("mlx4_fused_r4"))
+                    e.setBuffer(fused, offset: 0, index: 0)
+                    e.setBuffer(activation, offset: rough, index: 1)
+                    e.setBuffer(outputs, offset: 0, index: 2)
+                    e.setBytes(&gp, length: MemoryLayout<GEMVParams>.stride, index: 3)
+                    e.setBuffer(activation, offset: rough, index: 6)
+                    e.dispatchThreadgroups(
+                        MTLSize(width: (shape.rows + 31) / 32, height: 1, depth: 1),
+                        threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                }
+                let got = outputs.contents().bindMemory(to: Float.self, capacity: shape.rows)
+                differing = (0..<shape.rows).count { got[$0].bitPattern != want[$0].bitPattern }
+            }
+
+            report("")
+            report("  --- \(shape.label): \(shape.rows) x \(shape.columns), "
+                + "\(fmt(Double(streamed) / 1e6, 3)) MB streamed, x\(copies)"
+                + (differing >= 0
+                    ? "  [mlx4_fused_r4: \(differing)/\(shape.rows) bits differ]" : "") + " ---")
+            report("    \(pad("arm", 22))\(pad("1x us", 9))\(pad("Nx us", 10))"
+                + "\(pad("marginal", 11))\(pad("floor", 9))\(pad("GB/s", 8))\(pad("tg", 7))note")
+
+            /// Minima across `windows` interleaved races, so that no arm is
+            /// judged on the window it happened to land in.
+            func race(copies: Int, passes: Int) -> [Double] {
+                var best = [Double](repeating: .infinity, count: arms.count)
+                for _ in 0..<windows {
+                    let pass = raceArms(
+                        arms.enumerated().map { seat, arm in
+                            (name: arm.name,
+                             body: encode(
+                                arm.name, rows: shape.rows, columns: shape.columns,
+                                copies: copies, seat: seat, slots: slots,
+                                rowsPerSimdgroup: arm.rows, simdgroups: arm.simdgroups,
+                                bits: arm.bits, fusedRows: arm.fusedRows))
+                        }, passes: passes)
+                    for i in 0..<arms.count { best[i] = Swift.min(best[i], pass[i]) }
+                }
+                return best
+            }
+
+            let one = race(copies: 1, passes: 7)
+            let many = copies > 1 ? race(copies: copies, passes: 3) : one
+            for (index, arm) in arms.enumerated() {
+                // Each arm is charged only for the bytes it reads: the
+                // packed-plane arms move `mlxSpan`, the three-stream arms
+                // `streamed`, and the fused ones `fusedSpan` — which is
+                // `streamed` to the byte.
+                let bytes = arm.fusedRows ? fusedSpan : (arm.planes ? streamed : mlxSpan)
+                let marginal = copies > 1
+                    ? (many[index] - one[index]) / Double(copies - 1)
+                    : many[index]
+                let grid = (shape.rows + arm.rows * arm.simdgroups - 1)
+                    / (arm.rows * arm.simdgroups)
+                report("    \(pad(arm.name, 22))\(pad(fmt(one[index] * 1e6, 2), 9))"
+                    + "\(pad(fmt(many[index] * 1e6, 1), 10))"
+                    + "\(pad(fmt(marginal * 1e6, 2), 11))"
+                    + "\(pad(fmt((one[index] - marginal) * 1e6, 2), 9))"
+                    + "\(pad(fmt(gbps(bytes, marginal)), 8))\(pad("\(grid)", 7))\(arm.note)")
+            }
+
+            // The cross-packing control: `Q8_0` at the same logical shape, its own
+            // bytes, its own grid, against a bare read of those same bytes at that
+            // same grid. Without it, "MLX 4-bit reaches 22.6 where Q8_0 reaches
+            // 44.7" compares two rates over two different byte counts.
+            let q8Stride = shape.columns / 32 * 34
+            let q8Span = shape.rows * q8Stride
+            guard q8Span * copies <= maxBytes else { continue }
+            var q8p = GEMVParams(
+                columns: UInt32(shape.columns), rowCount: UInt32(shape.rows),
+                rowStride: UInt32(q8Stride), weightOffset: 0,
+                unitsPerRow: UInt32(q8Stride / 4), groupSize: 32,
+                groupsPerRow: UInt32(shape.columns / 32), hasResidual: 0)
+            let q8Slots = Swift.max(Swift.min(copies, maxBytes / q8Span), 1)
+            func q8Arm(_ function: String, copies: Int, seat: Int)
+                -> (any MTLComputeCommandEncoder) -> Void
+            {
+                let pipe = pipeline(function)
+                let grid = MTLSize(width: (shape.rows + 7) / 8, height: 1, depth: 1)
+                return { e in
+                    e.setComputePipelineState(pipe)
+                    e.setBuffer(activation, offset: 0, index: 1)
+                    e.setBuffer(outputs, offset: 0, index: 2)
+                    e.setBytes(&q8p, length: MemoryLayout<GEMVParams>.stride, index: 3)
+                    e.setBuffer(activation, offset: 0, index: 6)
+                    for copy in 0..<copies {
+                        e.setBuffer(weights, offset: (seat + copy) % q8Slots * q8Span, index: 0)
+                        e.dispatchThreadgroups(
+                            grid,
+                            threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                    }
+                }
+            }
+            let q8Names = ["roof_rows_r1", "gemv_q8_0"]
+            func q8Race(copies: Int, passes: Int) -> [Double] {
+                var best = [Double](repeating: .infinity, count: q8Names.count)
+                for _ in 0..<windows {
+                    let pass = raceArms(
+                        q8Names.enumerated().map { seat, name in
+                            (name, q8Arm(name, copies: copies, seat: seat))
+                        }, passes: passes)
+                    for i in 0..<q8Names.count { best[i] = Swift.min(best[i], pass[i]) }
+                }
+                return best
+            }
+            let q8One = q8Race(copies: 1, passes: 7)
+            let q8Many = q8Slots > 1 ? q8Race(copies: q8Slots, passes: 3) : q8One
+            for (index, name) in q8Names.enumerated() {
+                let marginal = q8Slots > 1
+                    ? (q8Many[index] - q8One[index]) / Double(q8Slots - 1)
+                    : q8Many[index]
+                report("    \(pad(name + " [Q8_0]", 22))"
+                    + "\(pad(fmt(q8One[index] * 1e6, 2), 9))"
+                    + "\(pad(fmt(q8Many[index] * 1e6, 1), 10))"
+                    + "\(pad(fmt(marginal * 1e6, 2), 11))"
+                    + "\(pad(fmt((q8One[index] - marginal) * 1e6, 2), 9))"
+                    + "\(pad(fmt(gbps(q8Span, marginal)), 8))"
+                    + "\(pad("\((shape.rows + 7) / 8)", 7))"
+                    + "\(fmt(Double(q8Span) / 1e6, 3)) MB, one stream")
+            }
+        }
     }
 
     // ================================================ 5. the bubble, per barrier
