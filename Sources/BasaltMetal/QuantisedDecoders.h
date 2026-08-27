@@ -354,7 +354,12 @@ template <typename Sink>
 inline void decodeMLX4(device const uchar *row, device const uchar *scales,
                        device const uchar *biases, uint groupBase, uint groupSize,
                        uint unit, thread Sink &sink) {
-    const uint group = unit / (groupSize >> 3);
+    // A shift, not a division: MLX group sizes are powers of two (32, 64, 128
+    // in the wild, and the loader refuses others), so `unit / (groupSize >> 3)`
+    // is `unit >> ctz`, exactly. The division was real — the divisor arrives at
+    // runtime, so the compiler could not do this — and it ran once per unit per
+    // row inside the hot loop.
+    const uint group = unit >> ctz(groupSize >> 3);
     const float scale = loadHalf(scales + (ulong)(groupBase + group) * 2);
     const float bias = loadHalf(biases + (ulong)(groupBase + group) * 2);
     const uchar4 packed = load4(row + (ulong)unit * 4);
@@ -375,7 +380,8 @@ template <typename Sink>
 inline void decodeMLX8(device const uchar *row, device const uchar *scales,
                        device const uchar *biases, uint groupBase, uint groupSize,
                        uint unit, thread Sink &sink) {
-    const uint group = unit / (groupSize >> 2);
+    // The same shift-for-division as ``decodeMLX4``, for the same reason.
+    const uint group = unit >> ctz(groupSize >> 2);
     const float scale = loadHalf(scales + (ulong)(groupBase + group) * 2);
     const float bias = loadHalf(biases + (ulong)(groupBase + group) * 2);
     sink.emit4(unit * 4, float4(load4(row + (ulong)unit * 4)) * scale + bias);

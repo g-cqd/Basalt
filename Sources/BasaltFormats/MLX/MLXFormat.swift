@@ -134,10 +134,22 @@ public enum MLXFormat: ModelFormat {
         // Safetensors is outermost-first; the engine is innermost-first.
         var dimensions = Array(entry.shape.reversed())
         let scheme: QuantisationScheme
-        if planes != nil, let quantisation, case .mlxAffine(let bits, _) = quantisation {
+        if planes != nil, let quantisation,
+            case .mlxAffine(let bits, let groupSize) = quantisation
+        {
             guard entry.dtype == "U32" else {
                 throw EngineError.malformedField(
                     "\(entry.name) has scales but dtype \(entry.dtype), not U32")
+            }
+            // Refused here so the kernels may index scale groups by shift: mlx
+            // itself only quantises at power-of-two group sizes (32, 64, 128),
+            // but `config.json` is just JSON, and a hand-written 48 would not
+            // fail downstream — it would decode against the wrong scales and
+            // produce fluent text. `>= 8` because a group must hold at least
+            // one packed word of weights at every bit width the engine accepts.
+            guard groupSize >= 8, groupSize.nonzeroBitCount == 1 else {
+                throw EngineError.unsupportedQuantisation(
+                    "MLX affine group size \(groupSize); the engine requires a power of two")
             }
             // A `U32` word holds `32 / bits` weights, so the contiguous extent
             // in words is that many times smaller than in weights.
