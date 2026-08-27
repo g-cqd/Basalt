@@ -117,6 +117,12 @@ struct MetalStepEncodingTests {
         {
             return ObjectIdentifier(specialised.float16)
         }
+        if case .attentionSplit(let headDimension) = kernel,
+            let specialised = region.context.flashPipelines.splitPair(
+                headDimension: headDimension)
+        {
+            return ObjectIdentifier(specialised.float16)
+        }
         return ObjectIdentifier(
             region.context.pipeline(MetalStepEncoding.variants(of: kernel).float16))
     }

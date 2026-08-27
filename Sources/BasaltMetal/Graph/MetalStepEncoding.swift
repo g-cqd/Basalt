@@ -240,6 +240,11 @@ struct MetalStepEncoding: @unchecked Sendable {
         {
             return specialised
         }
+        if case .attentionSplit(let headDimension) = kernel,
+            let specialised = context.flashPipelines.splitPair(headDimension: headDimension)
+        {
+            return specialised
+        }
         let kernels = variants(of: kernel)
         return Pipeline(
             float32: context.pipeline(kernels.float32),
@@ -262,6 +267,14 @@ struct MetalStepEncoding: @unchecked Sendable {
         case .fixed(let named): (named, named)
         case .cacheAppend: (.appendCacheFloat32, .appendCacheFloat16)
         case .attention: (.attentionFloat32, .attentionFloat16)
+        // Deliberately the *unspecialised* names, which is what makes the
+        // fallback below safe: `attention_split2_*` at the head dimension that
+        // means "unspecialised" is a kernel whose every loop bound is zero, so
+        // resolving a declined specialisation through the eager table would
+        // dispatch a no-op rather than fail. Naming the old pair here means a
+        // decline lands on the kernel this one replaces, which is correct at
+        // every shape.
+        case .attentionSplit: (.attentionFloat32, .attentionFloat16)
         case .attentionFlash: (.attentionFlashFloat32, .attentionFlashFloat16)
         }
     }

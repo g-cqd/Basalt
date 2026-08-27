@@ -209,9 +209,18 @@ extension MetalGraphBuilder {
         let scratchBytes =
             (headDimension * (1 + Self.simdgroupsPerThreadgroup)
                 + 2 * Self.simdgroupsPerThreadgroup) * MemoryLayout<Float>.stride
+        // `.attentionSplit` names a pipeline the head dimension decides and
+        // falls back to `.attention` when ``FlashPipelineCache/splitPair``
+        // declines the shape, so this needs no capability test of its own —
+        // see ``MetalStepEncoding/variants(of:)``, where the fallback is the
+        // unspecialised kernel by construction rather than by care.
+        let split =
+            AttentionParams.registeredSplit.withLock({ $0 })
+            ? MetalGraphStep.Kernel.attentionSplit(headDimension: headDimension)
+            : .attention
         steps.append(
             MetalGraphStep(
-                kernel: .attention,
+                kernel: split,
                 bindings: [
                     queries, MetalGraphStep.Binding(.cacheKeys, at: 1),
                     MetalGraphStep.Binding(.cacheValues, at: 2),

@@ -2,10 +2,10 @@ import BasaltCore
 import Metal
 import Synchronization
 
-/// Flash-attention pipelines, one pair per head dimension, built when a region
-/// is compiled.
+/// Attention pipelines, one pair per head dimension, built when a region is
+/// compiled.
 ///
-/// **Why these two kernels alone are specialised, and why they are not in the
+/// **Why these four kernels alone are specialised, and why they are not in the
 /// eager table.** Every other kernel here is compiled once at probe time because
 /// nothing about it depends on the model. `Flash.metal` does: its output
 /// accumulator can only live in registers if the fragment count is a compile-time
@@ -13,6 +13,14 @@ import Synchronization
 /// of the model's shape rather than of the library, which is exactly what a
 /// function constant is for — and a region knows its head dimension when it is
 /// compiled, which is once per model rather than once per token.
+///
+/// `attention_split2_*` joined them for the same reason and at a higher price.
+/// A runtime trip count does not merely cost a compare: it leaves the unrolled
+/// loops with runtime exits, and their `slot`, `score` and `weight` arrays stop
+/// being registers and become stack traffic *whatever the knob is set to*. That
+/// is what sank the two reverted attempts — the arm with every feature turned
+/// off measured 2.9x slower than the kernel it was supposed to be a baseline
+/// for, so the whole A/B was run against a straw man. Compile-time or nothing.
 ///
 /// **Memoised because specialising is not free.** Building a specialised pipeline
 /// runs the back end again, measured in milliseconds; thirty blocks of a region
@@ -27,9 +35,6 @@ import Synchronization
 /// dictionary, and it is held across the build so two regions compiled at once
 /// specialise a shape once rather than twice.
 final class FlashPipelineCache: Sendable {
-    /// The function constant index `Flash.metal` declares its head dimension at.
-    private static let headDimensionIndex = 0
-
     private struct Key: Hashable {
         let kernel: MetalKernel
         let headDimension: Int
@@ -62,7 +67,8 @@ final class FlashPipelineCache: Sendable {
             if let existing = entries[key] { return existing }
             let values = MTLFunctionConstantValues()
             var head = UInt32(headDimension)
-            unsafe values.setConstantValue(&head, type: .uint, index: Self.headDimensionIndex)
+            unsafe values.setConstantValue(
+                &head, type: .uint, index: kernel.headDimensionConstantIndex)
             guard
                 let function = try? library.makeFunction(
                     name: kernel.rawValue, constantValues: values),
@@ -89,6 +95,28 @@ final class FlashPipelineCache: Sendable {
         guard
             let float32 = pipeline(.attentionFlashFloat32, headDimension: headDimension),
             let float16 = pipeline(.attentionFlashFloat16, headDimension: headDimension)
+        else { return nil }
+        return MetalStepEncoding.Pipeline(float32: float32, float16: float16)
+    }
+
+    /// The widest head `attention_split2_*` holds in registers: four `float2`
+    /// slots per lane over 32 lanes. Mirrors `SPLIT_MAX_TRIPS`.
+    static let widestSplitHead = 4 * 32 * 2
+
+    /// Both element forms of the registered split reduction at `headDimension`,
+    /// or `nil` when the shape or the device declines it.
+    ///
+    /// Declines an odd head — the kernel reads the planes as element pairs, and
+    /// an odd width has a lone element at the end with no partner — and one past
+    /// ``widestSplitHead``, where the accumulator would not fit its register
+    /// array. Both fall back to `attention_split_*`, which is correct at every
+    /// shape and is what the engine ran before this kernel existed.
+    ///
+    /// - Complexity: O(1) on a hit.
+    func splitPair(headDimension: Int) -> MetalStepEncoding.Pipeline? {
+        guard headDimension % 2 == 0, headDimension <= Self.widestSplitHead,
+            let float32 = pipeline(.attentionSplitFloat32, headDimension: headDimension),
+            let float16 = pipeline(.attentionSplitFloat16, headDimension: headDimension)
         else { return nil }
         return MetalStepEncoding.Pipeline(float32: float32, float16: float16)
     }

@@ -437,6 +437,12 @@ def stale_binary() -> str | None:
     does not. Deliberately one-directional -- it cannot tell a *correct* build
     from a lucky one, only an obviously stale build from a plausible one, which
     is the failure that actually happened.
+
+    Dotfiles are skipped because they are not source and nothing compiles them.
+    Finder writes `.DS_Store` into any directory a window has been opened on,
+    which refused a whole verification run that was otherwise sound -- a gate
+    that fires on something the build cannot depend on teaches people to pass
+    `--force`, which is the opposite of what it is for.
     """
     if not BASALT_RUN.exists():
         return f"{BASALT_RUN} does not exist; run build.sh"
@@ -447,7 +453,11 @@ def stale_binary() -> str | None:
         if root.is_file():
             candidates = [root]
         elif root.is_dir():
-            candidates = [p for p in root.rglob("*") if p.is_file()]
+            candidates = [
+                p
+                for p in root.rglob("*")
+                if p.is_file() and not any(part.startswith(".") for part in p.parts)
+            ]
         else:
             continue
         for path in candidates:

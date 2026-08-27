@@ -153,6 +153,12 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case appendCacheFloat32 = "kv_append_f32"
     case attentionFloat16 = "attention_split_f16"
     case attentionFloat32 = "attention_split_f32"
+    // The same reduction with its accumulator in registers and four positions
+    // scored per pass, specialised on the head dimension the way the flash
+    // pair is. The unspecialised pair above stays as the fallback for a shape
+    // the specialisation declines — and as the oracle the A/B runs against.
+    case attentionSplitFloat16 = "attention_split2_f16"
+    case attentionSplitFloat32 = "attention_split2_f32"
     case attentionCombine = "attention_combine"
 
     // The same contraction on the matrix units, for a chunk of positions rather
@@ -213,12 +219,24 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
 
     /// Whether this kernel's pipeline depends on the head dimension.
     ///
-    /// Only the flash pair. Their output accumulator is a register array, which
-    /// needs a compile-time fragment count, which is the head — so they are the
-    /// two kernels a *model* rather than the library decides the code of. See
+    /// The flash pair and the registered split pair. Their accumulators are
+    /// register arrays, which need compile-time trip counts, which is the head
+    /// — so they are the kernels a *model* rather than the library decides the
+    /// code of. ``MetalContext`` therefore skips them at probe time; a pipeline
+    /// built with the constant undefined is refused outright. See
     /// ``FlashPipelineCache``.
     var specialisesOnHeadDimension: Bool {
         self == .attentionFlashFloat16 || self == .attentionFlashFloat32
+            || self == .attentionSplitFloat16 || self == .attentionSplitFloat32
+    }
+
+    /// The function-constant index this kernel reads its head dimension at.
+    ///
+    /// Two indices because a function constant's index is one namespace per
+    /// *library*: `Flash.metal` holds 0, so `Attention.metal` declares its
+    /// `SPLIT_HEAD` at 1.
+    var headDimensionConstantIndex: Int {
+        self == .attentionSplitFloat16 || self == .attentionSplitFloat32 ? 1 : 0
     }
 
     /// Buffer indices a GEMV dispatch must bind something at even when it has

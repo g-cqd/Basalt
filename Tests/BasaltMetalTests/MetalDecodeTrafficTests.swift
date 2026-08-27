@@ -10,14 +10,24 @@ import Testing
 
 /// How many *bytes* a decode step moves, and which dispatches move them.
 ///
-/// **The lead this suite was built to confirm or destroy.** A whole-SoC DRAM
-/// read counter over one generation window put `mlx-qwen` at 444.7 MB per token
-/// against 278.1 MB of weights — 1.60x — where `qwen2.5-0.5b-instruct-q8_0`
-/// came back at 1.04x. Roughly 160 MB per token that the GGUF path does not
-/// move, which at 62.9 GB/s is about 2.6 ms, against a hole of 1.68 ms. It was
-/// one reading, on one instrument, over a window holding a whole process. This
-/// project has lost a pass each to three different measurement artefacts and a
-/// single window is the one it keeps losing them to.
+/// **The lead this suite was built to confirm or destroy — and it destroyed
+/// it.** A whole-SoC DRAM read counter over one generation window had put
+/// `mlx-qwen` at 444.7 MB per token against 278.1 MB of weights — 1.60x — where
+/// `qwen2.5-0.5b-instruct-q8_0` came back at 1.04x: supposedly 160 MB per token
+/// the GGUF path does not move, 2.6 ms at the roof, against a hole of 1.68 ms.
+/// Measured properly, the region reads **341.1 MB — 1.23x its weights — and the
+/// GGUF path reads 608.0 MB against 525.1 resident, 1.16x.** A seven-point
+/// difference, not fifty-six; the excess-traffic hypothesis is dead. The 444.7
+/// was one reading, on one instrument, over a window holding a whole process,
+/// and the calibration below shows that instrument over-reads by 1.39x at two
+/// passes. This project has lost a pass each to three different measurement
+/// artefacts, and a single window is the one it keeps losing them to.
+///
+/// The same run re-attributed the region: the GEMVs are 92.6% of its bytes at
+/// 58.2 GB/s — at the roof — and attention is 5.3% of the bytes, 18% of the
+/// time, at 13.1 GB/s. That number is what made the reduction's accumulator
+/// worth moving into registers; see `attention_split2_*` and
+/// ``MetalRegisteredSplitTests``.
 ///
 /// **So the reading is taken differently here, and the difference is the whole
 /// method.** Not one window over a generation, but the same region encoded
@@ -34,8 +44,8 @@ import Testing
 /// known number of times, and asks the counter how many bytes that was. A
 /// counter that comes back at the arithmetic is one whose *absolute* readings
 /// can be quoted; one that comes back at half of it can still be differenced but
-/// cannot be compared against a checkpoint's size, which is exactly what the
-/// 1.60x does.
+/// cannot be compared against a checkpoint's size — which is what convicted the
+/// 1.60x above.
 ///
 /// **Attribution is dispatch removal, priced in bytes rather than seconds.**
 /// ``MetalCompiledGraph/probeRepeatedSeconds(omitting:cache:repeats:iterations:)``

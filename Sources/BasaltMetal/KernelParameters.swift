@@ -259,6 +259,25 @@ struct AttentionParams: Sendable {
     /// alternately.
     static let threadgroupTarget = Mutex(96)
 
+    /// Whether a decode region lowers its reduction to the register-accumulator
+    /// kernel — `attention_split2_*` — rather than `attention_split_*`.
+    ///
+    /// **This selects a pipeline, and that is the whole point.** The two
+    /// reverted attempts at this kernel put their knobs *inside* the shader,
+    /// where a runtime trip count left the unrolled loops with runtime exits and
+    /// spilled the register arrays whatever the knob said — so the "off" arm was
+    /// 2.9x slower than the kernel it was meant to reproduce and every
+    /// measurement taken against it was worthless. Here "off" is the old kernel,
+    /// untouched and separately compiled, which is what an A/B needs.
+    ///
+    /// Both arms are built into one library, and this is a `Mutex` rather than
+    /// a computed read of the environment so that both can be *compiled* in one
+    /// process too — the discipline ``threadgroupTarget`` documents, and the
+    /// reason the region A/B can alternate submissions instead of comparing two
+    /// runs minutes apart.
+    static let registeredSplit = Mutex(
+        ProcessInfo.processInfo.environment["BASALT_ATTENTION_SPLIT2"] != "0")
+
     /// A chunk count forced on every attention node regardless of its width, or
     /// `nil` to use ``chunks(forQueryHeads:)``.
     ///
@@ -266,6 +285,15 @@ struct AttentionParams: Sendable {
     /// be taken at a fixed count without a rebuild.
     static let forcedChunks = Mutex(
         Int(ProcessInfo.processInfo.environment["BASALT_ATTENTION_CHUNKS"] ?? ""))
+
+    /// The most chunks a node may be split into.
+    ///
+    /// A ceiling and not a preference: `attention_combine` weighs the chunks
+    /// through a fixed threadgroup table, so a count past this would combine a
+    /// prefix and silently drop the rest — fluent output from a partial
+    /// attention. Mirrors `COMBINE_MAX_CHUNKS` in `Attention.metal`, and the
+    /// forced count below is clamped to it for that reason rather than trusted.
+    static let mostChunks = 16
 
     /// Threadgroups the cached positions are split across, for a node of `heads`
     /// query heads at one token.
@@ -276,11 +304,13 @@ struct AttentionParams: Sendable {
     ///
     /// - Complexity: O(log *target*).
     static func chunks(forQueryHeads heads: Int) -> Int {
-        if let forced = forcedChunks.withLock({ $0 }) { return Swift.max(forced, 1) }
+        if let forced = forcedChunks.withLock({ $0 }) {
+            return Swift.min(Swift.max(forced, 1), mostChunks)
+        }
         guard heads > 0 else { return 1 }
         let target = threadgroupTarget.withLock { $0 }
         var count = 1
-        while count < 16, heads * count * 2 <= target { count *= 2 }
+        while count < mostChunks, heads * count * 2 <= target { count *= 2 }
         return count
     }
 }

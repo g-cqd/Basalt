@@ -19,16 +19,22 @@ import Testing
 ///
 /// ### Two things this exists to keep straight
 ///
-/// **Bandwidth is quoted two ways and the gap between them is the point.** Nine
-/// query heads share three key/value heads, and each query head's threadgroup
-/// reads its group's plane for itself — so the reduction *requests* three times
-/// the bytes the cache holds. `unique` divides by what is resident; `requested`
-/// divides by what the kernel asked for. The reduction has been called the worst
-/// kernel in the engine on the strength of the first number, at 22% of the
-/// 62.4 GB/s roof `GPURoof` measures. Against the second it reaches **51 GB/s,
-/// 82% of that roof**. Both are true and only one of them is a diagnosis: the
-/// kernel is close to the roof on what it asks for, and what it asks for is
-/// three times what it needs.
+/// **Bandwidth is quoted two ways, and neither of them turned out to be the
+/// diagnosis.** Nine query heads share three key/value heads, and each query
+/// head's threadgroup reads its group's plane for itself — so the reduction
+/// *requests* three times the bytes the cache holds. `unique` divides by what
+/// is resident; `requested` divides by what the kernel asked for; the split has
+/// been called the worst kernel in the engine on the first (22% of the
+/// 62.4 GB/s roof) and nearly acquitted on the second (51 GB/s, 82%). The
+/// traffic census then measured what actually reaches DRAM: **18.1 MB, not the
+/// 55 requested — the cache absorbs the grouped-query re-read**, so the kernel
+/// was at 21% of roof on the bytes it truly moved and was never
+/// bandwidth-limited in either direction. It was latency-bound on a serial
+/// chain — a threadgroup-memory accumulator, two `exp`s and a `simd_sum` per
+/// cached position — which is what `attention_split2_*` removes;
+/// ``MetalRegisteredSplitTests`` prices the two against each other in one
+/// submission. The columns below keep both denominators anyway, because the gap
+/// between them is what the census had to explain.
 ///
 /// **A measurement here is a minimum over interleaved passes, not a mean over
 /// one.** This machine is shared, and interference comes in bursts that outlast

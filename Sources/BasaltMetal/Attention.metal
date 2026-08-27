@@ -216,6 +216,202 @@ APPEND_KERNEL(kv_append_f32, float)
 ATTENTION_SPLIT_KERNEL(attention_split_f16, half)
 ATTENTION_SPLIT_KERNEL(attention_split_f32, float)
 
+/// The head dimension `attention_split2_*` is specialised on, at pipeline
+/// build. Index 1 because `Flash.metal` holds 0, and a function constant's
+/// index is one namespace per library, not per file.
+constant uint SPLIT_HEAD [[function_constant(1)]];
+
+/// Cached positions one simdgroup scores per pass of the specialised kernel.
+///
+/// A macro rather than a function constant on purpose: the two reverted
+/// attempts made it a runtime knob, and the knob was the defect (see below).
+/// Overridable at compile time so a sweep needs no edit, which is a different
+/// thing entirely — the shipping library bakes one value and the loops below
+/// keep their register arrays either way. Four, from the sweep in
+/// ``MetalAttentionKernelCostTests``.
+#ifndef SPLIT_POSITIONS
+#define SPLIT_POSITIONS 4
+#endif
+/// Register slots per lane: a lane owns element *pairs* `lane + 32k`, so four
+/// slots reach a head dimension of 256 — the widest this engine has met.
+#define SPLIT_MAX_TRIPS 4
+
+/// The split reduction again, with everything the measured kernel spent its
+/// time on moved out of the loop.
+///
+/// **Why a second kernel exists.** The kernel above is at 82% of roof on the
+/// bytes it *requests* and 21% on the bytes it *moves* — the last-level cache
+/// absorbs the grouped-query re-read, so it is not a bandwidth problem. What it
+/// spends per cached position is a serial chain: a threadgroup-memory
+/// read-modify-write of the accumulator, two `exp`s, a 32-lane `simd_sum`, and
+/// an integer modulo, every link waiting on the one before. This kernel keeps
+/// the accumulator in registers, scores `SPLIT_POSITIONS` positions per pass so
+/// the rescale and its `exp` are paid once per pass rather than once per
+/// position, replaces the ring modulo with a compare-and-subtract, and reads
+/// the planes as element pairs.
+///
+/// **Why it is specialised on the head dimension, and why the position count
+/// is a macro.** Both were tried as runtime knobs and reverted: a runtime trip
+/// count leaves unrolled loops with runtime exits, and their `slot`, `score`
+/// and `weight` arrays stop being registers — the "off" setting measured 2.9x
+/// slower than the kernel above, and every arm of that A/B was poisoned by it.
+/// With `SPLIT_HEAD` a function constant and `SPLIT_POSITIONS` a literal, every
+/// loop bound below is a compile-time integer, so the arrays are registers by
+/// construction. The price is a pipeline per head dimension, which
+/// ``FlashPipelineCache`` already pays for the flash kernel and memoises.
+///
+/// **The arithmetic is the online form, blocked.** A pass takes the block's
+/// maximum first, then rescales the running state once and folds four weights
+/// in — the same rescaling the per-position form does, associated differently.
+/// The result differs from the kernel above only in floating-point order,
+/// which is the difference between any two chunk counts already. A tail
+/// position past `upto` scores `-INFINITY`, so its weight is exactly zero and
+/// its (clamped, in-bounds) value row is multiplied away.
+///
+/// The record it writes, the scratch it carves for the cross-simdgroup merge
+/// and the `-INFINITY` empty-chunk contract are the kernel above's, verbatim —
+/// the combine cannot tell which of the two produced its input. The staged
+/// query and its barrier are gone: each lane holds its own pair slice in
+/// registers, so the only barrier left is the one before the merge.
+///
+/// Falls back to the kernel above (through ``FlashPipelineCache/splitPair``
+/// declining) for an odd head dimension or one past 256.
+#define ATTENTION_SPLIT2_KERNEL(name, type, type2)                                  \
+    kernel void name(                                                               \
+        device const float *queries [[buffer(0)]],                                  \
+        device const type *keyStore [[buffer(1)]],                                  \
+        device const type *valueStore [[buffer(2)]],                                \
+        device float *partials [[buffer(3)]],                                       \
+        constant AttentionParams &p [[buffer(4)]],                                  \
+        threadgroup float *scratch [[threadgroup(0)]],                              \
+        uint3 tg [[threadgroup_position_in_grid]],                                  \
+        uint tid [[thread_index_in_threadgroup]],                                   \
+        uint lane [[thread_index_in_simdgroup]],                                    \
+        uint sg [[simdgroup_index_in_threadgroup]]) {                               \
+        const uint head = tg.x, token = tg.y, chunk = tg.z;                         \
+        if (head >= p.headCount || token >= p.tokenCount || chunk >= p.chunkCount) {\
+            return;                                                                 \
+        }                                                                           \
+        const uint hd = SPLIT_HEAD;                                                 \
+        const uint pairs = hd / 2u;                                                 \
+        const uint trips = (pairs + 31u) / 32u;                                     \
+        const uint kvHead = head / (p.headCount / p.keyValueHeadCount);             \
+        /* The kernel above's carve, minus its staged query — same offsets, so  */ \
+        /* the host's scratch size serves both. */                                  \
+        threadgroup float *accumulators = scratch + hd;                             \
+        threadgroup float *maxima = accumulators + FUSED_SIMDGROUPS * hd;           \
+        threadgroup float *sums = maxima + FUSED_SIMDGROUPS;                        \
+                                                                                    \
+        const uint queryBase = (token * p.headCount + head) * hd;                   \
+        device const float2 *query2 = (device const float2 *)(queries + queryBase); \
+        float2 q[SPLIT_MAX_TRIPS];                                                  \
+        float2 acc[SPLIT_MAX_TRIPS];                                                \
+        for (uint k = 0; k < trips; ++k) {                                          \
+            const uint pair = lane + 32u * k;                                       \
+            q[k] = pair < pairs ? query2[pair] : float2(0.0f);                      \
+            acc[k] = float2(0.0f);                                                  \
+        }                                                                           \
+                                                                                    \
+        const uint visible = min(p.length, token + (p.length - p.tokenCount) + 1); \
+        const uint perChunk = (visible + p.chunkCount - 1) / p.chunkCount;          \
+        const uint from = chunk * perChunk;                                         \
+        const uint upto = min(visible, from + perChunk);                            \
+        const ulong plane =                                                         \
+            (ulong)(p.layer * p.keyValueHeadCount + kvHead) * p.capacity * pairs;   \
+        device const type2 *keys2 = (device const type2 *)keyStore + plane;         \
+        device const type2 *values2 = (device const type2 *)valueStore + plane;     \
+        float runningMax = -INFINITY;                                               \
+        float runningSum = 0.0f;                                                    \
+        for (uint at0 = from + sg * SPLIT_POSITIONS; at0 < upto;                    \
+             at0 += FUSED_SIMDGROUPS * SPLIT_POSITIONS) {                           \
+            uint slots[SPLIT_POSITIONS];                                            \
+            float s[SPLIT_POSITIONS];                                               \
+            for (uint b = 0; b < SPLIT_POSITIONS; ++b) {                            \
+                const uint at = min(at0 + b, upto - 1u);                            \
+                uint slot = p.start + at;                                           \
+                if (slot >= p.capacity) { slot -= p.capacity; }                     \
+                slots[b] = slot;                                                    \
+            }                                                                       \
+            for (uint b = 0; b < SPLIT_POSITIONS; ++b) {                            \
+                device const type2 *key = keys2 + (ulong)slots[b] * pairs;          \
+                float partial = 0.0f;                                               \
+                for (uint k = 0; k < trips; ++k) {                                  \
+                    const uint pair = lane + 32u * k;                               \
+                    if (pair < pairs) {                                             \
+                        const float2 loaded = float2(key[pair]);                    \
+                        partial = fma(                                              \
+                            q[k].x, loaded.x, fma(q[k].y, loaded.y, partial));      \
+                    }                                                               \
+                }                                                                   \
+                /* Reduced unconditionally and discarded after, rather than */ \
+                /* under the bound: `simd_sum` is a simdgroup-wide barrier and */ \
+                /* wants uniform control flow, and uniform-by-construction is */ \
+                /* worth more here than uniform-by-argument. */ \
+                const float scored = simd_sum(partial) * p.scale;                   \
+                s[b] = at0 + b < upto ? scored : -INFINITY;                         \
+            }                                                                       \
+            float blockMax = s[0];                                                  \
+            for (uint b = 1; b < SPLIT_POSITIONS; ++b) {                            \
+                blockMax = max(blockMax, s[b]);                                     \
+            }                                                                       \
+            const float newMax = max(runningMax, blockMax);                         \
+            const float rescale = runningMax == newMax                              \
+                ? 1.0f                                                              \
+                : (runningMax == -INFINITY ? 0.0f : exp(runningMax - newMax));      \
+            float added = 0.0f;                                                     \
+            float w[SPLIT_POSITIONS];                                               \
+            for (uint b = 0; b < SPLIT_POSITIONS; ++b) {                            \
+                w[b] = exp(s[b] - newMax);                                          \
+                added += w[b];                                                      \
+            }                                                                       \
+            runningSum = fma(runningSum, rescale, added);                           \
+            for (uint k = 0; k < trips; ++k) {                                      \
+                const uint pair = lane + 32u * k;                                   \
+                if (pair < pairs) {                                                 \
+                    float2 total = acc[k] * rescale;                                \
+                    for (uint b = 0; b < SPLIT_POSITIONS; ++b) {                    \
+                        const float2 loaded =                                       \
+                            float2(values2[(ulong)slots[b] * pairs + pair]);        \
+                        total = fma(float2(w[b]), loaded, total);                   \
+                    }                                                               \
+                    acc[k] = total;                                                 \
+                }                                                                   \
+            }                                                                       \
+            runningMax = newMax;                                                    \
+        }                                                                           \
+        for (uint k = 0; k < trips; ++k) {                                          \
+            const uint pair = lane + 32u * k;                                       \
+            if (pair < pairs) {                                                     \
+                accumulators[sg * hd + 2u * pair] = acc[k].x;                       \
+                accumulators[sg * hd + 2u * pair + 1u] = acc[k].y;                  \
+            }                                                                       \
+        }                                                                           \
+        if (lane == 0) { maxima[sg] = runningMax; sums[sg] = runningSum; }          \
+        threadgroup_barrier(mem_flags::mem_threadgroup);                            \
+                                                                                    \
+        float peak = -INFINITY;                                                     \
+        for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) { peak = max(peak, maxima[s]); }\
+        float denominator = 0.0f;                                                   \
+        for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) {                               \
+            denominator += maxima[s] == -INFINITY                                   \
+                ? 0.0f : sums[s] * exp(maxima[s] - peak);                           \
+        }                                                                           \
+        device float *record = partials                                             \
+            + (ulong)((token * p.headCount + head) * p.chunkCount + chunk) * (hd + 2);\
+        for (uint i = tid; i < hd; i += FUSED_THREADS) {                            \
+            float total = 0.0f;                                                     \
+            for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) {                           \
+                if (maxima[s] == -INFINITY) { continue; }                           \
+                total = fma(accumulators[s * hd + i], exp(maxima[s] - peak), total);\
+            }                                                                       \
+            record[i] = total;                                                       \
+        }                                                                           \
+        if (tid == 0) { record[hd] = peak; record[hd + 1] = denominator; }          \
+    }
+
+ATTENTION_SPLIT2_KERNEL(attention_split2_f16, half, half2)
+ATTENTION_SPLIT2_KERNEL(attention_split2_f32, float, float2)
+
 /// Combines the chunks of one (token, query head) into its attention output.
 ///
 /// The same rescaling the split kernel does across its simdgroups, one level up:
@@ -223,6 +419,11 @@ ATTENTION_SPLIT_KERNEL(attention_split_f32, float)
 /// `exp(itsMax - peak)`, and divide. A chunk that saw no position left
 /// `-INFINITY` behind and is skipped, which is what makes a fixed chunk count
 /// safe at a cache length of one.
+/// A chunk count past this reduces in threadgroup memory rather than in the
+/// weight table below. Sixteen is what ``AttentionParams/chunks(forQueryHeads:)``
+/// stops doubling at, and the forced-count knob is clamped to it.
+#define COMBINE_MAX_CHUNKS 16
+
 kernel void attention_combine(
     device const float *partials [[buffer(0)]],
     device float *out [[buffer(1)]],
@@ -233,28 +434,44 @@ kernel void attention_combine(
     if (head >= p.headCount || token >= p.tokenCount) { return; }
     const uint hd = p.headDimension;
     const uint stride = hd + 2;
+    const uint chunks = min(p.chunkCount, (uint)COMBINE_MAX_CHUNKS);
     device const float *base = partials
         + (ulong)((token * p.headCount + head) * p.chunkCount) * stride;
 
-    float peak = -INFINITY;
-    for (uint c = 0; c < p.chunkCount; ++c) {
-        peak = max(peak, base[(ulong)c * stride + hd]);
+    // Each chunk's weight is `exp(itsMax - peak)`, and it does not depend on the
+    // element — so it is computed once per chunk here rather than once per
+    // (element, chunk) in the loop below, which at 64 elements and 4 chunks is
+    // 256 transcendentals a thread traded for 4. An empty chunk left
+    // `-INFINITY` behind and takes weight zero, which is what `exp` would have
+    // returned for it anyway: the skip is gone and the arithmetic is unchanged.
+    threadgroup float weights[COMBINE_MAX_CHUNKS];
+    if (tid == 0) {
+        float peak = -INFINITY;
+        for (uint c = 0; c < chunks; ++c) {
+            peak = max(peak, base[(ulong)c * stride + hd]);
+        }
+        for (uint c = 0; c < chunks; ++c) {
+            const float maximum = base[(ulong)c * stride + hd];
+            weights[c] = maximum == -INFINITY ? 0.0f : exp(maximum - peak);
+        }
     }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Summed per thread from the shared weights rather than published beside
+    // them: it is `chunks` fused multiplies over addresses every thread reads
+    // alike, against a second threadgroup scalar whose write the compiler
+    // cannot see this barrier orders.
     float denominator = 0.0f;
-    for (uint c = 0; c < p.chunkCount; ++c) {
-        const float maximum = base[(ulong)c * stride + hd];
-        if (maximum == -INFINITY) { continue; }
-        denominator = fma(base[(ulong)c * stride + hd + 1], exp(maximum - peak), denominator);
+    for (uint c = 0; c < chunks; ++c) {
+        denominator = fma(base[(ulong)c * stride + hd + 1], weights[c], denominator);
     }
-    const float normaliser = denominator > 0.0f ? 1.0f / denominator : 0.0f;
+    const float scale = denominator > 0.0f ? 1.0f / denominator : 0.0f;
     const uint queryBase = (token * p.headCount + head) * hd;
     for (uint i = tid; i < hd; i += FUSED_THREADS) {
         float total = 0.0f;
-        for (uint c = 0; c < p.chunkCount; ++c) {
-            const float maximum = base[(ulong)c * stride + hd];
-            if (maximum == -INFINITY) { continue; }
-            total = fma(base[(ulong)c * stride + i], exp(maximum - peak), total);
+        for (uint c = 0; c < chunks; ++c) {
+            total = fma(base[(ulong)c * stride + i], weights[c], total);
         }
-        out[queryBase + i] = total * normaliser;
+        out[queryBase + i] = total * scale;
     }
 }

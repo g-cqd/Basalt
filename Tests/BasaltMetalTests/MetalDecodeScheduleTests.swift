@@ -572,9 +572,8 @@ struct MetalDecodeScheduleTests {
         guard let shipped = try await compile(model: name, context: context) else { return nil }
         let shipping = shipped.compiled.program.steps.lazy
             .compactMap { step -> Int? in
-                guard case .attention(let p) = step.payload, step.kernel == .attention else {
-                    return nil
-                }
+                guard case .attention(let p) = step.payload, step.kernel.isSplitReduction
+                else { return nil }
                 return Int(p.chunkCount)
             }
             .first ?? 1

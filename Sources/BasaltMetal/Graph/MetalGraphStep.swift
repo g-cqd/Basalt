@@ -18,6 +18,14 @@ struct MetalGraphStep: Sendable {
         case cacheAppend
         /// `attention_split_f16` or `attention_split_f32`, likewise.
         case attention
+        /// `attention_split2_f16` or `attention_split2_f32`, specialised on the
+        /// head dimension besides — the register-accumulator form of the case
+        /// above, which stays as the fallback for a head this one declines.
+        ///
+        /// The head is carried for the reason ``attentionFlash(headDimension:)``
+        /// carries it: it selects a *pipeline* and not only a constant, so two
+        /// widths are two pipelines and must not compare equal.
+        case attentionSplit(headDimension: Int)
         /// `attention_flash_f16` or `attention_flash_f32`, likewise, and
         /// specialised on the head dimension besides. The form a chunk of
         /// positions takes; see `Flash.metal`.
@@ -28,6 +36,20 @@ struct MetalGraphStep: Sendable {
         /// different head widths in one region would therefore be two pipelines,
         /// which is why this case is not equal to another of a different width.
         case attentionFlash(headDimension: Int)
+
+        /// Whether this is the split reduction, in either of its spellings.
+        ///
+        /// Spelled once because the distinction that matters to a caller is
+        /// almost never *which* split kernel but split-rather-than-flash — both
+        /// carry an `.attention` payload, so the payload cannot separate them.
+        /// A call site that tested `== .attention` for this silently stopped
+        /// matching when the specialised kernel landed.
+        var isSplitReduction: Bool {
+            switch self {
+            case .attention, .attentionSplit: true
+            default: false
+            }
+        }
     }
 
     /// Where one bound buffer comes from.
