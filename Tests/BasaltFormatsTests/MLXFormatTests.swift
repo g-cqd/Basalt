@@ -238,7 +238,12 @@ struct MLXFormatTests {
 
     /// Builds a minimal safetensors file with the given header text.
     private func writeSafetensors(header: String, dataBytes: Int) throws -> URL {
-        let headerData = Data(header.utf8)
+        // Padded to an even header length with a trailing space, exactly as the
+        // reference writers pad theirs: the loader refuses an odd data start —
+        // the GPU reads fp16 tensors as typed halves — and these fixtures are
+        // about *other* refusals, which the guard would otherwise shadow.
+        var headerData = Data(header.utf8)
+        if (8 + headerData.count) % 2 != 0 { headerData.append(UInt8(ascii: " ")) }
         var bytes = littleEndianBytes(UInt64(headerData.count))
         bytes.append(headerData)
         bytes.append(Data(count: dataBytes))

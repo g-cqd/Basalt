@@ -116,6 +116,19 @@ public enum MLXFormat: ModelFormat {
             guard scales.1.dataOffset == biases.1.dataOffset else {
                 throw EngineError.malformedField("\(name): planes span two shards")
             }
+            // The GPU kernels read both planes as typed halves, and a
+            // misaligned typed load is undefined behaviour — so an odd plane
+            // offset is refused here, at the one point that knows it, rather
+            // than dereferenced. The data-section guard in
+            // ``SafetensorsFile`` makes this unreachable for any file whose
+            // tensors all have even byte sizes; this covers the file that
+            // slips an odd-length tensor in front of a plane.
+            guard scales.0.byteOffset % 2 == 0, biases.0.byteOffset % 2 == 0 else {
+                throw EngineError.malformedField(
+                    "\(name): a quantisation plane sits at an odd byte offset "
+                        + "(\(scales.0.byteOffset)/\(biases.0.byteOffset)); the engine "
+                        + "reads the planes as typed halves")
+            }
             return TensorPlacement.Planes(
                 scaleOffset: scales.0.byteOffset, biasOffset: biases.0.byteOffset,
                 byteCount: scales.0.byteCount)

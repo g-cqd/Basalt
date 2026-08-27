@@ -53,6 +53,19 @@ struct SafetensorsFile: Sendable {
         }
         let headerBytes = try reader.readBytes(Int(headerLength))
         dataOffset = 8 + Int(headerLength)
+        // Every tensor in an MLX checkpoint has an even byte size — fp16 and
+        // fp32 elements, and 4-bit weights packed into whole `U32` words — so
+        // every tensor's offset is even exactly when the data section starts
+        // even. The GPU kernels read the quantisation's scale and bias planes
+        // as typed halves on the strength of this, and a misaligned typed load
+        // is undefined behaviour, so an odd start is refused by name rather
+        // than dereferenced. The reference safetensors writers pad the header
+        // to eight bytes; a file that does not is hand-rolled.
+        guard dataOffset % 2 == 0 else {
+            throw EngineError.malformedField(
+                "safetensors data section starts at odd offset \(dataOffset); "
+                    + "the engine reads fp16 tensors as typed halves")
+        }
 
         // Decoded through `JSONValue` rather than `JSONSerialization`, so no
         // `Any` and no dynamic cast reaches the rest of the parser: a header

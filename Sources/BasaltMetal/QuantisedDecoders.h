@@ -360,8 +360,13 @@ inline void decodeMLX4(device const uchar *row, device const uchar *scales,
     // runtime, so the compiler could not do this — and it ran once per unit per
     // row inside the hot loop.
     const uint group = unit >> ctz(groupSize >> 3);
-    const float scale = loadHalf(scales + (ulong)(groupBase + group) * 2);
-    const float bias = loadHalf(biases + (ulong)(groupBase + group) * 2);
+    // Typed half loads, not `loadHalf`'s two-byte assembly: the sibling planes
+    // are dense fp16 tensors whose even alignment the loader enforces, unlike
+    // the GGUF blocks that primitive exists for. Four byte-loads and two
+    // assemblies per unit per row become two loads — the difference `GPURoof`
+    // measured mlx's own `qmv` taking over a byte-assembled form.
+    const float scale = (float)((device const half *)scales)[groupBase + group];
+    const float bias = (float)((device const half *)biases)[groupBase + group];
     const uchar4 packed = load4(row + (ulong)unit * 4);
     const uint out = unit * 8;
     // Even weights are the low nibbles, odd the high, so the two float4s
@@ -380,10 +385,11 @@ template <typename Sink>
 inline void decodeMLX8(device const uchar *row, device const uchar *scales,
                        device const uchar *biases, uint groupBase, uint groupSize,
                        uint unit, thread Sink &sink) {
-    // The same shift-for-division as ``decodeMLX4``, for the same reason.
+    // The same shift-for-division and typed plane loads as ``decodeMLX4``, for
+    // the same reasons.
     const uint group = unit >> ctz(groupSize >> 2);
-    const float scale = loadHalf(scales + (ulong)(groupBase + group) * 2);
-    const float bias = loadHalf(biases + (ulong)(groupBase + group) * 2);
+    const float scale = (float)((device const half *)scales)[groupBase + group];
+    const float bias = (float)((device const half *)biases)[groupBase + group];
     sink.emit4(unit * 4, float4(load4(row + (ulong)unit * 4)) * scale + bias);
 }
 
