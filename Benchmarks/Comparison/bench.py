@@ -698,9 +698,15 @@ def run_llama(cell: Cell, energy_json: Path | None) -> dict[str, Any]:
         "-fa", cell.flash_attention,
         "-ngl", str(cell.gpu_layers),
         "-t", str(cell.threads),
-        # llama.cpp warms up with an empty run by default. That would move work
-        # out of the measured window on one side only.
-        "--no-warmup",
+        # llama.cpp warms up with an empty run by default, and now both engines
+        # do: BasaltRun runs one untimed pass through its regions before its
+        # isolated prefill, for the same reason. `--no-warmup` was passed here
+        # while Basalt had no warm path, to keep both sides cold — but the two
+        # colds were asymmetric: llama.cpp's weight upload happens in its
+        # *untimed* load phase, where Basalt's first GPU use of a weight was
+        # inside the timed prefill, worth 10-42 ms of buffer creation and
+        # residency by the states/head split BasaltRun reports. Warm-standard
+        # on both sides is the configuration both engines' users actually run.
     ]
     if energy_json:
         argv = [str(SOCWATT), "-o", str(energy_json), "--"] + argv

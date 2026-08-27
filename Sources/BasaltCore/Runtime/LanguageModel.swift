@@ -341,11 +341,14 @@ public struct LanguageModel: Sendable {
     /// The output projection, and the softcap that must follow it whatever ran
     /// it.
     ///
-    /// Internal rather than private because a compiled prefill region stops at
+    /// Public rather than private because a compiled prefill region stops at
     /// the final normalisation — the head over a whole prompt is 45 GFLOP to
     /// keep one row of — so the region's caller finishes the step through this,
-    /// which is the same head the per-operation path runs.
-    func project(
+    /// which is the same head the per-operation path runs. The benchmark driver
+    /// splits its isolated prefill along the same seam, because "the states or
+    /// the head" is the first question about a prefill wall that runs past the
+    /// region's device time.
+    public func project(
         _ input: TensorView, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
         let request = try MatrixMultiplyRequest(

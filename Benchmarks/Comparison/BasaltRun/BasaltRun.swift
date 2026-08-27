@@ -193,6 +193,27 @@ struct BasaltRun {
                 Data("compiled prefill declined: \(reason)\n".utf8))
         }
 
+        // MARK: Warm-up
+
+        // One dummy pass through every region before anything is timed, for the
+        // same reason llama.cpp warms up by default: the first GPU use of a
+        // weight pays its buffer creation and residency, and that is a property
+        // of process start, not of a prompt. Without this the isolated prefill
+        // below was charged 10-42 ms of one-time work — measured by the
+        // states/head split it reports — while llama.cpp's equivalent hides in
+        // its untimed load phase. The harness passes both engines their
+        // standard warm path now; a cold-start figure is a different question,
+        // answered by `time_to_first_token_seconds` on the cold repetition.
+        do {
+            let warmCache = try makeCache()
+            let width = min(prefillChunk, promptTokens.count)
+            _ = try? prepared.logitsOfLastPosition(
+                tokens: Array(promptTokens[0..<width]),
+                positions: Array(0..<width), cache: warmCache)
+            _ = try? prepared.logitsOfLastPosition(
+                tokens: [promptTokens[0]], positions: [width], cache: warmCache)
+        }
+
         // MARK: Isolated prefill
 
         // Timed on a fresh cache and thrown away, so it lines up with what
@@ -200,18 +221,46 @@ struct BasaltRun {
         // model once, with no token sampled afterwards. Optional because it
         // doubles the prefill work, which matters for the energy figure.
         var prefillSeconds: Double?
+        var prefillStatesSeconds: Double?
+        var prefillHeadSeconds: Double?
         if arguments.measurePrefill {
             let scratchCache = try makeCache()
             let start = ContinuousClock.now
             var covered = 0
+            // The last chunk's split, separately: the matrix showed the wall
+            // running 15-50% past the region's device time, model-dependently,
+            // and "which half of the boundary" decides whether the next fix is
+            // in `CompiledPrefill` or in the head's dispatch.
+            var statesSeconds = 0.0
+            var headSeconds = 0.0
             while covered < promptTokens.count {
                 let end = min(covered + prefillChunk, promptTokens.count)
-                _ = try prepared.logitsOfLastPosition(
-                    tokens: Array(promptTokens[covered..<end]),
-                    positions: Array(covered..<end), cache: scratchCache)
+                let tokens = Array(promptTokens[covered..<end])
+                let positions = Array(covered..<end)
+                if end == promptTokens.count, tokens.count > 1,
+                    let prefill = prepared.compiledPrefills[tokens.count],
+                    prefill.accepts(scratchCache)
+                {
+                    let statesStart = ContinuousClock.now
+                    let normalised = try prefill.normalisedStates(
+                        tokens: tokens, positions: positions, cache: scratchCache)
+                    statesSeconds += seconds(ContinuousClock.now - statesStart)
+                    let headStart = ContinuousClock.now
+                    let last = try normalised.view(named: "normalised")
+                        .rows((tokens.count - 1)..<tokens.count)
+                    _ = try prepared.project(last, scratch: nil)
+                    headSeconds += seconds(ContinuousClock.now - headStart)
+                } else {
+                    _ = try prepared.logitsOfLastPosition(
+                        tokens: tokens, positions: positions, cache: scratchCache)
+                }
                 covered = end
             }
             prefillSeconds = seconds(ContinuousClock.now - start)
+            if statesSeconds > 0 {
+                prefillStatesSeconds = statesSeconds
+                prefillHeadSeconds = headSeconds
+            }
         }
 
         // MARK: Generation
@@ -393,6 +442,10 @@ struct BasaltRun {
             "host_profile":\(profile?.json ?? "null"),
             "timing":{"load_seconds":\(String(format: "%.9f", loadSeconds)),\
             "prefill_seconds":\(prefillSeconds.map { String(format: "%.9f", $0) } ?? "null"),\
+            "prefill_states_seconds":\
+            \(prefillStatesSeconds.map { String(format: "%.9f", $0) } ?? "null"),\
+            "prefill_head_seconds":\
+            \(prefillHeadSeconds.map { String(format: "%.9f", $0) } ?? "null"),\
             "time_to_first_token_seconds":\
             \(timeToFirstToken.map { String(format: "%.9f", $0) } ?? "null"),\
             "decode_step_seconds":\(JSON.array(stepSeconds)),\
