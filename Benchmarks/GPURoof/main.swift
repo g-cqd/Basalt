@@ -1470,6 +1470,97 @@ func run() {
                     + "\(fmt(Double(q8Span) / 1e6, 3)) MB, one stream")
             }
         }
+
+        // ------------------------------ the projections, at the region's grouping
+        //
+        // Per-dispatch minima are added up here rather than left to the reader,
+        // and then the same 169 dispatches are encoded *as the region encodes
+        // them* — which is not "all concurrent" and not "a barrier between every
+        // pair". A block's projections sit in four epochs: `q k v` together, then
+        // `o`, then `gate up`, then `down`; the head is alone at the end. That is
+        // the only arrangement whose total can be subtracted from the engine's
+        // measured decode step to say what is *not* projections.
+        report("")
+        report("== the MLX checkpoint's projections, at the region's own grouping ==")
+        let step = model.dispatches
+        let stepBytes = model.streamedBytes
+        report("  \(step.count) projections, \(fmt(Double(stepBytes) / 1e6)) MB with both planes.")
+
+        /// Encodes one decode step's projections, barriered as `epochs` says.
+        ///
+        /// `epochs` is a list of dispatch counts: a barrier follows each run.
+        func encodeStep(_ epochs: [Int]) -> (any MTLComputeCommandEncoder) -> Void {
+            var params: [GEMVParams] = []
+            var grids: [MTLSize] = []
+            var weightAt: [Int] = []
+            var planeAt: [Int] = []
+            var weightCursor = 0, planeCursor = 0
+            for projection in step {
+                let stride = projection.columns / 2
+                let w = projection.rows * stride
+                let g = projection.rows * projection.groups(groupSize) * 2
+                if weightCursor + w > maxBytes { weightCursor = 0 }
+                if planeCursor + g > planeBytes { planeCursor = 0 }
+                params.append(
+                    GEMVParams(
+                        columns: UInt32(projection.columns), rowCount: UInt32(projection.rows),
+                        rowStride: UInt32(stride), weightOffset: 0,
+                        unitsPerRow: UInt32(stride / 4), groupSize: UInt32(groupSize),
+                        groupsPerRow: UInt32(projection.columns / groupSize), hasResidual: 0))
+                grids.append(MTLSize(width: (projection.rows + 31) / 32, height: 1, depth: 1))
+                weightAt.append(weightCursor)
+                planeAt.append(planeCursor)
+                weightCursor += w
+                planeCursor += g
+            }
+            let pipe = pipeline("gemv_mlx4")
+            let width = MTLSize(width: 256, height: 1, depth: 1)
+            return { e in
+                e.setComputePipelineState(pipe)
+                e.setBuffer(activation, offset: 0, index: 1)
+                e.setBuffer(outputs, offset: 0, index: 2)
+                e.setBuffer(activation, offset: 0, index: 6)
+                var index = 0
+                var epoch = 0
+                while index < params.count {
+                    let run = epochs.isEmpty
+                        ? params.count : epochs[Swift.min(epoch, epochs.count - 1)]
+                    for _ in 0..<run where index < params.count {
+                        e.setBuffer(weights, offset: weightAt[index], index: 0)
+                        e.setBuffer(scalePlane, offset: planeAt[index], index: 4)
+                        e.setBuffer(biasPlane, offset: planeAt[index], index: 5)
+                        e.setBytes(
+                            &params[index], length: MemoryLayout<GEMVParams>.stride, index: 3)
+                        e.dispatchThreadgroups(grids[index], threadsPerThreadgroup: width)
+                        index += 1
+                    }
+                    epoch += 1
+                    if index < params.count { e.memoryBarrier(scope: .buffers) }
+                }
+            }
+        }
+
+        // `q k v | o | gate up | down` repeated, then the head alone.
+        let region = Array(repeating: [3, 1, 2, 1], count: model.layers).flatMap { $0 } + [1]
+        let stepArms: [(name: String, epochs: [Int])] = [
+            ("all concurrent", []),
+            ("region grouping", region),
+            ("a barrier each", Array(repeating: 1, count: step.count)),
+        ]
+        var stepBest = [Double](repeating: .infinity, count: stepArms.count)
+        for _ in 0..<windows {
+            let pass = raceArms(
+                stepArms.map { ($0.name, encodeStep($0.epochs)) }, passes: 3)
+            for i in 0..<stepArms.count { stepBest[i] = Swift.min(stepBest[i], pass[i]) }
+        }
+        for (index, arm) in stepArms.enumerated() {
+            let barriers = arm.epochs.isEmpty
+                ? 0 : Swift.max(arm.epochs.count - 1, 0)
+            report("  \(pad(arm.name, 20))\(pad(fmt(stepBest[index] * 1e3, 3) + " ms", 11))"
+                + "\(pad(fmt(gbps(stepBytes, stepBest[index])) + " GB/s", 14))"
+                + "\(pad("\(barriers) barriers", 15))"
+                + (index == 0 ? "" : "+\(fmt((stepBest[index] - stepBest[0]) * 1e3, 3)) ms"))
+        }
     }
 
     // ================================================ 5. the bubble, per barrier
