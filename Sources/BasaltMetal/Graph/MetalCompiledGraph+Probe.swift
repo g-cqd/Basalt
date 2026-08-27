@@ -221,6 +221,84 @@ extension MetalCompiledGraph {
         return best
     }
 
+    /// Device seconds for each of `iterations` submissions, every one of them
+    /// holding `repeats` copies of this region with `omitted`'s dispatches left
+    /// out.
+    ///
+    /// **This exists to be metered, and the replication is the whole method.**
+    /// The only instrument on this machine that counts *bytes* is IOReport's
+    /// `PMP` / `DRAM Bandwidth` group, and it is whole-SoC over a window: what
+    /// comes back is this region's traffic plus the host's plus every other
+    /// process's, with no way to separate them inside one reading. Sweeping the
+    /// replication separates them arithmetically instead. Bytes over a
+    /// submission are `constant + repeats · region`, where the constant absorbs
+    /// the host encode, the command buffer, the sampler and the ambient load;
+    /// the *slope* against `repeats` is the region alone, and it is what a
+    /// caller reads. One window is not a measurement — but the difference
+    /// between two windows that differ only in how many times the same work was
+    /// encoded is one, and it is immune to everything that made the single
+    /// reading a lead rather than a finding.
+    ///
+    /// Wrong on purpose in the same way every probe in this file is: the ring
+    /// does not advance, each repetition overwrites the last, and a region
+    /// missing a category reads buffers nothing filled. Bytes moved is what is
+    /// being counted, and a load whose result is discarded still moves them.
+    ///
+    /// - Parameters:
+    ///   - omitted: categories whose dispatches are not encoded. Empty is the
+    ///     control.
+    ///   - repeats: copies of the whole group list per submission, each
+    ///     separated from the next by the same barrier the region's own
+    ///     boundaries carry.
+    /// - Returns: one entry per submission, in order, so a caller can take a
+    ///   minimum over seconds while summing bytes over all of them.
+    /// - Complexity: `iterations` submissions of `repeats` regions each.
+    func probeRepeatedSeconds(
+        omitting omitted: Set<MetalGraphStep.Category>, cache: MetalKeyValueCache?,
+        repeats: Int, iterations: Int
+    ) throws(EngineError) -> [Double] {
+        let steps = program.steps
+        let keep = { (index: Int) in !omitted.contains(steps[index].category) }
+        let runs = program.groups.map { Array($0.filter(keep)) }.filter { !$0.isEmpty }
+        guard !runs.isEmpty, iterations > 0, repeats > 0 else { return [] }
+        let plans = try plan(over: cache)
+        patch(plans: plans, capacity: UInt32(cache?.shape.capacity ?? 0))
+        // Every step states everything, for the reason
+        // ``probeDeviceSeconds(omitting:cache:iterations:regrouping:barriers:)``
+        // gives: a subset encoded against the region's own incremental plan
+        // inherits bindings from dispatches that never ran.
+        let complete = MetalStepEncoding.plan(
+            steps, context: context, buffers: program.buffers,
+            constants: program.constantOffsets, eliding: false)
+        let residency = Residency(cache)
+        var seconds: [Double] = []
+        seconds.reserveCapacity(iterations)
+        for _ in 0..<iterations {
+            guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
+                let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
+            else {
+                throw refusal("the queue refused a command encoder for a probe")
+            }
+            for repetition in 0..<repeats {
+                for (position, run) in runs.enumerated() {
+                    for index in run {
+                        encode(index, on: encoder, residency: residency, using: complete)
+                    }
+                    if position + 1 < runs.count { encoder.memoryBarrier(scope: .buffers) }
+                }
+                if repetition + 1 < repeats { encoder.memoryBarrier(scope: .buffers) }
+            }
+            encoder.endEncoding()
+            commands.commit()
+            commands.waitUntilCompleted()
+            if let error = commands.error {
+                throw refusal("a probe submission failed: \(error.localizedDescription)")
+            }
+            seconds.append(Swift.max(commands.gpuEndTime - commands.gpuStartTime, 0))
+        }
+        return seconds
+    }
+
     /// Minimum device seconds for each of `arms`, submitted pass by pass.
     ///
     /// **Two whole regions, alternated in one window.** A build decision — a

@@ -291,7 +291,14 @@ let package = Package(
             // `bench.py` actually runs rather than against a fixture, because
             // what a projection costs relative to a normalisation is decided by
             // the packing its weights are in.
-            dependencies: ["BasaltMetal", "BasaltCore", "BasaltBackends", "BasaltFormats"],
+            // `CBasaltMeter` is here for one suite as well — the traffic
+            // census, which asks how many *bytes* a region moves rather than how
+            // many seconds it takes. The counter and the dispatch-removal probe
+            // answer that question only together: the meter alone is whole-SoC
+            // over a window, and removing a category alone is seconds.
+            dependencies: [
+                "BasaltMetal", "BasaltCore", "BasaltBackends", "BasaltFormats", "CBasaltMeter",
+            ],
             swiftSettings: .strict),
         .executableTarget(
             name: "BasaltBenchmarks",
