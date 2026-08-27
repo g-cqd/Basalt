@@ -228,19 +228,43 @@ struct AttentionParams: Sendable {
     ///     SmolLM2 Q5_K_M  9 heads @ 800 7.438   5.461   4.676   4.625   4.900
     ///     SmolLM2 Q4_0    9 heads @ 800 6.890   4.876   4.215   3.857   4.341
     ///
-    /// Ninety-six is the smallest round target that picks the winning row of
-    /// every one of those: the doubling below stops before `heads × count`
-    /// passes it, giving 4 at fourteen and sixteen heads and 8 at nine. The
-    /// admissible band is [72, 112) — 56 must be reachable and 112 must not,
-    /// 72 must be reachable and 144 must not — so this is not a fit with one
-    /// degree of freedom per checkpoint.
+    /// Ninety-six was the smallest round target that picked the winning row of
+    /// every one of those: the doubling stopped before `heads × count` passed
+    /// it, giving 4 at fourteen and sixteen heads and 8 at nine, in an
+    /// admissible band of [72, 112).
     ///
-    /// **What it does not model is the context**, and the sweep says that is a
-    /// smaller term: SmolLM2 wants four at 64 cached positions and eight at 800,
-    /// worth about 8% at the short end. The length is not available here — the
-    /// grid is resolved when the region is compiled and the ring is not — while
-    /// the head count is, which is why this rule is the one that could be
-    /// written. The benchmark decodes after a 795-token prompt.
+    /// **The registered split kernel then inverted the whole trade, and the
+    /// sweep was retaken.** The table above priced `attention_split_*`, whose
+    /// serial chain per cached position was long enough that filling the
+    /// machine with chunks paid for the partials, the combine's walk and the
+    /// extra boundary. `attention_split2_*` scores four positions per pass from
+    /// registers, and against it the same sweep — same harness, same 41-pass
+    /// alternation, this machine idle on AC — reads the other way at every
+    /// width in the set, region milliseconds relative to the count the band
+    /// rule used to pick:
+    ///
+    ///     chunks                          1        2        4        8
+    ///     mlx-qwen       14 heads @ 800  1.0286x  1.0213x  (rule)   0.9804x
+    ///     qwen2.5 Q8_0   14 heads @ 800  1.0129x  1.0010x  (rule)   0.9766x
+    ///     Qwen3 Q8_0     16 heads @ 800  1.0114x  1.0016x  (rule)   0.9851x
+    ///     SmolLM2 Q5_K_M  9 heads @ 800  1.0750x  1.0525x  1.0362x  (rule)
+    ///     SmolLM2 Q4_0    9 heads @ 800  1.1255x  1.0980x  1.0739x  (rule)
+    ///
+    /// One chunk wins everywhere, by 1% at fourteen heads and by 13% at nine.
+    /// So the shipped count is **one**, and this target survives only as the
+    /// knob the sweep's arms are priced against. What one chunk does *not*
+    /// remove is the combine: it still divides by the denominator and its
+    /// barrier still stands, which is what separates this from the reverted
+    /// epilogue-normalising variant below.
+    ///
+    /// **What neither rule models is a long context.** The sweeps stop at 800
+    /// cached positions because that is where the benchmark decodes; at one
+    /// chunk a simdgroup walks `length / 32` position blocks serially, and
+    /// nobody has measured where that chain overtakes the chunk overhead —
+    /// somewhere past 800, if it does. The grid is fixed when the region is
+    /// compiled and the ring's length is not known then, so a context-aware
+    /// count needs grid patching, not a better constant. `BASALT_ATTENTION_CHUNKS`
+    /// is the way to test one.
     ///
     /// **One chunk was built and measured rather than argued about.** Reducing a
     /// single record is dividing by it, so a variant that normalised in the
@@ -298,19 +322,19 @@ struct AttentionParams: Sendable {
     /// Threadgroups the cached positions are split across, for a node of `heads`
     /// query heads at one token.
     ///
-    /// Doubles while the grid stays inside ``threadgroupTarget``, so the answer
-    /// is a power of two — which is what the sweep's points are, and what keeps
-    /// the chunks even enough that no threadgroup walks twice its share.
+    /// One, since the registered split kernel: the sweep on ``threadgroupTarget``
+    /// reads 1.01-1.13x in one chunk's favour at every width in the comparison
+    /// set, because a register accumulator made a simdgroup's serial walk
+    /// cheaper than the partials, the combine's walk and the boundary that
+    /// splitting costs. The band rule this replaced is documented there, with
+    /// both sweeps; the forced count remains the way to price an arm.
     ///
-    /// - Complexity: O(log *target*).
+    /// - Complexity: O(1).
     static func chunks(forQueryHeads heads: Int) -> Int {
         if let forced = forcedChunks.withLock({ $0 }) {
             return Swift.min(Swift.max(forced, 1), mostChunks)
         }
         guard heads > 0 else { return 1 }
-        let target = threadgroupTarget.withLock { $0 }
-        var count = 1
-        while count < mostChunks, heads * count * 2 <= target { count *= 2 }
-        return count
+        return 1
     }
 }

@@ -629,28 +629,29 @@ struct MetalDecodeScheduleTests {
 
     @Test("the chunk rule picks the grid the sweep measured, at every width in the set")
     func chunkRuleMatchesTheSweep() {
-        // Head counts of the comparison set, and the count whose region won
-        // ``attentionChunkTrade()`` at 800 cached positions.
-        for (heads, expected) in [(9, 8), (14, 4), (16, 4)] {
-            #expect(AttentionParams.chunks(forQueryHeads: heads) == expected)
-            #expect(heads * expected <= AttentionParams.threadgroupTarget.withLock { $0 })
+        // One chunk at every width, since the registered split kernel: the
+        // retaken sweep at 800 cached positions reads 1.0114x to 1.1255x in one
+        // chunk's favour across the five checkpoints, so a rule that still
+        // split would pick a row the sweep measured as losing. The band rule
+        // this replaced — 8 at nine heads, 4 at fourteen and sixteen — and both
+        // sweeps are documented on ``AttentionParams/threadgroupTarget``.
+        for heads in [9, 14, 16] {
+            #expect(AttentionParams.chunks(forQueryHeads: heads) == 1)
         }
-        // The band the five checkpoints admit is [72, 112): 56 threadgroups has
-        // to be reachable at fourteen heads and 112 must not be, 72 has to be
-        // reachable at nine and 144 must not. A target outside it would pick a
-        // row the sweep measured as losing.
-        #expect((72..<112).contains(AttentionParams.threadgroupTarget.withLock { $0 }))
         // Degenerate widths still produce a legal grid.
         #expect(AttentionParams.chunks(forQueryHeads: 0) == 1)
         #expect(AttentionParams.chunks(forQueryHeads: 128) == 1)
-        #expect(AttentionParams.chunks(forQueryHeads: 1) == 16)
-        // The sweep's own override wins over the rule, and never returns zero.
+        #expect(AttentionParams.chunks(forQueryHeads: 1) == 1)
+        // The sweep's own override wins over the rule, never returns zero, and
+        // is clamped to the combine's fixed weight table.
         AttentionParams.forcedChunks.withLock { $0 = 3 }
         #expect(AttentionParams.chunks(forQueryHeads: 9) == 3)
         AttentionParams.forcedChunks.withLock { $0 = 0 }
         #expect(AttentionParams.chunks(forQueryHeads: 9) == 1)
+        AttentionParams.forcedChunks.withLock { $0 = 32 }
+        #expect(AttentionParams.chunks(forQueryHeads: 9) == AttentionParams.mostChunks)
         AttentionParams.forcedChunks.withLock { $0 = nil }
-        #expect(AttentionParams.chunks(forQueryHeads: 9) == 8)
+        #expect(AttentionParams.chunks(forQueryHeads: 9) == 1)
     }
 
     @Test("what the attention chunk count costs the region, combine and barrier included")
