@@ -19,6 +19,18 @@
 // weight address is `unit * 4` instead of a group and a part — an integer
 // division and a modulo per unit. 1.41x and 1.15x, and both change no bit.
 //
+// **And it is at the roof at every shape the region has, which took a third
+// mode to establish.** The per-shape section of `mlx` used to encode one
+// dispatch per submission with every arm at offset zero, and reported 22.6
+// GB/s at 896x896 and 38.0 at the head — numbers that sent one whole pass
+// looking for a factor of two in a kernel that did not have one. Both were
+// artefacts of the measurement: a command buffer's floor is 13 us against a
+// 7.8 us dispatch, and an interleaved race at one offset warms each arm for
+// the next inside an 8 MB system level cache. `why` takes the dispatch apart
+// against a bare read of its own bytes at its own grid and finds no gap; the
+// whole projection phase, all 169 of them at the region's own grouping,
+// reaches 63.0 GB/s with the barriers off and 56.0 with them on. See `why`.
+//
 // **The same change is a wash on every GGUF packing and a loss at MLX eight
 // bits**, and the `shared` mode is where that was established rather than
 // assumed. The quantity that decides it is what fraction of a kernel's loads
@@ -1028,9 +1040,24 @@ func run() {
         }
 
         // ------------------------------------------------- one shape at a time
+        //
+        // **This section used to encode one dispatch per submission at offset
+        // zero for every arm, and both halves of that were wrong.** A 0.45 MB
+        // dispatch alone in a command buffer is timed against the command
+        // buffer's floor — measured at 13.15 us against a 7.81 us dispatch — and
+        // an interleaved race in which every arm reads the same offset hands
+        // each arm the previous one's bytes out of the 8 MB system level cache.
+        // Together they produced "MLX 4-bit reaches 22.6 GB/s at 896x896", which
+        // is 0.4516 MB divided by a number that is two thirds ramp, and they also
+        // produced three readings *above* the 62.9 GB/s roof. See the `why` mode,
+        // which exists because of this.
+        //
+        // Both are fixed here: arm `i` starts at copy `i`, and each arm encodes
+        // as many copies as fit so the floor is amortised rather than measured.
         report("")
-        report("== MLX 4-bit candidates, cold, one dispatch per shape ==")
+        report("== MLX 4-bit candidates, cold, replicated per shape ==")
         report("  Ratios are against gemv_mlx4 in the same interleaved pass set: >1 is faster.")
+        report("  GB/s is per dispatch: the arm's copies divided into its total.")
         // **(896, 896) and (128, 896) are here because the region says they
         // decide it and this list did not have them.** Four rows to a simdgroup
         // divides a dispatch's threadgroup count by four, and at 4864 rows or
@@ -1042,23 +1069,33 @@ func run() {
             (151_936, 896), (4864, 896), (896, 4864), (49152, 896), (896, 896), (128, 896),
         ]
         for (rows, columns) in shapes {
-            let plan: MLXPlan = (rows, columns, 0, 0, 0)
-            let bytes = rows * (columns / 2 + columns / model.groupSize * 4)
-            guard rows * (columns / 2) <= maxBytes,
-                rows * (columns / model.groupSize) * 2 <= planeBytes
-            else { continue }
+            let weightSpan = rows * (columns / 2)
+            let planeSpan = rows * (columns / model.groupSize) * 2
+            let bytes = weightSpan + 2 * planeSpan
+            guard weightSpan <= maxBytes, planeSpan <= planeBytes else { continue }
+            // Enough copies to bury the floor, and never more than the buffers
+            // hold. At the head one is all that fits, and at 76.6 MB one is
+            // already ten times the system level cache.
+            let copies = Swift.max(
+                Swift.min(32, maxBytes / weightSpan, planeBytes / planeSpan), 1)
             let live = MLXArms.all.filter { !rejected.contains($0.function) }
             let best = raceArms(
-                live.map { arm in
+                live.enumerated().map { seat, arm in
                     (name: arm.function,
                      body: { (e: any MTLComputeCommandEncoder) in
-                        encodeMLX(arm, plan, into: e, output: outputs)
+                        for copy in 0..<copies {
+                            let slot = (seat + copy) % copies
+                            encodeMLX(
+                                arm, (rows, columns, slot * weightSpan, slot * planeSpan, 0),
+                                into: e, output: outputs)
+                        }
                      })
                 })
-            report("  --- \(rows) x \(columns), \(fmt(Double(bytes) / 1e6)) MB ---")
+            report("  --- \(rows) x \(columns), \(fmt(Double(bytes) / 1e6)) MB x\(copies) ---")
             for (index, arm) in live.enumerated() {
-                report("    \(pad(arm.function, 24))\(pad(fmt(best[index] * 1e3, 4) + " ms", 12))"
-                    + "\(pad(fmt(gbps(bytes, best[index])) + " GB/s", 14))"
+                let each = best[index] / Double(copies)
+                report("    \(pad(arm.function, 24))\(pad(fmt(each * 1e6, 2) + " us", 12))"
+                    + "\(pad(fmt(gbps(bytes, each)) + " GB/s", 14))"
                     + (index == 0 ? "" : fmt(best[0] / best[index], 3) + "x"))
             }
         }
