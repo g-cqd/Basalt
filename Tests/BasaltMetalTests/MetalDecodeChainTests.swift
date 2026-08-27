@@ -205,6 +205,49 @@ struct MetalDecodeChainTests {
         #expect(produced == expected)
     }
 
+    /// **Two generations on one region, each with its own cache.** The chain
+    /// encodes the next batch's command buffer while the current one runs, and
+    /// that buffer binds the *cache's* planes — so a second generation on a
+    /// different cache must not commit what the first one stashed. The stash is
+    /// keyed on cache identity for that reason, and this holds both caches
+    /// alive across both runs so the identity comparison is what does the work:
+    /// were the first cache allowed to die, its weak reference would discard
+    /// the stash anyway and a dropped key would pass unnoticed.
+    @Test
+    func `a second generation on another cache does not inherit the first's encoding`()
+        async throws
+    {
+        guard let backend = MetalFixtures.backend() else { return }
+        guard let setup = try await setup(backend: backend, steps: 8) else { return }
+        let prompts = [prompt(7, vocabulary: setup.vocabulary),
+                       prompt(9, vocabulary: setup.vocabulary)]
+        var expected: [[Int]] = []
+        for prompt in prompts {
+            expected.append(
+                try await generate(
+                    setup.unchained, prompt: prompt, tokens: 20, batch: 1, on: backend,
+                    shape: setup.shape))
+        }
+        // Both caches created up front and held to the end.
+        let caches = [
+            try MetalKeyValueCache(shape: setup.shape, on: backend),
+            try MetalKeyValueCache(shape: setup.shape, on: backend),
+        ]
+        for (index, prompt) in prompts.enumerated() {
+            var options = GenerationOptions(maximumTokens: 20)
+            options.decodeBatch = 8
+            options.prefillChunk = prompt.count
+            var produced: [Int] = []
+            let stream = try setup.chained.stream(
+                prompt: prompt, options: options, cache: caches[index])
+            for try await token in stream { produced.append(token) }
+            #expect(
+                produced == expected[index],
+                "generation \(index) diverged from its one-at-a-time reference")
+        }
+        withExtendedLifetime(caches) {}
+    }
+
     /// A cache that will not evict must not be run past its end by a batch that
     /// was sized without looking.
     @Test

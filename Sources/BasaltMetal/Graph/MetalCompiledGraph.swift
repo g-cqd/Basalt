@@ -86,6 +86,46 @@ public final class MetalCompiledGraph: CompiledGraph {
     /// ``MetalDecodeChain``.
     let chained = Mutex<MetalDecodeChain?>(nil)
 
+    /// The next chained submission's command buffer, encoded while the previous
+    /// one ran on the device.
+    ///
+    /// **What makes holding one sound is that encoding is a pure function of the
+    /// step count and the buffer identities.** Every byte a chained region
+    /// actually reads — ring constants, rotation tables, the residual stream,
+    /// the forbidden set — is patched or staged at the *next* call's entry,
+    /// after this device work has completed; the encoder only records which
+    /// buffer at which index. So a buffer encoded early is not speculative about
+    /// content, only about shape: it is taken when the next call asks for the
+    /// same step count over the same cache, and dropped otherwise.
+    ///
+    /// The cache is held `weak`, and that is the correctness of the drop, not a
+    /// nicety: the encoder binds the cache's planes without retaining them —
+    /// ``MTLDevice/makeCommandBufferWithUnretainedReferences()`` — so a buffer
+    /// stashed against a cache that has since died holds dangling references.
+    /// It is never committed in that state; comparing object identity against a
+    /// live cache cannot alias a dead one, which an `ObjectIdentifier` could.
+    /// `@unchecked` because `MTLCommandBuffer` carries no `Sendable` annotation,
+    /// and the invariant is held by serialisation rather than by type: the
+    /// buffer is only ever encoded, stashed, taken and committed under
+    /// ``submissions``' lock, and the one access outside it —
+    /// ``prepareChain(steps:residualInput:embedding:embeddingScale:)`` dropping
+    /// a stale stash — releases the reference without touching the object.
+    struct PendingChain: @unchecked Sendable {
+        let commands: any MTLCommandBuffer
+        let steps: Int
+        /// The cache whose planes the encoder bound, or `nil` for a region that
+        /// attends over no device cache. `cacheless` tells those two apart from
+        /// a cache that has been deallocated since.
+        weak var cache: MetalKeyValueCache?
+        let cacheless: Bool
+    }
+
+    /// Guarded by its own lock rather than folded into ``submissions`` because
+    /// ``prepareChain(steps:residualInput:embedding:embeddingScale:)`` must
+    /// discard it too, and that path holds ``chained`` rather than the
+    /// accounting.
+    let pendingChain = Mutex<PendingChain?>(nil)
+
     /// What every submission so far cost.
     struct Accounting {
         var count = 0

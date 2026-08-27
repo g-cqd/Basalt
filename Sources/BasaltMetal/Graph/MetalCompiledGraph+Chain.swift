@@ -23,6 +23,9 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
                 program: program, context: context, steps: steps, residualInput: residualInput,
                 embedding: embedding, embeddingScale: embeddingScale)
             chained.withLock { $0 = built }
+            // A buffer encoded ahead binds the *old* chain's buffers, and the
+            // rebuild just released them.
+            pendingChain.withLock { $0 = nil }
             return nil
         } catch {
             return "\(error)"
@@ -97,22 +100,96 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
 
     /// Encodes `steps` repeats of the region, joined, and waits once.
     ///
-    /// - Complexity: O(`steps` · *region steps*) on the host.
+    /// **The encode is off the critical path when the shape repeats, which for a
+    /// generation is every batch but the first and the last.** Building the
+    /// command buffer is the largest host term the chain has left — measured at
+    /// 0.88 ms a token on Qwen2.5 against 0.45 for everything else — and none of
+    /// it depends on anything this submission produced: the dispatch list is a
+    /// pure function of the step count, and every value the region *reads* is
+    /// patched or staged at the next call's entry. So this waits with the *next*
+    /// buffer already encoded, stashed on ``MetalCompiledGraph/pendingChain``,
+    /// and a call whose shape matches commits host work measured in microseconds
+    /// instead. llama.cpp reaches the same overlap by encoding on a
+    /// `dispatch_apply` inside the wait; this reaches it without a thread.
+    ///
+    /// - Complexity: O(`steps` · *region steps*) on the host, off the critical
+    ///   path on a stash hit.
     private func submit(
         _ chain: MetalDecodeChain, steps: Int,
         plans: [[MetalKeyValueCache.AppendPlan?]], cache: MetalKeyValueCache?
     ) throws(EngineError) -> (device: Double, encode: Double) {
         let encodeStart = ContinuousClock.now
         let capacity = UInt32(cache?.shape.capacity ?? 0)
-        // Every step's ring state, before any of it is encoded. Safe against the
-        // GPU for the reason one step's patch already was: nothing is submitted
-        // until this returns, and this function does not return until the GPU is
-        // done with the submission before.
+        // Every step's ring state, before any of it is committed. Safe against
+        // the GPU for the reason one step's patch already was: nothing is in
+        // flight here — the previous submission was waited on before its call
+        // returned — and nothing of this one is submitted until the patch is
+        // done. This is also what keeps the stashed encode sound: the ring
+        // state a stashed buffer reads is written *here*, at its own call.
         for step in 0..<steps {
             patch(
                 chain.dynamicPayloads[step], into: chain.constants.buffer,
                 plans: plans[step], capacity: capacity)
         }
+        let commands: any MTLCommandBuffer
+        if let stashed = take(steps: steps, cache: cache) {
+            commands = stashed
+        } else {
+            commands = try encode(chain, steps: steps, cache: cache)
+        }
+        commands.commit()
+        let encoded = ContinuousClock.now - encodeStart
+        // The next submission's dispatches, encoded while this one runs. A
+        // failure here is not this submission's failure: the stash stays empty
+        // and the next call encodes inline, where the error can surface against
+        // the work it belongs to.
+        if let ahead = try? encode(chain, steps: steps, cache: cache) {
+            let pending = PendingChain(
+                commands: ahead, steps: steps, cache: cache, cacheless: cache == nil)
+            pendingChain.withLock { $0 = pending }
+        }
+        commands.waitUntilCompleted()
+        if let error = commands.error {
+            throw refusal("the chained region failed: \(error.localizedDescription)")
+        }
+        return (
+            device: Swift.max(commands.gpuEndTime - commands.gpuStartTime, 0),
+            encode: Double(encoded.components.seconds)
+                + Double(encoded.components.attoseconds) * 1e-18
+        )
+    }
+
+    /// The stashed command buffer, when its shape and cache are this call's.
+    ///
+    /// Taken destructively whatever the answer: a stash that did not match will
+    /// not match the call after this one either — same steps, same cache — and
+    /// holding a buffer that will never be committed pins whatever it bound.
+    ///
+    /// - Complexity: O(1).
+    private func take(
+        steps: Int, cache: MetalKeyValueCache?
+    ) -> (any MTLCommandBuffer)? {
+        let candidate: PendingChain? = pendingChain.withLock { held in
+            defer { held = nil }
+            return held
+        }
+        guard let candidate, candidate.steps == steps else { return nil }
+        if candidate.cacheless { return cache == nil ? candidate.commands : nil }
+        // Identity against a *live* reference: the stash's weak cache going nil
+        // is exactly the dangling-bindings case the stash must not survive, and
+        // it cannot alias a fresh cache at the same address the way a stored
+        // `ObjectIdentifier` could.
+        guard let stashed = candidate.cache, let cache, stashed === cache else { return nil }
+        return candidate.commands
+    }
+
+    /// `steps` repeats of the region and its chaining tail, encoded and ended,
+    /// not committed.
+    ///
+    /// - Complexity: O(`steps` · *region steps*).
+    private func encode(
+        _ chain: MetalDecodeChain, steps: Int, cache: MetalKeyValueCache?
+    ) throws(EngineError) -> any MTLCommandBuffer {
         guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
             let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
         else {
@@ -130,17 +207,7 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
             if position + 1 < groups { encoder.memoryBarrier(scope: .buffers) }
         }
         encoder.endEncoding()
-        commands.commit()
-        let encoded = ContinuousClock.now - encodeStart
-        commands.waitUntilCompleted()
-        if let error = commands.error {
-            throw refusal("the chained region failed: \(error.localizedDescription)")
-        }
-        return (
-            device: Swift.max(commands.gpuEndTime - commands.gpuStartTime, 0),
-            encode: Double(encoded.components.seconds)
-                + Double(encoded.components.attoseconds) * 1e-18
-        )
+        return commands
     }
 
     /// Where each of `steps` appends lands, for every block that appends.
