@@ -938,8 +938,12 @@ func run() {
     // ============================================ 6. the MLX 4-bit GEMV, raced
     //
     // The one cell where the opponent is the format's own reference
-    // implementation, and the largest single multiple in the results: 12.626 ms
-    // a decode step against mlx-lm's 6.871.
+    // implementation. The 12.626 ms a decode step against mlx-lm's 6.871 that
+    // motivated this section predates the threadgroup-band chunk rule and the
+    // registered split reduction — the durable gated ratio has since been
+    // 1.245-1.259 (8.645 ms), and the register-accumulator kernel then took
+    // another 1.112x off the region. The *mechanism* below is unchanged and is
+    // the part worth keeping.
     //
     // **What mlx-lm actually runs here is `qmv`, not `qmv_fast`.** `qmv_fast`
     // needs `K % 512 == 0` at four bits and this model reduces over 896 and
