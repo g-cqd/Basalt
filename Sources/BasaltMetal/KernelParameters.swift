@@ -201,56 +201,86 @@ struct AttentionParams: Sendable {
     var chunkCount: UInt32
     var scale: Float
 
-    /// Threadgroups the cached positions are split across.
+    /// Threadgroups the split's grid should reach, counting the query heads it
+    /// already has.
     ///
-    /// **Four, and the number that used to be here was eight because it was read
-    /// off the wrong instrument.** A decode step has one token, so one
-    /// threadgroup per query head is nine of them for this model — on a GPU with
-    /// tens of cores, and the reduction measured 8 GB/s against a 68 GB/s roof at
-    /// that shape, which is latency, not bandwidth. Splitting the positions fixes
-    /// that. How far to split it was settled by sweeping the split kernel's own
-    /// share, which charged the combining launch to neither arm and gave eight:
+    /// **The split exists to fill the machine, so the count that fills the
+    /// machine is the count.** A decode step has one token, so one threadgroup
+    /// per query head is nine of them for SmolLM2 and fourteen for Qwen2 — on a
+    /// GPU with eight cores, and the reduction measured 8 GB/s against a 68 GB/s
+    /// roof at that shape, which is latency, not bandwidth. Cutting the cached
+    /// positions `chunkCount` ways multiplies the threadgroups by that factor.
     ///
-    ///     chunks                8      16      32     (SmolLM2 Q4_0, split alone)
-    ///     64 cached positions  0.928   0.495   0.414
-    ///     800                  1.338   1.558   2.903
+    /// **The constant that used to be here was a chunk count, and a chunk count
+    /// is the wrong unit.** It was eight, read off a sweep of the split kernel's
+    /// own share that charged the combining launch to neither arm; re-priced as
+    /// split *plus* combine *plus* the boundary between them, over whole regions
+    /// submitted alternately, the best count is four for Qwen and eight for
+    /// SmolLM2 — and `4 × 14 = 56`, `4 × 16 = 64`, `8 × 9 = 72` are the same
+    /// grid. Milliseconds a region, 41 passes, minima, this machine idle
+    /// (``MetalDecodeScheduleTests/attentionChunkTrade()``):
     ///
-    /// **A chunk count is not a property of one kernel.** It also fixes how many
-    /// records the combine reduces serially in `heads × tokens` threadgroups, and
-    /// — at one chunk — whether the combine and the barrier in front of it exist
-    /// at all. So the comparison that decides it is split *plus* combine *plus*
-    /// boundary, which only a whole region can take:
-    /// ``MetalDecodeScheduleTests/attentionChunkTrade()`` builds one region per
-    /// count and submits them alternately, 41 passes, minima. Milliseconds a
-    /// region, this machine idle:
+    ///     chunks                         1       2       4       8      16
+    ///     mlx-qwen       14 heads @ 64  6.069   6.014   5.962   6.164   6.361
+    ///                             @ 800 8.907   7.374   6.886   7.093   7.354
+    ///     qwen2.5 Q8_0   14 heads @ 800 12.626 11.165  10.559  10.850  11.149
+    ///     Qwen3 Q8_0     16 heads @ 800 18.490 15.356  13.917  14.173  14.701
+    ///     SmolLM2 Q5_K_M  9 heads @ 800 7.438   5.461   4.676   4.625   4.900
+    ///     SmolLM2 Q4_0    9 heads @ 800 6.890   4.876   4.215   3.857   4.341
     ///
-    ///     chunks                    1       2       4       8      16
-    ///     mlx-qwen        @ 64    5.894   5.862   5.923   6.094   6.304
-    ///                     @ 800   8.799   7.342   6.850   7.040   7.322
-    ///     qwen2.5 Q8_0    @ 64    9.524   9.515   9.519   9.778   9.987
-    ///                     @ 800  12.406  10.955  10.484  10.700  11.009
+    /// Ninety-six is the smallest round target that picks the winning row of
+    /// every one of those: the doubling below stops before `heads × count`
+    /// passes it, giving 4 at fourteen and sixteen heads and 8 at nine. The
+    /// admissible band is [72, 112) — 56 must be reachable and 112 must not,
+    /// 72 must be reachable and 144 must not — so this is not a fit with one
+    /// degree of freedom per checkpoint.
     ///
-    /// Four is the best at 800 on both checkpoints — 2.7% and 2.0% under eight —
-    /// and at 64 it is inside a tenth of a percent of the best. Two wins 64 by
-    /// 1% and loses 800 by 7%, so it is not the constant. The optimum still moves
-    /// against the context, which is why the sweep is taken at both ends; what
-    /// changed is that the *whole curve* sits lower than the split's own sweep
-    /// said, because past four chunks the combine's serial walk grows faster than
-    /// the split's parallelism helps.
+    /// **What it does not model is the context**, and the sweep says that is a
+    /// smaller term: SmolLM2 wants four at 64 cached positions and eight at 800,
+    /// worth about 8% at the short end. The length is not available here — the
+    /// grid is resolved when the region is compiled and the ring is not — while
+    /// the head count is, which is why this rule is the one that could be
+    /// written. The benchmark decodes after a 795-token prompt.
     ///
     /// **One chunk was built and measured rather than argued about.** Reducing a
     /// single record is dividing by it, so a variant that normalised in the
-    /// epilogue removed the combine, its barrier, and a whole level of every
-    /// block: 314 launches in **218** groups against 338 in 242. It lost anyway,
-    /// by 28% at 800 positions — nine threadgroups cannot fill this GPU, and 24
-    /// boundaries at ~6 µs do not buy back 2 ms. That is the measured price of
-    /// being one level in attention, and it is why this engine is two.
+    /// split's own epilogue removed the combine, its barrier, and a whole level
+    /// of every block: 314 launches in **218** groups against 338 in 242. It lost
+    /// anyway, by 28% at 800 positions on `mlx-qwen` — nine threadgroups cannot
+    /// fill this GPU, and 24 boundaries at ~6 µs do not buy back 2 ms. That is
+    /// the measured price of being one level in attention, and it is why this
+    /// engine is two. mlx-lm is one there and pays for it elsewhere: its Qwen2
+    /// block is 20 dispatches in 14 barrier epochs against this engine's 14 in
+    /// ten.
     ///
     /// A `Mutex` for the reason ``MetalGraphFusion/replicatesNormalisation`` is
     /// one: two consecutive windows of this machine differ by more than the
     /// effect, so the arms have to be built in one process and submitted
-    /// alternately. Seeded from the environment so a whole `bench.py` run can be
-    /// taken at another setting without a rebuild.
-    static let chunks = Mutex(
-        Int(ProcessInfo.processInfo.environment["BASALT_ATTENTION_CHUNKS"] ?? "") ?? 4)
+    /// alternately.
+    static let threadgroupTarget = Mutex(96)
+
+    /// A chunk count forced on every attention node regardless of its width, or
+    /// `nil` to use ``chunks(forQueryHeads:)``.
+    ///
+    /// The sweep's own knob, and the environment's: a whole `bench.py` run can
+    /// be taken at a fixed count without a rebuild.
+    static let forcedChunks = Mutex(
+        Int(ProcessInfo.processInfo.environment["BASALT_ATTENTION_CHUNKS"] ?? ""))
+
+    /// Threadgroups the cached positions are split across, for a node of `heads`
+    /// query heads at one token.
+    ///
+    /// Doubles while the grid stays inside ``threadgroupTarget``, so the answer
+    /// is a power of two — which is what the sweep's points are, and what keeps
+    /// the chunks even enough that no threadgroup walks twice its share.
+    ///
+    /// - Complexity: O(log *target*).
+    static func chunks(forQueryHeads heads: Int) -> Int {
+        if let forced = forcedChunks.withLock({ $0 }) { return Swift.max(forced, 1) }
+        guard heads > 0 else { return 1 }
+        let target = threadgroupTarget.withLock { $0 }
+        var count = 1
+        while count < 16, heads * count * 2 <= target { count *= 2 }
+        return count
+    }
 }

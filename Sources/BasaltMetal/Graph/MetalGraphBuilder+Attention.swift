@@ -185,14 +185,17 @@ extension MetalGraphBuilder {
         }
         // **The split exists because a decode step has too few threadgroups, and
         // a batch does not.** One threadgroup per (position, query head) is nine
-        // of them at one token on a GPU with tens of cores, which is why the
-        // cached positions are cut four ways there. At 512 positions the same
-        // arrangement is already 4608 threadgroups, so splitting again would
-        // multiply the partials — 512 · 9 · 8 · 66 floats is 9.7 MB per block,
-        // 292 MB across the model — to subdivide work that is not short of
-        // parallelism. The chunk count is therefore a property of the node's own
-        // width rather than a constant.
-        let chunks = tokens == 1 ? AttentionParams.chunks.withLock({ $0 }) : 1
+        // of them at one token on a GPU with eight cores, which is why the cached
+        // positions are cut eight ways *there* and four ways for a fourteen-head
+        // block — ``AttentionParams/chunks(forQueryHeads:)`` splits until the
+        // grid fills the machine, and the head count is the half of that product
+        // the node already knows. At 512 positions the same arrangement is
+        // already 4608 threadgroups, so splitting again would multiply the
+        // partials — 512 · 9 · 8 · 66 floats is 9.7 MB per block, 292 MB across
+        // the model — to subdivide work that is not short of parallelism. The
+        // chunk count is therefore a property of the node's own width rather
+        // than a constant.
+        let chunks = tokens == 1 ? AttentionParams.chunks(forQueryHeads: heads) : 1
         // One record of `headDimension + 2` floats per (token, head, chunk): the
         // chunk's weighted sum, then its own maximum and denominator.
         let partials = try scratch(elements: tokens * heads * chunks * (headDimension + 2))

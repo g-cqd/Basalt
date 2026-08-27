@@ -563,15 +563,27 @@ struct MetalDecodeScheduleTests {
     private func chunkTrade(model name: String, context: Int, counts: [Int]) async throws
         -> String?
     {
-        let shipping = AttentionParams.chunks.withLock { $0 }
         var arms: [(region: MetalCompiledGraph, cache: MetalKeyValueCache)] = []
         var shares: [(dispatches: Double, folded: Double, whole: Double)] = []
+        // The count the rule would pick, recovered from the region it builds
+        // rather than restated here — a sweep that hard-coded the answer would
+        // stop being able to disagree with it.
+        AttentionParams.forcedChunks.withLock { $0 = nil }
+        guard let shipped = try await compile(model: name, context: context) else { return nil }
+        let shipping = shipped.compiled.program.steps.lazy
+            .compactMap { step -> Int? in
+                guard case .attention(let p) = step.payload, step.kernel == .attention else {
+                    return nil
+                }
+                return Int(p.chunkCount)
+            }
+            .first ?? 1
         for count in counts {
-            AttentionParams.chunks.withLock { $0 = count }
+            AttentionParams.forcedChunks.withLock { $0 = count }
             guard let built = try await compile(model: name, context: context) else { return nil }
             arms.append((region: built.compiled, cache: built.cache))
         }
-        AttentionParams.chunks.withLock { $0 = shipping }
+        AttentionParams.forcedChunks.withLock { $0 = nil }
         for arm in arms {
             let whole = try arm.region.probeDeviceSeconds(
                 omitting: [], cache: arm.cache, iterations: 16)
@@ -590,8 +602,16 @@ struct MetalDecodeScheduleTests {
         // Ratios against the count this engine ships, so a reader sees what
         // moving off it would cost rather than a ratio against the sweep's edge.
         let reference = counts.firstIndex(of: shipping).map { raced[$0] } ?? raced[0]
+        let heads = shipped.compiled.program.steps.lazy
+            .compactMap { step -> Int? in
+                guard case .attention(let p) = step.payload else { return nil }
+                return Int(p.headCount)
+            }
+            .first ?? 0
         var lines = [
             "\(name) @ \(context): the chunk count, priced as split + combine + boundary",
+            "  \(heads) query heads, so the rule picks \(shipping) — a grid of "
+                + "\(heads * shipping) threadgroups",
             "  chunks  launches  groups   split+combine   +boundary   region      vs \(shipping)",
         ]
         for (index, count) in counts.enumerated() {
@@ -602,9 +622,36 @@ struct MetalDecodeScheduleTests {
                     + "\(Self.pad(Self.ms(shares[index].dispatches) + " ms", 16))"
                     + "\(Self.pad(Self.ms(shares[index].folded) + " ms", 12))"
                     + "\(Self.pad(Self.ms(raced[index]) + " ms", 12))"
-                    + "\(Self.rounded(reference / raced[index], 4))x")
+                    + "\(Self.rounded(reference / raced[index], 4))x"
+                    + (count == shipping ? "   <- shipping" : ""))
         }
         return lines.joined(separator: "\n")
+    }
+
+    @Test("the chunk rule picks the grid the sweep measured, at every width in the set")
+    func chunkRuleMatchesTheSweep() {
+        // Head counts of the comparison set, and the count whose region won
+        // ``attentionChunkTrade()`` at 800 cached positions.
+        for (heads, expected) in [(9, 8), (14, 4), (16, 4)] {
+            #expect(AttentionParams.chunks(forQueryHeads: heads) == expected)
+            #expect(heads * expected <= AttentionParams.threadgroupTarget.withLock { $0 })
+        }
+        // The band the five checkpoints admit is [72, 112): 56 threadgroups has
+        // to be reachable at fourteen heads and 112 must not be, 72 has to be
+        // reachable at nine and 144 must not. A target outside it would pick a
+        // row the sweep measured as losing.
+        #expect((72..<112).contains(AttentionParams.threadgroupTarget.withLock { $0 }))
+        // Degenerate widths still produce a legal grid.
+        #expect(AttentionParams.chunks(forQueryHeads: 0) == 1)
+        #expect(AttentionParams.chunks(forQueryHeads: 128) == 1)
+        #expect(AttentionParams.chunks(forQueryHeads: 1) == 16)
+        // The sweep's own override wins over the rule, and never returns zero.
+        AttentionParams.forcedChunks.withLock { $0 = 3 }
+        #expect(AttentionParams.chunks(forQueryHeads: 9) == 3)
+        AttentionParams.forcedChunks.withLock { $0 = 0 }
+        #expect(AttentionParams.chunks(forQueryHeads: 9) == 1)
+        AttentionParams.forcedChunks.withLock { $0 = nil }
+        #expect(AttentionParams.chunks(forQueryHeads: 9) == 8)
     }
 
     @Test("what the attention chunk count costs the region, combine and barrier included")
@@ -614,8 +661,16 @@ struct MetalDecodeScheduleTests {
         // point; 64 is where the old note said eight was wrong by half a
         // millisecond, and a constant that wins one and loses the other is not a
         // constant.
+        // Every shape in the comparison set whose decode this constant reaches,
+        // because it is one constant: SmolLM2 is thirty blocks of nine query
+        // heads against Qwen's twenty-four of fourteen, and the reduction is a
+        // third of its step rather than a fifth.
         for context in [64, 800] {
-            for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+            for name in [
+                "mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf",
+                "SmolLM2-135M-Instruct-Q5_K_M.gguf", "SmolLM2-135M-Instruct-Q4_0.gguf",
+                "Qwen3-0.6B-Q8_0.gguf",
+            ] {
                 guard
                     let report = try await chunkTrade(
                         model: name, context: context, counts: [1, 2, 4, 8, 16])
