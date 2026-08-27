@@ -315,11 +315,22 @@ struct MetalRegisteredSplitTests {
             guard let plain = try await compile(model: name, context: 800, registered: false),
                 let registered = try await compile(model: name, context: 800, registered: true)
             else { continue }
-            // The step lists must be identical but for the pipeline: a fold or a
-            // grid that moved with the arm would make this a comparison of two
-            // different regions rather than of two kernels.
-            #expect(plain.region.program.steps.count == registered.region.program.steps.count)
-            #expect(plain.region.program.groups.count == registered.region.program.groups.count)
+            // The two arms are the two *shipping configurations*, and since the
+            // combine folded into the registered kernel's one-chunk epilogue
+            // they are no longer the same step list: the registered region is
+            // one launch and one level shorter per attention block. Asserted as
+            // exactly that difference, so an arm that diverged any other way —
+            // a fold or a grid moving with the kernel choice — still fails.
+            let combines = plain.region.program.steps.count {
+                $0.kernel == .fixed(.attentionCombine)
+            }
+            #expect(combines > 0)
+            #expect(
+                plain.region.program.steps.count - registered.region.program.steps.count
+                    == combines)
+            #expect(
+                plain.region.program.groups.count - registered.region.program.groups.count
+                    == combines)
             let raced = try MetalCompiledGraph.race(
                 [
                     (region: plain.region, cache: plain.cache as MetalKeyValueCache?),

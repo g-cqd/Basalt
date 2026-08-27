@@ -178,8 +178,11 @@ struct MetalFoldPricingTests {
     func decodePricing() throws {
         guard let backend = MetalFixtures.backend() else { return }
         let cases: [(name: String, steps: Int, groups: Int, transform: ([MetalGraphStep]) -> [MetalGraphStep])] = [
-            ("baseline (key rotation and normalisation already folded)", 361, 241, { $0 }),
-            ("+ query rotation into the reduction", 331, 241,
+            // 361 in 241 before the combine folded into the registered split's
+            // one-chunk epilogue; the thirty launches and thirty groups it
+            // returned are a level of every block.
+            ("baseline (key rotation, normalisation and combine already folded)", 331, 211, { $0 }),
+            ("+ query rotation into the reduction", 301, 211,
                 { Self.foldRopes($0, into: ["attention"]) }),
         ]
         for (name, steps, groups, transform) in cases {

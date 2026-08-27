@@ -396,6 +396,29 @@ constant uint SPLIT_HEAD [[function_constant(1)]];
             denominator += maxima[s] == -INFINITY                                   \
                 ? 0.0f : sums[s] * exp(maxima[s] - peak);                           \
         }                                                                           \
+        /* At one chunk this threadgroup holds the whole reduction, so there   */ \
+        /* is nothing left for a combine to combine: buffer 3 is the attention */ \
+        /* *output* — the emitter binds it so — and the merge normalises as it */ \
+        /* writes. The same arithmetic to the bit: the combine at one chunk    */ \
+        /* weighted the record by exp(peak - peak) and divided by this same    */ \
+        /* denominator; the store it read back was already fp32. What the fold */ \
+        /* buys is a launch and a whole level per block — the barrier between  */ \
+        /* the split and a combine that no longer exists.                      */ \
+        if (p.chunkCount == 1) {                                                    \
+            const float normaliser =                                                \
+                denominator > 0.0f ? 1.0f / denominator : 0.0f;                     \
+            device float *out = partials + (ulong)(token * p.headCount + head) * hd;\
+            for (uint i = tid; i < hd; i += FUSED_THREADS) {                        \
+                float total = 0.0f;                                                 \
+                for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) {                       \
+                    if (maxima[s] == -INFINITY) { continue; }                       \
+                    total = fma(                                                    \
+                        accumulators[s * hd + i], exp(maxima[s] - peak), total);    \
+                }                                                                   \
+                out[i] = total * normaliser;                                        \
+            }                                                                       \
+            return;                                                                 \
+        }                                                                           \
         device float *record = partials                                             \
             + (ulong)((token * p.headCount + head) * p.chunkCount + chunk) * (hd + 2);\
         for (uint i = tid; i < hd; i += FUSED_THREADS) {                            \

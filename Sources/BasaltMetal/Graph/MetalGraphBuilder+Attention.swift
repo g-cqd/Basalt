@@ -196,9 +196,6 @@ extension MetalGraphBuilder {
         // chunk count is therefore a property of the node's own width rather
         // than a constant.
         let chunks = tokens == 1 ? AttentionParams.chunks(forQueryHeads: heads) : 1
-        // One record of `headDimension + 2` floats per (token, head, chunk): the
-        // chunk's weighted sum, then its own maximum and denominator.
-        let partials = try scratch(elements: tokens * heads * chunks * (headDimension + 2))
         let parameters = AttentionParams(
             headCount: UInt32(heads), keyValueHeadCount: UInt32(keyValueHeads),
             headDimension: UInt32(headDimension), length: 0, tokenCount: UInt32(tokens),
@@ -211,13 +208,55 @@ extension MetalGraphBuilder {
                 + 2 * Self.simdgroupsPerThreadgroup) * MemoryLayout<Float>.stride
         // `.attentionSplit` names a pipeline the head dimension decides and
         // falls back to `.attention` when ``FlashPipelineCache/splitPair``
-        // declines the shape, so this needs no capability test of its own —
-        // see ``MetalStepEncoding/variants(of:)``, where the fallback is the
-        // unspecialised kernel by construction rather than by care.
-        let split =
+        // declines the shape. The fallback is safe for the pipeline alone —
+        // ``MetalStepEncoding/variants(of:)`` resolves a declined
+        // specialisation to the unspecialised kernel — but not for the *shape
+        // of the region*, so whether the specialisation exists is asked here,
+        // through the same memoised cache the encoder will ask, before the
+        // combine below is or is not emitted.
+        let registered =
             AttentionParams.registeredSplit.withLock({ $0 })
+            && context.flashPipelines.splitPair(headDimension: headDimension) != nil
+        let split =
+            registered
             ? MetalGraphStep.Kernel.attentionSplit(headDimension: headDimension)
             : .attention
+        let output = try activation(node.output)
+
+        // **At one chunk there is no combine, and that is a level per block.**
+        // One threadgroup holds a (token, head)'s whole reduction, so the
+        // registered kernel normalises in its own epilogue and writes the
+        // attention output where the record would have gone — deleting a
+        // launch *and the barrier between the split and its combine*, which is
+        // a whole level of every block's DAG. This is the fold that measured
+        // 28% *slower* when it was tried against the old kernel at eight
+        // chunks: collapsing to one threadgroup per head was the cost then,
+        // and the register kernel's chunk sweep has since made one chunk the
+        // optimum on its own merits, which turned the collapse from a price
+        // into a refund. Guarded on `registered` because the unspecialised
+        // kernel keeps the record contract: an emit that skipped the combine
+        // against a declined specialisation would hand the old kernel an
+        // output buffer two floats per head too small for the records it
+        // writes.
+        if registered, chunks == 1 {
+            steps.append(
+                MetalGraphStep(
+                    kernel: split,
+                    bindings: [
+                        queries, MetalGraphStep.Binding(.cacheKeys, at: 1),
+                        MetalGraphStep.Binding(.cacheValues, at: 2),
+                        MetalGraphStep.Binding(.buffer(output), at: 3),
+                    ],
+                    payload: .attention(parameters), payloadIndex: 4,
+                    threadgroups: MTLSize(width: heads, height: tokens, depth: 1),
+                    writes: [.buffer(output)], scratch: .fixed(scratchBytes),
+                    layer: layer))
+            return
+        }
+
+        // One record of `headDimension + 2` floats per (token, head, chunk): the
+        // chunk's weighted sum, then its own maximum and denominator.
+        let partials = try scratch(elements: tokens * heads * chunks * (headDimension + 2))
         steps.append(
             MetalGraphStep(
                 kernel: split,
@@ -231,7 +270,6 @@ extension MetalGraphBuilder {
                 writes: [.buffer(partials)], scratch: .fixed(scratchBytes),
                 layer: layer))
 
-        let output = try activation(node.output)
         steps.append(
             MetalGraphStep(
                 kernel: .fixed(.attentionCombine),

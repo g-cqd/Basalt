@@ -223,11 +223,20 @@ struct MetalDispatchCensusTests {
     /// barriers raises the ratio whenever there are more launches than groups:
     /// 1.249, 1.271, 1.397, 1.498.
     ///
-    /// Asserted as an inequality so that the day a fold crosses it, this fails
-    /// and says so — which is the only way a threshold like this stays true. The
-    /// ICB is otherwise solved; see ``MetalCompiledGraph``.
-    @Test("the census has not yet reached the indirect command buffer's break-even")
-    func indirectCommandBufferIsStillNotWorthIt() {
+    /// Asserted as an inequality so that the day a fold crossed it, the suite
+    /// would fail and say so — which is the only way a threshold like this
+    /// stays true. **The combine fold crossed it**: deleting a level per block
+    /// moved launches-per-group from 1.498 to 1.569, past the 1.552 under the
+    /// most favourable reading of the measurement that reverted the ICB. That
+    /// does not make the ICB a win — the break-even came from ~734 µs of host
+    /// saving against ~2.9 µs of extra barrier per group, and the encode-ahead
+    /// has since taken most of that 734 off the critical path, which moves the
+    /// break-even in the other direction — but the *census* side of the
+    /// argument has flipped, and this now pins the fact rather than its
+    /// absence so the ICB post-mortem in ``MetalCompiledGraph`` is reread
+    /// against a true premise.
+    @Test("the census is past the indirect command buffer's old break-even")
+    func indirectCommandBufferBreakEvenHasBeenCrossed() {
         let ratio = Double(Self.decodeSteps) / Double(Self.decodeGroups)
         // Printed in thousandths rather than formatted: `String(format:)` is an
         // unsafe construct under this package's strict memory safety, and a
@@ -235,12 +244,12 @@ struct MetalDispatchCensusTests {
         let thousandths = Self.decodeSteps * 1000 / Self.decodeGroups
         print(
             "[census] decode  \(Self.decodeSteps)/\(Self.decodeGroups) = \(thousandths)/1000 "
-                + "launches a group, break-even 1552/1000")
-        #expect(ratio < Self.indirectBreakEvenRatio)
-        // Not vacuous, and not a wide margin either: the region is within four
-        // percent of the threshold, which is why the arithmetic above is written
-        // out rather than left as a remembered number.
-        #expect(ratio > 1.4)
+                + "launches a group, old break-even 1552/1000")
+        #expect(ratio > Self.indirectBreakEvenRatio)
+        // Not a wide margin: the region sits about one percent past the
+        // threshold, which is why the arithmetic is written out rather than
+        // left as a remembered number.
+        #expect(ratio < 1.7)
     }
 
     /// `launches / groups` at which an indirect command buffer stops losing,
@@ -249,10 +258,14 @@ struct MetalDispatchCensusTests {
 
     /// Launches a thirty-layer decode step encodes.
     ///
+    /// **361 before the combine was folded into the registered split's
+    /// epilogue.** At one chunk — the shipping count since the register
+    /// kernel's sweep — a threadgroup holds a head's whole reduction, so the
+    /// split normalises as it writes and the thirty combines are gone. And
     /// **422 before the normalisations were folded into their projections**,
     /// which removed 61 of them — two per block and the region's tail. Twelve
     /// per block and one for the head.
-    static let decodeSteps = 361
+    static let decodeSteps = 331
     /// Groups those fall into — and therefore ``MetalCompiledGraph/barrierCount``
     /// plus one.
     ///
@@ -286,7 +299,14 @@ struct MetalDispatchCensusTests {
     /// in 302 — thirty more launches and no further barrier. All four figures
     /// were measured before either was built, by transforming this region's own
     /// step list and re-running ``MetalGraphBuilder/groups(of:)``.
-    static let decodeGroups = 241
+    ///
+    /// **211 since the combine fold, from 241.** The combine was a level of
+    /// every block — the split writes what the combine read, so the cut between
+    /// them was structural — and at one chunk the split's epilogue took its
+    /// work, which deleted the level itself. Note what that does to the ICB
+    /// arithmetic above: 331 launches in 211 groups is a ratio of 1.569, past
+    /// the 1.552 break-even for the first time.
+    static let decodeGroups = 211
     /// Launches a thirty-layer prompt chunk encodes.
     ///
     /// **One more than a decode step now, where it used to be sixty fewer.** The

@@ -333,7 +333,9 @@ struct MetalDecodeGraphTests {
         // it removes from a thirty-block step are ~0.37 ms of a token measured
         // at 6.5.
         let compiled = try await backend.compile(graph)
-        #expect((compiled as? MetalCompiledGraph)?.stepCount == 3 * 12 + 1)
+        // Eleven a block since the combine folded into the registered split's
+        // one-chunk epilogue; twelve before it, and the head.
+        #expect((compiled as? MetalCompiledGraph)?.stepCount == 3 * 11 + 1)
         #expect(compiled.coveredNodes == 0..<graph.nodes.count)
     }
 
