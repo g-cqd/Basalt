@@ -282,20 +282,21 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// Rows the MLX four-bit GEMV gives one simdgroup: four, or one for the
     /// control.
     ///
-    /// **Four rows was chosen in isolation and the engine was never asked.** The
-    /// sweep that adopted it raced shapes of 4864, 49152 and 151936 rows, where
-    /// dividing the threadgroup count by four still leaves 152, 1536 and 4748. A
-    /// decode step's projections are 896 rows and 128, which four rows turns into
-    /// 28 threadgroups and 4, on a part with eight cores; and this project has
-    /// already had one kernel that measured 0.64–0.94 in isolation and 1.018
-    /// inside the region.
+    /// Rows the MLX four-bit GEMV gives one simdgroup.
     ///
-    /// Setting this to `false` compiles every MLX four-bit projection at one row
-    /// a simdgroup instead, so ``MetalCompiledGraph/race(_:passes:warm:)`` can
-    /// submit both regions alternately. A `Mutex` and not a build flag for that
-    /// reason: two consecutive windows of this machine differ by more than the
-    /// effect.
-    static let mlxFourBitRowsPerSimdgroup = Mutex(4)
+    /// **One, because four was chosen in isolation and the region disagreed.**
+    /// The sweep that adopted four raced 4864, 49152 and 151936 rows, where
+    /// dividing the threadgroup count by four still leaves 152, 1536 and 4748.
+    /// A decode step's projections are 896 rows and 128, which four turns into
+    /// 28 threadgroups and 4 on a part with eight cores — and the census
+    /// measured those 28 at 31.1 GB/s where the same shape on a one-row kernel
+    /// reads 59.6. Raced whole, alternated in one process, one row is 0.9367x
+    /// of four on `mlx-qwen` at 800 positions.
+    ///
+    /// A `Mutex` because two consecutive windows of this machine differ by more
+    /// than the effect, so both arms have to be built in one process and
+    /// submitted alternately.
+    static let mlxFourBitRowsPerSimdgroup = Mutex(1)
 
     /// Simdgroups one GEMV threadgroup holds.
     static let rowsPerThreadgroup = 8

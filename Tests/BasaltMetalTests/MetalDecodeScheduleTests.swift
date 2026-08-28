@@ -370,7 +370,7 @@ struct MetalDecodeScheduleTests {
         MetalKernel.mlxFourBitRowsPerSimdgroup.withLock { $0 = 4 }
         guard let four = try await compile(model: name, context: 800) else { return }
         MetalKernel.mlxFourBitRowsPerSimdgroup.withLock { $0 = 1 }
-        defer { MetalKernel.mlxFourBitRowsPerSimdgroup.withLock { $0 = 4 } }
+        defer { MetalKernel.mlxFourBitRowsPerSimdgroup.withLock { $0 = 1 } }
         guard let one = try await compile(model: name, context: 800) else { return }
         let raced = try MetalCompiledGraph.race([
             (four.compiled, four.cache), (one.compiled, one.cache),
