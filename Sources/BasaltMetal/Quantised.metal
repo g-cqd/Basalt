@@ -520,12 +520,17 @@ kernel void gemv_mlx4_runs(
     device const half *biasHalves = (device const half *)biases;
     float4 scaledAcc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float4 biasedAcc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    for (uint run = lane * 4; run < p.unitsPerRow; run += 32 * 4) {
+    /* The inner trip count is the literal four, not `min(4, remainder)`: a  */
+    /* runtime bound is exactly the defect that poisoned the reverted        */
+    /* attention experiments — it stops the unroll and the pipelining with   */
+    /* it. Every unit count this engine produces is a multiple of four       */
+    /* (columns are multiples of thirty-two), so there is no tail; a caller  */
+    /* that wired this in would guard that at emit.                          */
+    for (uint run = lane * 4; run + 4 <= p.unitsPerRow; run += 32 * 4) {
         const uint groupIndex = run >> shift;
-        const uint count = min(4u, p.unitsPerRow - run);
         float4 sx = 0.0f;
         float4 qx[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        for (uint u = 0; u < count; ++u) {
+        for (ushort u = 0; u < 4; ++u) {
             const uint unit = run + u;
             const uint at = unit * 8;
             const float4 xa = *(device const float4 *)(x + at);
