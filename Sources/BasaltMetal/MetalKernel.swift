@@ -151,6 +151,9 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case elementwise = "elementwise"
     case appendCacheFloat16 = "kv_append_f16"
     case appendCacheFloat32 = "kv_append_f32"
+    /// The run-layout four-bit GEMV experiment. Compiled and raced by
+    /// `MetalGEMVRunsTests`; wired into no region until the race says so.
+    case gemvMLX4Runs = "gemv_mlx4_runs"
     case attentionFloat16 = "attention_split_f16"
     case attentionFloat32 = "attention_split_f32"
     // The same reduction with its accumulator in registers and four positions

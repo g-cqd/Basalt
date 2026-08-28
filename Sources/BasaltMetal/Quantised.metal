@@ -460,6 +460,103 @@ GEMV_MLX_NORM_KERNEL(gemv_mlx8_norm, decodeMLX8, MLX8_ROWS_PER_SIMDGROUP)
 /// authority this project accepts. It changes no bit either way.
 GEMV_MLX_KERNEL(gemv_mlx4_r1, decodeMLX4, 1)
 GEMV_MLX_NORM_KERNEL(gemv_mlx4_r1_norm, decodeMLX4, 1)
+
+/// The four-bit GEMV with each lane owning contiguous *runs* of four units —
+/// half a group — instead of units strided across the simdgroup. **An
+/// experiment, and the race refused it: 0.76-0.78x of the shipping kernel on
+/// every shape — wide, square and skinny — minima over eleven alternated
+/// windows.** Kept as the priced negative, because the argument for it reads
+/// well enough to be rebuilt by someone who has not seen the number.
+///
+/// What the race showed is that the kernel is memory-*issue* bound, not
+/// ALU-bound: the strided layout's adjacent lanes load adjacent four-byte
+/// spans, so a simdgroup covers one contiguous 128-byte line per step, where
+/// this layout's lanes sit sixteen bytes apart and scatter each step across
+/// four lines. The same total bytes move either way; the per-instruction
+/// coalescing does not, and it is worth more than the forty percent of vector
+/// fmas the fold removes. mlx's `qmv` gets its version of this fold at a
+/// *different* thread-to-weight mapping, and porting that mapping — not this
+/// one — is what remains if the row's gated windows still demand it.
+///
+/// Two things the run layout was priced on buying:
+///
+/// * **One scale and one bias per thirty-two weights instead of per eight.**
+///   A run lies inside one group by construction — groups are eight units and
+///   runs are four, aligned — so the plane loads fall fourfold. In the strided
+///   layout each lane's consecutive units land in different groups, and there
+///   is nothing to amortise.
+/// * **The affine fold.** `Σ (q·s + b)·x` over a run is `s·Σ q·x + b·Σ x`, and
+///   `Σ x` does not depend on the row — computed once per run, it serves all
+///   four rows. Per thirty-two weights per row the strided form spends sixteen
+///   vector fmas (eight applying the affine, eight folding the dot); this form
+///   spends ten, and moves the weight-nibble interleave onto vectors it was
+///   already holding.
+///
+/// The price is occupancy on skinny rows: 896 columns is 112 units, 28 runs,
+/// so four lanes of each simdgroup idle. The big projections — 4864 columns,
+/// 92.6% of a decode step's bytes — give every lane four to five runs.
+///
+/// **Not bit-identical to `gemv_mlx4`, by the fold.** The same sum in a
+/// different association and distribution, exactly as the registered split is
+/// to the kernel it replaced; the race that decides this kernel checks it to
+/// fp32 rounding against the shipping form, and the 9/9 identity gate has the
+/// final word if it is ever wired in.
+kernel void gemv_mlx4_runs(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const uchar *scales [[buffer(4)]],
+    device const uchar *biases [[buffer(5)]],
+    device const float *residual [[buffer(6)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 4;
+    if (base >= p.rowCount) { return; }
+    const MLXRowBases<4> bases = mlx_row_bases<4>(weightBytes, p, base);
+    const uint shift = ctz(p.groupSize >> 3);
+    device const half *scaleHalves = (device const half *)scales;
+    device const half *biasHalves = (device const half *)biases;
+    float4 scaledAcc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float4 biasedAcc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (uint run = lane * 4; run < p.unitsPerRow; run += 32 * 4) {
+        const uint groupIndex = run >> shift;
+        const uint count = min(4u, p.unitsPerRow - run);
+        float4 sx = 0.0f;
+        float4 qx[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        for (uint u = 0; u < count; ++u) {
+            const uint unit = run + u;
+            const uint at = unit * 8;
+            const float4 xa = *(device const float4 *)(x + at);
+            const float4 xb = *(device const float4 *)(x + at + 4);
+            sx += xa + xb;
+            for (short r = 0; r < 4; ++r) {
+                const uchar4 packed = load4(bases.row[r] + (ulong)unit * 4);
+                const float4 low = float4(packed & 0x0F);
+                const float4 high = float4(packed >> 4);
+                // Even weights are the low nibbles, odd the high — the same
+                // interleave `decodeMLX4` documents.
+                const float4 first = float4(low.x, high.x, low.y, high.y);
+                const float4 second = float4(low.z, high.z, low.w, high.w);
+                qx[r] = fma(first, xa, fma(second, xb, qx[r]));
+            }
+        }
+        for (short r = 0; r < 4; ++r) {
+            const uint slot = bases.groupBase[r] + groupIndex;
+            scaledAcc[r] = fma(float4(scaleHalves[slot]), qx[r], scaledAcc[r]);
+            biasedAcc[r] = fma(float4(biasHalves[slot]), sx, biasedAcc[r]);
+        }
+    }
+    for (short r = 0; r < 4; ++r) {
+        const float4 folded = scaledAcc[r] + biasedAcc[r];
+        const float total = simd_sum(folded.x + folded.y + folded.z + folded.w);
+        const uint row = base + (uint)r;
+        if (lane == 0 && row < p.rowCount) {
+            y[row] = add_residual(total, residual, row, p.hasResidual);
+        }
+    }
+}
 DEQUANTISE_MLX_KERNEL(dequantise_mlx4, decodeMLX4)
 DEQUANTISE_MLX_KERNEL(dequantise_mlx8, decodeMLX8)
 DEQUANTISE_MLX_HALF_KERNEL(dequantise_half_mlx4, decodeMLX4)
