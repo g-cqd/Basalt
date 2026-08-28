@@ -148,8 +148,17 @@ DEFAULT_MODELS = [
     "SmolLM2-135M-Instruct-Q6_K.gguf",
     "SmolLM2-135M-Instruct-Q8_0.gguf",
     "SmolLM2-135M-Instruct-f16.gguf",
+    "qwen2.5-0.5b-instruct-q6_k.gguf",
     "qwen2.5-0.5b-instruct-q8_0.gguf",
     "Qwen3-0.6B-Q8_0.gguf",
+    # The only checkpoint here above a billion parameters, and the answer to
+    # this file's own caveat that nothing under one supports a scale claim. It
+    # is 2.5x the next largest and it compiles on BOTH paths: decode reads its
+    # packed bytes in register, and prefill unpacks 1.31 B block parameters to
+    # 2.44 GiB of resident fp16 against a 6.50 GiB ceiling. A 7B would not --
+    # prefill residency is 2 x parameter count whatever the quantisation, so
+    # the ceiling is a parameter count (~3.4 B) and not a file size.
+    "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
     # The first non-GGUF checkpoint in the set, and the only row with a
     # different opponent. It is here rather than behind `--models` because the
     # MLX loader spent its whole life with unit tests and no checkpoint, and a
@@ -208,6 +217,18 @@ EXCLUDED_MODELS = {
         "`DecodingPosition` makes the caller say whether a run starts a "
         "document or resumes one, and the harness decodes generated tokens as "
         "the continuation they are."
+    ),
+    "gemma-4-E4B-it-UD-IQ2_M.gguf": (
+        "Refused at the gate as `per-layer attention geometry`: it declares "
+        "`gemma4.attention.key_length_swa = 256` against a `key_length` of "
+        "512, and this runtime has one head width, one rotary table set and "
+        "one cache plane geometry by construction. Behind that refusal sit "
+        "four more it would hit -- per-layer embeddings, key/value cache "
+        "sharing across layers, sliding-window attention, and per-layer "
+        "rotary bases. Its quantisation is NOT the obstacle; every tensor "
+        "type in the file is decodable. Listed here because a file on this "
+        "machine that appears in neither list is the one outcome the rule "
+        "above forbids."
     ),
 }
 
