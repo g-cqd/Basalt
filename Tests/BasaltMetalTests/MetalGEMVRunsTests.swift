@@ -218,4 +218,63 @@ struct MetalGEMVRunsTests {
                 "  \(shape.name): old \(old * 1000) ms, new \(new * 1000) ms, \(old / new)x")
         }
     }
+
+    /// The second experiment: `qmv`'s arithmetic on the shipping mapping.
+    ///
+    /// Same race, different arm — the memory pattern is the shipping kernel's
+    /// by construction, so what this prices is arithmetic order alone: the
+    /// affine folded per unit, the activation swizzle and sum shared across
+    /// the simdgroup's four rows.
+    @Test("qmv's arithmetic on the shipping mapping")
+    func qdotArithmetic() throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let context = backend.context
+        let old = context.pipeline(.gemvMLX4)
+        let new = context.pipeline(.gemvMLX4QDot)
+        for shape in Self.shapes {
+            guard let operands = operands(shape, on: context) else { return }
+            guard
+                run(shape, operands, on: context, pipeline: old, out: operands.outOld,
+                    rowsPerSimdgroup: 4, passes: 1) != nil,
+                run(shape, operands, on: context, pipeline: new, out: operands.outNew,
+                    rowsPerSimdgroup: 4, passes: 1) != nil
+            else {
+                Issue.record("\(shape.name): a submission failed")
+                return
+            }
+            let expected = floats(of: operands.outOld, count: shape.rows)
+            let produced = floats(of: operands.outNew, count: shape.rows)
+            var difference = 0.0
+            var magnitude = 0.0
+            for row in 0..<shape.rows {
+                difference = Swift.max(difference, Double(abs(expected[row] - produced[row])))
+                magnitude = Swift.max(magnitude, Double(abs(expected[row])))
+                #expect(produced[row].isFinite, "\(shape.name) row \(row) is not finite")
+            }
+            let relative = difference / Swift.max(magnitude, 1e-9)
+            print("[gemv qdot] \(shape.name): relative difference \(relative)")
+            #expect(relative < 1e-5, "\(shape.name): past fp32 reassociation rounding")
+            var best: [String: Double] = [:]
+            for index in 0..<11 {
+                let arms =
+                    index % 2 == 0
+                    ? [("old", old, operands.outOld), ("new", new, operands.outNew)]
+                    : [("new", new, operands.outNew), ("old", old, operands.outOld)]
+                for (arm, pipeline, out) in arms {
+                    guard
+                        let seconds = run(
+                            shape, operands, on: context, pipeline: pipeline, out: out,
+                            rowsPerSimdgroup: 4, passes: 40)
+                    else { return }
+                    best[arm] = Swift.min(best[arm] ?? .infinity, seconds)
+                }
+            }
+            guard let oldBest = best["old"], let newBest = best["new"], newBest > 0 else {
+                return
+            }
+            print(
+                "  \(shape.name): old \(oldBest * 1000) ms, new \(newBest * 1000) ms, "
+                    + "\(oldBest / newBest)x")
+        }
+    }
 }

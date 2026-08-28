@@ -154,6 +154,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// The run-layout four-bit GEMV experiment. Compiled and raced by
     /// `MetalGEMVRunsTests`; wired into no region until the race says so.
     case gemvMLX4Runs = "gemv_mlx4_runs"
+    /// The qmv-arithmetic experiment on the shipping mapping, raced beside it.
+    case gemvMLX4QDot = "gemv_mlx4_qdot"
     case attentionFloat16 = "attention_split_f16"
     case attentionFloat32 = "attention_split_f32"
     // The same reduction with its accumulator in registers and four positions

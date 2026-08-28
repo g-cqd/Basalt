@@ -562,6 +562,81 @@ kernel void gemv_mlx4_runs(
         }
     }
 }
+/// The four-bit GEMV with mlx `qmv`'s arithmetic on **our own weight
+/// mapping** — the second experiment, built after the first one's race showed
+/// which half of `qmv` matters. **The race refused this one too: 0.90x wide
+/// and square, 0.99x skinny.** With both of `qmv`'s halves now priced
+/// separately — its layout at 0.74-0.79x, its algebra at 0.90-0.99x — the
+/// shipping kernel's form is measured optimal on this hardware among every
+/// variant anyone has proposed: the kernel is memory-issue bound, the affine
+/// fmas it "wastes" ride in slots the loads leave idle, and arithmetic moved
+/// or shared is bookkeeping added to the critical resource. Kept beside its
+/// sibling as the other half of the negative.
+///
+/// The run-layout experiment above ported `qmv`'s *algebra* onto a coarser
+/// mapping and lost a quarter to scattered loads. Reading `qmv`'s actual
+/// source shows its mapping is ours: one 32-bit word of weights per lane per
+/// step, adjacent lanes adjacent words, one 128-byte line per simdgroup step.
+/// What it does differently is arithmetic order: the activation slice and its
+/// sum are held once per unit and shared across the simdgroup's four rows,
+/// and each row spends `s·Σ(q·x) + b·Σx` — no affine applied per weight, no
+/// interleave swizzle per row. Per eight weights per row that is three vector
+/// fmas and a scalar against the shipping form's four vector fmas and two
+/// swizzles.
+///
+/// Raced by ``MetalGEMVRunsTests`` beside the run-layout negative; wired into
+/// no region until the race says so.
+kernel void gemv_mlx4_qdot(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const uchar *scales [[buffer(4)]],
+    device const uchar *biases [[buffer(5)]],
+    device const float *residual [[buffer(6)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 4;
+    if (base >= p.rowCount) { return; }
+    const MLXRowBases<4> bases = mlx_row_bases<4>(weightBytes, p, base);
+    const uint shift = ctz(p.groupSize >> 3);
+    device const half *scaleHalves = (device const half *)scales;
+    device const half *biasHalves = (device const half *)biases;
+    float4 scaledAcc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float biasedAcc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (uint unit = lane; unit < p.unitsPerRow; unit += 32) {
+        const uint at = unit * 8;
+        const float4 xa = *(device const float4 *)(x + at);
+        const float4 xb = *(device const float4 *)(x + at + 4);
+        // The activation rearranged once for all four rows: even elements pair
+        // with the low nibbles, odd with the high — the swizzle the shipping
+        // form pays per row moves here and is paid once.
+        const float4 evens = float4(xa.x, xa.z, xb.x, xb.z);
+        const float4 odds = float4(xa.y, xa.w, xb.y, xb.w);
+        const float sum =
+            xa.x + xa.y + xa.z + xa.w + xb.x + xb.y + xb.z + xb.w;
+        const uint groupIndex = unit >> shift;
+        for (short r = 0; r < 4; ++r) {
+            const uchar4 packed = load4(bases.row[r] + (ulong)unit * 4);
+            const float4 quantsByEvens = float4(packed & 0x0F) * evens;
+            const float4 folded = fma(float4(packed >> 4), odds, quantsByEvens);
+            const uint slot = bases.groupBase[r] + groupIndex;
+            scaledAcc[r] = fma(float4(scaleHalves[slot]), folded, scaledAcc[r]);
+            biasedAcc[r] = fma((float)biasHalves[slot], sum, biasedAcc[r]);
+        }
+    }
+    for (short r = 0; r < 4; ++r) {
+        const float4 partial = scaledAcc[r];
+        const float total =
+            simd_sum(partial.x + partial.y + partial.z + partial.w + biasedAcc[r]);
+        const uint row = base + (uint)r;
+        if (lane == 0 && row < p.rowCount) {
+            y[row] = add_residual(total, residual, row, p.hasResidual);
+        }
+    }
+}
+
 DEQUANTISE_MLX_KERNEL(dequantise_mlx4, decodeMLX4)
 DEQUANTISE_MLX_KERNEL(dequantise_mlx8, decodeMLX8)
 DEQUANTISE_MLX_HALF_KERNEL(dequantise_half_mlx4, decodeMLX4)
