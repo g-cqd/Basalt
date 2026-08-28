@@ -170,15 +170,20 @@ enum CheckpointReferences {
     static let olmo2 = Refusal(
         file: "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf", family: "olmo2", because: "attn_norm")
 
-    /// TinyLlama 1.1B Chat at Q2_K, the fixture that has sat unused in
-    /// `/tmp/basalt-models` since before this suite existed.
+    /// TinyLlama 1.1B Chat at Q2_K is **no longer refused** and so is no longer
+    /// listed here.
     ///
-    /// Refused for its *quantisation* rather than its architecture — the same
-    /// file at Q4_K_M is ``tinyLlama`` above and decodes token-identically — so
-    /// it is the control for the other axis: it shows that a refusal here is
-    /// about the block layout and not about the family.
-    static let tinyLlamaQ2K = Refusal(
-        file: "TinyLlama-1.1B-Chat-v1.0.Q2_K.gguf", family: "llama", because: "Q2_K")
-
-    static let refused: [Refusal] = [olmo2, tinyLlamaQ2K]
+    /// It was the control for the quantisation axis, showing that a refusal
+    /// could be about a block layout rather than a family. That is now settled
+    /// the other way: `Q2_K` and the `Q3_K` tensors a `Q2_K_M` mix carries
+    /// alongside it both decode, on the host and on Metal, and the file
+    /// continues this suite's short prompt exactly as llama.cpp continues it.
+    ///
+    /// Its gate moved rather than disappeared. A text comparison still cannot
+    /// grade it — TinyLlama's SentencePiece splits the benchmark prompt into
+    /// 892 pieces where llama.cpp makes 889, which is why ``tinyLlama`` is
+    /// excluded from the default set too — so the decoder is held by
+    /// `Q2KAgreementTests`, which reads the same 45 tensors through this
+    /// packing and through the trusted `Q4_K_M` reading of the same weights.
+    static let refused: [Refusal] = [olmo2]
 }

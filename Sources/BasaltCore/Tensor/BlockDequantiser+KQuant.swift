@@ -18,6 +18,44 @@ extension BlockDequantiser {
         return (scale, minimum)
     }
 
+    /// `block_q2_K`: `{ uint8 scales[16]; uint8 qs[64]; half d; half dmin; }`, 84 bytes. Two bits a weight, and the only K-quant whose sub-block scale and minimum are a plain nibble pair rather than a 6-bit packing — so ``scaleAndMinimum(_:_:_:)`` does not apply here. Reconstruction is `d * (sc & 0xF) * q - dmin * (sc >> 4)`.
+    ///
+    /// The walk order is load-bearing and is `ggml`'s: two 128-weight halves, each advancing `qs` by 32 bytes; within a half, four shifts of two bits, each consuming *two* scale bytes and emitting two runs of sixteen taken from `q[l]` and `q[l + 16]`. Sixteen scale bytes are exactly `2 halves x 4 shifts x 2 runs`. A transposed order still fills every output and still looks like text.
+    static func dequantiseQ2_K(
+        _ source: RawSpan, into destination: inout MutableSpan<Float>,
+        blocks: Int
+    ) {
+        for block in 0..<blocks {
+            let base = block * 84
+            let scalesBase = base
+            let quantsBase = base + 16
+            let d = half(source, base + 80)
+            let minimum = half(source, base + 82)
+
+            var out = block * 256
+            var scaleIndex = 0
+            for half in 0..<2 {
+                var shift: UInt8 = 0
+                for _ in 0..<4 {
+                    for run in 0..<2 {
+                        let packed = byte(source, scalesBase + scaleIndex)
+                        scaleIndex += 1
+                        let dl = d * Float(packed & 0x0F)
+                        let ml = minimum * Float(packed >> 4)
+                        for index in 0..<16 {
+                            let position = run * 16 + index
+                            let quant = Int(
+                                (byte(source, quantsBase + half * 32 + position) >> shift) & 3)
+                            destination[out] = dl * Float(quant) - ml
+                            out += 1
+                        }
+                    }
+                    shift += 2
+                }
+            }
+        }
+    }
+
     /// `block_q3_K`: `{ uint8 hmask[32]; uint8 qs[64]; uint8 scales[12]; half d; }`, 110 bytes. The only K-quant assembled from two planes: two bits from `qs` and a third, subtractive bit from `hmask` (set = add nothing, clear = subtract four) — inverting the mask shifts every weight by one step rather than crashing. The sixteen 6-bit scales pack across the twelve `scales` bytes in a scheme unrelated to ``scaleAndMinimum(_:_:_:)``.
     static func dequantiseQ3_K(
         _ source: RawSpan, into destination: inout MutableSpan<Float>,

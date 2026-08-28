@@ -18,7 +18,7 @@ public enum BlockDequantiser {
         // Every refusal is settled before a pointer exists, so the unsafe region below cannot throw — typed throws do not survive `withUnsafeBytes`, which is `rethrows` over `any Error`.
         switch scheme {
         case .none(.float32), .none(.float16), .none(.bfloat16),
-            .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q3_K, .q4_K, .q5_K, .q6_K,
+            .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q2_K, .q3_K, .q4_K, .q5_K, .q6_K,
             .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS:
             break
         case .none(let type):
@@ -72,6 +72,7 @@ public enum BlockDequantiser {
                 case .q5_0: dequantiseQ5_0(source, into: &destination, blocks: count / 32)
                 case .q5_1: dequantiseQ5_1(source, into: &destination, blocks: count / 32)
                 case .q8_0: dequantiseQ8_0(source, into: &destination, blocks: count / 32)
+                case .q2_K: dequantiseQ2_K(source, into: &destination, blocks: count / 256)
                 case .q3_K: dequantiseQ3_K(source, into: &destination, blocks: count / 256)
                 case .q4_K: dequantiseQ4_K(source, into: &destination, blocks: count / 256)
                 case .q5_K: dequantiseQ5_K(source, into: &destination, blocks: count / 256)

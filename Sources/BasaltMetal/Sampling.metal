@@ -113,6 +113,8 @@ struct ScaleSink {
         decoder(row, unit, sink);                                                   \
     }
 
+GATHER_KERNEL(gather_q2_K, decodeQ2_K)
+GATHER_KERNEL(gather_q3_K, decodeQ3_K)
 GATHER_KERNEL(gather_q4_0, decodeQ4_0)
 GATHER_KERNEL(gather_q4_1, decodeQ4_1)
 GATHER_KERNEL(gather_q5_0, decodeQ5_0)

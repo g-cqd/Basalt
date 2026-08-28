@@ -6,6 +6,7 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
     case q5_0
     case q5_1
     case q8_0
+    case q2_K
     case q3_K
     case q4_K
     case q5_K
@@ -31,7 +32,7 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
         switch self {
         case .none: 1
         case .q4_0, .q4_1, .q5_0, .q5_1, .q8_0: 32
-        case .q3_K, .q4_K, .q5_K, .q6_K: 256
+        case .q2_K, .q3_K, .q4_K, .q5_K, .q6_K: 256
         case .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS: 256
         case .mlxAffine(_, let groupSize): groupSize
         case .opaque(_, let elements, _): elements
@@ -47,6 +48,7 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
         case .q5_0: 2 + 4 + 16
         case .q5_1: 2 + 2 + 4 + 16
         case .q8_0: 2 + 32
+        case .q2_K: 16 + 64 + 2 + 2
         case .q3_K: 32 + 64 + 12 + 2
         case .q4_K: 2 + 2 + 12 + 128
         case .q5_K: 2 + 2 + 12 + 32 + 128

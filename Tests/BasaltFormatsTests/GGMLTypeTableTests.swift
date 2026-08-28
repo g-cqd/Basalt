@@ -34,6 +34,7 @@ struct GGMLTypeTableTests {
             (6, .q5_0, 32, 22),
             (7, .q5_1, 32, 24),
             (8, .q8_0, 32, 34),
+            (10, .q2_K, 256, 84),
             (11, .q3_K, 256, 110),
             (12, .q4_K, 256, 144),
             (13, .q5_K, 256, 176),
@@ -49,7 +50,6 @@ struct GGMLTypeTableTests {
     /// decode, which is what keeps a file with one exotic tensor loadable.
     static let sizedOnly: [(tag: UInt32, elements: Int, bytes: Int)] = [
         (9, 32, 36),  // Q8_1
-        (10, 256, 84),  // Q2_K
         (15, 256, 292),  // Q8_K
         (16, 256, 66),  // IQ2_XXS
         (17, 256, 74),  // IQ2_XS
@@ -152,8 +152,8 @@ struct GGMLTypeTableTests {
         let decodableTags = Set(Self.decodable.map(\.tag))
         let sizedTags = Set(Self.sizedOnly.map(\.tag))
         #expect(decodableTags.isDisjoint(with: sizedTags))
-        #expect(decodableTags.count == 16)
-        #expect(sizedTags.count == 13)
+        #expect(decodableTags.count == 17)
+        #expect(sizedTags.count == 12)
     }
 
     @Test func `every tag ggml has ever defined is either decoded, sized or named unknown`()

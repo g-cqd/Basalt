@@ -182,9 +182,15 @@ DEFAULT_GGUF_COUNT = sum(1 for m in DEFAULT_MODELS if m.endswith(".gguf"))
 # reported in the coverage block whether or not it was run.
 EXCLUDED_MODELS = {
     "TinyLlama-1.1B-Chat-v1.0.Q2_K.gguf": (
-        "Basalt refuses ggml_type 10 (Q2_K). A quantisation gap, not an "
-        "architecture gap: the same checkpoint at Q4_K_M decodes "
-        "token-identically to llama.cpp."
+        "No longer a quantisation gap -- Q2_K and the Q3_K tensors a Q2_K_M "
+        "mix carries beside it now decode on the host and on Metal, and this "
+        "file continues a short prompt exactly as llama.cpp continues it. It "
+        "is excluded for the SAME reason as its Q4_K_M sibling below: "
+        "TinyLlama's SentencePiece splits this prompt into 892 pieces where "
+        "llama.cpp splits it into 889, so a text comparison grades the "
+        "tokeniser and not the arithmetic. The decoder is held instead by "
+        "Q2KAgreementTests, which reads 45 genuinely-Q2_K tensors through this "
+        "packing and through the trusted Q4_K_M reading of the same weights."
     ),
     "tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf": (
         "Diverges as TEXT because its SentencePiece splits this prompt into "

@@ -51,6 +51,16 @@ struct MetalPacking: Sendable {
             MetalPacking(gemv: .gemvQ5_K, dequantise: .dequantiseQ5_K,
                 dequantiseHalf: .dequantiseHalfQ5_K, gather: .gatherQ5_K, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
+        // Two bits a weight, so one byte holds four weights at four shifts and a unit's four outputs are contiguous, sharing one scale byte.
+        case .q2_K:
+            MetalPacking(gemv: .gemvQ2_K, dequantise: .dequantiseQ2_K,
+                dequantiseHalf: .dequantiseHalfQ2_K, gather: .gatherQ2_K, weightsPerUnit: 4,
+                hasSiblingPlanes: false)
+        // Same unit geometry as q2_K: four contiguous outputs sharing one 6-bit scale, plus a subtractive bit from the mask plane.
+        case .q3_K:
+            MetalPacking(gemv: .gemvQ3_K, dequantise: .dequantiseQ3_K,
+                dequantiseHalf: .dequantiseHalfQ3_K, gather: .gatherQ3_K, weightsPerUnit: 4,
+                hasSiblingPlanes: false)
         // One interleave position: four outputs at strides of 32 inside a 128-weight half-block — the only decoder whose outputs aren't contiguous, so it alone emits scalars.
         case .q6_K:
             MetalPacking(gemv: .gemvQ6_K, dequantise: .dequantiseQ6_K,
@@ -68,13 +78,13 @@ struct MetalPacking: Sendable {
                     hasSiblingPlanes: true)
             default: nil
             }
-        case .q3_K, .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS: nil
+        case .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS: nil
         case .none, .opaque: nil
         }
     }
 
     static let supported: Set<QuantisationScheme> = [
-        .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q4_K, .q5_K, .q6_K,
+        .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q2_K, .q3_K, .q4_K, .q5_K, .q6_K,
         .mlxAffine(bits: 4, groupSize: 32),
         .mlxAffine(bits: 4, groupSize: 64),
         .mlxAffine(bits: 4, groupSize: 128),

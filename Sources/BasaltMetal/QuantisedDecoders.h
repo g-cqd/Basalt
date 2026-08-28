@@ -270,4 +270,80 @@ inline void decodeMLX8(device const uchar *row, device const uchar *scales,
 }
 
 
+/// `block_q2_K`: `{ uchar scales[16]; uchar qs[64]; half d; half dmin; }`, 84
+/// bytes, 256 weights, so 64 units of four. A unit's four outputs share one
+/// half, one two-bit shift and one run, so they share a scale byte and read
+/// four consecutive quant bytes. Mirrors `BlockDequantiser.dequantiseQ2_K`,
+/// whose walk order is pinned against the same weights read at Q4_K_M.
+template <typename Sink>
+inline void decodeQ2_K(device const uchar *row, uint unit, thread Sink &sink) {
+    const uint block = unit >> 6, offset = (unit & 63) * 4;
+    device const uchar *b = row + (ulong)block * 84;
+    const float d = loadHalf(b + 80);
+    const float dmin = loadHalf(b + 82);
+    const uint upper = offset >> 7;
+    const uint shiftIndex = (offset >> 5) & 3;
+    const uint run = (offset >> 4) & 1;
+    const uint element = offset & 15;
+    const uchar packed = b[upper * 8 + shiftIndex * 2 + run];
+    const float dl = d * (float)(packed & 0x0F);
+    const float ml = dmin * (float)(packed >> 4);
+    device const uchar *q = b + 16 + upper * 32 + run * 16 + element;
+    const uint shift = shiftIndex * 2;
+    const uint out = block * 256 + offset;
+    for (ushort t = 0; t < 4; ++t) {
+        sink.emit(out + t, dl * (float)((q[t] >> shift) & 3) - ml);
+    }
+}
+
+
+/// `block_q3_K`: `{ uchar hmask[32]; uchar qs[64]; uchar scales[12]; half d; }`,
+/// 110 bytes. Two bits from `qs` and a third, subtractive bit from `hmask`
+/// (set = add nothing, clear = subtract four). Mirrors
+/// `BlockDequantiser.dequantiseQ3_K`, which is pinned against `ggml`.
+///
+/// The sixteen 6-bit scales are assembled a byte at a time rather than through
+/// three `uint` loads: a block starts at a multiple of 110, so the scale plane
+/// is not four-byte aligned and a `device const uint *` read of it is
+/// undefined. The nibble arithmetic is the host decoder's, transposed to
+/// per-byte form.
+template <typename Sink>
+inline void decodeQ3_K(device const uchar *row, uint unit, thread Sink &sink) {
+    const uint block = unit >> 6, offset = (unit & 63) * 4;
+    device const uchar *b = row + (ulong)block * 110;
+    const float d = loadHalf(b + 108);
+    const uint upper = offset >> 7;
+    const uint shiftIndex = (offset >> 5) & 3;
+    const uint run = (offset >> 4) & 1;
+    const uint element = offset & 15;
+
+    const uint scaleIndex = upper * 8 + shiftIndex * 2 + run;
+    device const uchar *sc = b + 96;
+    const uint word = scaleIndex >> 2, lane = scaleIndex & 3;
+    const uchar first = sc[lane], second = sc[4 + lane], third = sc[8 + lane];
+    uchar packed;
+    if (word == 0) {
+        packed = (uchar)((first & 0x0F) | (((third >> 0) & 3) << 4));
+    } else if (word == 1) {
+        packed = (uchar)((second & 0x0F) | (((third >> 2) & 3) << 4));
+    } else if (word == 2) {
+        packed = (uchar)((first >> 4) | (((third >> 4) & 3) << 4));
+    } else {
+        packed = (uchar)((second >> 4) | (((third >> 6) & 3) << 4));
+    }
+    const float dl = d * (float)((int)packed - 32);
+
+    device const uchar *q = b + 32 + upper * 32 + run * 16 + element;
+    device const uchar *mask = b + run * 16 + element;
+    const uint shift = shiftIndex * 2;
+    const uchar maskBit = (uchar)(1u << (upper * 4 + shiftIndex));
+    const uint out = block * 256 + offset;
+    for (ushort t = 0; t < 4; ++t) {
+        const int low = (int)((q[t] >> shift) & 3);
+        const int high = (mask[t] & maskBit) != 0 ? 0 : 4;
+        sink.emit(out + t, dl * (float)(low - high));
+    }
+}
+
+
 #endif  // BASALT_QUANTISED_DECODERS_H

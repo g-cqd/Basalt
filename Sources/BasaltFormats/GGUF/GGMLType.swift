@@ -11,6 +11,7 @@ public enum GGMLType: Sendable, Hashable {
     case q5_0
     case q5_1
     case q8_0
+    case q2_K
     case q3_K
     case q4_K
     case q5_K
@@ -34,6 +35,7 @@ public enum GGMLType: Sendable, Hashable {
         case 6: self = .q5_0
         case 7: self = .q5_1
         case 8: self = .q8_0
+        case 10: self = .q2_K
         case 11: self = .q3_K
         case 12: self = .q4_K
         case 13: self = .q5_K
@@ -78,6 +80,7 @@ public enum GGMLType: Sendable, Hashable {
         case .q5_0: 6
         case .q5_1: 7
         case .q8_0: 8
+        case .q2_K: 10
         case .q3_K: 11
         case .q4_K: 12
         case .q5_K: 13
@@ -103,6 +106,7 @@ public enum GGMLType: Sendable, Hashable {
         case .q5_0: .q5_0
         case .q5_1: .q5_1
         case .q8_0: .q8_0
+        case .q2_K: .q2_K
         case .q3_K: .q3_K
         case .q4_K: .q4_K
         case .q5_K: .q5_K
