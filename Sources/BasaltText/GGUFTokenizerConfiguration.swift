@@ -1,26 +1,6 @@
 import Hub
 
-/// Turns a GGUF vocabulary into the pair of configurations a Hugging Face
-/// tokenizer is built from.
-///
-/// GGUF and `tokenizer.json` hold the same information in different shapes, and
-/// this is the translation: tokens and merges become a `BPE` model, the
-/// per-token classification becomes the added-token list, the family decides
-/// the normalizer and decoder, and `tokenizer.ggml.pre` decides the split.
-///
-/// Synthesising a `tokenizer.json` rather than porting a BPE encoder is the
-/// whole reason a GGUF file can be tokenised exactly. The pieces that are easy
-/// to get subtly wrong — merge ranking, added-token precedence over merges,
-/// byte fallback, the metaspace prepend — are then the same code that runs for
-/// a Hugging Face checkpoint, and are exercised by the same tests.
 enum GGUFTokenizerConfiguration {
-    /// - Returns: The `tokenizer_config.json` and `tokenizer.json` equivalents.
-    /// - Throws: The refusals from ``GGUFPreTokenizer/configuration(named:)``,
-    ///   and ``TokenizerError/missingVocabulary(key:)`` when a SentencePiece
-    ///   vocabulary carries neither merges nor scores and so cannot be encoded
-    ///   at all.
-    /// - Complexity: O(*n*) in vocabulary entries and merges, plus the merge
-    ///   derivation when one is needed.
     static func configurations(
         for vocabulary: GGUFVocabulary
     ) throws(TokenizerError) -> (settings: Config, data: Config) {
@@ -30,23 +10,12 @@ enum GGUFTokenizerConfiguration {
     /// The `tokenizer_config.json` equivalent.
     private static func settings(for vocabulary: GGUFVocabulary) -> Config {
         var fields: [BinaryDistinctString: Config] = [
-            // Three classes for three behaviours, and the choice is load-bearing
-            // rather than cosmetic. `LlamaTokenizer` selects a subclass that
-            // discards the declared normalizer and forces a `Metaspace`
-            // pre-tokenizer which *always* prepends `▁` — right for Llama and
-            // Mistral, and wrong for Gemma, which sets `add_space_prefix` false
-            // and would otherwise get a space in front of every string it ever
-            // decoded. So a SentencePiece vocabulary that does not prefix a
-            // space takes the plain class and keeps the normalizer stated here.
+            // `LlamaTokenizer` (HF) discards the declared normalizer and forces a Metaspace pre-tokenizer that *always* prepends `▁` — right for Llama/Mistral, wrong for Gemma (`add_space_prefix` false), so a SentencePiece vocabulary that doesn't prefix a space takes the plain `PreTrainedTokenizer` class instead.
             "tokenizer_class": Config(Self.tokenizerClass(for: vocabulary)),
-            // The vocabulary is authoritative and the text is not to be
-            // improved on the way out. See ``TextTokenizer/decode(_:skippingControlTokens:)``.
             "clean_up_tokenization_spaces": Config(false),
             "add_bos_token": Config(vocabulary.prependsBeginOfSequence),
             "add_eos_token": Config(vocabulary.appendsEndOfSequence),
-            // llama.cpp's SentencePiece path is `legacy: false`, which is what
-            // makes the metaspace prepend happen once at the front of the text
-            // rather than once per pre-token.
+            // llama.cpp's SentencePiece path uses `legacy: false`, which makes the metaspace prepend happen once at the front of the text rather than once per pre-token.
             "legacy": Config(false),
         ]
         func token(_ name: String, _ identifier: Int?) {
@@ -83,10 +52,7 @@ enum GGUFTokenizerConfiguration {
                 Config([
                     "id": Config(identifier),
                     "content": Config(token),
-                    // Added tokens are matched before anything is split or
-                    // merged, which is what stops `<|im_start|>` being spelled
-                    // out of its parts, and what makes text that *contains*
-                    // those characters still round-trip.
+                    // Added tokens are matched before anything is split or merged (stops `<|im_start|>` being spelled out of its parts), and text containing those characters still round-trips.
                     "special": Config(type.isControl),
                     "lstrip": Config(false),
                     "rstrip": Config(false),
@@ -124,7 +90,7 @@ enum GGUFTokenizerConfiguration {
         return Config(fields)
     }
 
-    /// The merge table, shipped or recovered.
+    /// The merge table, shipped or recovered from scores; a SentencePiece vocabulary with neither can't be encoded at all.
     private static func merges(
         for vocabulary: GGUFVocabulary
     ) throws(TokenizerError) -> [(String, String)] {
@@ -145,8 +111,7 @@ enum GGUFTokenizerConfiguration {
         return identifiers
     }
 
-    /// SentencePiece's normalizer: spaces become `▁`, and the text gets one in
-    /// front unless the checkpoint turned that off.
+    /// SentencePiece's normalizer: spaces become `▁`, and the text gets one in front unless the checkpoint turned that off.
     private static func sentencePieceNormalizer(prefixingSpace: Bool) -> Config {
         var stages: [Config] = []
         if prefixingSpace {
@@ -161,8 +126,7 @@ enum GGUFTokenizerConfiguration {
         return Config(["type": "Sequence", "normalizers": Config(stages)])
     }
 
-    /// The inverse: `▁` back to a space, `<0xNN>` back to bytes, and the
-    /// prepended space taken off the front again.
+    /// The inverse: `▁` back to a space, `<0xNN>` back to bytes, and the prepended space taken off the front again.
     private static func sentencePieceDecoder(strippingPrefix: Bool) -> Config {
         var stages: [Config] = [
             Config([

@@ -1,26 +1,10 @@
 extension LanguageModel {
-    /// The logits of the last position, which is what a plain decode step and
-    /// every prefill chunk want.
-    ///
-    /// The head runs over one row rather than over all of them. For a decode
-    /// step the two are the same thing; for a 512-token prefill chunk the
-    /// difference is 512 output projections against one, and 100 MB of logits
-    /// against 200 KB. That is why a long prompt does not have to be fed to the
-    /// model in one enormous batch to be cheap.
-    ///
-    /// - Complexity: O(*d* · *vocabulary*) on top of the blocks, independent of
-    ///   how many tokens were fed.
+    /// The head runs over the last row only, not every row: for a 512-token prefill chunk that's one output projection instead of 512, 200 KB of logits instead of 100 MB — why a long prompt need not be fed in one enormous batch to stay cheap.
     public func logitsOfLastPosition(
         tokens: [Int], positions: [Int], cache: any KeyValueCache,
         scratch: ScratchArena? = nil
     ) throws(EngineError) -> [Float] {
-        // Three paths, and which one runs is decided by the width alone. A
-        // single token takes the decode region, which owns its head because at
-        // one position the head *is* one row. A chunk takes a prefill region of
-        // its own width when one was compiled, and finishes through the head
-        // below. Anything else — a width nobody prepared, a backend that
-        // declined — falls back to the per-operation loop, which computes the
-        // same thing more slowly and is never wrong.
+        // Which of three paths runs is decided by width alone: one token takes the decode region (the head IS one row there); a chunk takes a matching prefill region if compiled; anything else falls back to the slower per-operation loop, which is never wrong.
         if tokens.count == 1, let decoder = compiledDecoder, decoder.accepts(cache) {
             return try decoder.logits(
                 token: tokens[0], position: positions[0], cache: cache)
@@ -41,36 +25,7 @@ extension LanguageModel {
 }
 
 extension LanguageModel {
-    /// Compiles a region for each prompt-chunk width this generation will use.
-    ///
-    /// **Why the widths have to be named up front.** A region resolves every
-    /// threadgroup count and every constant when it is compiled, which is what
-    /// makes running it cost one submission and about five hundred setters — so
-    /// it is compiled for a width. A prompt fed in chunks of 512 with 795 tokens
-    /// in it uses two widths, 512 and 283, and both are known before the first
-    /// token runs. Compiling is also asynchronous, because on some backends it
-    /// invokes a model compiler, and
-    /// ``logitsOfLastPosition(tokens:positions:cache:scratch:)`` is not; this is
-    /// the hook where those two facts are reconciled.
-    ///
-    /// The second and later regions are much cheaper than the first. What
-    /// compiling costs on the GPU is wiring the weights — `bytesNoCopy` at a
-    /// measured ~21 µs per MiB — and ``WeightBufferCache`` keys those on the page
-    /// range, so a second region over the same checkpoint pays for its
-    /// activation buffers and its unpacked weights and nothing else.
-    ///
-    /// - Parameters:
-    ///   - widths: positions per chunk. Duplicates and non-positive values are
-    ///     ignored rather than refused, so a caller may hand this
-    ///     `[chunk, remainder]` without checking whether the two coincide.
-    ///   - cache: the cache the regions will drive. Checked here rather than per
-    ///     chunk, for the reason ``preparingDecode(over:)`` gives.
-    /// - Returns: the model — with a region per width that compiled — and one
-    ///   sentence per width that did not. Returned rather than logged, because
-    ///   "why is prefill still slow" is answered by "the region you assumed was
-    ///   running was declined, and here is what it said".
-    /// - Complexity: one lowering and one compile per distinct width. Called
-    ///   before a generation, never inside one.
+    /// Compiles a region per prompt-chunk width used, since a region resolves every threadgroup count and constant at compile time — a prompt fed in 512-chunks with 795 tokens uses two widths (512, 283), both known before the first token runs.
     public func preparingPrefill(
         widths: [Int], over cache: any KeyValueCache
     ) async -> (model: LanguageModel, declined: [String]) {
@@ -85,27 +40,17 @@ extension LanguageModel {
         return (prepared, declined)
     }
 
-    /// A region, or the sentence explaining why there is none.
-    ///
-    /// A bespoke enum rather than `Result<_, some Error>` for the reason
-    /// ``MetalContext/Outcome`` gives: the failure is a sentence for a human,
-    /// and wrapping a `String` in an `Error` conformance adds a type nobody
-    /// catches.
     enum PrefillOutcome: Sendable {
         case compiled(CompiledPrefill)
         case refused(String)
     }
 
-    /// A region for one width, or the sentence explaining why there is none.
-    ///
-    /// - Complexity: one lowering plus the backend's compile.
     private func compiledPrefill(
         width: Int, over cache: any KeyValueCache
     ) async -> PrefillOutcome {
         let graph: ComputeGraph
         do {
-            // `head: nil` ends the region at the final normalisation. The output
-            // projection runs over one row outside it; see ``CompiledPrefill``.
+            // `head: nil` ends the region at the final normalisation; the output projection runs over one row outside it (see ``CompiledPrefill``).
             graph = try DecodeGraph.lower(
                 of: weights, support: support, layerCount: layerCount,
                 outputNorm: outputNormName, head: nil, tokenCount: width)

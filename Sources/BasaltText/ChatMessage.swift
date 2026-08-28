@@ -1,30 +1,13 @@
-/// One turn of a conversation, as a chat template consumes it.
-///
-/// Two fields because that is what every template in circulation reads. The
-/// wider shapes — tool calls, images, per-part content arrays — are deliberately
-/// absent: modelling them would mean a `[String: Any]` reaching the Jinja
-/// context, which is the dictionary-of-anything this package refuses everywhere
-/// else, and no part of the engine can act on them yet.
 public struct ChatMessage: Sendable, Hashable {
-    /// Who is speaking.
-    ///
-    /// A closed set rather than a free string, because a role a template does
-    /// not branch on is silently dropped from the prompt — the message simply
-    /// does not appear — and a typo is indistinguishable from a model that
-    /// ignored an instruction.
+    /// A closed set, not a free string: a role a template doesn't branch on is silently dropped from the rendered prompt rather than erroring, indistinguishable from a typo.
     public enum Role: String, Sendable, Hashable, CaseIterable, Codable {
-        /// Standing instructions. Some templates move it into the first user
-        /// turn, some emit it as its own turn, and a few refuse it outright by
-        /// raising from the template.
+        /// Some templates move this into the first user turn, some emit it as its own turn, and a few refuse it outright by raising from the template.
         case system
 
-        /// The person.
         case user
 
-        /// The model.
         case assistant
 
-        /// A tool's result, fed back for the model to read.
         case tool
     }
 

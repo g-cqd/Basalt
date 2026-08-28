@@ -1,81 +1,16 @@
-/// One transformer block, written out as ``GraphNode``s instead of executed.
-///
-/// **Why a second description of the same block exists.** ``TransformerLayer``
-/// runs the block by calling the dispatcher once per operation, and each of
-/// those calls is a synchronous round trip to whatever backend won the quote. On
-/// the GPU that round trip measured 145–193 µs against 2–6 µs for the buffer
-/// work it performs, and a decode step issues 211 of them: 25.9 ms per token of
-/// pure submission latency, against a weights roof of ~1.55 ms. The same 211
-/// kernels encoded into *one* command buffer measured 0.47 ms. Nothing about the
-/// arithmetic changes between those two numbers — only who decides when to
-/// submit — so the fix is to stop describing the block as a sequence of calls
-/// and start describing it as a graph somebody else submits once.
-///
-/// This lowering is that description. It is deliberately not a second
-/// implementation: every term it emits is the term ``TransformerLayer``
-/// computes, in the same order, resolved through the same ``LayerTensorNames``,
-/// and a checkpoint whose terms this cannot express is refused here rather than
-/// approximated — which is the same rule ``ArchitectureSupport`` follows and for
-/// the same reason. A block quietly missing a normalisation produces fluent text
-/// and there is no test downstream that would notice.
-///
-/// ### It lowers any number of positions, and the one term that noticed is named
-/// This used to be a decode-only lowering, refused above one token because a
-/// projection bias is `n` values against an `n × tokens` output and was added
-/// with an ordinary elementwise ``GraphOperation/add`` — exact only where those
-/// two are the same shape, which is only at a decode step. That is now spelled:
-/// the bias add carries ``GraphAttributes/rowLength``, always, so the broadcast
-/// is a stated property of the node rather than a coincidence of widths, and a
-/// backend that cannot honour it refuses rather than reading past the bias.
-///
-/// Everything else here was already width-agnostic. Each node's shape is written
-/// `[width, tokens]` from ``DecodeGraphBuilder/tokenCount``, the rotation tables
-/// are per position by construction, and ``GraphOperation/attention`` masks
-/// causally by a bound on its own loop. The reason a multi-token region is worth
-/// building changed rather than the arithmetic: not to amortise submission —
-/// prefill spends only ~4% of its wall time there — but because the attention
-/// reduction and the elementwise terms were running on the host, at ~45% and
-/// ~26% of a 2.6-second prefill, and a region is what puts them on the GPU at
-/// all.
+/// One transformer block, written out as `GraphNode`s instead of executed: a decode step's 211 kernel calls measured 25.9 ms of submission latency against a ~1.55 ms weights roof, cut to 0.47 ms encoded into one command buffer. Deliberately not a second implementation — every term is `TransformerLayer`'s, same order, same `LayerTensorNames` — so a checkpoint whose terms this can't express is refused rather than approximated.
 struct TransformerBlockLowering {
-    /// Which block this is, and therefore which slice of the cache its attention
-    /// owns.
+    /// Which block this is — determines the slice of the cache its attention owns.
     let index: Int
 
     let names: LayerTensorNames
     let architecture: ArchitectureMetadata
 
-    /// What the checkpoint's RoPE scaling multiplies the attention logits by.
     let attentionScale: Float
 
-    /// What the checkpoint squashes the attention scores towards inside the
-    /// softmax, and `nil` for the checkpoints that do not cap them.
-    ///
-    /// Carried in order to be *refused*, which is the one thing this file can
-    /// do about it honestly. ``GraphOperation/attention`` fuses the score, the
-    /// mask, the softmax and the weighted sum into one node, and the only thing
-    /// ``GraphAttributes`` says about what happens between the score and its
-    /// exponential is ``GraphAttributes/scale``. A new attribute beside it would
-    /// be read by whichever backend was taught about it and silently ignored by
-    /// the rest — and a cap applied by one path and not another is worse than a
-    /// cap applied by none, because the two paths would then disagree about what
-    /// the checkpoint means while both producing fluent text.
+    /// Carried only to be *refused* — `GraphAttributes` has no slot for it beside `scale`, and a cap silently ignored by this path while applied by the per-operation one would make the two disagree about what the checkpoint means, both while producing fluent text.
     let attentionSoftcap: Float?
 
-    /// Emits this block's nodes into `builder`, reading `input` and returning the
-    /// name of its output value.
-    ///
-    /// - Parameters:
-    ///   - input: the residual stream arriving at this block,
-    ///     `[embeddingDimension, tokens]`.
-    ///   - rotary: the names of the four per-token rotation tables, which every
-    ///     block shares because they depend on the positions and nothing else.
-    /// - Throws: ``EngineError/unsupportedArchitecture(feature:detail:)`` for a
-    ///   term this IR cannot spell, ``EngineError/missingTensor(name:)`` for a
-    ///   tensor the checkpoint does not have, or
-    ///   ``EngineError/invalidShape(dimensions:)`` from a value's shape.
-    /// - Complexity: O(1) nodes — sixteen for the llama shape, up to twenty-six
-    ///   with every optional term a checkpoint can ship.
     func emit(
         into builder: inout DecodeGraphBuilder, reading input: String,
         rotary: DecodeGraphBuilder.RotaryTables, of weights: ModelWeights
@@ -99,7 +34,6 @@ struct TransformerBlockLowering {
                     + "SoftmaxRequest.softcap carries the term")
         }
 
-        // --- Attention ---
         let normalised = try builder.emit(
             .rmsNorm, [input, builder.constant(try weights.view(of: names.attentionNorm))],
             named: local("attn_norm"), shape: [width, tokens],
@@ -115,12 +49,7 @@ struct TransformerBlockLowering {
             &builder, normalised, by: names.value, bias: names.valueBias,
             named: local("v"), width: keyWidth, of: weights)
 
-        // Between the projection and the rotation, which is where Gemma3 and
-        // Qwen3 put it. The row the normalisation reduces over is one *head*,
-        // not one token, so the value is re-declared `[headDimension, heads ·
-        // tokens]` — the same bytes described the way this block's reduction
-        // axis actually runs, which is exactly what ``TransformerLayer`` does
-        // with a reinterpreting `MutableTensor`.
+        // Reshaped to `[headDimension, heads · tokens]` because the norm reduces over one *head*, not one token — the same reinterpretation `TransformerLayer` does via a reinterpreting `MutableTensor`; must match, or the two implementations diverge.
         let normalisedQueries = try normalisePerHead(
             &builder, queries, gain: names.queryNorm, heads: heads,
             headDimension: headDimension, tokens: tokens, named: local("q_norm"), of: weights)
@@ -159,17 +88,13 @@ struct TransformerBlockLowering {
             ],
             named: local("residual"), shape: [width, tokens])
 
-        // --- Feed-forward ---
         let normalisedAgain = try builder.emit(
             .rmsNorm,
             [afterAttention, builder.constant(try weights.view(of: names.feedForwardNorm))],
             named: local("ffn_norm"), shape: [width, tokens],
             attributes: GraphAttributes(epsilon: architecture.normEpsilon))
         let feedForward = architecture.feedForwardDimension
-        // The gate's bias is added by the projection and therefore *before* the
-        // activation below, which is the one ordering point in the feed-forward:
-        // `silu(Wx + b)` and `silu(Wx) + b` have the same shape and the same
-        // magnitude and are different models.
+        // Gate's bias is added by the projection, before the activation — `silu(Wx + b)` and `silu(Wx) + b` have the same shape and magnitude and are different models.
         let gate = try project(
             &builder, normalisedAgain, by: names.gate, bias: names.gateBias,
             named: local("gate"), width: feedForward, of: weights)
@@ -195,15 +120,7 @@ struct TransformerBlockLowering {
             named: local("out"), shape: [width, tokens])
     }
 
-    /// The graph operation that spells `kind`.
-    ///
-    /// - Throws: ``EngineError/unsupportedArchitecture(feature:detail:)`` for
-    ///   ``ActivationFunction/geluTanh``, which ``GraphOperation`` has no case
-    ///   for and which differs from the exact form by up to 0.003 absolute —
-    ///   small until it is the difference between two token logits. Refused
-    ///   rather than substituted; the caller keeps the per-operation path, which
-    ///   computes the right one.
-    /// - Complexity: O(1).
+    /// `geluTanh` has no `GraphOperation` case and differs from the exact form by up to 0.003 absolute — small until it's the difference between two token logits, so it's refused here rather than substituted; the per-operation path computes it exactly.
     static func activation(_ kind: ActivationFunction) throws(EngineError) -> GraphOperation {
         switch kind {
         case .silu: .silu
@@ -218,19 +135,7 @@ struct TransformerBlockLowering {
         }
     }
 
-    // MARK: - Terms
-
-    /// One linear projection, with whatever bias the checkpoint ships beside it.
-    ///
-    /// The bias is a separate ``GraphOperation/add`` rather than a third operand
-    /// on the matmul, because a three-operand matmul would be a new contract for
-    /// every graph backend to honour and this is one node against a projection's
-    /// `n · k` multiply-accumulates. The add declares
-    /// ``GraphAttributes/rowLength``, so that "one bias row applied to every
-    /// position" is a property of the node at every width rather than an
-    /// accident of `n == n · 1`.
-    ///
-    /// - Complexity: O(1) — one node, two with a bias.
+    /// Bias is a separate `.add`, not a third matmul operand (that would be a new contract for every backend) — it declares `GraphAttributes.rowLength` so "one bias row per position" is a stated node property at any width, not an accident of shape.
     private func project(
         _ builder: inout DecodeGraphBuilder, _ input: String, by name: String, bias biasName: String?,
         named output: String, width: Int, of weights: ModelWeights
@@ -247,10 +152,6 @@ struct TransformerBlockLowering {
             attributes: GraphAttributes(rowLength: width))
     }
 
-    /// Normalises each head over its own width, or hands the value back
-    /// untouched when the checkpoint has no such gain.
-    ///
-    /// - Complexity: O(1) — one node, or none.
     private func normalisePerHead(
         _ builder: inout DecodeGraphBuilder, _ input: String, gain name: String?, heads: Int,
         headDimension: Int, tokens: Int, named output: String, of weights: ModelWeights
@@ -262,10 +163,6 @@ struct TransformerBlockLowering {
             attributes: GraphAttributes(epsilon: architecture.normEpsilon))
     }
 
-    /// Normalises a sub-block's output on its way back to the residual stream,
-    /// or hands it back untouched.
-    ///
-    /// - Complexity: O(1) — one node, or none.
     private func postNormalise(
         _ builder: inout DecodeGraphBuilder, _ input: String, gain name: String?, width: Int,
         tokens: Int, named output: String, of weights: ModelWeights

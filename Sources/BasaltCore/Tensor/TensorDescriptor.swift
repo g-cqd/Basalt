@@ -1,31 +1,19 @@
 import Foundation
 
-/// Where one named tensor lives inside a model file, and what it holds.
-///
-/// Metadata only — no bytes. A loader builds one of these per tensor while
-/// parsing the header, which is what makes loading a 4 GiB model an operation
-/// on a few hundred small structs rather than on gigabytes. The bytes are
-/// materialised on demand by ``ModelWeights/view(of:)``.
+/// Where one named tensor lives inside a model file, and what it holds — metadata only, no bytes, so loading a 4 GiB model is an operation on a few hundred small structs. Bytes are materialised on demand by ``ModelWeights/view(of:)``.
 public struct TensorDescriptor: Sendable, Hashable {
     /// The name the file gives it, e.g. `blk.0.attn_q.weight`.
     public let name: String
 
-    /// Extents, innermost first.
     public let shape: TensorShape
 
-    /// How the weights are packed.
     public let quantisation: QuantisationScheme
 
-    /// Byte offset from the start of the file's data section.
     public let dataOffset: Int
 
-    /// Bytes this tensor occupies, derived from shape and scheme rather than
-    /// taken on trust from the file.
+    /// Derived from shape and scheme rather than taken on trust from the file.
     public let byteCount: Int
 
-    /// - Throws: ``EngineError/misalignedTensor(elements:blockSize:)`` when the
-    ///   element count is not a whole number of quantisation blocks, or
-    ///   ``EngineError/malformedField(_:)`` for a negative offset.
     public init(
         name: String, shape: TensorShape, quantisation: QuantisationScheme, dataOffset: Int
     ) throws(EngineError) {
@@ -39,44 +27,22 @@ public struct TensorDescriptor: Sendable, Hashable {
         self.byteCount = try quantisation.byteCount(forElements: shape.elementCount)
     }
 
-    /// Number of weights.
     public var elementCount: Int { shape.elementCount }
 }
 
-/// A read-only window onto one tensor's bytes.
-///
-/// Holds the mapped `Data` alive, so a view cannot outlive the mapping it
-/// points into — the invariant that replaces manual lifetime management here.
-/// Copying a view is a retain, not a byte copy, because `Data` slices share
-/// storage.
+/// A read-only window onto one tensor's bytes. Holds the mapped `Data` alive so a view cannot outlive the mapping it points into; copying a view is a retain, not a byte copy.
 public struct TensorView: Sendable {
-    /// What this tensor is.
     public let descriptor: TensorDescriptor
 
     /// Exactly `descriptor.byteCount` bytes, still file-backed.
     public let bytes: Data
 
-    /// One fp16 scale per quantisation group, when the format stores them in a
-    /// separate tensor.
-    ///
-    /// `nil` for every ggml packing, which interleaves its scales into the
-    /// block. Present for MLX, which writes `layer.weight`, `layer.scales` and
-    /// `layer.biases` as three siblings. The engine keeps them separate rather
-    /// than repacking on load: repacking would mean writing a gigabyte to
-    /// anonymous memory to open a model, which is the cost the whole mapped
-    /// design exists to avoid.
+    /// `nil` for every ggml packing (scales interleaved in-block); present for MLX's separate sibling tensors.
     public let scales: Data?
 
-    /// One fp16 bias per quantisation group, alongside ``scales``.
-    ///
-    /// MLX's affine quantisation is `w = q * scale + bias`, so the bias is not
-    /// optional in the arithmetic even though it is optional in this type —
-    /// a scheme that has no separate planes has neither.
+    /// MLX's `w = q * scale + bias` makes this not optional in the arithmetic even though it's optional in this type — a scheme with no separate planes has neither.
     public let biases: Data?
 
-    /// - Throws: ``EngineError/truncatedFile(path:needed:available:)`` when a
-    ///   slice is the wrong length for the descriptor, which is how a truncated
-    ///   download is caught before it becomes wrong arithmetic.
     public init(
         descriptor: TensorDescriptor, bytes: Data, scales: Data? = nil, biases: Data? = nil
     ) throws(EngineError) {
@@ -87,7 +53,7 @@ public struct TensorView: Sendable {
         let auxiliary = descriptor.quantisation.auxiliaryBytesPerBlock
         if auxiliary > 0 {
             let groups = descriptor.elementCount / descriptor.quantisation.blockElementCount
-            // Half the auxiliary bytes are scale and half are bias, both fp16.
+            // Half the auxiliary bytes are scale, half bias, both fp16.
             let expected = groups * (auxiliary / 2)
             guard scales?.count == expected, biases?.count == expected else {
                 throw EngineError.shapeMismatch(
@@ -105,50 +71,17 @@ public struct TensorView: Sendable {
     public var quantisation: QuantisationScheme { descriptor.quantisation }
     public var elementCount: Int { descriptor.elementCount }
 
-    /// Runs `body` over the tensor's raw bytes.
-    ///
-    /// The one unsafe seam on the read side. The invariant the caller must
-    /// keep: the pointer is valid only for the duration of `body`, and the
-    /// region is exactly `descriptor.byteCount` bytes — enforced by the
-    /// initialiser, so a kernel may index it against the descriptor without
-    /// re-checking on every element.
-    ///
-    /// Calling this faults in every page of the tensor. For a checkpoint whose
-    /// weights are only partly active per token, prefer ``rows(_:)`` and touch
-    /// the rows that fire: the pages behind the rest stay unmapped, and being
-    /// file-backed they cost nothing to leave that way.
-    ///
-    /// - Complexity: O(1) to establish; `body` decides the rest.
+    /// The pointer is valid only for the duration of `body`; prefer ``rows(_:)`` for a partly-active checkpoint, since this faults in every page of the tensor.
     public func withUnsafeBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
         try unsafe bytes.withUnsafeBytes(body)
     }
 
-    /// Runs `body` over the tensor's bytes as a bounds-checked ``RawSpan``.
-    ///
-    /// The preferred seam, and the one every kernel in this package uses. A
-    /// `RawSpan` carries its own length, so a load past the end traps at the
-    /// point of the mistake instead of reading a neighbouring tensor and
-    /// producing plausible output — which is the failure mode that makes a
-    /// quantisation bug take a day to find.
-    ///
-    /// The remaining unsafety is confined to two places: this function, which
-    /// borrows the mapping for the duration of `body`, and the individual
-    /// `unsafeLoadUnaligned` calls, which are unaligned by necessity because
-    /// `ggml` blocks put fp16 scales at odd offsets. Both are bounds-checked.
-    ///
-    /// - Invariant: the span is exactly `descriptor.byteCount` bytes, enforced
-    ///   by ``init(descriptor:bytes:scales:biases:)``, and is valid only for
-    ///   the duration of `body`.
-    /// - Complexity: O(1) to establish; `body` decides the rest.
+    /// The preferred seam, used by every kernel in this package: a `RawSpan` carries its own length, so a load past the end traps at the mistake instead of reading a neighbouring tensor and producing plausible output.
     public func withRawSpan<R>(_ body: (RawSpan) throws -> R) rethrows -> R {
         try unsafe bytes.withUnsafeBytes { raw in try body(unsafe raw.bytes) }
     }
 
-    /// Runs `body` over the scale and bias planes, for a packing that has them.
-    ///
-    /// - Returns: `nil` when this tensor has no separate planes, so a caller
-    ///   cannot mistake an absent plane for an empty one.
-    /// - Complexity: O(1) to establish; `body` decides the rest.
+    /// `nil` when this tensor has no separate planes, so a caller cannot mistake an absent plane for an empty one.
     public func withPlaneSpans<R>(
         _ body: (_ scales: RawSpan, _ biases: RawSpan) throws -> R
     ) rethrows -> R? {
@@ -160,24 +93,7 @@ public struct TensorView: Sendable {
         }
     }
 
-    /// A view of a contiguous run of rows, still zero-copy and still lazy.
-    ///
-    /// The mechanism for reading a per-token active subset. A mixture-of-experts
-    /// layer stores every expert in one tensor and fires a few; a nested model
-    /// stores the full width and uses a prefix of it. Both are a row range, and
-    /// slicing a `Data` slice neither copies nor faults — the pages behind rows
-    /// outside `range` are never touched, which is the entire reason the
-    /// weights are mapped rather than read.
-    ///
-    /// - Parameter range: rows in the *outermost* axis, i.e. indices into
-    ///   `shape.dimensions.last`. Row `j` is the `j`-th run of
-    ///   `shape.leadingDimension` contiguous weights.
-    /// - Throws: ``EngineError/invalidShape(dimensions:)`` when the tensor is
-    ///   not at least rank 2, ``EngineError/misalignedTensor(elements:blockSize:)``
-    ///   when a row is not a whole number of quantisation blocks — a row that
-    ///   straddles a block cannot be addressed without decoding its neighbour —
-    ///   or ``EngineError/shapeMismatch(expected:actual:)`` for a range outside
-    ///   the tensor.
+    /// Still zero-copy and lazy: slicing a `Data` slice neither copies nor faults, so pages behind rows outside `range` are never touched. `range` indexes the outermost axis; a row that straddles a quantisation block is refused, since it can't be addressed without decoding its neighbour.
     public func rows(_ range: Range<Int>) throws(EngineError) -> TensorView {
         guard shape.rank >= 2, let rowCount = shape.dimensions.last, rowCount > 0 else {
             throw EngineError.invalidShape(dimensions: shape.dimensions)
@@ -201,8 +117,7 @@ public struct TensorView: Sendable {
             quantisation: quantisation,
             dataOffset: descriptor.dataOffset + range.lowerBound * rowBytes)
         let start = bytes.startIndex + range.lowerBound * rowBytes
-        // The scale and bias planes are row-major over the same rows, at two
-        // bytes per group, so they slice by the same row range.
+        // Scale/bias planes are row-major over the same rows, at two bytes per group, so they slice by the same row range.
         let planeRowBytes = groupsPerRow * (quantisation.auxiliaryBytesPerBlock / 2)
         func slicePlane(_ plane: Data?) -> Data? {
             guard let plane, planeRowBytes > 0 else { return nil }
@@ -215,34 +130,20 @@ public struct TensorView: Sendable {
     }
 }
 
-/// Owned, unquantised, writable tensor storage.
-///
-/// Deliberately `Data`-backed rather than `[Float]`: a backend that is not the
-/// CPU needs the bytes at a stable address it can hand to a driver, and on
-/// Apple silicon's unified memory a page-aligned host allocation is directly
-/// wrappable as an `MTLBuffer` with `bytesNoCopy`. Keeping outputs as bytes
-/// plus a dtype means adding such a backend needs no change here.
+/// Owned, unquantised, writable tensor storage. Deliberately `Data`-backed rather than `[Float]`: a non-CPU backend needs the bytes at a stable address, and on Apple silicon's unified memory a page-aligned host allocation is directly wrappable as an `MTLBuffer` with `bytesNoCopy`.
 public struct MutableTensor: Sendable {
-    /// Element type of the stored values.
     public let dataType: TensorDataType
 
-    /// Extents, innermost first.
     public let shape: TensorShape
 
-    /// The values.
     public private(set) var bytes: Data
 
-    /// Allocates zeroed storage for `shape` elements of `dataType`.
     public init(dataType: TensorDataType, shape: TensorShape) {
         self.dataType = dataType
         self.shape = shape
         self.bytes = Data(count: dataType.byteCount(forElements: shape.elementCount))
     }
 
-    /// Wraps existing bytes.
-    ///
-    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` when the byte
-    ///   count does not match the shape.
     public init(dataType: TensorDataType, shape: TensorShape, bytes: Data) throws(EngineError) {
         let expected = dataType.byteCount(forElements: shape.elementCount)
         guard bytes.count == expected else {
@@ -255,36 +156,17 @@ public struct MutableTensor: Sendable {
 
     public var elementCount: Int { shape.elementCount }
 
-    /// Runs `body` over the storage for writing.
-    ///
-    /// The one unsafe seam on the write side. The region is exactly
-    /// `dataType.byteCount(forElements: shape.elementCount)` bytes and is
-    /// valid only for the duration of `body`.
     public mutating func withUnsafeMutableBytes<R>(
         _ body: (UnsafeMutableRawBufferPointer) throws -> R
     ) rethrows -> R {
         try unsafe bytes.withUnsafeMutableBytes(body)
     }
 
-    /// Runs `body` over the storage for reading.
-    ///
-    /// - Complexity: O(1) to establish; `body` decides the rest.
     public func withUnsafeBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
         try unsafe bytes.withUnsafeBytes(body)
     }
 
-    /// Runs `body` over the storage as a bounds-checked ``MutableSpan``.
-    ///
-    /// The write-side counterpart to ``TensorView/withRawSpan(_:)``, and the
-    /// seam every kernel writes through. Bounds are carried by the span, so a
-    /// kernel that miscomputes an output index traps rather than corrupting the
-    /// next tensor.
-    ///
-    /// - Precondition: `T` must be the storage's element type; passing another
-    ///   reinterprets the bytes.
-    /// - Invariant: the span covers exactly `shape.elementCount` elements and
-    ///   is valid only for the duration of `body`.
-    /// - Complexity: O(1) to establish; `body` decides the rest.
+    /// The seam every kernel writes through: bounds are carried by the span, so a miscomputed output index traps rather than corrupting the next tensor. `T` must be the storage's element type — passing another reinterprets the bytes.
     public mutating func withMutableSpan<T, R>(
         of type: T.Type, _ body: (inout MutableSpan<T>) throws -> R
     ) rethrows -> R {
@@ -295,9 +177,6 @@ public struct MutableTensor: Sendable {
         }
     }
 
-    /// Runs `body` over the storage as a bounds-checked read-only ``Span``.
-    ///
-    /// - Complexity: O(1) to establish; `body` decides the rest.
     public func withSpan<T, R>(
         of type: T.Type, _ body: (Span<T>) throws -> R
     ) rethrows -> R {
@@ -306,23 +185,13 @@ public struct MutableTensor: Sendable {
         }
     }
 
-    /// A read-only view of this tensor, for handing an intermediate result to a
-    /// primitive that takes one.
-    ///
-    /// Zero-copy: `Data` slices share storage, so this is a retain. The view
-    /// keeps the bytes alive independently, which means mutating the tensor
-    /// afterwards copies rather than corrupting the view — correct, but it is
-    /// why a hot loop should finish with a view before writing again.
-    ///
-    /// - Complexity: O(1).
+    /// Zero-copy (a retain, since `Data` slices share storage); the view stays valid if the tensor is mutated afterwards, since that copies rather than corrupting the view.
     public func view(named name: String = "intermediate") throws(EngineError) -> TensorView {
         let descriptor = try TensorDescriptor(
             name: name, shape: shape, quantisation: .none(dataType), dataOffset: 0)
         return try TensorView(descriptor: descriptor, bytes: bytes)
     }
 
-    /// The values as `Float`, for tests and for callers that want a plain
-    /// array. Copies, and says so in the name's absence of "view".
     public func toFloat32Array() throws(EngineError) -> [Float] {
         switch dataType {
         case .float32:

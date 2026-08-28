@@ -1,44 +1,14 @@
 import BasaltCore
 
-/// Attention's own two contractions — the only matmuls in a transformer block
-/// whose right operand is a value rather than a weight.
-///
-/// **Why they need their own spelling.** Every other matmul here contracts an
-/// activation against a resident constant, and the constant can be declared in
-/// whatever shape the op wants. These two contract two activations, both of
-/// which arrive in the `[1, C, 1, S]` layout the projections produce, and
-/// `matmul` refuses a rank-4 operand. So each one drops the two unit axes with a
-/// `squeeze`, does the contraction as a rank-2 `matmul`, and — for the second —
-/// puts the axes back with an `expand_dims`.
-///
-/// All three ops were verified accepted on build 26A5388g, including `matmul`
-/// with two liveins, which nothing else in this backend needed. The scores
-/// contraction was checked exactly against a hand-summed reference.
-///
-/// **What is still missing, and it is not rope.** Multi-head attention contracts
-/// *per head*, and this contracts over the whole channel axis — so a region with
-/// more than one head in the core would mix them. Per-head slicing is expressible
-/// in MIL (`slice_by_index` is accepted, and `concat` with `interleave=`), but
-/// ``GraphOperation`` has no node for a slice, so it cannot be asked for. Causal
-/// masking is in the same position: `band_part` is rejected and no node names a
-/// mask. Neither limits a single-token decode step, which needs no mask and
-/// whose scores are one row.
+/// All three ops verified accepted on build 26A5388g, including matmul with two liveins (needed nowhere else); scores were checked against a hand-summed reference.
 extension MILLowering {
-    /// Classifies one of the two contractions, or refuses it with the geometry
-    /// that does not line up.
-    ///
-    /// - Complexity: O(1).
     func attentionPlan(
         _ node: GraphNode, input: ANETensorLayout, output: ANETensorLayout,
         right: ANETensorLayout?
     ) throws(EngineError) -> MatmulPlan {
         let transposeRight = node.attributes.transposeRight ?? true
         switch (input, output, right) {
-        // scores = q · kᵀ. In the engine's convention both operands are S rows
-        // of C and the contraction is over C, which is `A · Bᵀ` — so
-        // `transposeRight` is true, as it is for a projection. In *this* layout
-        // both are stored channel-major, so the same arithmetic is spelled
-        // `transpose_x`, which is the inversion this comment exists for.
+        // scores = q · kᵀ needs transposeRight true, but channel-major storage means it is spelled transpose_x=true/transpose_y=false — the inversion this comment exists for.
         case (.channelSequence(let queryChannels, let queries),
               .matrix(let outputRows, let outputColumns),
               .channelSequence(let keyChannels, let keys)?):
@@ -60,9 +30,7 @@ extension MILLowering {
             }
             return MatmulPlan(form: .scores, weight: [], transposeRight: true)
 
-        // context = attn · V. Here `transposeRight` is false, because attn is
-        // Sq rows of Sk and V is Sk rows of C: the contraction is over the
-        // *inner* index of both, not a shared trailing one.
+        // context = attn · V needs transposeRight false — attn is Sq rows of Sk and V is Sk rows of C, so the contraction is over the inner index of both, not a shared trailing one.
         case (.matrix(let rows, let inner),
               .channelSequence(let outputChannels, let outputSequence),
               .channelSequence(let valueChannels, let values)?):
@@ -92,21 +60,12 @@ extension MILLowering {
         }
     }
 
-    /// Emits a contraction between two values.
-    ///
-    /// - Complexity: two or three statements.
     mutating func emitAttention(
         _ node: GraphNode, _ result: String, _ output: ANETensorLayout,
         form: MatmulPlan.Form
     ) throws(EngineError) {
-        // `[0, 2]` for both directions: the unit axes of [1, C, 1, S] are the
-        // outermost and the second-innermost, and dropping them gives the [C, S]
-        // that `matmul` will take.
+        // [0, 2]: the unit axes of [1, C, 1, S] are the outermost and second-innermost, so dropping them gives the [C, S] matmul takes.
         let axes = emitter.int32VectorConstant([0, 2], stem: "attention_axes")
-        // Literals deduplicate by value, so these two are whichever identifiers
-        // the first `false` and the first `true` in the region were given — the
-        // same way a convolution's unit strides and unit dilations share one
-        // declaration. The stems name what they are, not where they are used.
         let transposeFalse = emitter.boolConstant(false, stem: "transpose_false")
         let transposeTrue = emitter.boolConstant(true, stem: "transpose_true")
 
@@ -121,10 +80,7 @@ extension MILLowering {
                     ("x", queries), ("y", keys),
                 ])
         case .context:
-            // The values come first and the weights second, which is the other
-            // way round from the node: the result has to land channel-major, and
-            // `V · attnᵀ` is the orientation that produces [C, Sq] rather than
-            // [Sq, C].
+            // Values first, weights second — the reverse of the node's operand order — because V · attnᵀ is what lands channel-major as [C, Sq] rather than [Sq, C].
             let values = try flatten(node.inputs[1], axes: axes)
             let weights = try operand(node.inputs[0])
             guard case .channelSequence(let channels, let sequence) = output else {
@@ -145,10 +101,6 @@ extension MILLowering {
         }
     }
 
-    /// Drops the two unit axes of a `[1, C, 1, S]` value, giving `[C, S]`.
-    ///
-    /// One squeeze per value per use. A block squeezes `q`, `k` and `v` once
-    /// each, so deduplicating would save nothing worth the bookkeeping.
     private mutating func flatten(
         _ name: String, axes: String
     ) throws(EngineError) -> String {

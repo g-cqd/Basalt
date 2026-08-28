@@ -1,43 +1,6 @@
-/// The reduction ``TransformerLayer`` spends its time in.
-///
-/// Split from the block's own file because it is the one part of a block whose
-/// cost is not a function of the weights: it grows with how far into a
-/// conversation the sequence is, it is the only step that reads the cache, and
-/// it is the step a compiling backend will claim first. Keeping it apart makes
-/// the block's file the sequence of terms a checkpoint declares, and this file
-/// the arithmetic those terms feed.
+/// The reduction `TransformerLayer` spends its time in.
 extension TransformerLayer {
-    /// Scaled dot-product attention over the cache, with grouped queries and
-    /// causal masking.
-    ///
-    /// Iterated over *key/value* heads on the outside and the query heads that
-    /// share each of them on the inside, so a plane is read once per group
-    /// rather than once per query head. That is what grouped-query attention is
-    /// for, and it is also what makes the bytes this block moves equal the
-    /// number the roofline was given for it.
-    ///
-    /// Causal masking is an offset rather than a mask tensor: row *r* of this
-    /// step sits at cache index `length - tokens + r`, so everything at or
-    /// before that index is visible and everything after it is not. A
-    /// single-token step therefore masks nothing, which is correct — a cache
-    /// holds only the past.
-    ///
-    /// **The mask now bounds the loops, not just the softmax.** Both
-    /// contractions stop at row *r*'s own limit. Every term past it was being
-    /// computed and then multiplied by a weight the softmax had already set to
-    /// zero: at prefill that is the upper half of the score triangle, so the
-    /// arithmetic this saves is half of the largest term in a prefill.
-    ///
-    /// **Everything is borrowed, nothing is copied.** The cache's planes are
-    /// read into two scratch tensors that live for the whole reduction, and each
-    /// reduction reads them through a ``Span`` rather than through a materialised
-    /// array. The array form copied one plane per key/value head per step — at
-    /// 64 positions and three key/value heads that is 98 KiB per block per token,
-    /// moved for no reason on a path whose entire cost is bytes moved.
-    ///
-    /// - Complexity: O(*heads* · *tokens* · *length* · *headDim*) at decode,
-    ///   halved at prefill by the causal bound, with four buffers allocated for
-    ///   the whole call rather than two per head.
+    /// Causal masking is an offset, not a mask tensor: row r sees cache indices `0...r+causalOffset`, so both reductions stop at `visible` rather than computing a full row and discarding the softmax-zeroed tail (half the triangle at prefill).
     func attend(
         queries: MutableTensor, cache: any KeyValueCache, tokens: Int,
         heads: Int, headDimension: Int, scratch: ScratchArena?
@@ -48,11 +11,7 @@ extension TransformerLayer {
         let length = cache.length(ofLayer: index)
         guard length > 0, tokens > 0 else { return output }
 
-        // Priced before it is run. The reduction's cost is dominated by the
-        // cache rather than by its arithmetic, so a backend whose working set
-        // cannot hold the cache at this length declines here instead of part-way
-        // through a block. Selection only — the loops below are the oracle's,
-        // and a backend that wants to *run* this asks for the whole region.
+        // Result discarded: this call exists only to throw if no backend's working set can hold the cache at this length — the loops below always run regardless, since this is the oracle path.
         _ = try dispatcher.backend(
             for: OperationDescriptor(
                 kind: tokens == 1 ? .gemv : .gemm,
@@ -60,11 +19,7 @@ extension TransformerLayer {
                 weightQuantisation: cache.shape.storage,
                 keyValueCacheByteCount: cache.shape.bytesReadBesideOnePlane(length: length)))
 
-        // The softmax's scale is where a multiplier on the logits goes, and a
-        // long-context scheme's attention temperature is exactly that: YaRN
-        // divides the scores by `t`, and its reference implementation reaches
-        // the same place by scaling the query and the key by `sqrt(1/t)` each.
-        // One multiplication here, no kernel that knows the scheme's name.
+        // `scale` folds YaRN's temperature into the usual `1/sqrt(d)` — YaRN's reference divides scores by `t`, equivalent to scaling query and key by `sqrt(1/t)` each, so one multiplication here needs no scheme-specific kernel.
         let scale = attentionScale / Float(headDimension).squareRoot()
         let keyShape = try TensorShape([headDimension, length])
         let valueShape = try TensorShape([length, headDimension])
@@ -78,11 +33,6 @@ extension TransformerLayer {
         var weighted = scratch?.take(dataType: .float32, shape: scoreShape)
             ?? MutableTensor(dataType: .float32, shape: scoreShape)
 
-        // Row *r* of this step sees cache indices `0 ... r + causalOffset`, and
-        // nothing beyond. Both reductions stop there rather than computing a
-        // full row and letting the softmax discard the tail: at prefill that
-        // tail is half the triangle, and it is the largest single quantity this
-        // block ever computed and threw away.
         let causalOffset = length - tokens
 
         for keyValueHead in 0..<cache.shape.keyValueHeadCount {
@@ -119,15 +69,11 @@ extension TransformerLayer {
                             for query in 0..<tokens {
                                 let row = query * length
                                 let outputBase = (query * heads + head) * headDimension
-                                // Past `visible` every weight is exactly zero —
-                                // the softmax wrote them — so the terms exist
-                                // only to be added to nothing.
                                 let visible = Swift.min(length, query + causalOffset + 1)
                                 let weightRow = attentionWeights.extracting(
                                     row..<(row + visible))
                                 for element in 0..<headDimension {
-                                    // Values are stored element-major, so this
-                                    // walk over positions is contiguous.
+                                    // Values are stored element-major, so this walk over positions is contiguous.
                                     let valueBase = element * length
                                     destination[outputBase + element] = Self.dot(
                                         weightRow,
@@ -147,47 +93,8 @@ extension TransformerLayer {
         return output
     }
 
-    /// `Σ left[i] · right[i]` over as many terms as both spans have.
-    ///
-    /// The engine's single hottest loop: every attention score and every element
-    /// of every weighted sum is one call, which at 795 cached positions is 27
-    /// million terms per token. What it costs per term is what attention costs.
-    ///
-    /// **Sixteen terms per iteration through four vector accumulators.** Two
-    /// separate limits are being dodged and both had to be, because fixing
-    /// either alone measured almost nothing:
-    ///
-    /// - *Width.* One term at a time leaves three quarters of a 128-bit lane
-    ///   idle. Four-wide loads use all of it.
-    /// - *Latency.* A single accumulator makes each multiply-add wait for the
-    ///   previous one, so the loop runs at the unit's latency — about four
-    ///   cycles — rather than its throughput of one vector operation per cycle.
-    ///   Four independent chains keep it fed.
-    ///
-    /// Measured on a 795-position decode step: 2.8 cycles per term with a
-    /// bounds-checked scalar loop, 1.3 with four scalar accumulators, 1.3 again
-    /// with `SIMD4` built element-wise out of the span — because the checked
-    /// loads never became vector loads — and this form well below one.
-    ///
-    /// **The unsafe region is deliberate and is the whole of it.** The spans
-    /// arrive already narrowed to exactly the terms to sum, `count` is below
-    /// both extents by construction, and the pointer is used only for
-    /// `loadUnaligned` at offsets strictly inside it. This is the one place in
-    /// the package where the bounds check itself, rather than the work it
-    /// guards, was the measured cost.
-    ///
-    /// **This reassociates, and that is a bounded choice.** Floating point
-    /// addition is not associative, so summing in sixteen interleaved lanes is
-    /// not the strict left-to-right sum. It differs by a few units in the last
-    /// place, in the direction of *better* accuracy — shorter chains accumulate
-    /// less rounding — and it is what every vectorised dot product this engine
-    /// is compared against already does. The gate is that greedy output over a
-    /// whole model is unchanged, which is checked, not argued.
-    ///
-    /// The cascade combines lanes before the narrower loops run, so the order
-    /// depends only on `count` and the same inputs always give the same bits.
-    ///
-    /// - Complexity: O(*count*).
+    /// The engine's single hottest loop (27M terms/token at 795 cached positions). Four independent 4-wide accumulators, unrolled: width alone (one SIMD4 lane) leaves 3/4 of it idle, latency alone (one accumulator) serialises each multiply-add — fixing only one measured almost nothing; measured 2.8 cycles/term scalar against below 1 here.
+    /// Reassociates (16 interleaved lanes, not left-to-right) rather than the strict sum — differs by a few ULPs, always toward better accuracy, and greedy output over a whole model is unchanged, which is checked, not argued; the `unsafe` loads stay in bounds because `count` is below both spans' extents by construction.
     @inline(__always)
     static func dot(_ left: Span<Float>, _ right: Span<Float>) -> Float {
         let count = Swift.min(left.count, right.count)
@@ -239,16 +146,7 @@ extension TransformerLayer {
         }
     }
 
-    /// Turns one head's scores into attention weights.
-    ///
-    /// Both of the terms a checkpoint can put on the logits ride on this call
-    /// and neither is visible in its output. `scale` carries YaRN's temperature
-    /// beside the usual `1/sqrt(d)`; ``TransformerLayer/attentionSoftcap``
-    /// carries Gemma 2's `tanh` squash, which the softmax has to apply because
-    /// it belongs between the scores and their maximum and there is nowhere
-    /// else it can go.
-    ///
-    /// - Complexity: O(*tokens* · *length*).
+    /// `scale` carries YaRN's temperature beside the usual `1/sqrt(d)`; `attentionSoftcap` carries Gemma 2's `tanh` squash, which must be applied inside the softmax — it belongs between the scores and their maximum, and there's nowhere else it can go.
     private func weightScores(
         _ scores: MutableTensor, into weighted: inout MutableTensor, scale: Float,
         causalOffset: Int

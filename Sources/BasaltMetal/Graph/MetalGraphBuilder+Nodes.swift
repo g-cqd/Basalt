@@ -2,36 +2,12 @@ import BasaltCore
 import Foundation
 import Metal
 
-/// Exactly which kernel each ``GraphOperation`` becomes, and with what
-/// parameters.
-///
-/// The counterpart of `MILLowering+Operations.swift` for this backend, and the
-/// same discipline applies: every refusal names the node and what about it could
-/// not be lowered, because the planner reads a refusal as a request to split and
-/// whoever reads the log next wants to know whether that is permanent.
-///
-/// **Nothing here reads a token count.** Every node's geometry comes from its
-/// declared shape — a normalisation's `rowCount` from the outer extent, an
-/// elementwise `count` from the element count — so one lowering serves a decode
-/// step and a prompt chunk with no special case. The two places a width was ever
-/// assumed are handled where they are named: a projection, which changes
-/// roofline above one position and is in
-/// ``MetalGraphBuilder/emitMatmul(_:residual:)``, and a broadcast bias, which
-/// arrives as ``GraphAttributes/rowLength`` rather than being inferred from two
-/// operand sizes that only coincide at one token.
+/// Exactly which kernel each ``GraphOperation`` becomes, and with what parameters.
 extension MetalGraphBuilder {
-    /// Threadgroup width every fused kernel runs at, and the simdgroup count the
-    /// attention kernel carves its scratch by.
+    /// Threadgroup width every fused kernel runs at, and the simdgroup count the attention kernel carves its scratch by.
     static let threadsPerThreadgroup = 256
     static let simdgroupsPerThreadgroup = 8
 
-    /// - Parameters:
-    ///   - fold: what ``MetalGraphFusion`` decided this node's launch also
-    ///     computes, or `nil` for a node emitted on its own.
-    ///   - absorbing: the nodes that fold names, in the order it names them.
-    ///     One for every kind but ``MetalGraphFusion/Fold/Kind/gatedProjection``,
-    ///     which takes the activation and then the multiply.
-    /// - Complexity: O(1) steps per node — one, or three for attention.
     mutating func emit(
         _ node: GraphNode, fold: MetalGraphFusion.Fold.Kind? = nil,
         absorbing absorbed: [GraphNode] = []
@@ -67,16 +43,7 @@ extension MetalGraphBuilder {
         }
     }
 
-    /// Which of a projection's absorbed nodes is its normalisation and which is
-    /// the addend its accumulator takes before it stores.
-    ///
-    /// **Read off the kind and checked for arity**, rather than off the
-    /// operations of what was absorbed. A fold's kind names a shape and the
-    /// shape says how many nodes there are; a plan whose kind and node list
-    /// disagree is a lowering bug, and the one it would produce here — a
-    /// normalisation read as an addend — is fluent text rather than a crash.
-    ///
-    /// - Complexity: O(1).
+    /// Which of a projection's absorbed nodes is its normalisation and which is the addend; a kind/node-list mismatch here is silently wrong output, not a crash.
     private func projectionEpilogue(
         _ kind: MetalGraphFusion.Fold.Kind?, _ absorbed: [GraphNode], of node: GraphNode
     ) throws(EngineError) -> (normalisation: GraphNode?, addend: GraphNode?) {
@@ -97,9 +64,7 @@ extension MetalGraphBuilder {
             try expect(1)
             return (absorbed[0], nil)
         case .normalisedBiasedProjection:
-            // Graph order, which ``MetalGraphFusion/Fold/absorbed`` guarantees is
-            // ascending: the normalisation stands before the projection and the
-            // bias after it, so the two are never the same way round.
+            // Absorption is ascending graph order — normalisation then bias, never swapped — so a mismatch here is silently wrong, not a crash.
             try expect(2)
             return (absorbed[0], absorbed[1])
         default:
@@ -107,9 +72,6 @@ extension MetalGraphBuilder {
         }
     }
 
-    // MARK: - Elementwise and normalisation
-
-    /// - Complexity: O(1) to encode.
     private mutating func emitNorm(_ node: GraphNode) throws(EngineError) {
         guard node.inputs.count == 1 || node.inputs.count == 2 else {
             throw refusal("rmsNorm \(node.output.name) takes an activation and an optional gain")
@@ -153,15 +115,7 @@ extension MetalGraphBuilder {
                 writes: [.buffer(output)]))
     }
 
-    /// A residual add and the normalisation that reads its sum, as one launch.
-    ///
-    /// Both destinations are allocated and both are declared in ``writes``: the
-    /// sum is a value the graph names and later reads, and a step that writes a
-    /// buffer without saying so is a race whose output is fluent. See
-    /// ``MetalGraphStep/writes``.
-    ///
-    /// - Parameter normalisedBy: the `rmsNorm` node folded into this one.
-    /// - Complexity: O(1) to encode; one materialised gain.
+    /// One launch producing both the residual sum and its normalisation; both must be declared in `writes`, or an undeclared write races silently.
     private mutating func emitResidualNorm(
         _ node: GraphNode, normalisedBy norm: GraphNode
     ) throws(EngineError) {
@@ -189,9 +143,6 @@ extension MetalGraphBuilder {
             gain = MetalGraphStep.Binding(.buffer(try materialise(view)), at: 1)
             hasGain = 1
         }
-        // The sum first, because it is the earlier value: allocating in graph
-        // order keeps the pool's assignment reproducible between two runs of the
-        // same compiler.
         let narrow = narrowing.isNarrow(norm.output.name)
         let sum = try activation(node.output)
         let normalised = try activation(norm.output)
@@ -213,10 +164,7 @@ extension MetalGraphBuilder {
                 writes: [.buffer(sum), .buffer(normalised)]))
     }
 
-    /// An activation, alone or multiplied by the value the node after it gates
-    /// it with.
-    ///
-    /// - Complexity: O(1) to encode.
+    /// An activation, alone or multiplied by the value the node after it gates it with.
     private mutating func emitActivation(
         _ node: GraphNode, _ mode: ElementwiseParams.Mode, gated: GraphNode?
     ) throws(EngineError) {
@@ -251,14 +199,10 @@ extension MetalGraphBuilder {
                 writes: [.buffer(output)]))
     }
 
-    /// The gated counterpart of a pointwise activation.
-    ///
-    /// - Complexity: O(1).
     private static func gatedMode(of mode: ElementwiseParams.Mode) -> ElementwiseParams.Mode {
         mode == .gelu ? .geluGated : .siluGated
     }
 
-    /// - Complexity: O(1) to encode.
     private mutating func emitElementwise(
         _ node: GraphNode, _ mode: ElementwiseParams.Mode, operands: Int
     ) throws(EngineError) {
@@ -277,9 +221,6 @@ extension MetalGraphBuilder {
         var right = left.at(1)
         if operands == 2 {
             let name = node.inputs[1]
-            // A projection bias arrives as a constant, and is the only operand
-            // that may be narrower than the output; every other binary operand
-            // is an activation this region already wrote, at the full width.
             if let view = constants[name] {
                 guard view.elementCount == rowLength else {
                     throw EngineError.shapeMismatch(
@@ -310,9 +251,6 @@ extension MetalGraphBuilder {
                 writes: [.buffer(output)]))
     }
 
-    // MARK: - Rotation
-
-    /// - Complexity: O(1) to encode.
     private mutating func emitRope(_ node: GraphNode) throws(EngineError) {
         guard node.inputs.count == 3 else {
             throw refusal(

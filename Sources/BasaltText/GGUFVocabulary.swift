@@ -1,39 +1,18 @@
 import BasaltCore
 
-/// A GGUF file's whole vocabulary, read out of the header it was left in.
-///
-/// The loader deliberately does not copy these tables out of ``ModelMetadata``
-/// — a 262,144-entry vocabulary with half a million merges is a hundred
-/// megabytes of `String` and a caller that only wants the model's shape should
-/// not pay for it — so this is the one place that does, and it does it once,
-/// when a caller has asked for a tokenizer.
-///
-/// Every field is read strictly. A merge table that is present but holds a
-/// three-part entry, a score list of a different length from the vocabulary, a
-/// token type outside the enum: each is a refusal naming the table, not a
-/// silent truncation to the shorter of the two.
 struct GGUFVocabulary: Sendable {
-    /// Which family, already checked against what this module implements.
     let model: GGUFTokenizerModel
 
-    /// The name of the split rule, or ``GGUFPreTokenizer/defaultName``.
     let preTokenizerName: String
 
-    /// The vocabulary, in id order.
     let tokens: [String]
 
-    /// Ranked merges as ordered pairs. Empty for a vocabulary that ships none.
     let merges: [(String, String)]
 
-    /// Entries in `tokenizer.ggml.merges` that hold no separator and so name no
-    /// pair. Kept as a number rather than refused; see ``merges(in:)``.
     let degenerateMergeCount: Int
 
-    /// SentencePiece scores, in id order, or `nil` when the file omits them.
     let scores: [Float]?
 
-    /// Per-token classification, in id order. Defaults to ``GGUFTokenType/normal``
-    /// for a file that omits the table.
     let tokenTypes: [GGUFTokenType]
 
     let beginOfSequence: Int?
@@ -41,25 +20,16 @@ struct GGUFVocabulary: Sendable {
     let padding: Int?
     let unknown: Int?
 
-    /// Ids the file names as ending a turn or a message but not as *the* EOS —
-    /// `tokenizer.ggml.eot_token_id`, `.eom_token_id`, `.eog_token_id`.
     let additionalTerminators: Set<Int>
 
     let prependsBeginOfSequence: Bool
     let appendsEndOfSequence: Bool
 
-    /// Whether a SentencePiece vocabulary prefixes text with a space before
-    /// encoding. `tokenizer.ggml.add_space_prefix`, which llama.cpp defaults to
-    /// true and Gemma turns off.
+    /// `tokenizer.ggml.add_space_prefix`: llama.cpp defaults this true for SentencePiece, Gemma turns it off.
     let prefixesSpace: Bool
 
     let chatTemplate: String?
 
-    /// - Throws: ``TokenizerError/missingVocabulary(key:)`` when a table the
-    ///   family needs is absent, ``TokenizerError/malformedVocabulary(_:)``
-    ///   when one is present and wrong, or the refusals from
-    ///   ``GGUFTokenizerModel/named(_:)``.
-    /// - Complexity: O(*n*) in vocabulary entries and merges.
     init(metadata: ModelMetadata) throws(TokenizerError) {
         guard let name = metadata[Key.model]?.stringValue else {
             throw TokenizerError.missingVocabulary(key: Key.model)
@@ -87,9 +57,7 @@ struct GGUFVocabulary: Sendable {
         unknown = metadata[Key.unknown]?.intValue
         additionalTerminators = Set(Key.additionalTerminators.compactMap { metadata[$0]?.intValue })
 
-        // llama.cpp's defaults, which differ per family: a SentencePiece
-        // vocabulary begins a sequence with BOS and prefixes a space unless the
-        // file says otherwise, and a byte-level one does neither.
+        // llama.cpp's defaults: SentencePiece begins with BOS and prefixes a space unless stated otherwise; byte-level does neither.
         let isSentencePiece = model == .sentencePiece
         prependsBeginOfSequence =
             metadata[Key.addBeginOfSequence]?.boolValue ?? isSentencePiece
@@ -99,9 +67,6 @@ struct GGUFVocabulary: Sendable {
         chatTemplate = metadata[Key.chatTemplate]?.stringValue
     }
 
-    /// Ids whose text is markup.
-    ///
-    /// - Complexity: O(*n*) in vocabulary entries.
     var controlIdentifiers: Set<Int> {
         var identifiers: Set<Int> = []
         for (identifier, type) in tokenTypes.enumerated() where type.isControl {
@@ -110,9 +75,6 @@ struct GGUFVocabulary: Sendable {
         return identifiers
     }
 
-    /// Ids spelled literally rather than in ``PieceEncoding``'s alphabet.
-    ///
-    /// - Complexity: O(*n*) in vocabulary entries.
     var literalIdentifiers: Set<Int> {
         var identifiers: Set<Int> = []
         for (identifier, type) in tokenTypes.enumerated() where type.isLiteral {
@@ -121,30 +83,8 @@ struct GGUFVocabulary: Sendable {
         return identifiers
     }
 
-    /// Splits `tokenizer.ggml.merges`, whose entries are `"left right"`.
-    ///
-    /// Two details, both of which produce a wrong or refused vocabulary if
-    /// missed.
-    ///
-    /// The split runs over *bytes*, not `Character`s. Gemma 4's table contains
-    /// `"▁ह ै"`, whose right-hand piece begins with a Devanagari combining vowel
-    /// sign; Swift joins that mark to the preceding space into one grapheme
-    /// cluster, so a search for the `Character` `" "` finds nothing and the
-    /// merge looks malformed. llama.cpp splits on the byte, and so does this.
-    ///
-    /// The search starts one byte in, not at zero, because a piece may itself
-    /// be a single space and `"  x"` must split into `" "` and `"x"`.
-    ///
-    /// An entry with no separator at all is dropped rather than refused, and
-    /// counted. That is a deliberate exception to this module's refuse-don't-
-    /// guess rule, taken because llama.cpp — the implementation that defines
-    /// what a GGUF file means — records such an entry as the pair `("", "")`,
-    /// which can never match anything. Dropping it is the same behaviour: the
-    /// remaining merges keep their relative order, which is all a rank is.
-    /// Refusing instead would reject a 262,144-entry vocabulary over four
-    /// malformed rows out of half a million, on a file the reference loads.
-    ///
-    /// - Complexity: O(*n*) in merge bytes.
+    /// Splits on bytes, not `Character`s: Gemma 4's `"▁ह ै"` has a combining vowel sign that Swift joins to the preceding space into one grapheme cluster, so a `Character` search for `" "` finds nothing — llama.cpp splits on the byte, and so does this; the search starts one byte in because a piece may itself be a single space (`"  x"` → `" "` + `"x"`).
+    /// An entry with no separator is dropped, not refused: llama.cpp records it as the pair `("", "")`, which can never match anything, so dropping it (rather than refusing a 262,144-entry vocabulary over four bad rows) reproduces the same behavior.
     private static func merges(
         in metadata: ModelMetadata
     ) -> (merges: [(String, String)], degenerate: Int) {
@@ -167,7 +107,6 @@ struct GGUFVocabulary: Sendable {
         return (merges, degenerate)
     }
 
-    /// - Complexity: O(*n*) in vocabulary entries.
     private static func scores(
         in metadata: ModelMetadata, vocabularySize: Int
     ) throws(TokenizerError) -> [Float]? {
@@ -187,7 +126,6 @@ struct GGUFVocabulary: Sendable {
         return scores
     }
 
-    /// - Complexity: O(*n*) in vocabulary entries.
     private static func tokenTypes(
         in metadata: ModelMetadata, vocabularySize: Int
     ) throws(TokenizerError) -> [GGUFTokenType] {
@@ -198,13 +136,10 @@ struct GGUFVocabulary: Sendable {
             throw TokenizerError.malformedVocabulary(
                 "\(Key.tokenTypes) has \(raw.count) entries against \(vocabularySize) tokens")
         }
-        // An unknown type reads as `undefined`, which is treated as text. A
-        // refusal here would reject a whole checkpoint over one slot that a
-        // newer converter labelled in a way this build has not learned.
+        // Unknown types read as .undefined (treated as text) rather than refused, so one unlabeled slot from a newer converter doesn't reject the whole checkpoint.
         return raw.map { GGUFTokenType(rawValue: Int32(truncatingIfNeeded: $0)) ?? .undefined }
     }
 
-    /// The keys llama.cpp writes, spelled once.
     enum Key {
         static let model = "tokenizer.ggml.model"
         static let pre = "tokenizer.ggml.pre"

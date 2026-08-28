@@ -1,25 +1,8 @@
 import BasaltCore
 import Metal
 
-/// The host half of the device cache: the two ``KeyValueCache`` methods a caller
-/// that is *not* a compiled region uses.
-///
-/// Both exist so that one cache serves both paths. Prefill runs the
-/// per-operation path — where 211 round trips are 4% of the wall time rather
-/// than 95% — and fills the cache through ``append(keys:values:layer:tokenCount:)``
-/// from the host; the compiled decode region then appends to the same buffers on
-/// the device. And ``read(_:layer:head:into:)`` is what makes this type
-/// checkable at all: it is the only way to compare a device cache against
-/// ``InMemoryKeyValueCache`` element for element.
-///
-/// Neither is on the decode path, which is why neither is optimised. The device
-/// cache's whole purpose is that a decode step never calls them.
+/// The host-side append/read methods a caller that is not a compiled region uses; neither is on the decode path, so neither is optimised.
 extension MetalKeyValueCache {
-    /// Appends one step's keys and values, from the host.
-    ///
-    /// - Complexity: O(*tokenCount* · *kvHeads* · *headDim*). Nothing is
-    ///   allocated in the cache; the two `materialisedFloat32` copies are the
-    ///   caller's operands being widened.
     public func append(
         keys: TensorView, values: TensorView, layer: Int, tokenCount: Int
     ) throws(EngineError) {
@@ -45,17 +28,7 @@ extension MetalKeyValueCache {
         commit(layer: layer, tokenCount: tokenCount)
     }
 
-    /// Reads one head's plane, oldest position first, in the layout
-    /// ``KeyValueCache`` documents.
-    ///
-    /// Keys come out as they are stored. **Values are transposed here**, from the
-    /// position-major layout the attention kernel wants into the element-major
-    /// one the protocol promises. That transpose is the price of the layout
-    /// choice and it is paid on the path that does not matter: at 795 positions
-    /// and three key/value heads a whole prefill's reads measured 0.2% of its
-    /// wall time.
-    ///
-    /// - Complexity: O(*length* · *headDim*).
+    /// Values are transposed here from the position-major storage layout into the element-major layout the protocol promises; keys come out as stored.
     public func read(
         _ plane: KeyValuePlane, layer: Int, head: Int, into destination: inout MutableTensor
     ) throws(EngineError) {
@@ -71,8 +44,6 @@ extension MetalKeyValueCache {
                 expected: [needed], actual: [destination.elementCount])
         }
         guard resident > 0 else { return }
-        // The oldest resident position: slot zero until a rolling window has
-        // wrapped, and the seam elsewhere afterwards.
         let start = oldestSlot(ofLayer: layer, resident: resident)
         switch elementType {
         case .float16:
@@ -84,23 +55,11 @@ extension MetalKeyValueCache {
         }
     }
 
-    /// Ring slot of the oldest resident position of `layer`.
-    ///
-    /// - Complexity: O(1).
     private func oldestSlot(ofLayer layer: Int, resident: Int) -> Int {
-        // `plan(layer:tokenCount:)` reports the same quantity for the step it is
-        // about to take; this is the same arithmetic against what is there now.
         (nextSlot(ofLayer: layer) + shape.capacity - resident) % shape.capacity
     }
 
-    // MARK: - Element access
-
-    /// Writes one step into both planes, wrapping at the end of the ring.
-    ///
-    /// Both planes share one offset, which is the whole benefit of storing values
-    /// position-major: one index expression, two stores.
-    ///
-    /// - Complexity: O(*tokenCount* · *kvHeads* · *headDim*).
+    /// Both planes share one offset — the benefit of storing values position-major: one index expression, two stores.
     private func scatter<Element: BinaryFloatingPoint>(
         _ keys: [Float], _ values: [Float], as: Element.Type, layer: Int, tokenCount: Int,
         startSlot: Int
@@ -123,9 +82,6 @@ extension MetalKeyValueCache {
         }
     }
 
-    /// Copies one head's plane out, unwrapping the ring.
-    ///
-    /// - Complexity: O(*length* · *headDim*).
     private func gather<Element: BinaryFloatingPoint>(
         _ plane: KeyValuePlane, as: Element.Type, layer: Int, head: Int, start: Int, length: Int,
         into destination: inout MutableTensor
@@ -141,10 +97,9 @@ extension MetalKeyValueCache {
                     for element in 0..<dimension {
                         let value = Float(unsafe source[base + element])
                         switch plane {
-                        // `[position][element]`, which is how it is stored.
+                        // [position][element], as stored.
                         case .keys: out[position * dimension + element] = value
-                        // `[element][position]`, which is what the protocol
-                        // promises and what a host reduction contracts over.
+                        // [element][position], per the protocol.
                         case .values: out[element * length + position] = value
                         }
                     }
@@ -153,14 +108,7 @@ extension MetalKeyValueCache {
         }
     }
 
-    /// Borrows both planes as typed buffers.
-    ///
-    /// The one unsafe seam in this file. `storageModeShared` means the pointer is
-    /// the same memory the GPU addresses, and every caller here runs either under
-    /// the cache's own lock or after a `waitUntilCompleted`, so no write races a
-    /// kernel.
-    ///
-    /// - Complexity: O(1) to establish.
+    /// The one unsafe seam in this file: storageModeShared aliases GPU memory directly, and every caller here runs under the cache's lock or after waitUntilCompleted, so nothing races a kernel.
     private func withPlanes<Element, R>(
         as: Element.Type, _ body: (UnsafeMutableBufferPointer<Element>,
             UnsafeMutableBufferPointer<Element>) -> R

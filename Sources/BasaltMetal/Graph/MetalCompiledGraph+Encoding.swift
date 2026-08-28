@@ -3,19 +3,8 @@ import Foundation
 import Metal
 
 /// The per-step encoding, and the two copies at the region's boundary.
-///
-/// Everything here runs about 540 times per token inside one command buffer, so
-/// it is written to do the least a dispatch can be given: a pipeline, the
-/// buffers the kernel declares, one small constant, and a threadgroup count that
-/// was computed at compile time.
 extension MetalCompiledGraph {
-    /// The two cache planes and the element type that selects a kernel,
-    /// resolved once for a whole submission.
-    ///
-    /// A cache is a per-call argument, so these are the only three things a step
-    /// cannot have resolved at compile time — and they are the same three for
-    /// every step of one submission. Reading them once turns what was a branch
-    /// and two optional-chained property loads per binding into a register.
+    /// The two cache planes and element type that select a kernel, resolved once per submission since a cache is a per-call argument.
     struct Residency {
         let keys: (any MTLBuffer)?
         let values: (any MTLBuffer)?
@@ -30,20 +19,9 @@ extension MetalCompiledGraph {
         }
     }
 
-    /// Encodes one step.
+    /// Encodes one step from state already resolved at compile time; the ring state a token decides must already be written into the constant table by `patch(plans:capacity:)` before this runs, or it reads stale state.
     ///
-    /// Reads exactly one array element. Everything it needs — the pipeline
-    /// object, each binding's buffer, the scratch length, where its constant
-    /// lives, the threadgroup geometry — was resolved when the region was
-    /// compiled; see ``MetalStepEncoding``. The ring state a token decides was
-    /// written into the constant table by ``patch(plans:capacity:)`` before any
-    /// of this ran.
-    ///
-    /// - Parameter constants: the table this step's payload lives in, or `nil`
-    ///   for the region's own. A chained submission has its own, holding N sets
-    ///   of every constant a step differs on between one chained step and the
-    ///   next.
-    /// - Complexity: O(*bindings*), which is at most six.
+    /// - Parameter constants: nil for the region's own table, or a chained submission's table holding N sets of every constant that differs per chained step.
     func encode(
         _ index: Int, on encoder: any MTLComputeCommandEncoder, residency: Residency,
         using plan: [MetalStepEncoding]? = nil, constants table: (any MTLBuffer)? = nil
@@ -78,19 +56,6 @@ extension MetalCompiledGraph {
             encoding.threadgroups, threadsPerThreadgroup: encoding.threadsPerThreadgroup)
     }
 
-    // MARK: - The boundary
-
-    /// Copies every per-token input into its device buffer.
-    ///
-    /// Copied rather than wrapped, and the asymmetry with the weights is the
-    /// same one the per-operation path already makes: weights are megabytes read
-    /// every token and are wrapped once, while these five values are a few
-    /// kilobytes whose copy is unmeasurable and which arrive in whatever
-    /// `MutableTensor` the caller happens to hold.
-    ///
-    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` for a missing or
-    ///   mis-sized value.
-    /// - Complexity: O(*bytes*), a few kilobytes per token.
     func stage(_ inputs: [String: TensorView]) throws(EngineError) {
         for input in program.inputs {
             guard let view = inputs[input.name] else {
@@ -109,10 +74,6 @@ extension MetalCompiledGraph {
         }
     }
 
-    /// Copies one output buffer back into the caller's storage.
-    ///
-    /// - Complexity: O(*bytes*) — 196 KB for a logit row, measured under a
-    ///   microsecond.
     func read(_ index: Int, into tensor: inout MutableTensor) {
         let source = program.buffers[index].buffer
         let byteCount = tensor.bytes.count

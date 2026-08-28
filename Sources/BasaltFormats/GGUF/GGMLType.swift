@@ -1,23 +1,7 @@
 import BasaltCore
 
-/// The `ggml_type` tag a GGUF tensor descriptor carries.
-///
-/// Only the tags this engine can actually decode are named. An unnamed tag is
-/// not a parse failure — the header still reads, and a caller may only want the
-/// architecture — so the raw value survives in ``GGMLType/unsupported(_:)`` and
-/// the failure happens when someone asks for that tensor's weights. A model
-/// that uses an unimplemented packing for one tensor and a known one for the
-/// rest is then diagnosable rather than opaque.
-///
-/// Four of the i-quants are here and three are not, and the line between them
-/// is which ones a checkpoint on this machine actually contains. `IQ2_S`,
-/// `IQ3_XXS`, `IQ3_S` and `IQ4_XS` are the packings an `IQ2_M` mix is built
-/// from — the label names a *recipe*, not a `ggml_type`, and no type of that
-/// name exists — so a file labelled `IQ2_M` needs all four plus `Q3_K` and
-/// `Q4_K` before a single tensor of it can be read. `IQ2_XXS`, `IQ2_XS` and
-/// `IQ1_S`/`IQ1_M` remain sized-but-undecoded for the same reason the whole
-/// family used to be: nothing here needs them yet, and an unimplemented tag is
-/// diagnosable rather than silent.
+/// An unnamed `ggml_type` is not a parse failure — the header still reads — so it survives as ``GGMLType/unknown(_:)`` and decoding fails only when that tensor's weights are read.
+/// `IQ2_M` names a recipe, not a `ggml_type`: decoding it needs `IQ2_S`, `IQ3_XXS`, `IQ3_S`, `IQ4_XS`, `Q3_K` and `Q4_K` together, which is why exactly those four i-quants are cases here.
 public enum GGMLType: Sendable, Hashable {
     case f32
     case f16
@@ -36,20 +20,11 @@ public enum GGMLType: Sendable, Hashable {
     case iq2_S
     case iq4_XS
 
-    /// A tag whose block *size* is known but whose decoding is not
-    /// implemented — the i-quants and the odd corners of `ggml.h`.
     case known(tag: UInt32, name: String, blockElements: Int, blockBytes: Int)
 
-    /// A tag this build has never heard of.
     case unknown(UInt32)
 
-    /// - Parameter raw: the `ggml_type` enumerator as written in the file.
-    ///
-    /// The legacy 32-weight types are not optional extras. A file named
-    /// `Q4_0` mixes `Q4_1` into its token embedding and a `Q5_K_M` mixes
-    /// `Q5_1`, so a loader that implements only the type on the label cannot
-    /// read files carrying that label — which is exactly what the first run
-    /// against the real fixtures showed.
+    /// A file labelled `Q4_0` mixes `Q4_1` into its token embedding, and `Q5_K_M` mixes in `Q5_1` — a loader implementing only the label's own type cannot read files carrying that label.
     public init(raw: UInt32) {
         switch raw {
         case 0: self = .f32
@@ -77,16 +52,7 @@ public enum GGMLType: Sendable, Hashable {
         }
     }
 
-    /// Block geometry for the types this build can *measure* but not decode.
-    ///
-    /// Having the sizes is what keeps a file with one exotic tensor loadable:
-    /// offsets stay verifiable, every other tensor stays readable, and the
-    /// failure moves to the moment someone asks for that tensor's values.
-    ///
-    /// The remaining i-quants are absent by choice, not oversight: the two-bit
-    /// pair and the one-bit pair index lattices this build does not carry, and
-    /// no checkpoint here uses them. Sizing them keeps such a file loadable and
-    /// moves the failure to whoever asks for that tensor's values.
+    /// Sizes (not decoders) for types this build can measure but not read — without them a file with one exotic tensor could not even have its later tensor offsets verified.
     private static let knownSizes: [UInt32: (String, Int, Int)] = [
         9: ("ggml_type 9 (Q8_1)", 32, 36),
         10: ("ggml_type 10 (Q2_K)", 256, 84),
@@ -103,7 +69,6 @@ public enum GGMLType: Sendable, Hashable {
         29: ("ggml_type 29 (IQ1_M)", 256, 56),
     ]
 
-    /// The tag as written in the file.
     public var rawTag: UInt32 {
         switch self {
         case .f32: 0
@@ -127,11 +92,7 @@ public enum GGMLType: Sendable, Hashable {
         }
     }
 
-    /// The engine's packing description.
-    ///
-    /// - Throws: ``EngineError/unsupportedQuantisation(_:)`` only for a tag
-    ///   whose *size* is unknown, since without that the file's own offsets
-    ///   cannot be checked and nothing after this tensor can be trusted.
+    /// Throws only when the tag's size is unknown — without it the file's offsets can't be checked and nothing after this tensor can be trusted.
     public func quantisation() throws(EngineError) -> QuantisationScheme {
         switch self {
         case .f32: .none(.float32)

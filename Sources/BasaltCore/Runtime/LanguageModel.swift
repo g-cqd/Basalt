@@ -1,129 +1,36 @@
 import func Foundation.tanhf
 
-/// A whole decoder-only transformer: token identifiers in, logits out.
-///
-/// **Why this exists as a type.** ``TransformerLayer`` is enough to check that
-/// the stack is arithmetically right, and not enough to measure anything: a
-/// token rate is a property of the model, not of a block, and speculation is a
-/// claim about *distributions over the vocabulary*, which only exist once the
-/// output projection has run. Everything this engine wants to prove about decode
-/// needs the whole forward pass, so the whole forward pass is a type.
-///
-/// It owns no arithmetic of its own. The embedding is a row gather, the blocks
-/// are ``TransformerLayer``, and the head is one more
-/// ``MatrixMultiplyRequest`` through the same dispatcher — so the model is
-/// format-blind and backend-blind for exactly the reasons its parts are.
-///
-/// ### Tied embeddings are the normal case, not an exception
-/// A model that reuses its embedding matrix as its output projection has no
-/// `output.weight` tensor at all, so the difference surfaces as a *missing
-/// tensor* rather than as bad output. It is resolved once, here, by what the
-/// metadata declares and by presence, and never again.
-///
-/// The transpose the tying implies costs nothing, and it is worth saying why.
-/// The embedding table is stored as one row of `embeddingDimension` per token,
-/// and ``MatrixMultiplyRequest`` documents the engine's weight layout as `n` rows
-/// of `k` computing `C = A · Bᵀ`. Those are the same layout: the table read as a
-/// projection *is* its own transpose. So a tied head is the embedding tensor
-/// handed to the same GEMM, with no repacking and no second copy of a matrix
-/// that at 49152 by 576 is 28.3M weights. The layout is checked at construction
-/// rather than assumed, because a converter that stored it the other way round
-/// would produce a plausible logit row of the wrong width or, worse, the right
-/// width and the wrong values.
-///
-/// ### Concurrency
-/// A `Sendable` value holding immutable weights and a dispatcher. Two tasks may
-/// call ``forward(tokens:positions:cache:scratch:)`` at once provided they pass
-/// different caches — the mutable state of a generation lives entirely in the
-/// cache, which is what lets a draft model and a target model be two values of
-/// this type sharing nothing.
+/// A whole decoder-only transformer: token identifiers in, logits out. `Sendable`: two tasks may call `forward` at once provided they pass different caches, since a generation's only mutable state lives in the cache.
 public struct LanguageModel: Sendable {
-    /// The model's shape, for a caller sizing a cache or a budget.
     public let architecture: ArchitectureMetadata
 
-    /// What the runtime decided it could honour about this checkpoint.
     public let support: ArchitectureSupport
 
     let weights: ModelWeights
     let dispatcher: BackendDispatcher
     private let layers: [TransformerLayer]
 
-    /// `[embeddingDimension, vocabularySize]`, one row per token.
     let embeddingName: String
 
-    /// The gain of the normalisation that precedes the head.
     let outputNormName: String
 
-    /// The head's weights — the embedding matrix itself when the model ties
-    /// them.
     let outputName: String
 
-    /// The whole decode step compiled into one region, or `nil` when the model
-    /// is running one operation at a time.
-    ///
-    /// Set by ``preparingDecode(over:)`` and readable so a caller can say which
-    /// path it got without a profiler. Absent is not a failure: it is the state
-    /// every model is constructed in, and the state a checkpoint or a machine
-    /// that cannot be compiled stays in.
+    /// The whole decode step compiled into one region, or `nil` when running one operation at a time — `nil` is not a failure, just the default/fallback state.
     public internal(set) var compiledDecoder: CompiledDecoder?
 
-    /// A compiled region per prompt-chunk width, keyed by the positions it runs.
-    ///
-    /// Keyed rather than singular because a region's geometry is resolved when
-    /// it is compiled, so a 795-token prompt fed in chunks of 512 needs two —
-    /// one at 512 and one at 283. Set by ``preparingPrefill(widths:over:)`` and
-    /// readable for the same reason ``compiledDecoder`` is: a caller should be
-    /// able to say which path it got without a profiler.
+    /// A compiled region per prompt-chunk width, keyed by width because a region's geometry (and thus which widths need their own) is resolved when it compiles.
     public internal(set) var compiledPrefills: [Int: CompiledPrefill] = [:]
 
-    /// Whether the head and the embedding are the same tensor, which is worth
-    /// reporting: it halves what a caller must budget for the output projection
-    /// and it is the difference a "missing" `output.weight` actually means.
+    /// Whether the head and embedding are the same tensor — halves the memory budget for the output projection when true, and is what a "missing" `output.weight` actually means.
     public var tiesWordEmbeddings: Bool { outputName == embeddingName }
 
-    /// Candidate spellings for the three tensors outside the blocks, most
-    /// specific first. Resolved by presence rather than by
-    /// ``ModelWeights/format``, for the same reason ``LayerTensorNames`` is: a
-    /// converter that mixes conventions then still loads.
     private static let conventions: [(embedding: String, norm: String, head: String)] = [
         ("token_embd.weight", "output_norm.weight", "output.weight"),
         ("model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"),
     ]
 
-    /// Resolves every tensor the model needs and builds its blocks.
-    ///
-    /// Everything is resolved up front rather than per token: a missing tensor
-    /// must fail before a generation starts, not thirty tokens into one with the
-    /// user's cache already half full. The same is true of the architectural
-    /// refusals — a checkpoint this runtime cannot honour is refused here, with
-    /// the feature named.
-    ///
-    /// - Parameters:
-    ///   - layerCount: how many of the checkpoint's blocks to run, counted from
-    ///     the first. `nil` runs all of them, which is the only configuration
-    ///     that computes what the checkpoint means.
-    ///
-    ///     A prefix is offered for one reason: it is how a draft model is built
-    ///     when no smaller checkpoint sharing the vocabulary exists. Speculation
-    ///     needs a *cheap* proposer, not a correct one — every proposal is
-    ///     verified against the full model and a wrong one is discarded — so a
-    ///     truncated stack is a legitimate draft in a way it is never a
-    ///     legitimate model. Anything else built on a prefix is reading the
-    ///     residual stream half way through and calling it an answer.
-    ///   - scaling: the RoPE scaling to use, overriding the checkpoint's own
-    ///     declaration. The escape hatch for a header whose `rope_scaling`
-    ///     object did not survive its loader: the runtime refuses to guess, and
-    ///     this is how a caller that knows tells it.
-    /// - Throws: ``EngineError/missingTensor(name:)`` when the embedding or the
-    ///   final normalisation is absent under either convention,
-    ///   ``EngineError/shapeMismatch(expected:actual:)`` when the embedding
-    ///   table is not `vocabularySize` rows of `embeddingDimension`,
-    ///   ``EngineError/unsupportedArchitecture(feature:detail:)`` naming a term
-    ///   the forward pass does not compute, or
-    ///   ``EngineError/invalidShape(dimensions:)`` for a layer count outside
-    ///   `1 ... architecture.layerCount`.
-    /// - Complexity: O(*layers*) dictionary lookups. No tensor bytes are
-    ///   touched, so this stays a header-only operation on a mapped file.
+    /// `layerCount` under the checkpoint's own count only makes sense for a speculative draft model: every proposal is reverified by the full model, so a truncated stack is a legitimate proposer but never a legitimate answer.
     public init(
         weights: ModelWeights, dispatcher: BackendDispatcher, layerCount: Int? = nil,
         scaling: RotaryScaling? = nil
@@ -145,21 +52,7 @@ public struct LanguageModel: Sendable {
         guard weights.contains(convention.norm) else {
             throw EngineError.missingTensor(name: convention.norm)
         }
-        // Two independent signals, and both are needed.
-        //
-        // The head's *absence* says the embeddings are tied in both conventions:
-        // llama.cpp emits no `output.weight` for a tied model and a Hugging Face
-        // export omits `lm_head.weight`. That alone cannot be required to be the
-        // only signal, because ``ArchitectureMetadata/tiesWordEmbeddings``
-        // defaults to `false` and a defaulted `false` is indistinguishable from
-        // a stated one — insisting on the flag rejects real models. The SmolLM2
-        // fixtures are exactly that case: tied, and silent about it.
-        //
-        // The flag, when a converter did propagate it, is authoritative in the
-        // other direction: a checkpoint that says it ties and also ships a head
-        // tensor is honoured as tied, which is what `transformers` does with the
-        // same pair of facts. Preferring the tensor there would run a head the
-        // model was not trained with.
+        // Two signals, both needed: head-tensor absence alone can't be trusted (a defaulted-false ties flag looks like a stated one), but when the flag IS set it wins even if a head tensor also shipped.
         let head =
             weights.contains(convention.head) && !weights.architecture.tiesWordEmbeddings
             ? convention.head : convention.embedding
@@ -181,22 +74,11 @@ public struct LanguageModel: Sendable {
         self.embeddingName = convention.embedding
         self.outputNormName = convention.norm
         self.outputName = head
-        // Never compiled here: compiling runs a lowering, wires weights, and on
-        // some backends invokes a model compiler, none of which belongs in a
-        // synchronous initialiser. ``preparingDecode(over:)`` is the hook.
+        // Never compiled here — that can invoke a model compiler on some backends, which doesn't belong in a synchronous initialiser; `preparingDecode(over:)` is the hook.
         self.compiledDecoder = nil
     }
 
-    /// Checks the head tensor is `vocabularySize` rows of `embeddingDimension`.
-    ///
-    /// The one place the free transpose could go wrong. Both formats store a
-    /// linear layer as output rows of input weights, and this engine's GEMM
-    /// contracts over the leading axis — so an embedding table stored that way
-    /// is a usable head and one stored the other way is not. Checked, because
-    /// the wrong orientation at a square-ish shape produces a full logit row of
-    /// nonsense rather than an error.
-    ///
-    /// - Complexity: O(1).
+    /// Checks the head tensor is `vocabularySize` rows of `embeddingDimension` — the layout the GEMM's leading-axis contraction needs; a wrong orientation at a square-ish shape produces silently wrong logits, not an error.
     private static func checkHeadLayout(
         of name: String, in weights: ModelWeights
     ) throws(EngineError) {
@@ -211,46 +93,9 @@ public struct LanguageModel: Sendable {
         }
     }
 
-    /// How many blocks the model has, which is what a cache must cover.
     public var layerCount: Int { layers.count }
 
-    // MARK: - Forward
-
-    /// Runs `tokens` through the whole model, appending to `cache`.
-    ///
-    /// **Every position gets logits, not just the last one.** That is what makes
-    /// verification possible: a speculative round hands the target *k + 1*
-    /// positions and needs the distribution at each of them, from one pass over
-    /// the weights. Returning only the final row would mean *k* passes and no
-    /// speculation.
-    ///
-    /// A prefill wants the opposite and should call
-    /// ``logitsOfLastPosition(tokens:positions:cache:scratch:)``: at 49152 tokens
-    /// wide, a 512-position chunk's logits are 100 MB that exist to have all but
-    /// one row discarded.
-    ///
-    /// - Parameters:
-    ///   - tokens: identifiers, in order. One for decode, the prompt for
-    ///     prefill, `k + 1` for a speculative verification.
-    ///   - positions: the absolute position of each token, for the rotary
-    ///     embedding. Explicit rather than derived from the cache's length
-    ///     because a rolled-back cache and a fresh one at the same length mean
-    ///     different absolute positions.
-    ///   - cache: this sequence's cache, which must cover every block.
-    ///   - scratch: where intermediates come from, when a caller is running this
-    ///     often enough to care.
-    /// - Returns: `tokens.count` rows of `vocabularySize`, fp32 — logits, not
-    ///   probabilities. Normalising is the sampler's decision and it needs the
-    ///   raw values to apply a temperature.
-    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` when `tokens`
-    ///   and `positions` disagree in length or a token is outside the
-    ///   vocabulary, ``EngineError/missingTensor(name:)``, and whatever a block
-    ///   or a backend throws.
-    /// - Complexity: O(*t* · *layers* · *d* · (*d* + *f*)) for the blocks, plus
-    ///   O(*t* · *d* · *vocabulary*) for the head, plus O(*t* · *layers* · *n* ·
-    ///   *d*) for attention over a cache holding *n* positions. The head is not
-    ///   a rounding error: at 49152 tokens against 576 wide it is 28.3M
-    ///   multiply-accumulates, comparable to several blocks.
+    /// Returns logits for every position, not just the last — needed for speculative verification; a prefill that only wants the last row should call `logitsOfLastPosition(tokens:positions:cache:scratch:)` instead, which is far cheaper.
     public func forward(
         tokens: [Int], positions: [Int], cache: any KeyValueCache,
         scratch: ScratchArena? = nil
@@ -260,17 +105,7 @@ public struct LanguageModel: Sendable {
         return try project(try normalised.view(named: "normalised"), scratch: scratch)
     }
 
-    /// The residual stream after every block and the final normalisation.
-    ///
-    /// Split out from ``forward(tokens:positions:cache:scratch:)`` so that the
-    /// head can be run over a *row range* rather than over everything. That is
-    /// the difference between a chunked prefill costing one GEMM per token and
-    /// costing one, and between it allocating 100 MB of logits per chunk and
-    /// allocating 200 KB.
-    ///
-    /// Internal rather than private because it is exactly the region a compiled
-    /// prefill replaces, and the fallback beside it has to be the same
-    /// computation: see ``logitsOfLastPosition(tokens:positions:cache:scratch:)``.
+    /// The residual stream after every block and the final normalisation. Internal (not private): this is exactly the computation a compiled prefill region replaces, so the fallback path must stay identical to it.
     func normalisedStates(
         tokens: [Int], positions: [Int], cache: any KeyValueCache, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
@@ -295,16 +130,6 @@ public struct LanguageModel: Sendable {
         return normalised
     }
 
-    // MARK: - Steps
-
-    /// Gathers one row of the embedding matrix per token.
-    ///
-    /// A gather rather than a one-hot matrix product, which is the whole reason
-    /// an embedding table is not priced as a projection: reading 576 weights per
-    /// token instead of 28.3M is the difference between the table being free and
-    /// being the most expensive thing in the model.
-    ///
-    /// - Complexity: O(*t* · *d*), touching only the pages of the rows named.
     private func embed(
         _ tokens: [Int], scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
@@ -338,16 +163,6 @@ public struct LanguageModel: Sendable {
         return output
     }
 
-    /// The output projection, and the softcap that must follow it whatever ran
-    /// it.
-    ///
-    /// Public rather than private because a compiled prefill region stops at
-    /// the final normalisation — the head over a whole prompt is 45 GFLOP to
-    /// keep one row of — so the region's caller finishes the step through this,
-    /// which is the same head the per-operation path runs. The benchmark driver
-    /// splits its isolated prefill along the same seam, because "the states or
-    /// the head" is the first question about a prefill wall that runs past the
-    /// region's device time.
     public func project(
         _ input: TensorView, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
@@ -360,20 +175,7 @@ public struct LanguageModel: Sendable {
         return output
     }
 
-    /// Squashes the logits towards the checkpoint's cap, if it declared one.
-    ///
-    /// Host-side and after the projection, rather than as a backend operation,
-    /// because it is two multiplies and a `tanh` over one row of the vocabulary
-    /// and it must happen for *every* backend — including one whose kernel this
-    /// package does not own. Pushing it into ``OperationKind`` would make it a
-    /// term a backend could forget, which is the failure this whole area is
-    /// organised against.
-    ///
-    /// The reciprocal is multiplied rather than the cap divided, matching
-    /// llama.cpp's `ggml_scale(cur, 1/cap)`; at fp32 the two differ in the last
-    /// bit and this package is measured against llama.cpp.
-    ///
-    /// - Complexity: O(*rows* · *vocabulary*), a no-op when uncapped.
+    /// Host-side, not a backend op, so it can't be a term some backend forgets; multiplies the reciprocal rather than dividing, matching llama.cpp's `ggml_scale(cur, 1/cap)` bit-for-bit at fp32.
     private func softcap(_ logits: inout MutableTensor) {
         guard let cap = support.finalLogitSoftcap, cap != 0 else { return }
         let reciprocal = 1 / cap

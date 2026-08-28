@@ -1,41 +1,20 @@
 import BasaltCore
 import Metal
 
-/// The two steps that join one chained decode step to the next, and the table
-/// description the second of them needs.
-///
-/// Kept apart from the chain's own construction because they are the only part
-/// of it that is about *this checkpoint* rather than about this region: which
-/// decoder reads its embedding table, how wide a row is, and what a row is
-/// scaled by.
+/// The two steps that join one chained decode step to the next, and the table description the second of them needs.
 extension MetalDecodeChain {
     /// One row of an embedding table, measured the way a gather kernel needs it.
-    ///
-    /// The arithmetic is ``TensorView/rows(_:)``'s, restated here rather than
-    /// reached through it because a gather names its row on the *device* — the
-    /// host never learns which one, so it can never slice.
     struct RowTable {
         let rowElements: Int
         let rowBytes: Int
 
-        /// Quantisation groups one row spans, and the weights in each. Together
-        /// they are what lets a gather index a sibling plane: the planes are
-        /// row-major over the same rows, so row `r`'s groups begin at
-        /// `r * groupsPerRow`. Meaningless for a packing whose scales are in the
-        /// block, and unread there.
         let groupsPerRow: Int
         let groupSize: Int
 
-        /// Whether the view arrived with both planes. Recorded at construction
-        /// because that is where the view is, and read by ``kernel(atOffset:refusing:)``
-        /// where the refusal belongs.
         private let hasPlanes: Bool
         private let name: String
         private let quantisation: QuantisationScheme
 
-        /// - Throws: whatever `refusing` builds, for a table that is not a
-        ///   matrix or whose rows are not a whole number of blocks.
-        /// - Complexity: O(1).
         init(
             of view: TensorView, refusing refuse: (String) -> EngineError
         ) throws(EngineError) {
@@ -59,16 +38,7 @@ extension MetalDecodeChain {
             self.quantisation = view.quantisation
         }
 
-        /// The kernel that decodes one row of this table, and how many units of
-        /// work it takes.
-        ///
-        /// - Parameter offset: where the table starts inside its page-aligned
-        ///   buffer, which is the one thing a dense gather cannot work around: it
-        ///   loads a `float` at a computed address, and `bytesNoCopy` rounds down
-        ///   to a page while a tensor starts wherever the file put it.
-        /// - Throws: whatever `refusing` builds, for a packing with no gather or
-        ///   a table that arrived without the planes its packing needs.
-        /// - Complexity: O(1).
+        /// The kernel that decodes one row, and its unit count; `offset` matters because `bytesNoCopy` rounds the buffer down to a page while the tensor starts wherever the file put it.
         func kernel(
             atOffset offset: Int, refusing refuse: (String) -> EngineError
         ) throws(EngineError) -> (kernel: MetalKernel, unitCount: Int) {
@@ -76,9 +46,7 @@ extension MetalDecodeChain {
                 guard let gather = packing.gather else {
                     throw refuse("no Metal kernel gathers a row of \(quantisation)")
                 }
-                // The planes are not optional in the arithmetic, only in the
-                // type. A gather bound a null buffer would read undefined memory
-                // and emit a fluent row for the wrong word.
+                // Planes are optional only in the type, not the arithmetic: a gather bound a null buffer reads undefined memory and emits a fluent wrong row.
                 guard !packing.hasSiblingPlanes || hasPlanes else {
                     throw refuse(
                         "\(quantisation) keeps its scale and bias in sibling planes and \(name) "
@@ -94,8 +62,7 @@ extension MetalDecodeChain {
                             + "by a typed load")
                 }
                 return (.gatherFloat32, rowElements)
-            // No alignment test: `loadHalf` reads two bytes and assembles them,
-            // exactly as every block decoder beside it does.
+            // No alignment test needed: `loadHalf` reads two bytes and assembles them, unlike the typed fp32 load above.
             case .none(.float16): return (.gatherFloat16, rowElements)
             default:
                 throw refuse("no Metal kernel gathers a row of \(quantisation)")
@@ -116,23 +83,13 @@ extension MetalDecodeChain {
         let scale: Float
         let vocabulary: Int
 
-        /// The table's two sibling planes, for a packing that has them, each
-        /// wrapped as its own page-aligned buffer with its own offset. `nil`
-        /// when the scales are inside the block, which is every ggml packing.
+        /// The table's two sibling planes, each its own page-aligned buffer; `nil` when the scales are inside the block (every ggml packing).
         let planes: (scales: MetalGraphStep.WrappedWeight, biases: MetalGraphStep.WrappedWeight)?
 
-        /// The geometry the gather turns a token identifier into a plane index
-        /// with. Zero without planes, and unread there.
         let groupsPerRow: Int
         let groupSize: Int
 
-        /// The two steps that end chained step `index`.
-        ///
-        /// The argmax writes `tokens[index]` and the gather reads it, so they are
-        /// two dispatches rather than one: a threadgroup cannot wait for another
-        /// threadgroup, and the reduction spans the whole vocabulary.
-        ///
-        /// - Complexity: O(1).
+        /// Two dispatches, not one: argmax writes `tokens[index]` and the gather reads it, and a threadgroup cannot wait on another threadgroup.
         func steps(at index: Int) -> [MetalGraphStep] {
             var gatherBindings = [
                 MetalGraphStep.Binding(.buffer(table.buffer), at: 0),
@@ -153,10 +110,7 @@ extension MetalDecodeChain {
                         MetalGraphStep.Binding(.buffer(tokens), at: 1),
                         MetalGraphStep.Binding(.buffer(forbidden), at: 3),
                     ],
-                    // `forbiddenCount` is zero here and never used: every
-                    // submission restates it, because what a generation
-                    // suppresses is a property of the generation and this is
-                    // built once per model.
+                    // `forbiddenCount` is 0 here and unused: every submission restates it, since suppression is a property of the generation, not this once-per-model build.
                     payload: .argmax(
                         ArgmaxParams(
                             count: UInt32(vocabulary), slot: UInt32(index), forbiddenCount: 0)),
@@ -187,12 +141,6 @@ extension MetalDecodeChain {
 
 extension MetalGraphStep {
     /// This step with its buffer slots remapped and its payload replaced.
-    ///
-    /// A chained step reads the N-wide twin of every table the host stages, and
-    /// turns by a different one of them each time round; both are decided when
-    /// the chain is built, so both are rewritten here rather than at encode time.
-    ///
-    /// - Complexity: O(*bindings*), which is at most six.
     func substituting(_ map: [Int: Int], payload replacement: Payload) -> MetalGraphStep {
         func moved(_ source: Source) -> Source {
             guard case .buffer(let slot) = source, let instead = map[slot] else { return source }

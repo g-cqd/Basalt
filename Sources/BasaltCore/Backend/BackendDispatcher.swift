@@ -1,27 +1,8 @@
-/// Chooses which backend runs each operation.
-///
-/// The dispatcher contains no knowledge of any particular backend and no
-/// preference order. It asks every registered backend to price the operation
-/// and takes the cheapest quote. Everything that looks like a policy decision —
-/// prefill on the accelerator, decode on whatever has the bandwidth, small
-/// operations on the CPU — is an *outcome* of the arithmetic in
-/// ``PerformanceProfile/estimatedSeconds(for:)`` meeting the measured numbers,
-/// not a rule written here.
-///
-/// This is what makes the design survive the next machine. An M4 has no AMX and
-/// an SME backend instead; a Mac Studio has a GPU whose bandwidth is five times
-/// this one's, which moves the decode answer. Neither requires an edit to this
-/// file — only a different registry and a different calibration.
+/// Contains no backend-specific policy: asks every registered backend to price the operation and takes the cheapest quote.
 public struct BackendDispatcher: Sendable {
-    /// Every backend available on this machine.
     public let backends: [any ComputeBackend]
 
-    /// Forced choices, for benchmarking and for working around a backend that
-    /// is fast and wrong.
-    ///
-    /// An override that names a backend which cannot run the operation is
-    /// ignored rather than fatal: the override is a preference, and a
-    /// preference that would break the model is not honoured.
+    /// An override naming a backend that can't run the operation is ignored, not fatal — a preference must never break the model.
     public let overrides: [OperationKind: BackendIdentifier]
 
     public init(
@@ -32,12 +13,6 @@ public struct BackendDispatcher: Sendable {
         self.overrides = overrides
     }
 
-    /// Builds a dispatcher from availability probes, dropping the backends this
-    /// machine does not have.
-    ///
-    /// - Returns: the dispatcher, and why each rejected candidate was rejected.
-    ///   The reasons are returned rather than logged because "why is this slow"
-    ///   is usually answered by "the backend you assumed was running isn't".
     public static func discovering(
         _ candidates: [any ProbeableBackend.Type],
         calibration: CalibrationProfile = .appleM1,
@@ -55,37 +30,23 @@ public struct BackendDispatcher: Sendable {
     }
 
     /// Every quote for `operation`, cheapest first.
-    ///
-    /// Exposed because the ranking is the explanation. When a token rate is
-    /// disappointing, the first question is what the dispatcher believed, and
-    /// this answers it without a profiler.
     public func quotes(for operation: OperationDescriptor) -> [OperationCost] {
         backends.compactMap { $0.estimatedCost(of: operation) }.sorted { lhs, rhs in
             if lhs.estimatedSeconds != rhs.estimatedSeconds {
                 return lhs.estimatedSeconds < rhs.estimatedSeconds
             }
-            // Equal predictions: prefer the backend built for this regime. A
-            // decode-shaped operation is bandwidth-bound at an arithmetic
-            // intensity near 0.5, so a backend that says it is bandwidth-
-            // favourable is the better guess when the numbers cannot separate
-            // them.
+            // Equal predictions: prefer the backend built for this regime (decode is bandwidth-bound at arithmetic intensity ~0.5).
             let preferred: WorkloadAffinity =
                 operation.isDecodeShaped ? .bandwidthBound : .computeBound
             let lhsMatches = lhs.affinity == preferred
             let rhsMatches = rhs.affinity == preferred
             if lhsMatches != rhsMatches { return lhsMatches }
-            // Measured beats guessed at equal cost.
             if lhs.isMeasured != rhs.isMeasured { return lhs.isMeasured }
             // Last resort: stable, so a dispatch decision is reproducible.
             return lhs.backend.rawValue < rhs.backend.rawValue
         }
     }
 
-    /// The backend that should run `operation`.
-    ///
-    /// - Throws: ``EngineError/noBackendAvailable(operation:)`` when nothing
-    ///   registered can run it. The description carries the shape and the
-    ///   packing, which is almost always enough to see why.
     public func backend(
         for operation: OperationDescriptor
     ) throws(EngineError) -> any ComputeBackend {
@@ -104,35 +65,16 @@ public struct BackendDispatcher: Sendable {
         return backend
     }
 
-    /// How a graph will be executed: which regions were compiled, and which
-    /// nodes fall back to the per-operation path.
+    /// How a graph will be executed: which regions were compiled, and which nodes fall back to the per-operation path.
     public struct GraphPlan: Sendable {
-        /// Regions handed to a compiling backend, in graph order.
         public let regions: [(backend: BackendIdentifier, nodes: Range<Int>)]
 
-        /// Nodes no compiling backend would take.
         public let fallbackNodes: [Int]
 
-        /// Dispatches per execution: one per compiled region plus one per
-        /// fallback node.
-        ///
-        /// The number that decides whether compiling helped. With a dispatch
-        /// floor of 89-116 µs, a 32-layer model driven one operation at a time
-        /// spends 3.7 ms per token on floor alone and cannot exceed about 270
-        /// tokens per second; the same model as one region spends 0.115 ms.
+        /// The number that decides whether compiling helped: at an 89-116 µs dispatch floor, one region beats one-node-at-a-time by roughly 32x on a 32-layer model.
         public var dispatchCount: Int { regions.count + fallbackNodes.count }
     }
 
-    /// Partitions a graph into the largest regions the compiling backends will
-    /// take, leaving the rest to the per-operation path.
-    ///
-    /// Greedy from the front, largest run first. Not optimal — a smarter
-    /// partition could sometimes trade a short region for a longer one later —
-    /// and deliberately so: the gain from any partition is dominated by the
-    /// first one that eliminates per-layer dispatch, and a search here would be
-    /// a compiler this package has no business being.
-    ///
-    /// - Complexity: O(*nodes* · *backends*).
     public func plan(_ graph: ComputeGraph) -> GraphPlan {
         let compilers = backends.compactMap { $0 as? any GraphBackend }
         var regions: [(backend: BackendIdentifier, nodes: Range<Int>)] = []
@@ -146,8 +88,7 @@ public struct BackendDispatcher: Sendable {
                     best = (compiler.identifier, region)
                 }
             }
-            // A single-node region is not worth a compile: it pays the same
-            // dispatch floor as the per-operation path and adds a compile.
+            // A single-node region isn't worth compiling: same dispatch floor as per-operation, plus a compile.
             if let best, best.nodes.count > 1 {
                 regions.append(best)
                 index = best.nodes.upperBound
@@ -159,15 +100,8 @@ public struct BackendDispatcher: Sendable {
         return GraphPlan(regions: regions, fallbackNodes: fallback)
     }
 
-    /// Warms every backend for the operations a run is about to perform.
-    ///
-    /// Called once before generation. Runs the probes concurrently because an
-    /// ANE model compile and a Metal pipeline build have nothing to do with
-    /// each other and both are slow.
     public func prewarm(_ operations: [OperationDescriptor]) async throws(EngineError) {
-        // Grouped per backend so each is told only about the shapes it will
-        // actually be given, which is what an MPSGraph or Core ML backend needs
-        // in order to compile the right executables and no others.
+        // Grouped per backend so each backend only sees the shapes it'll actually run — required for MPSGraph/Core ML to compile the right executables.
         var assignments: [BackendIdentifier: [OperationDescriptor]] = [:]
         for operation in operations {
             guard let backend = try? backend(for: operation) else { continue }

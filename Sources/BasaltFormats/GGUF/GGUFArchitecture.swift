@@ -1,32 +1,7 @@
 import BasaltCore
 
-/// Turns GGUF's architecture-prefixed key names into ``ArchitectureMetadata``.
-///
-/// GGUF namespaces every hyperparameter under the model family — a Llama file
-/// says `llama.block_count` and a Gemma file says `gemma3.block_count` — so
-/// every lookup is built from `general.architecture` at run time. That is the
-/// whole trick, and it is why this file has no per-architecture branches for
-/// the numbers themselves.
-///
-/// The *conventions* are the exception, and they are the reason ``GGUFFamily``
-/// exists. Two terms a block needs appear nowhere in a GGUF header at all —
-/// which two elements of a head the rotation pairs, and which non-linearity the
-/// feed-forward runs — so both have to be looked up by family, and both are
-/// invisible when the lookup is wrong.
+/// GGUF namespaces every hyperparameter under the model family (e.g. `llama.block_count` vs `gemma3.block_count`); every lookup below is built from `general.architecture` at runtime.
 enum GGUFArchitecture {
-    /// Extracts the shape of the model.
-    ///
-    /// - Throws: ``EngineError/missingMetadata(key:)`` for a key the runtime
-    ///   cannot proceed without, or
-    ///   ``EngineError/unsupportedArchitecture(feature:detail:)`` for a family
-    ///   whose rotary pairing or feed-forward this runtime cannot decide or
-    ///   cannot express. Deliberately strict in both cases and for one reason:
-    ///   a model whose head count is guessed produces attention that is
-    ///   confidently wrong, a model whose rotary pairing is guessed produces
-    ///   text that is confidently wrong, and there is no downstream check that
-    ///   would notice either.
-    /// - Complexity: O(1) in the number of keys read, plus O(*vocabulary*) if
-    ///   the file states its token list and not its size.
     static func metadata(from metadata: ModelMetadata) throws(EngineError) -> ArchitectureMetadata {
         let family = try metadata.requireString(["general.architecture"])
         func key(_ suffix: String) -> String { "\(family).\(suffix)" }
@@ -34,9 +9,7 @@ enum GGUFArchitecture {
         let layerCount = try metadata.requireInt([key("block_count")])
         let embedding = try metadata.requireInt([key("embedding_length")])
         let heads = try metadata.requireInt([key("attention.head_count")])
-        // Multi-head attention is the default when a file does not say, because
-        // grouped-query attention was the innovation and files predating it
-        // omit the key.
+        // Multi-head attention is the default when the key is absent — grouped-query attention was the later innovation, so files predating it omit it.
         let kvHeads = metadata.int([key("attention.head_count_kv")], default: heads)
         // Stated independently by Gemma; derived elsewhere.
         let headDimension = metadata.int(
@@ -69,27 +42,12 @@ enum GGUFArchitecture {
                 for: family,
                 declaresRotarySections: metadata[key("rope.dimension_sections")] != nil),
             activation: try activation(for: family),
-            // llama.cpp emits no `output.weight` when the model ties them, so
-            // the tensor's absence is the signal. The metadata key exists in
-            // some converters and is preferred when present.
+            // llama.cpp emits no `output.weight` when the model ties embeddings, so the tensor's absence is the signal; the metadata key is preferred when present.
             tiesWordEmbeddings: metadata[key("tie_word_embeddings")]?.boolValue ?? false,
             sparsity: sparsity(from: metadata, key: key))
     }
 
-    /// Whatever the file says about how much of itself runs per token.
-    ///
-    /// GGUF expresses mixture-of-experts routing and nothing else. It has keys
-    /// for the number of experts, the number used, and their feed-forward
-    /// width, and a `blk.N.ffn_gate_inp.weight` router tensor per layer.
-    ///
-    /// It has **no** vocabulary for nested or per-layer-embedding models — the
-    /// Gemma "E4B" shape, where a 12B checkpoint activates roughly 4B per token
-    /// by slicing each tensor rather than by selecting whole experts. A GGUF
-    /// conversion of such a model is flattened to whichever submodel was
-    /// chosen at conversion time, so the *file* is dense even though the
-    /// original is not. This returns `nil` in that case, which is honest: the
-    /// engine knows it does not know, rather than recording a fraction it
-    /// cannot support.
+    /// GGUF has no vocabulary for nested/per-layer MoE (e.g. Gemma's "E4B"): such a checkpoint flattens to whichever submodel was converted, so this returns `nil` rather than a fraction it can't support.
     private static func sparsity(
         from metadata: ModelMetadata, key: (String) -> String
     ) -> SparseActivation? {
@@ -105,17 +63,7 @@ enum GGUFArchitecture {
             expertFeedForwardDimension: expertFeedForward)
     }
 
-    /// The feed-forward non-linearity, which GGUF does not state.
-    ///
-    /// Delegated to ``GGUFFamily/activation(of:)`` so that adding an
-    /// architecture means deciding this term and the rotary pairing in the same
-    /// place, rather than deciding one and inheriting the other.
-    ///
-    /// - Throws: ``EngineError/unsupportedArchitecture(feature:detail:)`` for a
-    ///   family whose feed-forward is none of the three forms this runtime
-    ///   computes. Refused rather than approximated: a squared ReLU run as a
-    ///   gated SiLU is a checkpoint that loads, runs and means something else.
-    /// - Complexity: O(1).
+    /// Refused rather than approximated: a squared ReLU run as a gated SiLU is a checkpoint that loads, runs, and means something else.
     private static func activation(for family: String) throws(EngineError) -> ActivationFunction {
         guard let activation = GGUFFamily.activation(of: family) else {
             throw EngineError.unsupportedArchitecture(
@@ -128,37 +76,6 @@ enum GGUFArchitecture {
         return activation
     }
 
-    /// Which elements of a head the rotation pairs, which GGUF also does not
-    /// state.
-    ///
-    /// **This file used to answer "interleaved, always", and that was wrong for
-    /// every Gemma, Qwen, Phi, Falcon and StableLM checkpoint it had ever
-    /// read.** The pairing is a property of the *converter*, and llama.cpp's
-    /// converter does not normalise it: `convert_hf_to_gguf.py` permutes the
-    /// query and key weights into the interleaved layout for the llama lineage
-    /// and leaves the Hugging Face halved layout alone for the rest, so
-    /// `llama_model_rope_type` has two lists and every architecture is in one of
-    /// them. Both lists live in ``GGUFFamily``.
-    ///
-    /// **How the old answer hid.** Rotating `(2i, 2i+1)` where the checkpoint
-    /// means `(i, i + d/2)` is the identity at position zero and a rounding
-    /// error at position one — both pairings agree to first order in the angle —
-    /// so a short prompt comes out right and a long one drifts. Measured on a
-    /// real `gemma-2b-it`: identical to llama.cpp's logits at two positions,
-    /// visibly reordered at five, and a different token at six. Nothing about
-    /// that reads as an error; it reads as a model with a poor sense of word
-    /// order.
-    ///
-    /// **The fall-through is gone.** It used to be interleaved, which is what
-    /// this file had always assumed, and it was the one inference left here.
-    /// Twenty families in llama.cpp's halved list were missing from the set that
-    /// replaced the original mistake and would have inherited that inference
-    /// silently — so a family this loader has not been taught is now a refusal
-    /// rather than a guess.
-    ///
-    /// - Throws: ``EngineError/unsupportedArchitecture(feature:detail:)`` for a
-    ///   family whose rotation is undecided, sectioned, or absent.
-    /// - Complexity: O(1).
     private static func pairing(
         for family: String, declaresRotarySections: Bool
     ) throws(EngineError) -> RotaryPairing {

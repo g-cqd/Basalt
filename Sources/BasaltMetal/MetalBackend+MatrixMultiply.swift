@@ -3,29 +3,7 @@ import Foundation
 import Metal
 
 extension MetalBackend {
-    /// `output = input · weightsᵀ (+ bias)`, in the layout documented on
-    /// ``MatrixMultiplyRequest``.
-    ///
-    /// Two regimes, split on the one number that decides which roofline the
-    /// operation sits on. A single input row is a decode step: bandwidth-bound
-    /// at an arithmetic intensity near 0.5, so it runs a GEMV that decodes the
-    /// packing in registers and never materialises a weight. More than one row
-    /// is prefill: compute-bound, so it runs the tiled `simdgroup_matrix` GEMM,
-    /// and a quantised weight matrix is unpacked once on the device and reused
-    /// across every row rather than re-decoded per row.
-    ///
-    /// That asymmetry is the whole design. Unpacking is a fixed cost per weight
-    /// and prefill amortises it over `m` rows, while decode has nothing to
-    /// amortise it against — which is exactly why the CPU oracle, which unpacks
-    /// either way, is *slower* in Q4_K than in fp32.
-    ///
-    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` for an output
-    ///   that is not `m * n` fp32 elements,
-    ///   ``EngineError/unsupportedQuantisation(_:)`` for a packing no kernel
-    ///   reads, or ``EngineError/allocationTooLarge(requested:limit:)`` when an
-    ///   operand exceeds the device's single-allocation ceiling.
-    /// - Complexity: O(*m* · *n* · *k*) arithmetic; O(*n* · *k*) bytes read, at
-    ///   the weights' *packed* size.
+    /// output = input · weightsᵀ (+ bias). One input row runs the register GEMV (bandwidth-bound, never materialises a weight); more than one runs the tiled GEMM (compute-bound, unpacking a quantised matrix once and reusing it across rows).
     public func matrixMultiply(
         _ request: MatrixMultiplyRequest, into output: inout MutableTensor
     ) throws(EngineError) {
@@ -47,15 +25,6 @@ extension MetalBackend {
         try addBias(request, to: &output)
     }
 
-    /// Adds the bias row to every output row, on the host.
-    ///
-    /// Left off the GPU deliberately. Most transformer projections have no bias
-    /// at all, and where there is one it is `n` values against the `n · k`
-    /// weights the kernel just streamed — so folding it into the kernel would
-    /// add a branch to the hot loop of every packing to save a pass over less
-    /// than a thousandth of the bytes.
-    ///
-    /// - Complexity: O(*m* · *n*).
     private func addBias(
         _ request: MatrixMultiplyRequest, to output: inout MutableTensor
     ) throws(EngineError) {
@@ -73,17 +42,7 @@ extension MetalBackend {
     }
 }
 
-// MARK: - Decode
-
 extension MetalBackend {
-    /// One output row per simdgroup, eight rows per threadgroup.
-    ///
-    /// The weights are wrapped, never copied: a 3072x3072 Q4_K projection is 5.3
-    /// MB of packed bytes that the GPU reads in place out of the same mapped
-    /// pages the loader produced. The activations are copied, because they are
-    /// one row and the copy buys guaranteed alignment.
-    ///
-    /// - Complexity: O(*n* · *k*) arithmetic, O(*n* · *k* · bpw / 8) bytes.
     fileprivate func runGEMV(
         _ request: MatrixMultiplyRequest, into output: inout MutableTensor
     ) throws(EngineError) {
@@ -95,8 +54,6 @@ extension MetalBackend {
         let outputBytes = shape.columns * TensorDataType.float32.byteWidth
 
         let packing = MetalPacking.of(scheme)
-        // The dense kernels consume one element per unit; the quantised ones
-        // consume what four packed bytes decode to.
         let unitsPerRow = packing?.unitCount(forElements: shape.inner) ?? shape.inner
         let blockSize = Swift.max(scheme.blockElementCount, 1)
         var parameters = GEMVParams(
@@ -132,13 +89,7 @@ extension MetalBackend {
                     encoder.setBuffer(planes.scales, offset: 0, index: 4)
                     encoder.setBuffer(planes.biases, offset: 0, index: 5)
                 }
-                // This path never folds a residual — `hasResidual` stays zero and
-                // no kernel here reads the pointer — but every GEMV kernel
-                // declares one, and an argument a kernel declares and a dispatch
-                // leaves empty fails Metal's validation layer. The activation is
-                // the cheapest thing to point it at, which is what a compiled
-                // region does for the same reason. See
-                // ``MetalKernel/gemvPlaceholderBufferIndices``.
+                // hasResidual stays zero here (never folded), but every GEMV kernel declares the residual buffer — an unbound declared argument fails Metal's validation layer, so the activation is bound as the cheapest placeholder.
                 for index in MetalKernel.gemvPlaceholderBufferIndices {
                     encoder.setBuffer(x, offset: 0, index: index)
                 }
@@ -156,9 +107,6 @@ extension MetalBackend {
             dataType: .float32, shape: output.shape, bytes: produced)
     }
 
-    /// The GEMV kernel that reads `scheme` directly.
-    ///
-    /// - Complexity: O(1).
     private func gemvKernel(for scheme: QuantisationScheme) throws(EngineError) -> MetalKernel {
         if let packing = MetalPacking.of(scheme) { return packing.gemv }
         switch scheme {
@@ -170,20 +118,7 @@ extension MetalBackend {
     }
 }
 
-// MARK: - Prefill
-
 extension MetalBackend {
-    /// The tiled `simdgroup_matrix` GEMM, over a 64x64 output tile.
-    ///
-    /// A quantised weight matrix is unpacked to fp32 on the device first and the
-    /// GEMM runs against that. It is the right trade at this shape and the wrong
-    /// one at decode: the unpack is O(*n* · *k*) and is paid once, while the
-    /// arithmetic it feeds is O(*m* · *n* · *k*), so the overhead falls as `1/m`
-    /// and prefill is precisely where `m` is large. Doing the same thing at
-    /// `m = 1` is the inversion this backend exists to remove.
-    ///
-    /// - Complexity: O(*m* · *n* · *k*) arithmetic; O(*n* · *k*) extra bytes for
-    ///   the unpacked weights, which is why the allocation ceiling is checked.
     fileprivate func runGEMM(
         _ request: MatrixMultiplyRequest, into output: inout MutableTensor
     ) throws(EngineError) {
@@ -192,9 +127,6 @@ extension MetalBackend {
         let outputBytes = shape.rows * shape.columns * TensorDataType.float32.byteWidth
         try checkAllocation(outputBytes)
 
-        // fp16 weights keep the fp16 matrix path, which measured 1244 GFLOP/s
-        // against 900 for the fp32 one on this GPU. Everything else — fp32
-        // weights, and every packing once unpacked — takes the fp32 path.
         let useHalf = scheme == .none(.float16)
         let family: TiledGEMM = useHalf ? .float16 : .float32
         let activations =
@@ -261,18 +193,8 @@ extension MetalBackend {
     }
 }
 
-// MARK: - Activation staging
-
 extension MetalBackend {
-    /// Copies `view` into fp16, for the fp16 matrix path.
-    ///
-    /// Narrowing is safe here and only here: the weights this feeds are already
-    /// fp16, so the product's precision is bounded by them and rounding the
-    /// activation costs at most one unit in the last place of a factor that was
-    /// going to be multiplied by an fp16 number anyway. The GEMV path never does
-    /// this — it keeps activations fp32 throughout.
-    ///
-    /// - Complexity: O(*n*) in activation elements.
+    /// Narrowing is safe here and only here: the weights this feeds are already fp16, so rounding costs at most one ULP of a factor about to be multiplied by fp16 anyway.
     static func activationFloat16(_ view: TensorView) throws(EngineError) -> Data {
         let values = try ReferenceMaterialiser.float32(view)
         var bytes = Data(count: values.count * TensorDataType.float16.byteWidth)
@@ -285,12 +207,7 @@ extension MetalBackend {
     }
 }
 
-/// Widens any tensor to fp32 on the host.
-///
-/// A free function rather than a method so both activation stagers share one
-/// implementation and neither reaches into the other's extension.
 enum ReferenceMaterialiser {
-    /// - Complexity: O(*n*).
     static func float32(_ view: TensorView) throws(EngineError) -> [Float] {
         var buffer = MutableTensor(dataType: .float32, shape: view.shape)
         try BlockDequantiser.dequantise(view, into: &buffer)

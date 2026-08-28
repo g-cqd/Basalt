@@ -1,11 +1,4 @@
-// Block-layout decoders for every packing this backend reads, as templates over
-// a sink.
-//
-// Split from `Quantised.metal` only to keep either file readable; it is included
-// by exactly one translation unit. A quoted include resolves relative to the
-// including file's directory whatever flags the Metal driver is invoked with,
-// which is why this is a plain header rather than something on a search path
-// SwiftPM does not promise to set.
+// Quoted #include (not <>): SwiftPM doesn't promise a search path, but a quoted include always resolves relative to the including file.
 #ifndef BASALT_QUANTISED_DECODERS_H
 #define BASALT_QUANTISED_DECODERS_H
 
@@ -13,47 +6,26 @@
 #include "Normalisation.h"
 using namespace metal;
 
-// ------------------------------------------------------------------ primitives
-
-/// Reads a little-endian fp16 from an arbitrary byte address.
-///
-/// Two byte loads rather than a `half` load because every one of these blocks
-/// puts a scale at an offset that is not a multiple of two for some type, and a
-/// misaligned typed load is undefined behaviour even where the hardware forgives
-/// it. This is the shader's counterpart to `unsafeLoadUnaligned`.
+/// Two byte loads, not a half load: a misaligned typed load is undefined behaviour (even where hardware forgives it), and these blocks put scales at odd byte offsets.
 inline float loadHalf(device const uchar *p) {
     const ushort bits = (ushort)p[0] | ((ushort)p[1] << 8);
     return (float)as_type<half>(bits);
 }
 
-/// Four packed bytes from an arbitrary address.
-///
-/// `packed_uchar4` has an alignment of one, which is the only reason a four-byte
-/// load is legal here at all: a 144-byte block inside a mapped file lands on no
-/// particular boundary.
+/// packed_uchar4 (alignment 1) is the only reason this load is legal: a mapped-file block lands on no particular boundary.
 inline uchar4 load4(device const uchar *p) {
     return uchar4(*(device const packed_uchar4 *)p);
 }
 
-/// Reinterprets a byte as a signed 8-bit value.
 inline int signedByte(uchar v) { return (int)as_type<char>(v); }
 
-/// Unpacks one of the eight 6-bit scale/minimum pairs from a K-quant's twelve
-/// byte scale field — `get_scale_min_k4` in `ggml-quants.c`.
-///
-/// **Branchless on purpose.** The two cases divide the eight sub-blocks in half,
-/// and a simdgroup here covers all four pairs at once: lanes 0-15 take the first
-/// case and lanes 16-31 the second, so an `if` splits the warp and both halves
-/// pay for both paths anyway. Selecting an *index* rather than branching on it
-/// costs one ALU op and keeps the warp together. Worth 15% of the Q4_K decode
-/// rate when measured.
+/// Branchless (get_scale_min_k4 in ggml-quants.c): an `if` here would split the warp since lanes 0-15 and 16-31 take different cases; selecting an index instead costs one ALU op and was worth 15% of the Q4_K decode rate.
 inline void scaleAndMinimum(uint index, device const uchar *s,
                             thread float &scale, thread float &minimum) {
     const bool packedLow = index < 4;
     const uchar direct = s[index];
     const uchar shifted = s[index + 4];
-    // `index - 4` underflows for the first four, which never read it; clamping
-    // the address keeps the load in bounds without reintroducing a branch.
+    // `index - 4` never underflows in practice: the ternary is scalar, so that arm is only evaluated when `packedLow` is false (index >= 4).
     const uchar prior = s[packedLow ? index : index - 4];
     scale = packedLow
         ? (float)(direct & 63)
@@ -63,11 +35,7 @@ inline void scaleAndMinimum(uint index, device const uchar *s,
         : (float)((shifted >> 4) | ((direct >> 6) << 4));
 }
 
-/// Accumulates `weight * x[index]` — the GEMV consumer.
-///
-/// `emit4` exists so a decoder that produces four consecutive weights can read
-/// four consecutive activations in one load. It is the difference between one
-/// 16-byte access per lane and four scalar ones.
+/// `emit4` exists so a decoder producing four consecutive weights can read four consecutive activations in one 16-byte load instead of four scalar ones.
 struct DotSink {
     device const float *x;
     float total;
@@ -81,19 +49,7 @@ struct DotSink {
     }
 };
 
-/// The same, against an activation this launch normalises on the way past.
-///
-/// **The activation is normalised where it is read rather than where it was
-/// written**, which is what lets `rms_norm` stop being a launch in front of the
-/// projections that consume it. See
-/// ``MetalGraphFusion/Fold/Kind/normalisedProjection``.
-///
-/// The scale is computed once per threadgroup — all eight simdgroups share the
-/// row, and each has its own output row of the same matrix — so what this adds
-/// to the hot loop is a gain load and the two multiplies in ``rms_apply``. It is
-/// a distinct sink rather than a flag on ``DotSink`` so that a projection which
-/// normalises nothing keeps the loop it had, and it changes no bit of the
-/// arithmetic: `rms_apply` is the expression `rms_norm` stores.
+/// A distinct sink, not a flag on `DotSink`, so a non-normalising projection keeps its original loop; `rms_apply` here is exactly the expression `rms_norm` stores, so it changes no bit.
 struct NormDotSink {
     device const float *x;
     device const float *gain;
@@ -115,26 +71,7 @@ struct NormDotSink {
     }
 };
 
-/// The same again, against an operand the threadgroup has already normalised
-/// into threadgroup memory.
-///
-/// **What this removes is a factor of eight.** ``NormDotSink`` normalises at the
-/// point of use, and a threadgroup's eight simdgroups each walk the *whole*
-/// operand — one output row of the same matrix each — so `x[i]` is loaded eight
-/// times, `gain[i]` is loaded eight times and `value * scale * gain` is
-/// evaluated eight times, for every element of every row. A head projection
-/// dispatches 6144 threadgroups and each does its row eight ways.
-///
-/// Measured against the shipping twin, cold, on an M1: **1.09x** at 576 and 896
-/// columns, 1.06x at 1536, and *slower* past that — 0.85x at 3072 and 0.76x at
-/// 4864, because `columns * 4` bytes of threadgroup memory is what decides how
-/// many threadgroups a core can hold and 32 KB is all there is. So this is not
-/// the sink a projection uses; it is the sink a *narrow* projection uses, and
-/// ``MetalKernel/stagedNormalisingByteLimit`` is where the width is decided.
-///
-/// It changes no bit. The value staged is `rms_apply`'s, computed by the same
-/// call the shipping twin makes, and `fma(weight, operand, total)` is then the
-/// same instruction on the same operands in the same order.
+/// Faster than `NormDotSink` at narrow widths (1.09x at 576/896 cols) but slower past ~1536 (0.85x at 3072, 0.76x at 4864) since `columns * 4` bytes of threadgroup memory caps threadgroups/core; used only below `MetalKernel/stagedNormalisingByteLimit`. Changes no bit: same `fma` order as the unstaged sink.
 struct StagedDotSink {
     threadgroup const float *x;
     float total;
@@ -150,9 +87,7 @@ struct StagedDotSink {
     }
 };
 
-/// Writes decoded weights out — the dequantise consumer, and the one that lets a
-/// decoder be checked element for element against the Swift reference before any
-/// reduction can hide an error.
+/// The dequantise consumer: lets a decoder be checked element for element against the Swift reference before any reduction (GEMV) can hide an error.
 struct StoreSink {
     device float *out;
     inline void emit(uint index, float weight) { out[index] = weight; }
@@ -161,15 +96,7 @@ struct StoreSink {
     }
 };
 
-/// Writes decoded weights out as fp16 — the consumer a compiled prefill region
-/// unpacks into.
-///
-/// Narrowing here rather than at the GEMM is what makes a batched projection
-/// cost 268 MB of resident weights for this model instead of 537, and it loses
-/// nothing the kernel that reads them would have kept: `gemm_f16w_f32a` stages
-/// its weight tile as `half` whatever it was handed. Every `emit4` index is a
-/// multiple of four, so the `half4` store is eight-byte aligned against a device
-/// buffer whose base is aligned far past that.
+/// Narrows here, not at the GEMM: 268 MB resident weights for this model vs 537 for fp32, losing nothing since `gemm_f16w_f32a` stages its tile as `half` anyway. Every `emit4` index is a multiple of four, so the `half4` store is eight-byte aligned.
 struct HalfStoreSink {
     device half *out;
     inline void emit(uint index, float weight) { out[index] = (half)weight; }
@@ -178,11 +105,7 @@ struct HalfStoreSink {
     }
 };
 
-// ------------------------------------------------------------------ decoders
-
-/// `block_q4_0`: `{ half d; uint8 qs[16]; }`, 18 bytes. One unit is four nibble
-/// bytes, i.e. eight weights: four from the low nibbles and four from the high
-/// ones sixteen positions later.
+/// `block_q4_0` `{ half d; uint8 qs[16] }`, 18 bytes: one unit = 4 nibble bytes = 8 weights (4 low nibbles, 4 high nibbles 16 positions later -- not interleaved).
 template <typename Sink>
 inline void decodeQ4_0(device const uchar *row, uint unit, thread Sink &sink) {
     const uint block = unit >> 2, part = unit & 3;
@@ -206,9 +129,7 @@ inline void decodeQ4_1(device const uchar *row, uint unit, thread Sink &sink) {
     sink.emit4(out + 16, float4(packed >> 4) * d + m);
 }
 
-/// `block_q5_0`: `{ half d; uint8 qh[4]; uint8 qs[16]; }`, 22 bytes. The fifth
-/// bit of weight `j` is bit `j` of the plane for the first sixteen weights and
-/// bit `j + 16` for the second sixteen.
+/// `block_q5_0` `{ half d; uint8 qh[4]; uint8 qs[16] }`, 22 bytes: weight `j`'s 5th bit is bit `j` of the plane for the first 16 weights, bit `j+16` for the second 16.
 template <typename Sink>
 inline void decodeQ5_0(device const uchar *row, uint unit, thread Sink &sink) {
     const uint block = unit >> 2, part = unit & 3;
@@ -258,13 +179,7 @@ inline void decodeQ8_0(device const uchar *row, uint unit, thread Sink &sink) {
     sink.emit4(block * 32 + part * 4, float4(packed) * d);
 }
 
-/// `block_q4_K`: `{ half d; half dmin; uint8 scales[12]; uint8 qs[128]; }`, 144
-/// bytes.
-///
-/// One unit is four of the 128 nibble bytes, so a simdgroup covers a whole
-/// super-block's nibble plane in one warp-wide contiguous read. Byte `j` of the
-/// plane belongs to sub-block pair `j / 32`, and its low and high nibbles are
-/// weights 32 apart within that pair's 64.
+/// `block_q4_K` `{ half d; half dmin; uint8 scales[12]; uint8 qs[128] }`, 144 bytes: byte `j` of the nibble plane is sub-block pair `j/32`; low/high nibbles are weights 32 apart within that pair's 64.
 template <typename Sink>
 inline void decodeQ4_K(device const uchar *row, uint unit, thread Sink &sink) {
     const uint block = unit >> 5, slot = unit & 31;
@@ -281,9 +196,7 @@ inline void decodeQ4_K(device const uchar *row, uint unit, thread Sink &sink) {
     sink.emit4(out + 32, float4(packed >> 4) * (d * s1) - dmin * m1);
 }
 
-/// `block_q5_K`: `Q4_K` plus a 32-byte plane holding each weight's fifth bit,
-/// 176 bytes. The mask steps two bits per 64-weight pair, so the same plane byte
-/// serves all four pairs.
+/// `block_q5_K` = `Q4_K` + a 32-byte 5th-bit plane, 176 bytes: the mask steps two bits per 64-weight pair, so one plane byte serves all four pairs.
 template <typename Sink>
 inline void decodeQ5_K(device const uchar *row, uint unit, thread Sink &sink) {
     const uint block = unit >> 5, slot = unit & 31;
@@ -305,14 +218,7 @@ inline void decodeQ5_K(device const uchar *row, uint unit, thread Sink &sink) {
     sink.emit4(out + 32, (float4(packed >> 4) + highBit) * (d * s1) - dmin * m1);
 }
 
-/// `block_q6_K`: `{ uint8 ql[128]; uint8 qh[64]; int8 scales[16]; half d; }`,
-/// 210 bytes.
-///
-/// One unit is one interleave position: four outputs at strides of 32 inside a
-/// 128-weight half-block. The strides are why this decoder alone emits scalars —
-/// its four outputs are not adjacent, so there is no run of four activations to
-/// read at once. Adjacent lanes still read adjacent bytes of all three planes,
-/// which is the property that matters for the weights.
+/// `block_q6_K` `{ uint8 ql[128]; uint8 qh[64]; int8 scales[16]; half d }`, 210 bytes: one unit = one interleave position, 4 outputs at strides of 32 -- not adjacent, so this decoder alone emits scalars (adjacent lanes still read adjacent plane bytes).
 template <typename Sink>
 inline void decodeQ6_K(device const uchar *row, uint unit, thread Sink &sink) {
     const uint block = unit >> 6, part = (unit >> 5) & 1, i = unit & 31;
@@ -334,59 +240,29 @@ inline void decodeQ6_K(device const uchar *row, uint unit, thread Sink &sink) {
     sink.emit(out + 96, d * (float)signedByte(scales[group + 6]) * (float)(q4 - 32));
 }
 
-/// MLX affine at four bits: `w = q * scale + bias`, scale and bias from sibling
-/// planes, weights packed low-order-first into 32-bit words.
-///
-/// Because the packing is low-order-first and the machine is little-endian, at
-/// four bits byte `j` of a word holds weights `2j` and `2j+1` with the *even*
-/// weight in the low nibble. So no 32-bit load is needed at all, and the
-/// unaligned-word problem disappears. Note this is the opposite adjacency to
-/// `Q4_0`, whose low nibbles are the first *sixteen* outputs.
-///
-/// **The address is `unit * 4` and not `group * (groupSize / 2) + part * 4`,
-/// and the two are the same number.** An MLX row is one dense run of packed
-/// bytes with the groups laid out in order, so `unit` alone locates the bytes
-/// and `unit * 8` locates the weights; `group` survives only because the
-/// sibling planes are indexed by it. Spelling it the long way cost an integer
-/// division *and a modulo* per unit — measured at 1.15x of the whole MLX GEMV,
-/// which is more than the sibling planes cost to read.
+/// MLX4: `w = q*scale+bias`, packed low-order-first into 32-bit words -- byte `j` holds weights `2j` (low nibble) and `2j+1` (high), opposite adjacency to `Q4_0`. Little-endian means no 32-bit load is needed at all.
+/// Address is `unit * 4`, not `group * (groupSize / 2) + part * 4` (same number): an MLX row is one dense packed run, so `unit` alone locates it. Spelling it the group-relative way cost a division+modulo per unit, measured at 1.15x of the whole MLX GEMV.
 template <typename Sink>
 inline void decodeMLX4(device const uchar *row, device const uchar *scales,
                        device const uchar *biases, uint groupBase, uint groupSize,
                        uint unit, thread Sink &sink) {
-    // A shift, not a division: MLX group sizes are powers of two (32, 64, 128
-    // in the wild, and the loader refuses others), so `unit / (groupSize >> 3)`
-    // is `unit >> ctz`, exactly. The division was real — the divisor arrives at
-    // runtime, so the compiler could not do this — and it ran once per unit per
-    // row inside the hot loop.
+    // Shift, not division: MLX group sizes are powers of two (loader refuses others), but the divisor arrives at runtime so the compiler can't fold it -- this ran once per unit per row in the hot loop.
     const uint group = unit >> ctz(groupSize >> 3);
-    // Typed half loads, not `loadHalf`'s two-byte assembly: the sibling planes
-    // are dense fp16 tensors whose even alignment the loader enforces, unlike
-    // the GGUF blocks that primitive exists for. Four byte-loads and two
-    // assemblies per unit per row become two loads — the difference `GPURoof`
-    // measured mlx's own `qmv` taking over a byte-assembled form.
+    // Typed half load, not `loadHalf`'s byte assembly: MLX sibling planes are dense fp16 tensors with loader-enforced alignment, unlike the GGUF blocks `loadHalf` exists for.
     const float scale = (float)((device const half *)scales)[groupBase + group];
     const float bias = (float)((device const half *)biases)[groupBase + group];
     const uchar4 packed = load4(row + (ulong)unit * 4);
     const uint out = unit * 8;
-    // Even weights are the low nibbles, odd the high, so the two float4s
-    // interleave rather than sitting 32 apart the way Q4_0's do.
     const float4 low = float4(packed & 0x0F) * scale + bias;
     const float4 high = float4(packed >> 4) * scale + bias;
     sink.emit4(out, float4(low.x, high.x, low.y, high.y));
     sink.emit4(out + 4, float4(low.z, high.z, low.w, high.w));
 }
 
-/// MLX affine at eight bits: one weight per byte, same sibling planes.
-///
-/// The same address identity as ``decodeMLX4``, with four weights to a unit
-/// rather than eight.
 template <typename Sink>
 inline void decodeMLX8(device const uchar *row, device const uchar *scales,
                        device const uchar *biases, uint groupBase, uint groupSize,
                        uint unit, thread Sink &sink) {
-    // The same shift-for-division and typed plane loads as ``decodeMLX4``, for
-    // the same reasons.
     const uint group = unit >> ctz(groupSize >> 2);
     const float scale = (float)((device const half *)scales)[groupBase + group];
     const float bias = (float)((device const half *)biases)[groupBase + group];

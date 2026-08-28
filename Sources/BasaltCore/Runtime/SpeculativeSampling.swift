@@ -1,57 +1,12 @@
-/// What the target model decided about one proposed token.
 public enum SpeculativeVerdict: Sendable, Hashable {
-    /// The proposal stands. The token is exactly what the target would have
-    /// produced, and the draft's key/value entry for it is valid.
+    /// Exactly what the target would have produced — the draft's key/value entry for it is already valid, no recompute needed.
     case accepted
 
-    /// The proposal is discarded and this token takes its place.
-    ///
-    /// The replacement is drawn from the *residual* distribution rather than
-    /// from the target's, which is the entire subtlety of the algorithm: the
-    /// rejection already carries information about which tokens the draft
-    /// over-proposed, and sampling from the target directly would double-count
-    /// it and skew the output.
+    /// Drawn from the *residual* distribution, not the target's directly — sampling from `target` on rejection would double-count what the draft over-proposed and skew the output.
     case rejected(replacement: Int)
 }
 
-/// The modified rejection sampling that makes speculation exact.
-///
-/// **The claim.** Let `q` be the draft's distribution, `p` the target's, and let
-/// the proposal `x` be drawn from `q`. Accept `x` with probability
-/// `min(1, p[x] / q[x])`; otherwise draw a replacement from the normalised
-/// residual `max(0, p - q)`. Then the emitted token is distributed **exactly**
-/// as `p` — not approximately, and not in the limit. The draft model influences
-/// how *fast* tokens arrive and has no influence whatever on *which* tokens
-/// arrive.
-///
-/// **Why it is true**, in the two lines the test checks numerically:
-///
-/// ```
-/// P(emit y) = q[y]·min(1, p[y]/q[y])                     ← accepted
-///           + (1 - Σₓ min(q[x], p[x]))·max(0, p[y]-q[y]) / Σᵢ max(0, p[i]-q[i])
-/// ```
-///
-/// The first term is `min(q[y], p[y])`. In the second, `Σᵢ max(0, p[i]-q[i])`
-/// equals `1 - Σᵢ min(p[i], q[i])` because both distributions sum to one, so the
-/// leading factor and the denominator cancel exactly and what is left is
-/// `max(0, p[y] - q[y])`. The two terms sum to `p[y]`.
-///
-/// That cancellation is the whole algorithm, and it is why the residual may not
-/// be replaced by `p` "for simplicity": doing so leaves the first term intact
-/// and makes the second `(1 - Σ min)·p[y]`, which is not `p[y]` unless the two
-/// models already agree.
-///
-/// - Parameters:
-///   - proposed: the token the draft drew from `draft`. The theorem assumes it
-///     was drawn from that distribution; feeding a token chosen some other way
-///     does not make the result wrong, it makes it undefined.
-///   - draft: `q`, the proposer's probabilities.
-///   - target: `p`, the verifier's probabilities. Must be the same length.
-///   - generator: the stream the acceptance coin and any replacement come from.
-/// - Returns: ``SpeculativeVerdict/accepted``, or a replacement token.
-/// - Complexity: O(*vocabulary*) on rejection, O(1) on acceptance. The
-///   asymmetry is the right way round — acceptance is the common case and the
-///   one speculation exists to make cheap.
+/// Exact: the emitted token is distributed exactly as `target`, not approximately — but only if `proposed` was actually drawn from `draft`'s distribution (otherwise undefined).
 public func verifySpeculativeProposal(
     _ proposed: Int,
     draft: [Float],
@@ -59,19 +14,11 @@ public func verifySpeculativeProposal(
     using generator: inout some RandomNumberGenerator
 ) -> SpeculativeVerdict {
     guard proposed >= 0, proposed < target.count, draft.count == target.count else {
-        // A proposal outside the vocabulary cannot be what the target would
-        // have said, so it is rejected in favour of the target's own choice.
-        // Reached only if a draft and a target disagree about the vocabulary,
-        // which is a configuration error rather than a sampling event.
         return .rejected(replacement: SamplingPolicy.argmax(target))
     }
     let proposalUnderDraft = Double(draft[proposed])
     let proposalUnderTarget = Double(target[proposed])
-    // `q[x]` is positive for any token actually drawn from `q`. The branch is
-    // for a caller that proposed some other way, and for the rounding case where
-    // a cumulative sum walked past a zero-probability entry: then the ratio is
-    // whatever the target thinks, which keeps the emission inside the target's
-    // support instead of admitting a token it gives no mass to.
+    // Handles `q[x] == 0` (a caller-supplied proposal, or fp rounding past a zero-probability entry) — falls back to whatever the target thinks, keeping the emission inside the target's support.
     let acceptanceProbability: Double =
         proposalUnderDraft > 0
         ? Swift.min(1, proposalUnderTarget / proposalUnderDraft)
@@ -85,18 +32,7 @@ public func verifySpeculativeProposal(
             from: residualDistribution(draft: draft, target: target), using: &generator))
 }
 
-/// The normalised positive part of `target - draft`.
-///
-/// The distribution a rejection draws from. Exposed at module scope rather than
-/// hidden inside the verifier so that the exactness proof can evaluate the
-/// identity above term by term instead of only observing its consequences.
-///
-/// - Returns: probabilities summing to 1. When the positive part has no mass —
-///   which, both inputs being distributions, happens only when they are equal —
-///   the target's own distribution is returned. That case is unreachable through
-///   a rejection, because two identical distributions accept with certainty;
-///   returning `target` rather than a zero vector keeps the function total.
-/// - Complexity: O(*vocabulary*).
+/// The normalised positive part of `target - draft`; when they're exactly equal (no positive part), returns `target` unchanged rather than a zero vector, keeping the function total — unreachable via an actual rejection, since identical distributions always accept.
 public func residualDistribution(draft: [Float], target: [Float]) -> [Float] {
     var residual = [Float](repeating: 0, count: target.count)
     var total: Double = 0

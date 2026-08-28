@@ -1,12 +1,4 @@
-// The two constant layouts every kernel that touches the key/value ring reads.
-//
-// A header rather than a repeated declaration, unlike `FUSED_THREADS`, because
-// these are *layouts* and not geometry: `Attention.metal` and `Flash.metal` are
-// handed the same `setBytes` payload by the same encoder, so a field added to
-// one copy and not the other would not fail to compile — it would reinterpret
-// every field after it and produce fluent output. The Swift side declares the
-// same two structs in `MetalKernel.swift` and every attention test checks one
-// against the other.
+// CacheParams and AttentionParams are raw setBytes payloads read by both Attention.metal and Flash.metal, and by the same two structs in Swift's MetalKernel.swift: a field added in the middle of any one copy reinterprets every field after it and produces fluent output instead of failing to compile.
 #ifndef BASALT_ATTENTION_PARAMS_H
 #define BASALT_ATTENTION_PARAMS_H
 
@@ -17,10 +9,7 @@ struct CacheParams {
     uint slot;          // ring slot this step's first position goes into
     uint layer;
     uint tokenCount;
-    // The three the append needs only when the key rotation was folded into it.
-    // Appended rather than inserted: `Flash.metal` reads this same layout, and a
-    // field added in the middle of one copy reinterprets every field after it
-    // and produces fluent output rather than failing to compile.
+    // Appended, not inserted (same reason as above): these three matter only when the key rotation was folded into the append.
     uint hasRope;       // whether buffers 5 and 6 are this step's rotation tables
     uint interleaved;   // (i, i+1) rather than (i, i + headDimension/2)
     uint tableOffset;   // element offset at which this step's tables begin

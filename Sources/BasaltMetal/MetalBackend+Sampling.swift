@@ -2,32 +2,9 @@ import BasaltCore
 import Foundation
 import Metal
 
-/// The two chaining kernels, driven one at a time.
-///
-/// **This exists for the same reason ``MetalBackend/dequantise(_:into:)``
-/// does.** Inside a chained decode these kernels are two dispatches among three
-/// and a half thousand, and what they produced is only visible as the tokens a
-/// generation emitted — which is a test that says "the model is different now"
-/// without saying which of four hundred and eighty-two nodes made it so. Driven
-/// alone, the argmax can be compared against ``SamplingPolicy/argmax(_:)`` row
-/// for row and the gather against ``BlockDequantiser`` element for element,
-/// which is the claim the chained path actually rests on.
-///
-/// Neither is on a hot path: a chained decode never calls these, it encodes the
-/// same kernels into its own command buffer.
+/// Driven standalone (never on the hot path — a chained decode encodes these into its own command buffer) so argmax/gather can each be checked in isolation, since a wrong node inside a chain only surfaces as "the model is different now."
 extension MetalBackend {
-    /// The identifier of the largest logit, chosen on the GPU.
-    ///
-    /// Bit-identical to ``SamplingPolicy/argmax(_:)`` by construction and not by
-    /// tolerance: both compare the same fp32 values with `>` and both break a
-    /// tie by the lower identifier, so there is no arithmetic between them to
-    /// round differently.
-    ///
-    /// - Parameter forbidden: identifiers the reduction skips, which is what the
-    ///   host's `-infinity` mask amounts to.
-    /// - Throws: ``EngineError/unsupportedOperation(backend:operation:)`` when a
-    ///   buffer or the submission is refused.
-    /// - Complexity: one submission over O(*n*).
+    /// Bit-identical to SamplingPolicy/argmax(_:) by construction, not tolerance — both compare with > and break ties by the lower identifier, so there's no arithmetic to round differently.
     public func argmax(
         of logits: [Float], forbidding forbidden: [Int] = []
     ) throws(EngineError) -> Int {
@@ -38,9 +15,7 @@ extension MetalBackend {
                 unsafe context.copiedBuffer(Data(raw))
             }),
             let chosen = context.emptyBuffer(byteCount: MemoryLayout<UInt32>.stride),
-            // Never left unbound even when nothing is forbidden: an argument a
-            // kernel declares and a dispatch does not bind fails Metal's
-            // validation layer.
+            // Never left unbound even when nothing is forbidden — an unbound declared argument fails Metal's validation layer.
             let suppressed = context.copiedBuffer(
                 banned.isEmpty
                     ? Data(count: MemoryLayout<UInt32>.stride)
@@ -64,25 +39,7 @@ extension MetalBackend {
         }
     }
 
-    /// One row of `table`, unpacked on the GPU and scaled.
-    ///
-    /// The device-side twin of
-    /// ``LanguageModel/gather(token:from:width:scale:index:into:row:)``, and it
-    /// has to agree with it exactly: a chained decode step's input is this row,
-    /// and an unchained one's is that one.
-    ///
-    /// **One departure, measured and stated.** An Apple GPU flushes subnormal
-    /// floats to zero and the host does not, so a *dense* table holding a
-    /// subnormal — magnitude below 1.2e-38 — gathers as zero here and as itself
-    /// there. No packed form can reach that: a block decoder reconstructs a
-    /// value as a scale times a small integer. It is invisible in a model, since
-    /// the normalisation in front of the first block divides the row by its own
-    /// magnitude, but it is why this is agreement "on the values a checkpoint
-    /// holds" rather than on every bit pattern an fp32 can take.
-    ///
-    /// - Throws: ``EngineError/unsupportedQuantisation(_:)`` for a packing no
-    ///   gather kernel reads, or whatever the dispatch refuses.
-    /// - Complexity: one submission over one row.
+    /// Must agree exactly with LanguageModel.gather(...) — except subnormals, which the GPU flushes to zero and the host doesn't; invisible in practice since the following normalisation divides by the row's own magnitude.
     public func gather(
         row token: Int, from table: TensorView, scale: Float = 1
     ) throws(EngineError) -> [Float] {
@@ -101,9 +58,6 @@ extension MetalBackend {
                 else {
                     throw refusal("could not allocate the buffers a gather needs")
                 }
-                // The sibling planes, for a packing that keeps its scale and bias
-                // outside the block. Copied rather than wrapped: this path is
-                // one row for a test, and a copy is one buffer either way.
                 let siblings = MetalPacking.of(table.quantisation)?.hasSiblingPlanes == true
                 var planes: (scales: any MTLBuffer, biases: any MTLBuffer)?
                 if siblings {
@@ -154,7 +108,6 @@ extension MetalBackend {
         return produced
     }
 
-    /// - Complexity: O(1).
     private func refusal(_ what: String) -> EngineError {
         .unsupportedOperation(backend: Self.backendIdentifier.rawValue, operation: what)
     }

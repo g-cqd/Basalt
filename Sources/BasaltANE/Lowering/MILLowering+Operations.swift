@@ -1,26 +1,6 @@
 import BasaltCore
 
-/// The per-operation half of the lowering: exactly which MIL statements each
-/// ``GraphOperation`` becomes.
-///
-/// Every spelling here was accepted by the compiler on build 26A5388g and, where
-/// it produces numbers rather than a shape, checked against a double-precision
-/// reference. The ones that look redundant are not: `silu` is two statements
-/// because there is no `silu` op, `layer_norm` cannot take its own gain, and a
-/// projection over `[1, C, 1, S]` is a convolution because `matmul` rejects a
-/// rank-4 operand.
-///
-/// ``GraphOperation/rope`` lives in `MILLowering+Rotary.swift`, because the
-/// reason it is spelled the way it is takes more explaining than it does
-/// statements.
 extension MILLowering {
-    /// The constants an operation reads, with the shape each must be declared
-    /// at.
-    ///
-    /// Separate from emission because the weights blob has to be packed before
-    /// any `BLOBFILE` offset exists, and packing needs every constant's size.
-    ///
-    /// - Complexity: O(*operands*).
     func constantDimensions(of node: GraphNode) throws(EngineError) -> [ConstantUse] {
         let output = try layout(of: node.output.name)
         if node.operation == .rope { return try rotaryConstants(of: node) }
@@ -48,11 +28,6 @@ extension MILLowering {
         return uses
     }
 
-    /// Emits one node.
-    ///
-    /// - Complexity: O(*operands*); at most five statements for any one node,
-    ///   plus the literal constants a form needs, which are declared once for
-    ///   the whole region however many nodes read them.
     mutating func emit(_ node: GraphNode) throws(EngineError) {
         let output = try layout(of: node.output.name)
         let result = emitter.symbols.identifier(for: node.output.name)
@@ -74,19 +49,11 @@ extension MILLowering {
         case .layerNorm: try emitLayerNorm(node, result, output)
         case .rmsNorm: try emitRMSNorm(node, result, output)
         case .rope: try emitRope(node, result, output)
-        // Refused rather than spelled, for a reason that is about residency
-        // rather than about arithmetic: this node holds a key/value cache and
-        // this backend's boundary streams every value per evaluate. See
-        // ``ANEGraphConstraints/supportedOperations``. The planner never sends
-        // one here — the operation is absent from that set — so this arm exists
-        // to keep the switch exhaustive and to say why if someone compiles a
-        // region by hand.
+        // Refused for residency, not arithmetic: attention holds a key/value cache and this backend streams every boundary value per evaluate.
         case .attention:
             throw refusal(ANEGraphConstraints.unsupportedReason(for: .attention))
         }
     }
-
-    // MARK: - Elementwise
 
     private mutating func unary(
         _ name: String, _ node: GraphNode, _ result: String, _ output: ANETensorLayout
@@ -111,10 +78,7 @@ extension MILLowering {
             arguments: [("x", x), ("y", y)])
     }
 
-    /// `gelu(mode=…, x=…)`.
-    ///
-    /// `TANH_APPROXIMATION` rather than `EXACT`: both compile, and the tanh form
-    /// is what the fused-block measurement at 3411 GFLOP/s used.
+    /// TANH_APPROXIMATION, not EXACT — both compile; tanh is what the fused-block measurement at 3411 GFLOP/s used.
     private mutating func emitGelu(
         _ node: GraphNode, _ result: String, _ output: ANETensorLayout
     ) throws(EngineError) {
@@ -144,49 +108,20 @@ extension MILLowering {
             arguments: [("x", x), ("y", gate)])
     }
 
-    // MARK: - Projection
-
-    /// How a `matmul` node has to be spelled for the shapes it connects.
     struct MatmulPlan {
-        /// Which of the four spellings a `matmul` node becomes.
         enum Form {
-            /// A projection over `[1, C, 1, S]`: a 1x1 convolution.
             case convolution
-            /// A genuinely two-dimensional `[M, K]` by `[N, K]`.
             case matrix
-            /// Attention scores: two `[1, C, 1, S]` values contracted over the
-            /// channel axis into `[Sq, Sk]`.
             case scores
-            /// Attention's weighted values: `[Sq, Sk]` against a `[1, C, 1, Sk]`
-            /// value, back into `[1, C, 1, Sq]`.
             case context
         }
 
         let form: Form
-        /// Declared shape of the weight constant, when there is one.
         let weight: [Int]
-        /// `transpose_y`, meaningless for the convolution form.
         let transposeRight: Bool
     }
 
-    /// Chooses among the four spellings a `matmul` node can take.
-    ///
-    /// **The choice is the performance.** A projection over `[1, C, 1, S]` is a
-    /// 1x1 convolution — that is the form that measured 9534 GFLOP/s with its
-    /// weights resident, and `matmul` refuses a rank-4 operand outright. A
-    /// genuinely two-dimensional region uses `matmul`, which measured about 15%
-    /// slower on the same arithmetic.
-    ///
-    /// Both weight-bearing forms read the engine's weight layout — `n` rows of
-    /// `k`, innermost `k` — without repacking: a convolution kernel is
-    /// `[Cout, Cin, 1, 1]` and a transposed `matmul` right operand is `[N, K]`,
-    /// and those are the same bytes in the same order.
-    ///
-    /// The other two are attention's own contractions, where the right operand
-    /// is a value rather than a weight. They are the reason this returns a form
-    /// rather than a flag; see `MILLowering+Attention.swift`.
-    ///
-    /// - Complexity: O(1).
+    /// A projection over [1, C, 1, S] lowers to a 1x1 convolution (9534 GFLOP/s measured, weights resident) rather than matmul (~15% slower, and matmul refuses a rank-4 operand outright).
     func matmulPlan(_ node: GraphNode) throws(EngineError) -> MatmulPlan {
         let output = try layout(of: node.output.name)
         let input = try layout(of: node.inputs[0])
@@ -267,8 +202,6 @@ extension MILLowering {
         }
     }
 
-    // MARK: - Reductions and normalisations
-
     private mutating func emitSoftmax(
         _ node: GraphNode, _ result: String, _ output: ANETensorLayout
     ) throws(EngineError) {
@@ -320,11 +253,7 @@ extension MILLowering {
             ])
     }
 
-    /// `layer_norm`, then the affine terms as separate statements.
-    ///
-    /// The compiler rejects a `gamma=` operand at `[C]`, `[1, C, 1, 1]` and
-    /// `[C, 1, 1]` alike, so an affine normalisation cannot be one op here
-    /// however it is shaped.
+    /// The compiler rejects a `gamma=` operand at [C], [1, C, 1, 1] and [C, 1, 1] alike, so the affine terms are separate statements.
     private mutating func emitLayerNorm(
         _ node: GraphNode, _ result: String, _ output: ANETensorLayout
     ) throws(EngineError) {
@@ -357,17 +286,7 @@ extension MILLowering {
             arguments: [("x", scaled), ("y", try operand(node.inputs[2]))])
     }
 
-    /// `x * rsqrt(mean(x²) + ε) * gain`, in five statements.
-    ///
-    /// **The epsilon is what makes this compile.** `rsqrt(x=…)` is rejected;
-    /// `rsqrt(epsilon=…, x=…)` is accepted and correct to a worst relative error
-    /// of 8.8e-4 against a double-precision reference. The prior note that
-    /// "rsqrt is rejected, which is why rmsNorm is a node rather than a
-    /// composition" had the arity wrong, not the op.
-    ///
-    /// Keeping ``GraphOperation/rmsNorm`` a node is still right, for the
-    /// ordinary reason: the graph stays five times smaller and the planner
-    /// prices one node instead of five.
+    /// rsqrt(epsilon=,x=) is accepted and correct to a worst relative error of 8.8e-4 against a double-precision reference; rsqrt(x=) alone is rejected.
     private mutating func emitRMSNorm(
         _ node: GraphNode, _ result: String, _ output: ANETensorLayout
     ) throws(EngineError) {

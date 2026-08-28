@@ -2,57 +2,16 @@ import BasaltCore
 
 import struct Foundation.Data
 
-/// Rotary embedding, which is the operation that decides whether a transformer
-/// block fuses.
-///
-/// **The trick, and why it was missed.** RoPE is
-/// `out = x·cos(θ) + rotate_half(x)·sin(θ)`. The multiplies and the add are
-/// ordinary elementwise ops; the only awkward piece is `rotate_half`, which
-/// negates one element of each rotated pair and swaps them. Written as data
-/// movement that needs slicing, and the prior notes concluded — wrongly, twice
-/// over — first that `slice_by_index` was rejected and then that rope therefore
-/// had no spelling.
-///
-/// But `rotate_half` is a **fixed linear map**: a permutation with signs, which
-/// is a matrix of ±1 and 0. Over the `[1, C, 1, S]` layout, a matrix applied
-/// along the channel axis is a 1x1 convolution — the exact form every projection
-/// in this backend already uses, and the one that measured 9534 GFLOP/s. Nothing
-/// new had to be accepted by the compiler at all.
-///
-/// **And it is grouped.** Every head rotates the same way, so the map is block
-/// diagonal: `conv(groups: heads)` with a `[C, headDimension, 1, 1]` kernel
-/// rather than a dense `[C, C, 1, 1]` one. At 4096 channels and 32 heads that is
-/// 1 MiB of resident constant instead of 32 MiB — the difference between rope
-/// being free against the fusion ceiling and rope dominating it.
-///
-/// The constant-free alternative — slice the halves, negate one with a multiply,
-/// concatenate back — also compiles and is also correct
-/// (``MILOperationSurfaceTests``). It is not used because it costs two slices, a
-/// multiply and a concat operand *per head*, which at 32 heads is 97 statements
-/// against this one, for a constant small enough not to matter.
+/// Grouped as conv(groups: heads) with a [C, headDimension, 1, 1] kernel: at 4096 channels/32 heads that is 1 MiB resident instead of 32 MiB dense, and 4 statements instead of 97 for the slice-based alternative.
 extension MILLowering {
-    /// How a rope node has to be spelled for the geometry it connects.
     struct RotaryPlan {
-        /// Heads on the channel axis, and therefore the convolution's groups.
         let heads: Int
-        /// Declared shape of the rotation kernel, `[C, headDimension, 1, 1]`.
         let kernelDimensions: [Int]
-        /// Name the kernel is packed under. A function of the geometry and
-        /// nothing else, so every rope node in a stacked graph with the same
-        /// head width shares one copy.
         let kernelName: String
-        /// Bytes of the kernel.
         let kernel: Data
     }
 
-    /// Validates a rope node and works out its rotation.
-    ///
-    /// Every failure here is a refusal rather than a guess. A rope whose pairing
-    /// is missing is the one mistake in this file that produces *plausible*
-    /// output — fluent text that ignores word order — so it is never defaulted.
-    ///
-    /// - Complexity: O(*heads* · *headDimension*²) for the kernel's zero fill,
-    ///   O(*heads* · *headDimension*) for its non-zero entries. Once per region.
+    /// A missing pairing is never defaulted — guessing wrong produces fluent output that silently ignores word order.
     func rotaryPlan(
         _ node: GraphNode, output: ANETensorLayout
     ) throws(EngineError) -> RotaryPlan {
@@ -89,9 +48,7 @@ extension MILLowering {
                 "rope \(node.output.name): \(channels) channels is not a whole number of "
                     + "\(headDimension)-wide heads")
         }
-        // The tables are the rotation, so they are the activation's own shape.
-        // A table that broadcast — one value per channel, say — would be a
-        // rotation that does not depend on position, which is not a rope.
+        // Tables must match the activation's own shape — a broadcasting table would not depend on position, and would not be a rope.
         for name in node.inputs.dropFirst() where constant(name) == nil {
             guard try layout(of: name) == output else {
                 throw refusal(
@@ -111,10 +68,6 @@ extension MILLowering {
                 headDimension: headDimension, heads: heads, pairing: pairing))
     }
 
-    /// The constants a rope reads: the rotation kernel this lowering generates,
-    /// plus any table the caller chose to compile in rather than supply.
-    ///
-    /// - Complexity: as ``rotaryPlan(_:output:)``.
     func rotaryConstants(of node: GraphNode) throws(EngineError) -> [ConstantUse] {
         let output = try layout(of: node.output.name)
         let plan = try rotaryPlan(node, output: output)
@@ -122,20 +75,12 @@ extension MILLowering {
             ConstantUse(
                 name: plan.kernelName, dimensions: plan.kernelDimensions, generated: plan.kernel)
         ]
-        // A region whose positions never change — a fixed-length prefill — may
-        // pass its tables as constants instead of liveins. The declared shape is
-        // the activation's, and a table of any other size is refused by the
-        // element count check in `planConstants`.
         for name in node.inputs.dropFirst() where constant(name) != nil {
             uses.append(ConstantUse(name: name, dimensions: output.milDimensions))
         }
         return uses
     }
 
-    /// `x·cos + (P·x)·sin`, in four statements.
-    ///
-    /// - Complexity: O(1) statements, whatever the head count. That is the
-    ///   entire argument for the kernel form.
     mutating func emitRope(
         _ node: GraphNode, _ result: String, _ output: ANETensorLayout
     ) throws(EngineError) {
@@ -170,33 +115,14 @@ extension MILLowering {
             arguments: [("x", direct), ("y", turned)])
     }
 
-    // MARK: - The rotation
-
-    /// The name a rotation kernel is packed under.
-    ///
-    /// Derived from the geometry rather than from the node, so the two rope
-    /// nodes of a block — and every block of a stack — share one packed copy.
-    /// A 32-block model would otherwise carry 64 identical megabytes into a
-    /// budget the whole point of this work is to spend on weights.
-    ///
-    /// - Complexity: O(1).
+    /// Derived from geometry, not the node, so every rope node with the same head width shares one packed copy — a 32-block model would otherwise carry 64 identical megabytes.
     static func rotationKernelName(
         headDimension: Int, heads: Int, pairing: RotaryPairing
     ) -> String {
         "rope.rotation.\(pairing.rawValue).\(headDimension)x\(heads)"
     }
 
-    /// `rotate_half` as a grouped 1x1 convolution kernel, `[C, headDimension, 1, 1]`
-    /// in fp16.
-    ///
-    /// Block `h` of the kernel is the same head-sized map: within a pair
-    /// `(first, second)`, output `first` takes `-second` and output `second`
-    /// takes `+first`. Every entry is 0 or ±1 and is therefore exact in fp16, so
-    /// the rotation contributes no error of its own — the 1e-3 a rope measures
-    /// is the two multiplies and the add.
-    ///
-    /// - Complexity: O(*heads* · *headDimension*²) to zero, O(*heads* ·
-    ///   *headDimension*) to fill; only the non-zero entries are written.
+    /// Every kernel entry is 0 or ±1, exact in fp16 — the rotation contributes no error; the 1e-3 a rope measures is the two multiplies and the add.
     static func rotationKernel(
         headDimension: Int, heads: Int, pairing: RotaryPairing
     ) -> Data {

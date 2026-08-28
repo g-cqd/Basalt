@@ -2,39 +2,14 @@ import BasaltCore
 
 import struct Foundation.Data
 
-/// Turns a ``ComputeGraph`` into MIL text and a packed constant blob.
-///
-/// **This is the part of the backend worth having.** Everything downstream is a
-/// handful of `objc_msgSend` calls; the value is in knowing which of a hundred
-/// plausible spellings the compiler accepts, and that knowledge is only useful
-/// if it is written down somewhere a test can check. So this type touches no
-/// private API, allocates no device memory, and runs identically on a machine
-/// with no accelerator at all — which is where its tests run.
-///
-/// The lowering is a single forward pass in three parts: classify every edge,
-/// plan the constants so the blob can be packed before any offset is needed,
-/// then emit. Nothing is revisited, so the emitted text is a deterministic
-/// function of the graph and can be used as a compilation cache key.
 public struct MILLowering {
     let graph: ComputeGraph
     var emitter = MILEmitter()
 
-    /// Layout of every value that has one, by graph name.
     private var layouts: [String: ANETensorLayout] = [:]
 
-    /// MIL identifier of each compiled-in constant, by graph name.
     private var constantIdentifiers: [String: String] = [:]
 
-    /// Lowers a region.
-    ///
-    /// - Throws: ``EngineError/unsupportedOperation(backend:operation:)`` for
-    ///   anything this hardware refuses, with the reason in the operation
-    ///   string. One case for every refusal is deliberate:
-    ///   ``GraphBackend/compile(_:)`` documents it as "split here", so a shape
-    ///   or an op the accelerator will not take becomes a partition decision
-    ///   rather than a failed model load.
-    /// - Complexity: O(*nodes* · *operands* + *constant bytes*). One pass over
-    ///   the graph and one copy of each constant.
     public static func lower(_ graph: ComputeGraph) throws(EngineError) -> MILProgram {
         try graph.validate()
         var lowering = MILLowering(graph: graph)
@@ -44,8 +19,6 @@ public struct MILLowering {
     private init(graph: ComputeGraph) {
         self.graph = graph
     }
-
-    // MARK: - The pass
 
     private mutating func run() throws(EngineError) -> MILProgram {
         try classifyBoundary()
@@ -60,9 +33,7 @@ public struct MILLowering {
 
         let signature = try procedureSignature()
         let returns = try emitReturns()
-        // Sorted, not in declaration order: the compiler assigns surface indices
-        // by ASCII byte order of the identifier, and the signature order it
-        // reads back is decoration. See ``MILProgram/inputs``.
+        // Sorted by ASCII byte order of the identifier — the compiler assigns surface indices that way, not by declaration order.
         var inputs: [MILBinding] = []
         for value in graph.inputs {
             inputs.append(
@@ -84,8 +55,6 @@ public struct MILLowering {
             outputs: outputs.sorted(by: MILBinding.precedes))
     }
 
-    /// Checks the two rules that are absolute at a region's edge: fp16, and a
-    /// rank the hardware survives.
     private mutating func classifyBoundary() throws(EngineError) {
         for value in graph.inputs + graph.outputs {
             guard value.dataType == ANEGraphConstraints.boundaryDataType else {
@@ -99,8 +68,6 @@ public struct MILLowering {
         }
     }
 
-    /// Classifies every node output, and refuses any operation the compiler will
-    /// not take before a single byte is emitted.
     private mutating func classifyInterior() throws(EngineError) {
         for node in graph.nodes {
             guard ANEGraphConstraints.supportedOperations.contains(node.operation) else {
@@ -116,12 +83,6 @@ public struct MILLowering {
         }
     }
 
-    /// Works out the declared shape of every compiled-in constant, in the order
-    /// they are first read.
-    ///
-    /// Done before any text is emitted because a `BLOBFILE` offset cannot be
-    /// written until the blob has been packed, and the blob cannot be packed
-    /// until every constant and its size is known.
     private func planConstants() throws(EngineError) -> [PlannedConstant] {
         var planned: [PlannedConstant] = []
         var seen: [String: [Int]] = [:]
@@ -137,9 +98,6 @@ public struct MILLowering {
                     }
                     continue
                 }
-                // A generated constant — the rotation a rope lowers to — is
-                // packed once per geometry, so two rope nodes of the same head
-                // width share it however many blocks apart they are.
                 if let generated = entry.generated {
                     guard graph.constants[entry.name] == nil else {
                         throw refusal(
@@ -174,12 +132,6 @@ public struct MILLowering {
         return planned
     }
 
-    /// Emits every `BLOBFILE` constant declaration up front.
-    ///
-    /// All of them before any operation, rather than interleaved at first use:
-    /// SSA order is satisfied either way, and a block of declarations followed
-    /// by a block of arithmetic is what a person reading the emitted text can
-    /// check against the graph.
     private mutating func declareConstants(
         _ planned: [PlannedConstant], blob: ANEWeightsBlob
     ) throws(EngineError) {
@@ -194,8 +146,6 @@ public struct MILLowering {
         }
     }
 
-    /// The procedure signature, in graph input order — which is the order the
-    /// runtime binds surfaces in.
     private mutating func procedureSignature() throws(EngineError) -> [String] {
         var declarations: [String] = []
         declarations.reserveCapacity(graph.inputs.count)
@@ -206,12 +156,7 @@ public struct MILLowering {
         return declarations
     }
 
-    /// The returned identifiers.
-    ///
-    /// An output no node produces — a region that passes an input straight
-    /// through — is given an `identity` first. Returning a livein directly was
-    /// never verified, and the copy costs one elementwise pass inside a
-    /// procedure that is already paying its dispatch.
+    /// An output no node produces is copied through `identity` first — returning a livein directly was never verified to work.
     private mutating func emitReturns() throws(EngineError) -> [String] {
         let produced = Set(graph.nodes.map(\.output.name))
         var returns: [String] = []
@@ -232,9 +177,6 @@ public struct MILLowering {
         return returns
     }
 
-    // MARK: - Shared helpers used by the per-operation lowering
-
-    /// The layout of a named value.
     func layout(of name: String) throws(EngineError) -> ANETensorLayout {
         guard let layout = layouts[name] else {
             throw refusal("\(name) has no classified layout")
@@ -242,17 +184,9 @@ public struct MILLowering {
         return layout
     }
 
-    /// The layout of a named value, or `nil` when the name is a compiled-in
-    /// constant rather than a value in flight.
-    ///
-    /// The distinction is what tells a projection from a contraction: a `matmul`
-    /// whose right operand has a layout is contracting two activations, and one
-    /// whose right operand has none is reading a weight.
-    ///
-    /// - Complexity: O(1).
+    /// `nil` when `name` names a compiled-in constant rather than a value in flight.
     func valueLayout(of name: String) -> ANETensorLayout? { layouts[name] }
 
-    /// The MIL identifier of an operand, whether it is a value or a constant.
     mutating func operand(_ name: String) throws(EngineError) -> String {
         if let identifier = constantIdentifiers[name] { return identifier }
         guard layouts[name] != nil else {
@@ -261,22 +195,9 @@ public struct MILLowering {
         return emitter.symbols.identifier(for: name)
     }
 
-    /// The view behind a compiled-in constant, or `nil` for a runtime value.
     func constant(_ name: String) -> TensorView? { graph.constants[name] }
 
-    /// The MIL axis index a node's `axis` attribute names.
-    ///
-    /// ``GraphAttributes/axis`` indexes ``TensorShape/dimensions``, innermost
-    /// first, and a negative value counts back from the outermost — so `0` and
-    /// `-1` both name the innermost axis and both map to the same MIL index.
-    ///
-    /// The default when no axis is given is **not** the innermost one. In
-    /// `[1, C, 1, S]` the model width lives on the channel axis and the token
-    /// index on the innermost axis, so a normalisation with no axis stated means
-    /// the channels. Getting this wrong normalises across tokens, which produces
-    /// plausible-looking output and a model that says nothing.
-    ///
-    /// - Complexity: O(1).
+    /// No axis given means the channel axis, not the innermost one — getting this wrong silently normalises across tokens instead.
     static func milAxis(
         _ axis: Int?, layout: ANETensorLayout, of name: String
     ) throws(EngineError) -> Int {
@@ -293,20 +214,15 @@ public struct MILLowering {
     }
 }
 
-/// A constant that will be packed, with the shape it will be declared at.
 struct PlannedConstant {
     let name: String
     let dimensions: [Int]
     let bytes: Data
 }
 
-/// One constant an operation reads, and the shape that operation needs it
-/// declared at.
 struct ConstantUse {
     let name: String
     let dimensions: [Int]
 
-    /// Bytes the lowering produces itself, for a constant no graph value
-    /// supplies. `nil` means it comes from ``ComputeGraph/constants``.
     var generated: Data?
 }

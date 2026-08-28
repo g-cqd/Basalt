@@ -2,35 +2,7 @@ import BasaltCore
 import Foundation
 import Metal
 
-/// A linear projection, at whatever width the region covers.
-///
-/// **One node, two rooflines, and the split is the same one the per-operation
-/// path already makes.** A projection over a single position is a decode step:
-/// arithmetic intensity near 0.5, bandwidth-bound, so it runs the GEMV that
-/// decodes the packing in registers and never materialises a weight. A
-/// projection over a prompt is compute-bound, so it runs the tiled
-/// `simdgroup_matrix` GEMM against weights unpacked once.
-///
-/// **Where the two paths differ from the per-operation path, and why.** That
-/// path unpacks a quantised matrix to fp32 *per call*, which is right when the
-/// call is the only thing that will read it. A region is compiled once and run
-/// once per chunk, so the unpack is hoisted to compile time — and it targets
-/// fp16 rather than fp32, because ``MetalKernel/gemmFloat16Weights`` stages its
-/// weight tile as `half` whatever it is handed, so fp32 would double the
-/// residency to buy precision the matrix units immediately discard. For this
-/// model that is 268 MB held instead of 537, and one unpack instead of one per
-/// prefill chunk.
 extension MetalGraphBuilder {
-    /// - Throws: ``EngineError/unsupportedOperation(backend:operation:)`` for a
-    ///   matmul whose right operand is an activation. Contracting two
-    ///   activations is a real operation — attention is one — but it is not a
-    ///   projection, and it is spelled ``GraphOperation/attention`` here so that
-    ///   it can hold the cache.
-    /// - Complexity: O(1) to encode; O(*n* · *k*) bytes at run, plus one unpack
-    ///   at compile for a quantised weight a batched region reads.
-    /// - Parameter normalisedBy: the ``GraphOperation/rmsNorm`` node folded into
-    ///   this projection, whose *operand* this step reads in place of its own.
-    ///   See ``MetalGraphFusion/Fold/Kind/normalisedProjection``.
     mutating func emitMatmul(
         _ node: GraphNode, residual: GraphNode?, gatedBy gated: [GraphNode] = [],
         normalisedBy normalisation: GraphNode? = nil
@@ -49,9 +21,6 @@ extension MetalGraphBuilder {
                 "matmul \(node.output.name) asks for an untransposed right operand; this engine's "
                     + "layout contract is C = A · Bᵀ, weights stored n rows of k")
         }
-        // A folded normalisation's output is never allocated, so its shape comes
-        // from the node the fold named rather than from the buffer pool. The two
-        // are the same declared shape; only one of them still exists.
         let inputShape: TensorShape
         if let normalisation {
             inputShape = normalisation.output.shape
@@ -93,20 +62,6 @@ extension MetalGraphBuilder {
         }
     }
 
-    // MARK: - One position
-
-    /// One output row per simdgroup, eight rows per threadgroup — the kernel the
-    /// per-operation path already runs, byte for byte.
-    ///
-    /// - Parameter residual: the ``GraphOperation/add`` node folded into this
-    ///   projection, whose output this step writes instead of its own. See
-    ///   ``MetalGraphFusion``.
-    /// - Parameter normalisation: the ``GraphOperation/rmsNorm`` node folded into
-    ///   this projection. Its operand is what this step reads, its gain is bound
-    ///   at ``MetalKernel/gemvGainBufferIndex``, and its own output is never
-    ///   written — by this launch or by any other. The kernel becomes the
-    ///   normalising twin of whatever the packing would otherwise have used.
-    /// - Complexity: O(1) to encode.
     private mutating func emitGEMV(
         _ node: GraphNode, weights: TensorView, inner: Int, residual: GraphNode?,
         normalisation: GraphNode? = nil
@@ -123,13 +78,7 @@ extension MetalGraphBuilder {
                         + "absorb the normalisation the plan folded into it")
             }
             kernel = twin
-            // And the staged form of that twin where the operand is narrow
-            // enough to hold in threadgroup memory without starving the core of
-            // resident threadgroups. Bit-identical either way — the staged form
-            // stores exactly what the twin recomputes — so this is a speed
-            // choice and nothing else, and a packing with no staged form or an
-            // operand too wide for one simply keeps the twin.
-            // See ``MetalKernel/stagedNormalisingByteLimit``.
+            // Staged and twin are bit-identical; picking staged when it fits is a speed choice only, never a correctness one.
             if inner * MemoryLayout<Float>.stride <= MetalKernel.stagedNormalisingByteLimit,
                 let staged = twin.stagedNormalising
             {
@@ -141,8 +90,6 @@ extension MetalGraphBuilder {
         let blockSize = Swift.max(scheme.blockElementCount, 1)
         let stride = try MetalBackend.rowStride(of: scheme, inner: inner)
 
-        // The operand is the normalisation's own, where one was folded in: the
-        // value it would have written no longer exists.
         let source = normalisation?.inputs[0] ?? node.inputs[0]
         let activationBinding = try binding(of: source).at(1)
         let weightBinding = try wrap(weights)
@@ -157,18 +104,10 @@ extension MetalGraphBuilder {
             bindings.append(MetalGraphStep.Binding(.buffer(try upload(scales)), at: 4))
             bindings.append(MetalGraphStep.Binding(.buffer(try upload(biases)), at: 5))
         }
-        // The residual is bound before the output is allocated, so the pool
-        // cannot hand this step's destination the buffer it is still reading.
+        // Bound before the output is allocated, so the pool can't hand the destination the buffer this step is still reading as the residual.
         var hasResidual: UInt32 = 0
         if let residual {
             let addend = try Self.foldedAddend(of: residual, product: node.output.name)
-            // **One float per output row, from wherever it lives.** A residual
-            // is a value this region wrote and a bias is compiled in, and at one
-            // position the kernel cannot tell them apart: both are read as
-            // `residual[row]`. So the only difference the emitter carries is
-            // which buffer to name, and a bias is widened to fp32 on the way —
-            // the same treatment ``emitElementwise(_:_:operands:)`` gives it, so
-            // the fold reads the bytes the launch it replaces would have read.
             if let view = constants[addend] {
                 guard view.elementCount == columns else {
                     throw EngineError.shapeMismatch(
@@ -182,16 +121,10 @@ extension MetalGraphBuilder {
             }
             hasResidual = 1
         }
-        // Every kernel here declares buffer 6, and a Metal kernel that reads an
-        // unbound buffer is undefined rather than zero — so it is always bound,
-        // and the flag rather than the binding is what decides whether it is
-        // read. The activation is the cheapest thing to point it at.
+        // A Metal kernel that reads an unbound buffer gets undefined data, not zero, so buffer 6 is always bound; the flag (not the binding) decides whether it's read.
         if hasResidual == 0 { bindings.append(activationBinding.at(6)) }
 
-        // The same rule one index along, for the twelve twins that declare a
-        // gain. A normalisation with none binds the activation there, which is
-        // at least as long as the row `rms_gain` may load from before
-        // discarding what it loaded.
+        // Same reason as buffer 6: a normalisation with no gain binds the activation there instead, and it's at least as long as the row `rms_gain` might load from.
         var hasGain: UInt32 = 0
         var epsilon: Float = 0
         if let normalisation {
@@ -237,19 +170,12 @@ extension MetalGraphBuilder {
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: kernel.rowsPerThreadgroup),
                     height: 1, depth: 1),
-                // The staged twin's operand row, and only it: every other kernel
-                // here declares whatever threadgroup memory it needs statically,
-                // and `.none` leaves whatever length the step before set alone
-                // rather than restating it.
+                // `.none` here means "leave threadgroup memory as the previous step set it," not "zero" — only the staged twin needs its operand row declared.
                 writes: [.buffer(destination)],
                 scratch: kernel.stagesItsActivation
                     ? .fixed(inner * MemoryLayout<Float>.stride) : .none))
     }
 
-    /// The operand of a folded residual add that is not the projection's own
-    /// output.
-    ///
-    /// - Complexity: O(1).
     private static func foldedAddend(
         of node: GraphNode, product: String
     ) throws(EngineError) -> String {
@@ -261,13 +187,8 @@ extension MetalGraphBuilder {
     }
 
 
-    /// The GEMV kernel that reads `scheme` directly.
-    ///
-    /// - Complexity: O(1).
     static func gemvKernel(for scheme: QuantisationScheme) -> MetalKernel? {
         if let packing = MetalPacking.of(scheme) {
-            // The one packing whose geometry is still an open question rather
-            // than a settled one. See ``MetalKernel/mlxFourBitRowsPerSimdgroup``.
             if packing.gemv == .gemvMLX4,
                 MetalKernel.mlxFourBitRowsPerSimdgroup.withLock({ $0 }) == 1
             {
@@ -282,12 +203,6 @@ extension MetalGraphBuilder {
         }
     }
 
-    /// Uploads bytes that are already in the element type a kernel reads.
-    ///
-    /// Outside the activation pool: these are weight planes, live for as long as
-    /// the region is.
-    ///
-    /// - Complexity: O(*n*).
     mutating func upload(_ data: Data) throws(EngineError) -> Int {
         guard let buffer = context.copiedBuffer(data) else {
             throw refusal("could not upload \(data.count) bytes")

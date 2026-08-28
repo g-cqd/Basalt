@@ -1,23 +1,7 @@
 import Foundation
 import BasaltCore
 
-/// The tokenizer settings that sit beside an MLX checkpoint's weights, lifted
-/// into the same metadata a GGUF file carries in its own header.
-///
-/// The asymmetry this removes is real. A GGUF file states its chat template at
-/// `tokenizer.chat_template` inside the weights, so a caller can ask a loaded
-/// model how to frame a conversation without opening anything else. An MLX
-/// export states the same Jinja program in a sibling `tokenizer_config.json`
-/// that this loader, until now, never opened — so the same question had a
-/// different answer depending on which format the model happened to ship in.
-/// Reading it here puts the template under *the same key* for both.
-///
-/// Only the small scalar fields are lifted. The vocabulary itself stays in
-/// `tokenizer.json` and is read by whatever builds a tokenizer: it is tens of
-/// megabytes of strings, and the whole reason ``TokenizerReference`` is a
-/// reference is that a caller asking for a model's shape should not pay for it.
 struct MLXTokenizerConfiguration {
-    /// The fields worth carrying, as `tokenizer_config.json` spells them.
     private struct Payload: Decodable {
         let tokenizer_class: String?
         let bos_token: Token?
@@ -28,10 +12,7 @@ struct MLXTokenizerConfiguration {
         let add_eos_token: Bool?
         let chat_template: Template?
 
-        /// A special token, which is a bare string in most exports and an
-        /// object with a `content` field in the ones written by an older
-        /// `transformers`. Both spellings are current, and a decoder that
-        /// accepts only one silently loses the model's BOS.
+        /// A special token is a bare string in most exports, or an object with a `content` field from older `transformers` — both are current; accepting only one would silently lose the model's BOS/EOS.
         enum Token: Decodable {
             case text(String)
             case object(content: String)
@@ -55,8 +36,7 @@ struct MLXTokenizerConfiguration {
             private enum CodingKeys: String, CodingKey { case content }
         }
 
-        /// The template, which is a string in most exports and a named list in
-        /// the few that ship a tool-calling variant alongside the default.
+        /// The chat template is a bare string in most exports, or a named list (keyed by variant, e.g. tool-calling) in a few — `defaultTemplate` reads the "default" key from the latter.
         enum Template: Decodable {
             case single(String)
             case named([String: String])
@@ -87,17 +67,8 @@ struct MLXTokenizerConfiguration {
 
     private let payload: Payload
 
-    /// The chat template, from the sidecar `chat_template.jinja` if the export
-    /// has one and from `tokenizer_config.json` otherwise.
-    ///
-    /// The separate file is where `transformers` now writes templates, because
-    /// a multi-line Jinja program embedded in JSON is unreadable and unmergeable.
-    /// Both are read, newest first.
     private let chatTemplate: String?
 
-    /// - Returns: `nil` when the directory has no `tokenizer_config.json`,
-    ///   which is legal — a `tokenizer.json` alone is a usable vocabulary.
-    /// - Complexity: O(*n*) in the file's length.
     init?(directory: URL) {
         let templateURL = directory.appendingPathComponent("chat_template.jinja")
         let sidecarTemplate = try? String(contentsOf: templateURL, encoding: .utf8)
@@ -117,14 +88,7 @@ struct MLXTokenizerConfiguration {
         chatTemplate = sidecarTemplate ?? payload.chat_template?.defaultTemplate
     }
 
-    /// Adds what was read to `metadata`, leaving keys the file did not state
-    /// absent rather than defaulted.
-    ///
-    /// - Complexity: O(1).
     func contribute(to metadata: inout ModelMetadata) {
-        // The one key shared verbatim with GGUF, because it is the same Jinja
-        // program serving the same purpose and a caller should not have to know
-        // which format a model arrived in to find it.
         if let chatTemplate { metadata[Key.chatTemplate] = .string(chatTemplate) }
         if let value = payload.tokenizer_class { metadata[Key.tokenizerClass] = .string(value) }
         if let value = payload.bos_token { metadata[Key.beginOfSequence] = .string(value.text) }
@@ -135,14 +99,6 @@ struct MLXTokenizerConfiguration {
         if let value = payload.add_eos_token { metadata[Key.addEndOfSequence] = .boolean(value) }
     }
 
-    /// Where the lifted settings land.
-    ///
-    /// `tokenizer.chat_template` is GGUF's own key. The rest sit under
-    /// `tokenizer.hf.` rather than under GGUF's `tokenizer.ggml.` because they
-    /// are *not* the same thing: GGUF states its special tokens as ids into its
-    /// embedded vocabulary and Hugging Face states them as text, and filing the
-    /// text under a key that has always held an integer would be worse than
-    /// filing it somewhere new.
     enum Key {
         static let chatTemplate = "tokenizer.chat_template"
         static let tokenizerClass = "tokenizer.hf.tokenizer_class"

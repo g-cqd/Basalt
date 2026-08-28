@@ -1,7 +1,4 @@
-// The key/value ring and the decode reduction over it. The append and the
-// reduction are separate dispatches because a dispatch has no global barrier:
-// the boundary between them is what orders the plane write against its readers.
-// A prompt chunk contracts on the matrix units instead — see `Flash.metal`.
+// Append and reduction are separate dispatches because a dispatch has no global barrier: the boundary between them is what orders the plane write against its readers. A prompt chunk contracts on the matrix units instead (`Flash.metal`).
 #include <metal_stdlib>
 #include "AttentionParams.h"
 #include "Rotary.h"
@@ -10,12 +7,7 @@ using namespace metal;
 #define FUSED_THREADS 256
 #define FUSED_SIMDGROUPS 8
 
-/// Writes one step's keys and values into the ring at `slot`, turning the keys
-/// on the way in when the key rotation was folded into this launch — the same
-/// `rotate_pair` that `rope_apply` evaluates, on the same fp32 inputs, so the
-/// fold is exact. Planes are position-major: a simdgroup owns a position and
-/// its lanes own elements, so element-major would put warp-neighbour reads
-/// `capacity` elements apart.
+/// Turns keys on the way in via the same `rotate_pair` `rope_apply` evaluates (same fp32 inputs, so the fold is exact). Planes are position-major: element-major would put warp-neighbour reads `capacity` elements apart.
 #define APPEND_KERNEL(name, type)                                                   \
     kernel void name(                                                               \
         device const float *keys [[buffer(0)]],                                     \
@@ -54,28 +46,18 @@ using namespace metal;
 APPEND_KERNEL(kv_append_f16, half)
 APPEND_KERNEL(kv_append_f32, float)
 
-/// The head dimension the reduction is specialised on at pipeline build.
-/// Index 1 because `Flash.metal` holds 0 and the namespace is per library.
+/// Index 1, not 0: `Flash.metal` already holds `function_constant(0)`, and the index namespace is per library, not per file.
 constant uint SPLIT_HEAD [[function_constant(1)]];
 
-/// Cached positions one simdgroup scores per pass. A compile-time macro, never
-/// a runtime knob: a runtime trip count leaves the unrolled loops with runtime
-/// exits and spills the register arrays to stack — measured 2.9x slower.
+/// Compile-time, never a runtime knob: a runtime trip count leaves the unrolled loops with runtime exits and spills the register arrays to stack -- measured 2.9x slower.
 #ifndef SPLIT_POSITIONS
 #define SPLIT_POSITIONS 4
 #endif
-/// Register slots per lane; a lane owns element pairs `lane + 32k`, so four
-/// slots reach a head dimension of 256.
+/// A lane owns element pairs `lane + 32k`, so four slots reach a head dimension of 256.
 #define SPLIT_MAX_TRIPS 4
 
-/// The decode reduction: one threadgroup per (token, query head), online
-/// softmax with the accumulator in registers, `SPLIT_POSITIONS` positions
-/// scored per pass so the rescale and its `exp` are paid per pass rather than
-/// per position. One threadgroup walks the whole visible ring and normalises
-/// into `out` in its own epilogue — chunked splits feeding a combine launch
-/// measured 1.01-1.13x slower at every width once the accumulator was in
-/// registers. Causality is a bound on the walk, not a mask: row `r` sees cache
-/// indices at or before `length - tokens + r`.
+/// One threadgroup per (token, query head), accumulator in registers, walking the whole visible ring itself: chunked splits feeding a combine launch measured 1.01-1.13x slower at every width once the accumulator was in registers.
+/// `SPLIT_POSITIONS` positions scored per pass so the rescale and its `exp` are paid per pass, not per position. Causality is a bound on the walk (row `r` sees indices at or before `length - tokens + r`), not a mask.
 #define ATTENTION_SPLIT2_KERNEL(name, type, type2)                                  \
     kernel void name(                                                               \
         device const float *queries [[buffer(0)]],                                  \
@@ -178,8 +160,7 @@ constant uint SPLIT_HEAD [[function_constant(1)]];
         if (lane == 0) { maxima[sg] = runningMax; sums[sg] = runningSum; }          \
         threadgroup_barrier(mem_flags::mem_threadgroup);                            \
                                                                                     \
-        /* An empty simdgroup (visible < its first position) left -INFINITY   */    \
-        /* and a zero accumulator; weight zero drops it from both sums.       */    \
+        /* An empty simdgroup (visible < its first position) leaves -INFINITY and a zero accumulator; weight zero drops it from both sums. */ \
         float peak = -INFINITY;                                                     \
         for (uint s = 0; s < FUSED_SIMDGROUPS; ++s) { peak = max(peak, maxima[s]); }\
         float denominator = 0.0f;                                                   \

@@ -1,22 +1,10 @@
 import Foundation
 
-/// A bounds-checked little-endian cursor over mapped bytes.
-///
-/// Both file parsers read their headers through this and nothing else. That is
-/// the whole point: header parsing is where a malformed file turns into an
-/// out-of-bounds read, and it is *not* where the engine's time goes — a GGUF
-/// header is a few hundred kilobytes against gigabytes of tensor data. So the
-/// headers are parsed with no pointers at all, every read is range-checked, and
-/// the unsafe pointer work is confined to the numeric kernels where it buys
-/// something.
-///
-/// Little-endian throughout, because both GGUF and safetensors specify it and
-/// every machine this package targets is little-endian anyway.
+/// A bounds-checked little-endian cursor over mapped bytes. Both file parsers read their headers through this and nothing else, so every read is range-checked and unsafe pointer work stays confined to the numeric kernels.
 public struct ByteReader: Sendable {
     private let bytes: Data
     private let base: Data.Index
 
-    /// Offset of the next byte to be read, relative to the start of the slice.
     public private(set) var offset: Int
 
     /// The path this data came from, so an error names the file.
@@ -29,10 +17,8 @@ public struct ByteReader: Sendable {
         self.path = path
     }
 
-    /// Bytes remaining after the cursor.
     public var remaining: Int { bytes.count - offset }
 
-    /// Whether the cursor has reached the end.
     public var isAtEnd: Bool { remaining == 0 }
 
     /// Moves the cursor to an absolute offset.
@@ -44,12 +30,7 @@ public struct ByteReader: Sendable {
         offset = newOffset
     }
 
-    /// Advances the cursor to the next multiple of `alignment`.
-    ///
-    /// GGUF pads between its header and its tensor data to
-    /// `general.alignment`, defaulting to 32; getting this wrong shifts every
-    /// tensor by a few bytes and produces plausible-looking noise rather than a
-    /// crash, so it is worth a named operation with a test.
+    /// GGUF pads between its header and its tensor data to `general.alignment` (default 32); getting this wrong shifts every tensor and produces plausible-looking noise rather than a crash.
     public mutating func align(to alignment: Int) throws(EngineError) {
         guard alignment > 0 else { throw EngineError.malformedField("alignment \(alignment)") }
         let padding = (alignment - offset % alignment) % alignment
@@ -71,12 +52,7 @@ public struct ByteReader: Sendable {
         bytes[try take(1).lowerBound]
     }
 
-    /// Reads a little-endian fixed-width integer.
-    ///
-    /// Assembled byte by byte rather than loaded: mapped headers are not
-    /// guaranteed to be naturally aligned for the type being read, and an
-    /// unaligned typed load is undefined behaviour even where the hardware
-    /// tolerates it. Eight shift-ors per field costs nothing at header scale.
+    /// Assembled byte by byte rather than loaded: mapped headers aren't guaranteed naturally aligned, and an unaligned typed load is undefined behaviour even where the hardware tolerates it.
     public mutating func readInteger<T: FixedWidthInteger>(_: T.Type = T.self) throws(EngineError)
         -> T
     {
@@ -89,27 +65,19 @@ public struct ByteReader: Sendable {
         return value
     }
 
-    /// Reads a 32-bit float from its little-endian bit pattern.
     public mutating func readFloat32() throws(EngineError) -> Float {
         Float(bitPattern: try readInteger(UInt32.self))
     }
 
-    /// Reads a 64-bit float from its little-endian bit pattern.
     public mutating func readFloat64() throws(EngineError) -> Double {
         Double(bitPattern: try readInteger(UInt64.self))
     }
 
-    /// Reads `count` raw bytes as a zero-copy slice of the mapping.
     public mutating func readBytes(_ count: Int) throws(EngineError) -> Data {
         bytes[try take(count)]
     }
 
-    /// Reads a length-prefixed UTF-8 string, the shape GGUF uses everywhere.
-    ///
-    /// - Parameter maximumLength: A sanity bound. A corrupt length field is
-    ///   otherwise read as a request to allocate an arbitrary amount, and the
-    ///   process dies before the error can be reported. 64 MiB is far past any
-    ///   legitimate GGUF string, including a chat template.
+    /// `maximumLength` is a sanity bound: a corrupt length field otherwise reads as a request to allocate an arbitrary amount before the error can be reported.
     public mutating func readLengthPrefixedString(
         maximumLength: Int = 64 << 20
     ) throws(EngineError) -> String {

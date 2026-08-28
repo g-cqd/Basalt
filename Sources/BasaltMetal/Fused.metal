@@ -1,34 +1,12 @@
-// The kernels a whole decode step needs beyond its matrix multiplies.
-//
-// **Why they exist now and did not before.** `MetalBackend` deliberately shipped
-// no normalisation, softmax, rotation or activation, and the reason recorded
-// there was correct: each is a cheap elementwise pass whose cost at decode is
-// dominated by the submission floor, so shipping them individually would add
-// four round trips per layer — at a measured 145-193 µs each — to save
-// arithmetic that was never the bottleneck.
-//
-// That argument is about *separate dispatches*, and it does not survive contact
-// with a shared command buffer. Encoded back to back into one buffer with one
-// commit, 211 kernels measured 0.47 ms against 25.9 ms as 211 round trips. Inside
-// that arrangement every kernel here is free, and the same reasoning makes the
-// attention reduction — score, mask, softmax, weighted sum — worth fusing at
-// last: it is one dispatch out of ~480 rather than 30 new round trips.
-//
-// Every kernel reads and writes fp32 activations, matching the GEMV kernels
-// beside them, so a value passes between them with no conversion.
+// Fusing pays only inside one command buffer: 211 kernels back-to-back in one commit measured 0.47ms vs 25.9ms as 211 separate round trips.
+// Every kernel here reads and writes fp32 activations (matching the GEMV kernels beside them), so values pass between them with no conversion.
 #include <metal_stdlib>
 #include "Activation.h"
 #include "Normalisation.h"
 #include "Rotary.h"
 using namespace metal;
 
-/// 256 threads, eight simdgroups of 32. The reduction kernels below carve
-/// threadgroup memory by simdgroup, so this number is load-bearing rather than
-/// an occupancy knob.
-///
-/// Spelled through `Normalisation.h` because a normalising GEMV reproduces this
-/// reduction and has to reduce at the same width to reproduce the number: two
-/// files each with their own 256 would agree until one of them was tuned.
+/// 256 threads/8 simdgroups is load-bearing (the reduction kernels below carve threadgroup memory by simdgroup), not an occupancy knob -- spelled through `Normalisation.h`'s `RMS_THREADS`/`RMS_SIMDGROUPS` so a normalising GEMV can't drift from this width.
 #define FUSED_THREADS RMS_THREADS
 #define FUSED_SIMDGROUPS RMS_SIMDGROUPS
 
@@ -44,56 +22,18 @@ struct RopeParams {
     uint headCount;
     uint tokenCount;
     uint interleaved;
-    /// Element offset at which this step's cosine and sine tables begin. Zero
-    /// for a region submitted on its own.
     uint tableOffset;
 };
 
 struct ElementwiseParams {
     uint count;
     uint mode;
-    // Width of a right operand that is one row repeated across every row of the
-    // left. Equal to `count` when there is nothing to broadcast, which is what a
-    // decode step's every node has.
     uint rowLength;
 };
 
-// ------------------------------------------------------------ normalisation
-
-/// `x / sqrt(mean(x²) + ε) · gain`, one threadgroup per row.
-///
-/// The epsilon goes inside the square root, which is where every implementation
-/// this engine must agree with puts it; outside, it would change the result by
-/// about half a percent at typical magnitudes — small enough to look like
-/// rounding and large enough to shift a logit ranking.
-///
-/// The sum is reassociated across 256 lanes rather than accumulated left to
-/// right. That is the one deliberate numerical departure from the reference, it
-/// moves a normalised value by a few units in the last place, and what checks it
-/// is that greedy output over a whole model is unchanged.
-///
-/// ### Two of it, differing only in the type of the store
-///
-/// **The `_half` twin is not a precision decision this kernel takes.** A tiled
-/// GEMM stages its activation as `half` whatever it is handed — that is what the
-/// matrix units multiply — so a normalisation whose every reader is a projection
-/// was writing four bytes for a value that was rounded to two before it was
-/// used. Writing two is therefore *byte-identical*, not merely close: the same
-/// fp32 product is rounded once, by the same conversion, one step earlier.
-///
-/// It is a separate kernel rather than a flag because the store's type is the
-/// only difference and a flag would cost a branch in the hot loop, and because
-/// ``MetalNarrowing`` — not this file — is where the claim "every reader is a
-/// projection" is checked against the graph.
-///
-/// ### Every line of the arithmetic comes from `Normalisation.h`
-///
-/// Because a projection at one position now evaluates this same normalisation
-/// inside its own launch, in twelve kernels — see
-/// ``MetalGraphFusion/Fold/Kind/normalisedProjection``. The reduction is not
-/// re-typed there; both call `rms_sum`, `rms_total`, `rms_scale` and
-/// `rms_apply`, so "the fold changes no bit" is a property of there being one
-/// copy rather than of two copies happening to agree.
+/// epsilon is inside the sqrt (matching every implementation this engine must agree with); outside, it shifts the result ~0.5% -- enough to change a logit ranking.
+/// The sum is reassociated across 256 lanes rather than left-to-right: the one deliberate numerical departure from the reference, checked by unchanged greedy output over a whole model.
+/// `_half` isn't a precision choice: a tiled GEMM stages its activation as `half` regardless, so writing two bytes here is byte-identical to writing four and letting the GEMM round it (same fp32 value, same conversion).
 #define RMS_NORM(name, out)                                                       \
     kernel void name(                                                             \
         device const float *x [[buffer(0)]],                                      \
@@ -121,32 +61,9 @@ struct ElementwiseParams {
 RMS_NORM(rms_norm, float)
 RMS_NORM(rms_norm_half, half)
 
-/// `a + b`, written out, and then that sum normalised — one launch for what a
-/// residual and the normalisation after it would otherwise take two.
-///
-/// **Both results are stored because both are read.** A block's residual stream
-/// feeds the normalisation in front of the next sub-block *and* the addition at
-/// the end of it, so the sum is a value the region genuinely needs and not an
-/// intermediate this could keep in registers. What is saved is the launch and
-/// the pass: the unfused pair reads `a` and `b`, writes the sum, then reads the
-/// sum twice more and writes the normalised row — five passes over the row
-/// against this kernel's three.
-///
-/// **The arithmetic is the unfused arithmetic, in the same order.** The sum is
-/// one fp32 add per element, exactly what `elementwise` in add mode computes;
-/// the reduction below is the same `fma` chain over the same values in the same
-/// order as `rms_norm`; and the scaling reads the stored sum rather than a
-/// re-added copy, so there is no second rounding of anything. This kernel is
-/// bit-identical to the two it replaces, which is why it needs no tolerance
-/// argument.
-///
-/// The second loop reads `sum_out` at exactly the indices the thread wrote in
-/// the first, with the same `tid`-strided walk, so no barrier stands between
-/// them: a thread reads only its own stores.
-/// **Only the normalised row narrows.** The sum stays fp32 in both twins,
-/// because it is read by the addition that ends the sub-block and by nothing
-/// that would round it — see ``MetalNarrowing``, which decides one value at a
-/// time and finds this one has a reader that is not a projection.
+/// `sum_out` is stored, not just used internally: the residual stream feeds both the next sub-block's normalisation and the addition after it, so the sum is a value the region needs, not disposable.
+/// Bit-identical to the unfused pair (same fp32 add, same fma-chain reduction order, no extra rounding), so it needs no tolerance argument in tests.
+/// No barrier between the two loops: each thread re-reads `sum_out` only at the indices it wrote itself. And `sum_out` itself never narrows (stays fp32 in both twins) since nothing that reads it would round it.
 #define RMS_NORM_RESIDUAL(name, out)                                              \
     kernel void name(                                                             \
         device const float *a [[buffer(0)]],                                      \
@@ -184,16 +101,7 @@ RMS_NORM(rms_norm_half, half)
 RMS_NORM_RESIDUAL(rms_norm_residual, float)
 RMS_NORM_RESIDUAL(rms_norm_residual_half, half)
 
-// ------------------------------------------------------------------- rotary
-
-/// `x·cos + rotate_half(x)·sin`, one thread per rotated pair.
-///
-/// The tables carry the activation's own shape and hold the same angle at both
-/// elements of a pair, which is the convention ``GraphOperation/rope`` documents.
-/// So this kernel never evaluates a trigonometric function, never derives a
-/// frequency series, and knows nothing about positions: the host computed the
-/// angles with the same `cosf` and `sinf` the reference implementation uses, so
-/// a rotation here is bit-for-bit the rotation the per-operation path produces.
+/// Never evaluates cos/sin or derives a frequency series: angles come entirely from host-precomputed tables (the same `cosf`/`sinf` the reference uses), so rotation here is bit-for-bit what the per-operation path produces.
 kernel void rope_apply(
     device const float *x [[buffer(0)]],
     device const float *cosine [[buffer(1)]],
@@ -208,15 +116,8 @@ kernel void rope_apply(
     const uint head = rest % p.headCount;
     const uint token = rest / p.headCount;
     const uint base = (token * p.headCount + head) * p.headDimension;
-    // Where this step's tables start. Zero for a region submitted on its own;
-    // `k * width` for step k of a chained decode, whose N sets of tables are
-    // staged end to end because the host cannot write between two dispatches of
-    // a command buffer it has already committed.
+    // tableOffset: 0 for a standalone region; `k * width` for step k of a chained decode, whose N table sets are staged end to end since the host can't rewrite a buffer mid-command-buffer.
     const uint table = p.tableOffset + base;
-    // The pairing and the rotation both come from `Rotary.h`, which the cache
-    // append also reads: the fold that lets a key rotation stop being a launch
-    // is a bit-exactness claim, and it holds because there is one copy of this
-    // arithmetic rather than two. See ``MetalGraphFusion/Fold/Kind/rotatedAppend``.
     const bool interleaved = p.interleaved != 0;
     const RotaryPair pairing =
         rotary_pair(interleaved ? 2 * pair : pair, p.headDimension, interleaved);
@@ -227,29 +128,7 @@ kernel void rope_apply(
     y[base + pairing.second] = turned.y;
 }
 
-// -------------------------------------------------------------- elementwise
-
-// `silu_of` and `gelu_of` are in `Activation.h`, beside the error function they
-// are built from, because the tiled GEMM's gated epilogue evaluates the same two
-// and a second copy is how "this fold changes no bit" quietly stops being true.
-
-/// Every pointwise node in one kernel, selected by `mode`.
-///
-/// One kernel rather than six because each is two loads and a store, so the
-/// difference between them is a predicted branch and the difference between six
-/// pipelines and one is six pipeline switches per layer on the encoder.
-/// A unary mode is passed the same buffer twice.
-///
-/// **`rowLength` is a modulus, not a branch.** A projection bias is one row of
-/// `n` applied to every position, and at a decode step `rowLength == count` so
-/// the modulus is the identity — which is why it is unconditional here rather
-/// than guarded: a branch that is never taken at one token and always taken at
-/// five hundred is a branch the warp pays for either way, and an unconditional
-/// `%` against a value that is usually `count` costs one ALU op.
-///
-/// Modes 6 and 7 are gated activations — `act(a) · b` — which exist because the
-/// pair they replace is two dispatches over the feed-forward width where one
-/// will do. See ``MetalGraphFusion``.
+/// `rowLength` is an unconditional modulus, not a branch: at a decode step `rowLength == count` so it's the identity, but a branch taken always at 500 tokens and never at one costs the warp either way -- the `%` costs one ALU op regardless.
 kernel void elementwise(
     device const float *a [[buffer(0)]],
     device const float *b [[buffer(1)]],
@@ -265,13 +144,7 @@ kernel void elementwise(
     case 2: y[gid] = x - b[j]; break;
     case 3: y[gid] = silu_of(x); break;
     case 4: y[gid] = gelu_of(x); break;
-    // Mode 6 is the expression the tiled GEMM's gated epilogue also evaluates,
-    // and the two must agree to the bit: a projection whose multiply is folded
-    // into it must write what this kernel would have written. So both are
-    // spelled `silu_of(·) * ·` against the one definition in `Activation.h` —
-    // and the epilogue's activation is compiled in rather than selected, because
-    // a selection the compiler cannot fold contracts differently and that
-    // difference is a token. See `Tiled.metal`.
+    // Mode 6 must agree to the bit with the tiled GEMM's gated epilogue (a folded projection writes what this kernel would have written): both spell `silu_of(·) * ·` against the one definition in `Activation.h`, compiled in rather than selected since a selection the compiler can't fold contracts differently.
     case 6: y[gid] = silu_of(x) * b[j]; break;
     case 7: y[gid] = gelu_of(x) * b[j]; break;
     default: y[gid] = x; break;

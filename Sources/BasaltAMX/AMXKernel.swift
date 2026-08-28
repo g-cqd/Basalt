@@ -2,37 +2,9 @@ import BasaltCore
 import CBasaltAMX
 import Foundation
 
-/// The only place in this module that names an entry point which issues an AMX
-/// instruction.
-///
-/// **Why a whole file for one function.** Swift's imports are *file-scoped*: a
-/// symbol from `CBasaltAMX` is visible only in files that import it. So keeping
-/// the microkernel behind a method on ``AMXThreadToken``, in the one file that
-/// imports the C module for it, means no other file in ``BasaltAMX`` can even
-/// spell a call to it — not "should not", *cannot*. That is what turns the
-/// threading rule from a comment into a compile error, and it is the difference
-/// between a convention and a structure.
-///
-/// The other two C entry points this module uses are deliberately *not* gated,
-/// because they issue no coprocessor word: ``PackedWeightCache`` calls the packer,
-/// which is NEON loads, `vtrn` and stores, and ``AMXBackend`` calls the
-/// availability probe, which brackets its own trap. Gating either would suggest
-/// they carry a hazard they do not have, and would push the weight gather onto
-/// the one thread that should be multiplying.
+// Only place in this module that spells an AMX instruction: `CBasaltAMX` is imported only in this file, so no other file can even name the entry point — a file-scoped compile error, not a convention. The packer and availability probe are deliberately left ungated because neither issues a coprocessor word.
 extension AMXThreadToken {
-    /// `C = A · Wᵀ` with `W` already gathered into panels, on the coprocessor.
-    ///
-    /// - Parameters:
-    ///   - activations: `rows` rows of `inner`, contiguous fp16.
-    ///   - panels: the weights from ``PackedPanels``, 128-byte aligned.
-    /// - Returns: `rows * columns` fp32 values, row-major.
-    /// - Throws: ``EngineError/allocationTooLarge(requested:limit:)`` when the
-    ///   kernel cannot allocate the scratch it packs the activations into. That
-    ///   is `rows` rounded up to 32, by `inner` rounded up to 8, in fp16 — tens
-    ///   of kilobytes at decode shapes, so the failure is real memory pressure
-    ///   rather than a programming error.
-    /// - Complexity: O(*rows* · *columns* · *inner*) on the coprocessor, plus
-    ///   O(*rows* · *inner*) to gather the activation panel.
+    // C = A · Wᵀ: `activations` is `rows` rows of `inner` contiguous fp16, `panels` is 128-byte-aligned PackedPanels output, and the result is `rows * columns` fp32 values, row-major.
     borrowing func multiply(
         activations: Data, panels: borrowing PackedPanels,
         rows: Int32, columns: Int32, inner: Int32
@@ -50,10 +22,7 @@ extension AMXThreadToken {
             }
         }
         guard status == 0 else {
-            // The only non-zero status the kernel returns: `aligned_alloc`
-            // refused the activation panel. Reported as the size that was asked
-            // for rather than as a generic failure, because the remedy is to
-            // split the request by rows.
+            // Only non-zero status the kernel returns: `aligned_alloc` refused the activation scratch (`rows` rounded to 32 by `inner` rounded to 8, fp16) — reported as the size requested since the remedy is to split by rows.
             let scratch = Int((rows + 31) / 32 * 32) * Int((inner + 7) & ~7)
                 * TensorDataType.float16.byteWidth
             throw EngineError.allocationTooLarge(requested: scratch, limit: 0)

@@ -2,28 +2,9 @@ import BasaltCore
 
 import struct Foundation.Data
 
-/// Conversion at the edge of a compiled region.
-///
-/// A region's inputs and outputs are fp16 because nothing else compiles, and
-/// the rest of the engine works in fp32 because that is what the correctness
-/// oracle produces. Something has to narrow and widen, and doing it here means
-/// it is done once, in a place with a test, rather than at every call site.
-///
-/// The cost is real and is the reason this is documented rather than hidden: a
-/// 4096-wide decode activation is 8 KiB and converting it is a pass over 4096
-/// elements, against a dispatch floor of 89 µs. Handing this backend fp16
-/// activations skips it entirely, which is what a caller in a hot loop should
-/// do — and is why ``load(_:into:)`` checks for that case first.
+/// Conversion at the edge of a compiled region: regions are fp16-only (nothing else compiles), the rest of the engine is fp32.
 enum ANEBoundary {
-    /// Narrows a view into an fp16 scratch tensor, or reports that no
-    /// conversion is needed.
-    ///
-    /// - Returns: `nil` when `view` is already fp16 of the right size, so the
-    ///   caller can pass its bytes straight through without touching `scratch`.
-    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` on a size
-    ///   disagreement, which at a region boundary means the graph and the
-    ///   caller disagree about the shape.
-    /// - Complexity: O(*elements*), or O(1) when no conversion is needed.
+    /// Returns `nil` when `view` is already fp16 of the right size, so the caller can pass its bytes straight through without touching `scratch`.
     static func load(
         _ view: TensorView, into scratch: inout MutableTensor
     ) throws(EngineError) -> Data? {
@@ -38,9 +19,7 @@ enum ANEBoundary {
             throw EngineError.shapeMismatch(
                 expected: [scratch.elementCount], actual: [view.elementCount])
         }
-        // Goes through the shared dequantiser rather than a private fp32 reader,
-        // so a quantised activation — unusual, but expressible — works for free
-        // and cannot disagree with the oracle about a packing.
+        // Goes through the shared dequantiser, not a private fp32 reader, so a quantised activation cannot disagree with the oracle about a packing.
         var widened = MutableTensor(dataType: .float32, shape: view.shape)
         try BlockDequantiser.dequantise(view, into: &widened)
         let values = try widened.toFloat32Array()
@@ -52,24 +31,11 @@ enum ANEBoundary {
         return scratch.bytes
     }
 
-    /// Widens fp16 scratch into the caller's tensor, or reports that the read
-    /// can land in the caller's storage directly.
-    ///
-    /// - Returns: `true` when `tensor` is fp16 and the region's bytes can be
-    ///   read straight into it.
-    /// - Complexity: O(1).
     static func readsDirectly(into tensor: borrowing MutableTensor) -> Bool {
         tensor.dataType == .float16
     }
 
-    /// Widens an fp16 scratch tensor into an fp32 one.
-    ///
-    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` on a count
-    ///   disagreement, and ``EngineError/unsupportedQuantisation(_:)`` for an
-    ///   output element type that is neither fp16 nor fp32 — an integer output
-    ///   from a region whose every edge is fp16 is a caller mistake, not a
-    ///   conversion.
-    /// - Complexity: O(*elements*).
+    /// Refuses any output type but fp32: an integer output from a region whose every edge is fp16 is a caller mistake, not a conversion this can perform.
     static func store(
         _ scratch: borrowing MutableTensor, into tensor: inout MutableTensor
     ) throws(EngineError) {

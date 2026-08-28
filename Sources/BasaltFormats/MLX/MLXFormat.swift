@@ -1,22 +1,7 @@
 import Foundation
 import BasaltCore
 
-/// Reads an MLX model directory — `config.json` plus one or more
-/// `.safetensors` shards — into the same ``ModelWeights`` a GGUF file produces.
-///
-/// The two formats disagree about almost everything and the runtime sees none
-/// of it. MLX names its hyperparameters the Hugging Face way, states shapes
-/// outermost-first, packs 4-bit weights low-order-first into `uint32` words,
-/// and keeps each tensor's scales and biases in *separate sibling tensors*
-/// rather than inside the block. GGUF does the opposite on every count. The
-/// only thing that reaches the transformer is a set of named tensors with
-/// shapes and packings.
-///
-/// One number is worth stating because it is the whole reason to care: MLX
-/// 4-bit at `group_size` 64 stores four bits per weight plus one fp16 scale and
-/// one fp16 bias per 64 weights, which is exactly 4.5 bits per weight — the
-/// same true rate as GGUF's `Q4_0`, despite arriving at it by a completely
-/// different route.
+/// MLX packs quantised weights low-order-first into `uint32` words and keeps each tensor's scales/biases as separate sibling tensors rather than inside the block — opposite of GGUF on both counts.
 public enum MLXFormat: ModelFormat {
     public static let formatIdentifier = "mlx"
 
@@ -35,10 +20,6 @@ public enum MLXFormat: ModelFormat {
         let shardURLs = shards(in: url)
         guard !shardURLs.isEmpty else { throw EngineError.unrecognisedFormat(path: url.path) }
 
-        // Every shard's header is parsed first so that the quantised triples can
-        // be assembled across shards. A large model splits at arbitrary
-        // boundaries, and nothing guarantees a weight and its scales landed in
-        // the same file.
         var entries: [String: (SafetensorsFile.Entry, SafetensorsFile)] = [:]
         var order: [String] = []
         for shardURL in shardURLs {
@@ -52,9 +33,7 @@ public enum MLXFormat: ModelFormat {
         var placements: [TensorPlacement] = []
         placements.reserveCapacity(order.count)
         for name in order {
-            // Scale and bias planes are not tensors in their own right: they
-            // belong to the weight they accompany, and surfacing them
-            // separately would let a caller multiply by a scale twice.
+            // ".scales"/".biases" tensors are companion planes, not standalone tensors — surfacing them separately would let a caller apply a scale twice.
             if name.hasSuffix(".scales") || name.hasSuffix(".biases") { continue }
             guard let (entry, shard) = entries[name], name.hasSuffix(".weight") else {
                 if let (entry, shard) = entries[name] {
@@ -73,9 +52,6 @@ public enum MLXFormat: ModelFormat {
                     planes: try planes(weight: entry, scales: scales, biases: biases, name: name)))
         }
 
-        // `config.json` first, then whatever `tokenizer_config.json` says about
-        // framing a conversation. The second is additive and namespaced, so a
-        // key the architecture depends on cannot be overwritten by one.
         var metadata = config.metadata
         MLXTokenizerConfiguration(directory: url)?.contribute(to: &metadata)
 
@@ -88,17 +64,7 @@ public enum MLXFormat: ModelFormat {
             placements: placements)
     }
 
-    /// Locates a quantised tensor's scale and bias planes.
-    ///
-    /// - Returns: `nil` when the tensor is not quantised, i.e. has neither
-    ///   plane. A tensor with one plane and not the other is a malformed
-    ///   export and is refused rather than half-decoded.
-    /// - Throws: ``EngineError/malformedField(_:)`` for a half-quantised
-    ///   tensor, for planes of unequal length, or for planes in a different
-    ///   shard from their weights — the last is legal in principle and does not
-    ///   occur in practice, and guessing at it would be untested code on a path
-    ///   nothing exercises.
-    /// - Complexity: O(1).
+    /// A tensor with one of the scale/bias planes and not the other is refused as malformed rather than half-decoded.
     private static func planes(
         weight: SafetensorsFile.Entry,
         scales: (SafetensorsFile.Entry, SafetensorsFile)?,
@@ -116,13 +82,7 @@ public enum MLXFormat: ModelFormat {
             guard scales.1.dataOffset == biases.1.dataOffset else {
                 throw EngineError.malformedField("\(name): planes span two shards")
             }
-            // The GPU kernels read both planes as typed halves, and a
-            // misaligned typed load is undefined behaviour — so an odd plane
-            // offset is refused here, at the one point that knows it, rather
-            // than dereferenced. The data-section guard in
-            // ``SafetensorsFile`` makes this unreachable for any file whose
-            // tensors all have even byte sizes; this covers the file that
-            // slips an odd-length tensor in front of a plane.
+            // Odd plane offset is refused: GPU kernels read planes as typed halves, and a misaligned typed load is undefined behaviour.
             guard scales.0.byteOffset % 2 == 0, biases.0.byteOffset % 2 == 0 else {
                 throw EngineError.malformedField(
                     "\(name): a quantisation plane sits at an odd byte offset "
@@ -137,9 +97,6 @@ public enum MLXFormat: ModelFormat {
         }
     }
 
-    /// Builds one tensor's placement, converting shape and packing.
-    ///
-    /// - Complexity: O(1).
     private static func placement(
         for entry: SafetensorsFile.Entry, in shard: SafetensorsFile,
         quantisation: QuantisationScheme?, planes: TensorPlacement.Planes?
@@ -154,18 +111,12 @@ public enum MLXFormat: ModelFormat {
                 throw EngineError.malformedField(
                     "\(entry.name) has scales but dtype \(entry.dtype), not U32")
             }
-            // Refused here so the kernels may index scale groups by shift: mlx
-            // itself only quantises at power-of-two group sizes (32, 64, 128),
-            // but `config.json` is just JSON, and a hand-written 48 would not
-            // fail downstream — it would decode against the wrong scales and
-            // produce fluent text. `>= 8` because a group must hold at least
-            // one packed word of weights at every bit width the engine accepts.
+            // Refused unless a power of two >=8: mlx only quantises at 32/64/128, but a hand-written value would decode against the wrong scales and produce fluent-but-wrong text.
             guard groupSize >= 8, groupSize.nonzeroBitCount == 1 else {
                 throw EngineError.unsupportedQuantisation(
                     "MLX affine group size \(groupSize); the engine requires a power of two")
             }
-            // A `U32` word holds `32 / bits` weights, so the contiguous extent
-            // in words is that many times smaller than in weights.
+            // A `U32` word holds `32 / bits` weights, so the contiguous extent in words is that many times smaller than in weights.
             guard !dimensions.isEmpty else {
                 throw EngineError.invalidShape(dimensions: dimensions)
             }
@@ -189,7 +140,6 @@ public enum MLXFormat: ModelFormat {
             planes: planes)
     }
 
-    /// Every `.safetensors` file in the directory, in a stable order.
     static func shards(in directory: URL) -> [URL] {
         let contents =
             (try? FileManager.default.contentsOfDirectory(
@@ -199,14 +149,6 @@ public enum MLXFormat: ModelFormat {
         }
     }
 
-    /// MLX ships the Hugging Face tokenizer alongside the weights.
-    ///
-    /// The reference names `tokenizer.json`, which is the vocabulary. The rest
-    /// of what a tokenizer needs — the chat template, the special-token names,
-    /// whether a sequence begins with BOS — is in siblings of that file, and
-    /// the scalar parts of it are lifted onto ``ModelWeights/metadata`` by
-    /// ``MLXTokenizerConfiguration`` so that a caller can read them without
-    /// reopening anything.
     private static func tokenizer(in directory: URL) -> TokenizerReference {
         let path = directory.appendingPathComponent("tokenizer.json")
         guard FileManager.default.fileExists(atPath: path.path) else { return .absent }

@@ -1,33 +1,5 @@
-/// The lattice-codebook super-blocks, `IQ2_S` through `IQ4_XS`.
-///
-/// **Why these are here at all.** The package declined the i-quants on the
-/// grounds that they decode slowly and that their advantage lies below three
-/// bits, where a 16 GiB machine is bound by its KV cache rather than by its
-/// weights. That reasoning holds for choosing a quantisation and says nothing
-/// about reading one: a file quantised this way is quantised this way, and a
-/// checkpoint whose 720 tensors are 143 `IQ2_S`, 49 `IQ3_S`, 15 `IQ3_XXS` and
-/// three `IQ4_XS` does not load at all without them. `IQ2_M` — the label on the
-/// file — is not a `ggml_type`; it is a *recipe* that mixes these four with
-/// `Q3_K` and `Q4_K`, which is why implementing "IQ2_M" means implementing five
-/// decoders and no type of that name exists.
-///
-/// **What makes them different from a K-quant.** A K-quant weight is arithmetic
-/// on its own bits. An i-quant weight is a *lookup*: groups of four or eight
-/// weights share one index into a table of lattice points fitted offline to the
-/// distribution of real transformer weights, and the bits in the file are that
-/// index, a sign pattern, and a scale. Nothing in a block can be checked against
-/// anything else in the block, so there is no arrangement of the arithmetic that
-/// is self-evidently right and none that fails loudly when it is wrong. That is
-/// the whole reason ``IQuantDequantiserTests`` compares bit patterns against
-/// `ggml`'s own output rather than asserting properties.
-///
-/// The one structural regularity worth naming, because it is the thing most
-/// likely to be got backwards: the *sign bytes of `IQ2_S` live inside `qs`*. The
-/// field is 64 bytes for 32 lattice indices, and the second 32 bytes are signs.
-/// A reader that treats `qs` as 64 indices decodes the first half of every
-/// super-block correctly and the second half as noise.
+/// The lattice-codebook super-blocks, `IQ2_S` through `IQ4_XS`. Unlike a K-quant (arithmetic on its own bits), an i-quant weight is a lookup into an offline-fitted table, so nothing in a block can be checked against anything else in it — which is why ``IQuantDequantiserTests`` compares bit patterns against `ggml`'s own output rather than asserting properties. The regularity most likely to be got backwards: the *sign bytes of `IQ2_S` live inside `qs`* (64 bytes = 32 indices + 32 signs), so a reader that treats `qs` as 64 indices decodes the second half of every super-block as noise.
 extension BlockDequantiser {
-    /// Reads a little-endian `UInt32` from an arbitrary byte offset.
     @inline(__always)
     static func word(_ source: RawSpan, _ offset: Int) -> UInt32 {
         UInt32(
@@ -35,7 +7,6 @@ extension BlockDequantiser {
                 fromByteOffset: offset, as: UInt32.self))
     }
 
-    /// Reads a little-endian `UInt16` from an arbitrary byte offset.
     @inline(__always)
     static func halfWord(_ source: RawSpan, _ offset: Int) -> UInt16 {
         UInt16(
@@ -43,32 +14,13 @@ extension BlockDequantiser {
                 fromByteOffset: offset, as: UInt16.self))
     }
 
-    /// Applies a sign byte's bit `lane` to a magnitude.
-    ///
-    /// Written as a multiplication by `±1` rather than as a negation because
-    /// that is what `ggml` writes, and the two differ for a zero magnitude: the
-    /// product carries the sign, so a lattice point of zero under a negative
-    /// sign is `-0.0`. No i-quant lattice contains a zero, so today the two
-    /// agree — but the golden vectors are compared bit for bit, and matching
-    /// `ggml`'s expression is cheaper than proving it can never matter.
+    /// A multiplication by `±1` rather than a negation, matching `ggml`: the two differ at zero magnitude (product gives `-0.0`), and golden vectors are compared bit for bit.
     @inline(__always)
     static func signed(_ magnitude: Float, _ signs: UInt8, _ lane: Int) -> Float {
         magnitude * (IQuantCodebook.isNegative(signs, lane) ? -1 : 1)
     }
 
-    // MARK: - IQ2_S
-
-    /// `block_iq2_s`: `{ half d; uint8 qs[64]; uint8 qh[8]; uint8 scales[8]; }`,
-    /// 82 bytes — 2.5625 bits per weight.
-    ///
-    /// Each 32-weight group holds four lattice indices; each index is eight bits
-    /// from `qs` plus two more from `qh`, reaching a 1024-point table of eight
-    /// values. The scale is a nibble per sixteen weights, read as `(s + 0.5)/4`
-    /// of the super-block's fp16 — an offset quantiser, so a nibble of zero is
-    /// still a non-zero scale and dropping the `0.5` would not be visible as a
-    /// dead block.
-    ///
-    /// - Complexity: O(*n*), one dependent load per eight weights.
+    /// `block_iq2_s`: `{ half d; uint8 qs[64]; uint8 qh[8]; uint8 scales[8]; }`, 82 bytes. Scale is a nibble per sixteen weights read as `(s + 0.5)/4` of the fp16 — an offset quantiser, so a zero nibble is still a non-zero scale.
     static func dequantiseIQ2_S(
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
@@ -103,18 +55,7 @@ extension BlockDequantiser {
         }
     }
 
-    // MARK: - IQ3_XXS
-
-    /// `block_iq3_xxs`: `{ half d; uint8 qs[96]; }`, 98 bytes — 3.0625 bits per
-    /// weight.
-    ///
-    /// The densest packing here. `qs` is 64 lattice indices followed by eight
-    /// 32-bit words, and each word carries *both* four seven-bit sign codes and
-    /// the group's four-bit scale in its top nibble. Seven bits for eight signs
-    /// works because the eighth is implied: see
-    /// ``IQuantCodebook/signExpansion``.
-    ///
-    /// - Complexity: O(*n*), two dependent loads per eight weights.
+    /// `block_iq3_xxs`: `{ half d; uint8 qs[96]; }`, 98 bytes. `qs` is 64 lattice indices followed by eight 32-bit words, each carrying four seven-bit sign codes plus the group's four-bit scale in its top nibble (the eighth sign is implied, see ``IQuantCodebook/signExpansion``).
     static func dequantiseIQ3_XXS(
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
@@ -146,23 +87,7 @@ extension BlockDequantiser {
         }
     }
 
-    // MARK: - IQ3_S
-
-    /// `block_iq3_s`: `{ half d; uint8 qs[64]; uint8 qh[8]; uint8 signs[32];
-    /// uint8 scales[4]; }`, 110 bytes — 3.4375 bits per weight.
-    ///
-    /// `IQ3_XXS` with the sign code spent out to a full byte per eight weights
-    /// and the lattice doubled to 512 points, the ninth index bit coming from
-    /// `qh`. The scale is a nibble per *sixty-four* weights and is a plain odd
-    /// integer — `1 + 2s` — rather than the offset form the other two use.
-    ///
-    /// The `qh` indexing is the part worth reading twice: the eight sub-groups
-    /// of a 64-weight half take bits 0 through 7 of one `qh` byte in order,
-    /// which `ggml` expresses as two different shift schedules — `8 - 2l` for
-    /// the even lanes and `7 - 2l` for the odd — that interleave to exactly
-    /// that.
-    ///
-    /// - Complexity: O(*n*), two dependent loads per eight weights.
+    /// `block_iq3_s`: `{ half d; uint8 qs[64]; uint8 qh[8]; uint8 signs[32]; uint8 scales[4]; }`, 110 bytes. Scale is a nibble per *sixty-four* weights, a plain odd integer `1 + 2s` — unlike the offset form `IQ2_S`/`IQ3_XXS` use.
     static func dequantiseIQ3_S(
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
@@ -199,21 +124,7 @@ extension BlockDequantiser {
         }
     }
 
-    // MARK: - IQ4_XS
-
-    /// `block_iq4_xs`: `{ half d; uint16 scales_h; uint8 scales_l[4];
-    /// uint8 qs[128]; }`, 136 bytes — 4.25 bits per weight.
-    ///
-    /// The odd one out: no lattice and no signs, just a nibble per weight
-    /// indexing sixteen non-uniformly spaced levels. What it shares with the
-    /// others is the codebook's *shape* — the levels are fitted, not spaced —
-    /// so a decoder that replaced them with a linear ramp would produce weights
-    /// of the right magnitude and the wrong distribution.
-    ///
-    /// The six-bit scale per 32 weights is split across two fields, four bits
-    /// low and two high, and is biased by 32 like `Q6_K`'s.
-    ///
-    /// - Complexity: O(*n*), no dependent loads beyond a sixteen-entry table.
+    /// `block_iq4_xs`: `{ half d; uint16 scales_h; uint8 scales_l[4]; uint8 qs[128]; }`, 136 bytes. No lattice or signs — a nibble per weight indexes sixteen non-uniformly spaced levels. The six-bit scale per 32 weights splits across two fields (four bits low, two high) and is biased by 32, like `Q6_K`'s.
     static func dequantiseIQ4_XS(
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int

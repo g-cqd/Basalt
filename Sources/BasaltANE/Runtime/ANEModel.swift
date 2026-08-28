@@ -5,48 +5,18 @@ import struct Foundation.Data
 
 /// One compiled, loaded region and the surfaces it reads and writes.
 ///
-/// ### Ownership
-/// Noncopyable, with a `deinit` that unloads the model and removes its bundle
-/// directory. That is the whole lifetime contract: there is no close, no
-/// invalidate, and no way to hold a handle to a destroyed model, because the
-/// only handle is inside this value and the value cannot be copied. A compiled
-/// region costs hundreds of milliseconds to build and holds its weights
-/// resident on the device, so leaking one is not a small mistake.
-///
-/// ### Concurrency
-/// Not thread-safe and not `Sendable`. `evaluateWithQoS:options:request:error:`
-/// is called against one `_ANERequest` holding one set of surfaces, so two
-/// concurrent evaluations would race on the input buffers whatever the daemon
-/// does. ``ANECompiledGraph`` wraps this in a `Mutex`, which is also why this
-/// type does not try to be safe on its own: one lock in one place beats a lock
-/// per method and a false sense of it.
-///
-/// ### Memory safety
-/// `@safe` is an assertion, and this is what it rests on: the pointer is
-/// obtained from one function, released by `deinit` and by nothing else, and
-/// cannot be copied out because the type is noncopyable. Every method that
-/// dereferences it goes through the C bridge, which bounds-checks the index and
-/// the length against the surface's own allocated size before it copies a byte
-/// — so a wrong index or a wrong length is a returned status, not a fault.
+/// Noncopyable; `deinit` unloads the model and removes its bundle directory — the only handle lives in this value, so there is no way to reference a destroyed model.
+/// Not thread-safe and not `Sendable`: one `_ANERequest` holds one set of surfaces, so two concurrent evaluations would race on the input buffers; `ANECompiledGraph` serializes access with a `Mutex` instead.
+/// `@safe` rests on every dereferencing method going through the C bridge, which bounds-checks index and length against the surface's own allocated size before copying — a wrong one is a returned status, not a fault.
 @safe struct ANEModel: ~Copyable {
     private let handle: OpaquePointer
 
-    /// Row geometry of each edge, so a mismatched tensor is refused here rather
-    /// than truncated, and so the padded surface layout is applied on every
-    /// copy rather than remembered by the caller.
+    /// Row geometry per edge: refuses a mismatched tensor here rather than truncating it, and applies the padded surface layout on every copy.
     let inputs: [MILBinding]
     let outputs: [MILBinding]
 
-    /// Compiles and loads `program`, allocating its surfaces.
-    ///
-    /// - Throws: ``EngineError/unsupportedOperation(backend:operation:)``
-    ///   carrying the phase that failed and the framework's own message.
-    ///   Compilation failing here means the emitted MIL is wrong, which is a
-    ///   lowering bug; loading failing means the machine would not take it.
-    /// - Complexity: hundreds of milliseconds. Callers do this once, at load.
     init(program: MILProgram) throws(EngineError) {
-        // Surface sizes, not tensor sizes: the hardware pads every row to 64
-        // bytes and a surface allocated to the dense size fails at evaluate.
+        // Surface sizes, not tensor sizes: the hardware pads every row to 64 bytes; a surface sized to the dense tensor fails at evaluate.
         let inputs = program.inputs.map(\.surfaceByteCount)
         let outputs = program.outputs.map(\.surfaceByteCount)
         var message = [CChar](repeating: 0, count: 512)
@@ -74,27 +44,12 @@ import struct Foundation.Data
 
     deinit { unsafe basalt_ane_model_destroy(handle) }
 
-    /// The surface index a named graph input was bound to.
-    ///
-    /// Callers bind by name because the index is not theirs to predict: the
-    /// compiler orders surfaces by the mangled identifier's bytes, so a region
-    /// whose inputs are `q`, `k`, `v` binds them `k`, `q`, `v`.
-    ///
-    /// - Complexity: O(*inputs*), on a list that is at most a handful long.
+    /// Callers bind by name, not position: the compiler orders surfaces by the mangled identifier's bytes (`q,k,v` binds as `k,q,v`), not declaration order.
     func inputIndex(named name: String) -> Int? { inputs.firstIndex { $0.name == name } }
 
-    /// The surface index a named graph output was bound to.
-    ///
-    /// - Complexity: O(*outputs*).
     func outputIndex(named name: String) -> Int? { outputs.firstIndex { $0.name == name } }
 
-    /// Copies an input tensor into its surface.
-    ///
-    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` when the tensor
-    ///   is not exactly the size the region was compiled for. Not a warning: a
-    ///   short write leaves the tail of the surface holding the previous token's
-    ///   activations, which produces output that looks almost right.
-    /// - Complexity: O(*bytes*).
+    /// A short write is refused, not truncated: it would leave the surface's tail holding the previous token's activations, producing output that looks almost right.
     func write(_ bytes: Data, toInput index: Int) throws(EngineError) {
         guard index >= 0, index < inputs.count else {
             throw EngineError.shapeMismatch(expected: [inputs.count], actual: [index])
@@ -114,9 +69,6 @@ import struct Foundation.Data
         }
     }
 
-    /// Copies an output surface into a tensor.
-    ///
-    /// - Complexity: O(*bytes*).
     func read(output index: Int, into tensor: inout MutableTensor) throws(EngineError) {
         guard index >= 0, index < outputs.count else {
             throw EngineError.shapeMismatch(expected: [outputs.count], actual: [index])
@@ -137,17 +89,12 @@ import struct Foundation.Data
         }
     }
 
-    /// Runs one inference.
-    ///
-    /// - Complexity: one dispatch. 89–116 µs of floor whatever the shape, plus
-    ///   the region's arithmetic.
     func evaluate() throws(EngineError) {
         var message = [CChar](repeating: 0, count: 512)
         let status = unsafe basalt_ane_model_evaluate(handle, &message, message.count)
         guard status == 0 else { throw refusal(Self.text(message)) }
     }
 
-    /// Turns the C bridge's error buffer into a Swift string.
     private static func text(_ buffer: [CChar]) -> String {
         String(
             decoding: buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) },

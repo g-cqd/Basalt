@@ -1,12 +1,6 @@
 import BasaltCore
 
-/// The type tag on a GGUF metadata value.
-///
-/// Thirteen tags, of which the twelve scalar ones collapse to four cases in
-/// ``MetadataValue``. The widths still have to be *read* correctly — a `uint16`
-/// and a `uint32` are two bytes apart in the stream, and misreading one shifts
-/// every later key — so they survive here even though they do not survive the
-/// format boundary.
+/// Thirteen tags collapse to four ``MetadataValue`` cases, but the widths must still be read correctly here — a `uint16` and `uint32` are two bytes apart in the stream, and misreading one shifts every later key.
 enum GGUFValueType: UInt32, Sendable {
     case uint8 = 0
     case int8 = 1
@@ -22,12 +16,7 @@ enum GGUFValueType: UInt32, Sendable {
     case int64 = 11
     case float64 = 12
 
-    /// Reads one value of this type at the reader's cursor.
-    ///
-    /// - Parameter depth: recursion guard. GGUF permits arrays of arrays and a
-    ///   corrupt file can claim arbitrarily deep nesting; without a bound the
-    ///   parser recurses until the stack is gone, which on a malformed download
-    ///   is a crash rather than an error.
+    /// `depth` bounds recursion: GGUF permits arrays of arrays, and an unbounded parser recurses until the stack is gone on a malformed file — a crash rather than an error.
     static func readValue(
         type: GGUFValueType, from reader: inout ByteReader, depth: Int = 0
     ) throws(EngineError) -> MetadataValue {
@@ -53,10 +42,7 @@ enum GGUFValueType: UInt32, Sendable {
                 throw EngineError.malformedField("array element type \(rawElement)")
             }
             let count = try reader.readInteger(UInt64.self)
-            // A length is only credible if the file has at least one byte per
-            // element left. Checking here rather than at the first short read
-            // means a corrupt count cannot ask for a 10^18-element array before
-            // it fails.
+            // Checked here (not at the first short read) so a corrupt count can't demand a 10^18-element array before failing.
             guard count <= UInt64(reader.remaining) else {
                 throw EngineError.truncatedFile(
                     path: reader.path, needed: Int(clamping: count), available: reader.remaining)

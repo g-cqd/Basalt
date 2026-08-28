@@ -1,21 +1,11 @@
 import Foundation
 import BasaltCore
 
-/// Reads a GGUF v2 or v3 file into ``ModelWeights``.
-///
-/// The layout, in order: the four-byte magic `GGUF`, a version, a tensor count,
-/// a metadata-pair count, the pairs, one descriptor per tensor, padding to
-/// `general.alignment`, and then the data. Nothing here reads the data — a
-/// 3.5 GiB model loads by touching about a megabyte of header, and the weights
-/// are faulted in when a kernel first walks them.
-///
-/// v2 and v3 differ only in that v3 fixed the signedness of a few metadata
-/// tags; the binary layout this parser walks is identical, so both are accepted
-/// and anything else is refused by version rather than misparsed.
+/// Layout in order: 4-byte magic `GGUF`, version, tensor count, metadata-pair count, the pairs, one descriptor per tensor, padding to `general.alignment`, then the data.
+/// v2 and v3 differ only in the signedness of a few metadata tags — the binary layout is identical, so both are accepted and anything else is refused by version rather than misparsed.
 public enum GGUFFormat: ModelFormat {
     public static let formatIdentifier = "gguf"
 
-    /// Versions whose layout this parser implements.
     public static let supportedVersions: ClosedRange<UInt64> = 2...3
 
     /// `GGUF` in ASCII, little-endian as a `UInt32`.
@@ -44,10 +34,7 @@ public enum GGUFFormat: ModelFormat {
         }
         let tensorCount = try reader.readInteger(UInt64.self)
         let metadataCount = try reader.readInteger(UInt64.self)
-        // Both counts are bounded by the file: every tensor descriptor is at
-        // least 25 bytes and every metadata pair at least 12, so a count larger
-        // than the file is corruption and must fail before it is used to size
-        // an array.
+        // Every tensor descriptor is at least 25 bytes and every metadata pair at least 12, so a count larger than the file is corruption — checked before it sizes an array.
         guard tensorCount <= UInt64(file.byteCount / 25),
             metadataCount <= UInt64(file.byteCount / 12)
         else {
@@ -79,9 +66,7 @@ public enum GGUFFormat: ModelFormat {
         try reader.align(to: alignment)
         let dataOffset = reader.offset
 
-        // Every tensor is checked against the real file length now rather than
-        // when it is first read, so a truncated download fails at load with the
-        // name of the tensor that does not fit.
+        // Checked against the real file length now, not when first read, so a truncated download fails at load naming the tensor that doesn't fit.
         for descriptor in descriptors {
             let end = dataOffset + descriptor.dataOffset + descriptor.byteCount
             guard end <= file.byteCount else {
@@ -101,15 +86,13 @@ public enum GGUFFormat: ModelFormat {
             })
     }
 
-    /// One tensor descriptor: name, rank, extents innermost-first, type tag,
-    /// offset into the data section.
+    /// One tensor descriptor: name, rank, extents innermost-first, type tag, offset into the data section.
     private static func readTensorDescriptor(
         from reader: inout ByteReader
     ) throws(EngineError) -> TensorDescriptor {
         let name = try reader.readLengthPrefixedString(maximumLength: 4096)
         let rank = try reader.readInteger(UInt32.self)
-        // `GGML_MAX_DIMS` is 4. A larger rank is corruption, and reading it
-        // would consume the rest of the header as extents.
+        // `GGML_MAX_DIMS` is 4; a larger rank is corruption that would otherwise consume the rest of the header as extents.
         guard rank <= 4 else {
             throw EngineError.malformedField("tensor \(name) claims rank \(rank)")
         }
@@ -134,13 +117,7 @@ public enum GGUFFormat: ModelFormat {
             dataOffset: dataOffset)
     }
 
-    /// Where the tokenizer is.
-    ///
-    /// GGUF embeds the whole vocabulary in its own header, so the reference is
-    /// always embedded when `tokenizer.ggml.model` is present. The tables stay
-    /// in ``ModelWeights/metadata`` rather than being copied out, because a
-    /// 49k-entry vocabulary is tens of megabytes of `String` and a caller that
-    /// only wants the model's shape should not pay for it.
+    /// Always embedded when `tokenizer.ggml.model` is present; the vocabulary stays in `metadata` rather than being copied out, since it can be tens of megabytes a shape-only caller shouldn't pay for.
     private static func tokenizerReference(in metadata: ModelMetadata) -> TokenizerReference {
         guard let model = metadata["tokenizer.ggml.model"]?.stringValue else { return .absent }
         return .embedded(model: model)

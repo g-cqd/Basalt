@@ -2,37 +2,15 @@ import BasaltCore
 import Foundation
 import Metal
 
-/// A projection over a chunk of positions: the tiled `simdgroup_matrix` GEMM,
-/// the weights it multiplies, and what its epilogue does with the accumulator.
-///
-/// Split from `MetalGraphBuilder+Projections.swift`, which keeps the GEMV, for
-/// the reason `Tiled.metal` is split from `Dense.metal`: the two are different
-/// machines rather than two sizes of one. A GEMV is bandwidth-bound and reduces
-/// with `simd_sum` against weights it never materialises; this is compute-bound,
-/// tiles through threadgroup memory against weights unpacked once at compile
-/// time, and is the only one of the two whose operand element type and epilogue
-/// are decisions rather than constants.
+/// A projection over a chunk of positions: the tiled `simdgroup_matrix` GEMM, the weights it multiplies, and what its epilogue does with the accumulator.
 extension MetalGraphBuilder {
-    /// The tiled `simdgroup_matrix` GEMM over a 64x64 output tile.
-    ///
-    /// **The rows it is told about are the padded ones**, which is the whole
-    /// point of ``MetalGraphBuilder/activationBytes(of:)``: a threadgroup covers
-    /// 64 positions whether or not the chunk has them, so this is the difference
-    /// between a kernel that computes 320 rows and discards 37 under a bounds test
-    /// per staged load, and one that computes 320 rows and writes them into room
-    /// that was allocated for them. The dispatch is the same size either way.
-    ///
-    /// - Complexity: O(1) to encode; O(*m* · *n* · *k*) arithmetic at run.
+    /// The tiled `simdgroup_matrix` GEMM over a 64x64 output tile; `rows` here is the padded count, not the chunk's actual row count.
     mutating func emitGEMM(
         _ node: GraphNode, weights: TensorView, inner: Int, rows: Int, gatedBy gated: [GraphNode]
     ) throws(EngineError) {
         let padded = Self.paddedPositions(rows)
         let scheme = weights.quantisation
         let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
-        // The activation's element type is what ``MetalNarrowing`` decided for
-        // the value, not what the weights are: a narrowed operand takes the twin
-        // that stages it without a conversion, and everything else takes the one
-        // that widens as it always did.
         let narrow = narrowing.isNarrow(node.inputs[0])
         let family: TiledGEMM
         let weightBuffer: Int
@@ -45,17 +23,10 @@ extension MetalGraphBuilder {
             weightOffset = UInt32(wrapped.offset)
         case .none(.float32):
             let wrapped = try wrap(weights)
-            // fp32 weights have no narrow-activation twin: the family exists to
-            // remove a conversion the fp16 staging was doing, and this one
-            // stages fp32 into fp32. A narrowed operand would have to be widened
-            // again, which is the trade this whole pass exists to avoid — so the
-            // narrowing declines such a reader rather than being undone here.
             family = .float32
             weightBuffer = wrapped.buffer
             weightOffset = UInt32(wrapped.offset)
         default:
-            // Unpacked into a buffer of its own, so the weights begin at zero
-            // and the staging width turns only on the inner extent.
             family = narrow ? .float16Activation : .float16Weights
             weightBuffer = try unpackedHalf(weights)
         }
@@ -77,27 +48,12 @@ extension MetalGraphBuilder {
             gating: epilogue != nil)
 
         let source = try binding(of: node.inputs[0]).at(0)
-        // Bound before the destination is allocated, so the pool cannot hand
-        // this step's output the buffer holding the gate it is still reading.
+        // Bound before the destination is allocated, so the pool cannot hand this step's output the buffer holding the gate it is still reading.
         var extra: [MetalGraphStep.Binding] = []
         if let gate = epilogue?.gate { extra.append(try binding(of: gate).at(5)) }
-        // What the launch writes: the multiply's output when it swallowed one,
-        // its own product otherwise.
         let written = epilogue?.output ?? node.output
         let output = try activation(written)
-        // **The one thing this kernel cannot be allowed to be wrong about.** It
-        // stages and stores whole 64-row tiles, and the unchecked twin does so
-        // without testing, so the two buffers must have room for `padded` rows
-        // and not for `rows`. They do, because ``activationBytes(of:)`` rounds
-        // the same axis this rounds — but the two agree only while a value's
-        // leading extent is its feature width and its element count is that many
-        // positions of it, which is a convention of the *lowering* and not of
-        // anything here. So it is checked rather than assumed: a shape that
-        // stopped agreeing would otherwise write past an activation and produce
-        // a fluent wrong answer.
-        //
-        // A gated epilogue reads the gate at exactly the addresses it writes the
-        // output, so it needs the same room and is checked with the same rule.
+        // Buffers must have room for `padded` rows, not just `rows` — unchecked, a mismatched shape would write past an activation and produce a fluent wrong answer.
         try roomForPaddedRows(
             source.source, rows: padded, width: inner,
             elementBytes: elementBytes(of: node.inputs[0]), of: node.output.name)
@@ -127,16 +83,7 @@ extension MetalGraphBuilder {
                 writes: [.buffer(output)]))
     }
 
-    /// What a gated projection's epilogue multiplies its accumulator by, and
-    /// what it writes instead of its own product.
-    ///
-    /// - Parameter gated: the activation node and the multiply node
-    ///   ``MetalGraphFusion/Fold/Kind/gatedProjection`` named, in that order.
-    /// - Throws: ``EngineError/unsupportedOperation(backend:operation:)`` when
-    ///   the plan names something this epilogue cannot evaluate. A refusal
-    ///   rather than a silent unfused emission, because the plan has already
-    ///   marked both nodes folded and nothing else would compute them.
-    /// - Complexity: O(1).
+    /// What a gated projection's epilogue multiplies its accumulator by, and what it writes instead of its own product.
     private static func gatedEpilogue(
         of gated: [GraphNode], product: String
     ) throws(EngineError) -> (gate: String, output: GraphValue)? {
@@ -168,14 +115,7 @@ extension MetalGraphBuilder {
         return (gate: gate, output: multiply.output)
     }
 
-    /// Refuses a projection whose operand has no room for the padded rows its
-    /// tiles cover.
-    ///
-    /// - Throws: ``EngineError/allocationTooLarge(requested:limit:)`` naming the
-    ///   projection, which the planner reads as a request to split — so a shape
-    ///   this rule does not fit falls back to the per-operation path rather than
-    ///   corrupting a neighbouring activation.
-    /// - Complexity: O(1).
+    /// Throws rather than lets an undersized buffer overflow into a neighbouring activation.
     func roomForPaddedRows(
         _ source: MetalGraphStep.Source, rows: Int, width: Int, elementBytes: Int,
         of projection: String
@@ -189,18 +129,6 @@ extension MetalGraphBuilder {
     }
 
     /// Unpacks a quantised weight matrix into a resident fp16 buffer, once.
-    ///
-    /// Runs its own submission, which is free here and only here: this is
-    /// compile time, on the compile thread, and the alternative is encoding an
-    /// unpack before every batched projection inside the region — which would
-    /// re-read and re-write 268 MB for this model on every prefill chunk.
-    ///
-    /// - Throws: ``EngineError/unsupportedQuantisation(_:)`` for a packing no
-    ///   kernel decodes, or
-    ///   ``EngineError/allocationTooLarge(requested:limit:)`` when the unpacked
-    ///   matrix will not fit — the region is then refused by name and the caller
-    ///   keeps the per-operation path.
-    /// - Complexity: O(*n* · *k*) once.
     private mutating func unpackedHalf(_ view: TensorView) throws(EngineError) -> Int {
         guard let packing = MetalPacking.of(view.quantisation) else {
             throw EngineError.unsupportedQuantisation(
@@ -251,8 +179,6 @@ extension MetalGraphBuilder {
     }
 
     /// The scale and bias planes MLX stores beside the weights.
-    ///
-    /// - Complexity: O(*n*) in group count.
     private func siblingPlanes(
         of view: TensorView, needed: Bool
     ) throws(EngineError) -> (scales: any MTLBuffer, biases: any MTLBuffer)? {

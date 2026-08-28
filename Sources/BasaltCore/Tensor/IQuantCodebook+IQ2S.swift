@@ -1,10 +1,4 @@
-/// `iq2s_grid`, split into its own file only because a thousand lattice points
-/// do not share a file with anything else and stay readable.
-///
-/// 1024 eight-dimensional points: `IQ2_S` spends eight bits of `qs` plus two of
-/// `qh` on each index, which is how a two-bit-per-weight format addresses a
-/// codebook larger than any single byte could reach. See ``IQuantCodebook`` for
-/// why these are pinned by digest.
+/// `iq2s_grid`: 1024 eight-dimensional points, addressed by eight bits of `qs` plus two of `qh` per index.
 extension IQuantCodebook {
     static let iq2sGrid: [UInt64] = [
         0x0808080808080808, 0x080808080808082b, 0x0808080808081919, 0x0808080808082b08, 0x0808080808082b2b, 0x0808080808190819,

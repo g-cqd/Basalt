@@ -3,53 +3,24 @@ import Synchronization
 
 import struct Foundation.Data
 
-/// A region compiled onto the accelerator, with its weights resident.
-///
-/// Holding one keeps the loaded model and its constants alive on the device.
-/// That residency is the whole point: the same silicon reached through a
-/// general graph API, streaming the same weights as inputs, measured 5115
-/// GFLOP/s against 9534 here.
-///
-/// ### Concurrency
-/// `Sendable` by way of a `Mutex`, not an actor. Deliberate: `evaluate` is a
-/// synchronous call into a daemon and there is nothing to `await`, so an actor
-/// would add a hop and a suspension point to a path whose entire budget is
-/// 89 µs. The mutex is also genuinely required rather than defensive — one
-/// `_ANERequest` holds one set of surfaces, so two concurrent executions would
-/// overwrite each other's inputs whatever the daemon did.
+/// `Sendable` via a `Mutex`, not an actor: `evaluate` is a synchronous daemon call with nothing to `await`, and an actor's hop would cost more than the 89 µs budget; the mutex is also required, not defensive — one `_ANERequest` holds one set of surfaces, so concurrent executions would overwrite each other's inputs.
 public final class ANECompiledGraph: CompiledGraph {
     public let backend: BackendIdentifier
     public let coveredNodes: Range<Int>
 
-    /// Measured cost of one dispatch, independent of shape.
-    ///
-    /// 89 µs. The dispatcher prices fusion against this number, and it is the
-    /// reason a region rather than an operation is the unit here: at one
-    /// dispatch per layer, 32 layers is 3.7 ms of floor per token before any
-    /// arithmetic, capping the machine near 270 tokens per second.
+    /// 89 µs, independent of shape — what the dispatcher prices fusion against; it is why a region, not an operation, is this backend's unit of work.
     public let dispatchOverheadSeconds: Double
 
-    /// The lowered text and blob, kept so a caller can see what was compiled and
-    /// so bindings can be resolved by name.
     public let program: MILProgram
 
-    /// The loaded model plus the fp16 staging buffers, behind one lock.
     private let state: Mutex<State>
 
-    /// Everything that must not be touched by two callers at once.
     private struct State: ~Copyable {
         var model: ANEModel
-        /// One fp16 buffer per input, allocated at compile so a token never
-        /// allocates. Unused for a caller that already holds fp16.
         var inputStaging: [MutableTensor]
-        /// One fp16 buffer per output, same reason.
         var outputStaging: [MutableTensor]
     }
 
-    /// Compiles `program` and allocates its staging buffers.
-    ///
-    /// - Complexity: hundreds of milliseconds, and one allocation per edge.
-    ///   Never called inside a token.
     init(
         program: MILProgram, backend: BackendIdentifier, coveredNodes: Range<Int>,
         dispatchOverheadSeconds: Double
@@ -77,31 +48,11 @@ public final class ANECompiledGraph: CompiledGraph {
                 outputStaging: try staging(program.outputs)))
     }
 
-    /// Runs the region.
-    ///
-    /// Values are matched to surfaces **by name**, never by position: the
-    /// compiler assigns surface indices in ASCII byte order of the mangled
-    /// identifier, so a region declaring `(sum, difference)` binds `difference`
-    /// to surface 0. ``MILProgram/inputs`` is already in surface order, so the
-    /// loop index below *is* the surface index.
-    ///
-    /// - Parameter cache: ignored, and always nil in practice. No region this
-    ///   backend compiles contains an ``GraphOperation/attention`` node — the
-    ///   operation is absent from ``ANEGraphConstraints/supportedOperations`` —
-    ///   so nothing here reads a cache.
-    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` for a missing
-    ///   or mis-sized value.
-    /// - Complexity: one dispatch, plus a conversion pass per edge that is not
-    ///   already fp16.
+    /// Surfaces are matched by name, never position — but `program.inputs` is already in surface (mangled-identifier) order, so the loop index below happens to equal the surface index.
     public func execute(
         inputs: [String: TensorView], outputs: inout [String: MutableTensor],
         cache: (any KeyValueCache)?
     ) throws(EngineError) {
-        // The caller's tensors are *moved* out of the dictionary rather than
-        // copied out of it. `MutableTensor` is copy-on-write, so leaving the
-        // dictionary holding a second reference would make the first write into
-        // each output allocate — once per token, which is the cost this
-        // protocol's preallocated-output design exists to avoid.
         var targets: [MutableTensor] = []
         targets.reserveCapacity(program.outputs.count)
         for binding in program.outputs {
@@ -111,9 +62,7 @@ public final class ANECompiledGraph: CompiledGraph {
             targets.append(tensor)
         }
 
-        // One lock for the whole dispatch. Splitting it would let another caller
-        // evaluate between this one's write and its read, and read the wrong
-        // token's activations back out of the shared output surfaces.
+        // One lock for the whole dispatch: splitting it would let another caller's evaluate interleave between this one's write and read, reading back the wrong token's activations.
         let result = state.withLock { (state) -> EngineError? in
             do throws(EngineError) {
                 for (index, binding) in program.inputs.enumerated() {
@@ -138,8 +87,6 @@ public final class ANECompiledGraph: CompiledGraph {
             }
         }
 
-        // Put the tensors back before reporting a failure, so a caller that
-        // retries is not handed a dictionary with holes in it.
         for (index, binding) in program.outputs.enumerated() {
             outputs[binding.name] = targets[index]
         }

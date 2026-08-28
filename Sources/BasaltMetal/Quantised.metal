@@ -1,39 +1,5 @@
-// Dequantise-in-register kernels: the packings a real backend must read
-// without ever materialising an fp32 weight matrix.
-//
-// **Why this file exists.** The CPU oracle unpacks a weight row into scratch and
-// then multiplies it, and the measured consequence is an inversion: the same
-// 3072x3072 decode GEMV takes 15 ms in Q4_K against 11 ms in fp32, because
-// unpacking costs more than the 3.6x fewer bytes it saves. Materialising the
-// weights is the whole cause. Every kernel here decodes inside the loop that
-// consumes the value, so a Q4_K row costs its 4.5 bits per weight of bandwidth
-// and nothing else.
-//
-// **The layouts are `ggml`'s, byte for byte**, transcribed from
-// `BasaltCore/Tensor/BlockDequantiser.swift` and its `+KQuant` half, which are
-// the reference. Four traps are reproduced deliberately and are the reason a
-// naive port produces fluent garbage rather than a crash:
-//
-//   - Q4_0 splits its nibbles across the block: low nibbles are outputs 0-15 and
-//     high nibbles outputs 16-31. They are *not* interleaved.
-//   - Q6_K interleaves output in strides of 32 across a 128-weight half-block,
-//     with a signed int8 scale per sixteen weights and a -32 bias.
-//   - Every fp16 in these blocks is unaligned. `block_q6_K`'s scale sits at byte
-//     208 of 210 and `block_q4_K`'s `dmin` at byte 2, and a mapped tensor starts
-//     wherever the file put it, so no load here may assume alignment.
-//   - MLX packs low-order-first into 32-bit words with scales and biases in
-//     *sibling tensors*, which is why an MLX 4-bit tensor and a GGUF one cannot
-//     share a kernel even though both are 4-bit.
-//
-// **On the unit of work.** A decoder handles one *unit*, and the units are sized
-// so that lane `l` of a simdgroup touches the bytes immediately after lane
-// `l-1`. That is not a detail. The first version of this file gave each lane a
-// whole block, which is the obvious decomposition and reads correctly — and ran
-// the Q4_K decode GEMV at 10 GB/s against a 55 GB/s roof, because adjacent lanes
-// were then 144 bytes apart and every warp-wide access touched thirty-two
-// different cache lines. Sizing the unit at four packed bytes instead makes one
-// warp-wide access one contiguous run, and lets the activation be read four at a
-// time as well.
+// In-register decode only: unpacking to scratch first measured 15ms vs 11ms fp32 for a 3072x3072 Q4_K decode GEMV -- unpacking costs more than the bytes it saves.
+// Units are 4 packed bytes, not a whole block: a whole-block unit measured 10 GB/s against a 55 GB/s roof (adjacent lanes 144 bytes apart, 32 cache lines a warp); 4 bytes keeps one warp-wide access contiguous.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -52,11 +18,6 @@ struct GEMVParams {
     float epsilon;     // normalising twins only: inside the square root
 };
 
-/// Repeated from `Dense.metal` rather than shared through
-/// `QuantisedDecoders.h`, because that header is about block layouts and this is
-/// about what a projection does with its result. Two `inline` definitions in two
-/// translation units are one function after linking; the reason it is worth
-/// having at all is written where it is first defined.
 inline float add_residual(float total, device const float *residual, uint row,
                           uint hasResidual) {
     return hasResidual != 0 ? total + residual[row] : total;
@@ -69,15 +30,8 @@ struct DequantiseParams {
     uint groupsPerRow;
 };
 
-// ------------------------------------------------------------------ kernels
-//
-// Ten packings times two consumers is twenty kernels that differ only in which
-// decoder they name. They are generated rather than written out, so the dispatch
-// skeleton — one simdgroup per output row, eight rows per threadgroup, `simd_sum`
-// and no threadgroup memory — exists once and cannot drift between packings.
 #define ROWS_PER_THREADGROUP 8
 
-/// `y = W · x` for one ggml packing, decoding in registers.
 #define GEMV_KERNEL(name, decoder)                                                  \
     kernel void name(                                                               \
         device const uchar *weightBytes [[buffer(0)]],                              \
@@ -100,24 +54,8 @@ struct DequantiseParams {
         }                                                                           \
     }
 
-/// `y = W · rms_norm(x)` for one ggml packing — the same skeleton, normalising
-/// its operand as it reads it.
-///
-/// **Twelve of these exist because there are twelve GEMVs**, and the alternative
-/// — one launch that normalises and stores the row for its siblings to read —
-/// was priced at 361 launches in 301 groups against this form's 361 in 241. The
-/// barrier is the whole point of the fold, and a value one launch writes and two
-/// others read still has one. See ``MetalFoldPricingTests``.
-///
-/// **The reduction happens before the row guard, and that is not tidiness.**
-/// `rms_total` contains a `threadgroup_barrier`, and `row >= p.rowCount` is true
-/// for *some* simdgroups of the last threadgroup whenever the output width is
-/// not a multiple of eight. A barrier that only some of a threadgroup's
-/// simdgroups reach is undefined behaviour, so every thread reduces and only
-/// then does the tail return.
-///
-/// Every line of the arithmetic comes from `Normalisation.h`, which `rms_norm`
-/// also calls; see the note there on why that is the exactness argument.
+/// Twelve of these exist because there are twelve GEMVs: a shared normalize-then-store launch was priced at 361 launches/301 groups against this fused form's 361/241 (``MetalFoldPricingTests``); the barrier a separate launch needs isn't free either.
+/// `rms_total`'s `threadgroup_barrier` must be reached by every simdgroup, and `row >= p.rowCount` is true for some simdgroups of the last threadgroup when the width isn't a multiple of eight -- so every thread reduces before the tail returns.
 #define GEMV_NORM_KERNEL(name, decoder)                                             \
     kernel void name(                                                               \
         device const uchar *weightBytes [[buffer(0)]],                              \
@@ -146,26 +84,7 @@ struct DequantiseParams {
         }                                                                           \
     }
 
-/// The same again, applying the normalisation **once per threadgroup** into
-/// threadgroup memory rather than once per simdgroup at the point of use.
-///
-/// The reduction is untouched — it was already threadgroup-wide, and it was
-/// never the redundant part. What moves is the *application*: the same 256
-/// threads that reduced then write `rms_apply` of their own share of the row
-/// into `staged`, and the eight simdgroups read that instead of re-deriving it.
-/// See ``StagedDotSink`` for what it is worth and where it stops being worth it.
-///
-/// **Two barriers now, and both are required.** `rms_total` ends with one, so
-/// every thread has the total before any computes the scale; this adds a second
-/// after the staging loop, so every element is written before any simdgroup
-/// reads it. Both are reached by the whole threadgroup for the reason the row
-/// guard is still below them: `row >= p.rowCount` is true for some simdgroups of
-/// the last threadgroup whenever the output width is not a multiple of eight,
-/// and a barrier only some of a threadgroup reaches is undefined behaviour.
-///
-/// The staging loop needs no such care — it is indexed by
-/// `thread_index_in_threadgroup` and strides by `RMS_THREADS`, so it covers the
-/// row exactly once however many simdgroups go on to return.
+/// Two barriers, both required: `rms_total`'s for the scale, and a second after the staging loop so every simdgroup reads a fully-written row; both must be reached by the whole threadgroup for the same reason as above.
 #define GEMV_NORM_STAGED_KERNEL(name, decoder)                                      \
     kernel void name(                                                               \
         device const uchar *weightBytes [[buffer(0)]],                              \
@@ -199,7 +118,6 @@ struct DequantiseParams {
         }                                                                           \
     }
 
-/// Unpacks one ggml packing into fp32, one thread per unit.
 #define DEQUANTISE_KERNEL(name, decoder)                                            \
     kernel void name(                                                               \
         device const uchar *weightBytes [[buffer(0)]],                              \
@@ -211,11 +129,7 @@ struct DequantiseParams {
         decoder(weightBytes + p.weightOffset, unit, sink);                          \
     }
 
-/// The same, into fp16, for a compiled prefill region's resident weights.
-///
-/// A second family rather than a widening pass after the fp32 one, because the
-/// intermediate would be the largest allocation in the process — 113 MB for this
-/// model's head alone — and would exist only to be read once and halved.
+/// Separate fp16 family, not a downcast pass after fp32: the fp32 intermediate would be the largest allocation in the process (113 MB for this model's head) just to be read once and halved.
 #define DEQUANTISE_HALF_KERNEL(name, decoder)                                       \
     kernel void name(                                                               \
         device const uchar *weightBytes [[buffer(0)]],                              \
@@ -271,45 +185,11 @@ DEQUANTISE_HALF_KERNEL(dequantise_half_q4_K, decodeQ4_K)
 DEQUANTISE_HALF_KERNEL(dequantise_half_q5_K, decodeQ5_K)
 DEQUANTISE_HALF_KERNEL(dequantise_half_q6_K, decodeQ6_K)
 
-/// Output rows one simdgroup of an MLX GEMV produces.
-///
-/// **Four at four bits, one at eight, and the difference was measured rather
-/// than reasoned.** Four rows takes the whole four-bit MLX decode step from
-/// 38.0 GB/s to 62.8 — the M1's measured 62.9 GB/s read roof, and 1.65x — and
-/// takes the same shapes at eight bits from 64.3 GB/s to 63.6, which is a loss.
-/// See `GPURoof mlx`.
-///
-/// The reason is a ratio, and it is the same ratio that decides why this is not
-/// a general fact about rows per simdgroup. A lane's activation loads are
-/// amortised over the rows it produces, so four rows is a quarter of the
-/// `float4` loads per row; what that is worth depends on how much of the kernel
-/// the activation loads *were*. Per four packed bytes `decodeMLX4` issues one
-/// weight load, four sibling-plane byte loads and two `float4` activation loads
-/// — the activation is two of five, and removing three quarters of it is 1.41x.
-/// `decodeMLX8`'s four bytes are four weights, so it reads *one* `float4`, the
-/// activation is one of six, and there is a quarter as much to take; and the
-/// packing moves twice the bytes per weight, which puts it at the roof already.
-/// `decodeQ4_K` issues thirteen loads for its four bytes because it re-derives
-/// a super-block's scale pair every time, so the same change is 1.06x there,
-/// and `decodeQ8_0` is at the roof like MLX8. Both GGUF families were measured
-/// under `GPURoof shared` and both came back a wash, so the GGUF kernels keep
-/// one row each.
-///
-/// **It changes no bit.** Each row is decoded by the same decoder over the same
-/// units in the same order and folded by the same `simd_sum` over the same
-/// thirty-two lanes; only which simdgroup holds which row moves.
+/// 4 rows at 4-bit, 1 at 8-bit (measured, not reasoned): 4 rows takes 4-bit MLX decode from 38.0 to 62.8 GB/s (the M1's ~62.9 GB/s roof); at 8-bit it's a loss, 64.3 to 63.6. See `GPURoof mlx`.
 #define MLX4_ROWS_PER_SIMDGROUP 4
 #define MLX8_ROWS_PER_SIMDGROUP 1
 
-/// Row bases and sibling-plane bases for the `R` rows a simdgroup starting at
-/// `base` owns.
-///
-/// **The row index is clamped rather than guarded**, because a threadgroup that
-/// overhangs the matrix must still read bytes the matrix owns: reading row
-/// `rowCount - 1` twice costs nothing and produces a total that the store then
-/// discards, where reading past the tensor is a fault. `spare` is the largest
-/// offset from `base` that is still a row, and `base < rowCount` is the caller's
-/// guard, so it never underflows.
+/// Row index is clamped, not guarded: an overhanging threadgroup must still read only bytes the matrix owns -- rereading row `rowCount - 1` is harmless, reading past the tensor is a fault. `spare` >= 0 because `base < rowCount` is the caller's guard.
 template <int R>
 struct MLXRowBases {
     device const uchar *row[R];
@@ -329,7 +209,6 @@ inline MLXRowBases<R> mlx_row_bases(device const uchar *weightBytes,
     return bases;
 }
 
-/// MLX needs the two sibling planes as well, so its kernels take three buffers.
 #define GEMV_MLX_KERNEL(name, decoder, R)                                           \
     kernel void name(                                                               \
         device const uchar *weightBytes [[buffer(0)]],                              \
@@ -362,17 +241,8 @@ inline MLXRowBases<R> mlx_row_bases(device const uchar *weightBytes,
         }                                                                           \
     }
 
-/// The MLX pair again, normalising. Buffer 7 is the gain, after the two sibling
-/// planes and the residual, so that every GEMV in this module declares the same
-/// index for the same thing.
-///
-/// **The threadgroup stays 256 threads and the reduction is untouched.** Four
-/// simdgroups at 128 threads measured faster still — 1.56x against this form's
-/// 1.47x under a barrier every second launch — and it is not available here:
-/// `rms_sum` strides by `RMS_THREADS` and `rms_total` folds `RMS_SIMDGROUPS`
-/// partials in index order, so a threadgroup of another width computes a
-/// different normalisation, and this file's whole claim is that the fold
-/// changes no bit. See ``Normalisation.h``.
+/// buffer(7)=gain here (after the sibling planes and residual) so every GEMV in this module uses the same index for the same thing.
+/// 256 threads only: 128 threads/4 simdgroups measured faster (1.56x vs 1.47x) but `rms_total` folds `RMS_SIMDGROUPS` partials in index order, so a different width computes a different normalisation -- this file's whole claim is the fold changes no bit.
 #define GEMV_MLX_NORM_KERNEL(name, decoder, R)                                      \
     kernel void name(                                                               \
         device const uchar *weightBytes [[buffer(0)]],                              \
@@ -446,27 +316,9 @@ GEMV_MLX_KERNEL(gemv_mlx8, decodeMLX8, MLX8_ROWS_PER_SIMDGROUP)
 GEMV_MLX_NORM_KERNEL(gemv_mlx4_norm, decodeMLX4, MLX4_ROWS_PER_SIMDGROUP)
 GEMV_MLX_NORM_KERNEL(gemv_mlx8_norm, decodeMLX8, MLX8_ROWS_PER_SIMDGROUP)
 
-/// The four-bit pair again at one row a simdgroup — **the control for
-/// `MLX4_ROWS_PER_SIMDGROUP`, kept because an isolated benchmark is not the
-/// engine.**
-///
-/// Four rows was adopted on a shape sweep whose smallest matrix was 4864 rows,
-/// where it is 1.79x. A decode step's own projections are 896 rows and 128, and
-/// four rows divides the threadgroup count by four: 896 rows is 28 threadgroups
-/// on a part with eight cores, and 128 rows is four. The isolated sweep says the
-/// four-row form still wins at 896 (1.24x) and loses at 128 (0.72x); this pair
-/// exists so ``MetalKernel/mlxFourBitRowsPerSimdgroup`` can put the same
-/// question to a compiled region with its real barriers, which is the only
-/// authority this project accepts. It changes no bit either way.
+/// Kept as a live control for `MLX4_ROWS_PER_SIMDGROUP`: the isolated sweep favouring 4 rows used a 4864-row shape (1.79x); a decode step's own 128-row projection loses at 4 rows (0.72x) rather than wins, so `MetalKernel` puts the real question to a compiled region instead of trusting the isolated number.
 GEMV_MLX_KERNEL(gemv_mlx4_r1, decodeMLX4, 1)
 GEMV_MLX_NORM_KERNEL(gemv_mlx4_r1_norm, decodeMLX4, 1)
-
-// Two qmv-shaped rewrites were raced against gemv_mlx4 and refused: contiguous
-// four-unit runs per lane (0.74-0.79x -- scattering each step across four cache
-// lines loses the single 128-byte line per simdgroup step this layout gets),
-// and qmv's shared-activation algebra on this same mapping (0.90-0.99x). The
-// kernel is memory-issue bound; arithmetic saved rides in slots the loads
-// leave idle.
 
 DEQUANTISE_MLX_KERNEL(dequantise_mlx4, decodeMLX4)
 DEQUANTISE_MLX_KERNEL(dequantise_mlx8, decodeMLX8)

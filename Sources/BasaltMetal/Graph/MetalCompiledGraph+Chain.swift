@@ -2,19 +2,12 @@ import BasaltCore
 import Foundation
 import Metal
 
-/// Running several decode steps in one submission.
-///
-/// The contract and the reasoning are on ``ChainedDecodeGraph``. What is here is
-/// the arrangement: N sets of ring constants patched before the commit, N
-/// repeats of the region encoded back to back with the argmax and the gather
-/// between them, one commit, one wait, and `N` identifiers read back instead of
-/// `N` logit rows.
+/// Running several decode steps in one submission: N sets of ring constants patched, N repeats of the region encoded back to back with the argmax and gather between them, one commit, one wait, and `N` identifiers read back instead of `N` logit rows.
 extension MetalCompiledGraph: ChainedDecodeGraph {
     public var chainedSteps: Int { chained.withLock { $0?.steps ?? 0 } }
 
     public var chainedForbiddenCapacity: Int { MetalDecodeChain.forbiddenCapacity }
 
-    /// - Complexity: O(`steps` · *region steps*), once per model.
     public func prepareChain(
         steps: Int, residualInput: String, embedding: TensorView, embeddingScale: Float
     ) -> String? {
@@ -23,8 +16,7 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
                 program: program, context: context, steps: steps, residualInput: residualInput,
                 embedding: embedding, embeddingScale: embeddingScale)
             chained.withLock { $0 = built }
-            // A buffer encoded ahead binds the *old* chain's buffers, and the
-            // rebuild just released them.
+            // A stale pending buffer would bind the old chain's now-released buffers.
             pendingChain.withLock { $0 = nil }
             return nil
         } catch {
@@ -32,8 +24,6 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
         }
     }
 
-    /// - Complexity: one submission of `steps` forward passes; O(`steps` ·
-    ///   *region steps*) host work to encode it.
     public func executeChain(
         inputs: [String: TensorView], steps: Int, forbidding forbidden: [Int],
         cache: (any KeyValueCache)?
@@ -66,12 +56,7 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
                 suppress(forbidden, in: chain, steps: steps)
                 let plans = try plan(over: resident, steps: steps)
                 let cost = try submit(chain, steps: steps, plans: plans, cache: resident)
-                // Counted per *token*, not per submission, which is what makes
-                // ``averageDeviceSeconds`` and ``averageSubmissionSeconds``
-                // still mean what they meant: what one token costs the device
-                // and what it costs the host. The whole point of chaining is
-                // that the second falls while the first does not, and a mean
-                // over submissions would hide exactly that.
+                // Counted per token, not per submission — that keeps the averaged timings meaningful as chaining changes the per-submission mix.
                 accounting.count += steps
                 accounting.gpuSeconds += cost.device
                 accounting.encodeSeconds += cost.encode
@@ -80,9 +65,7 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
                     Double(elapsed.components.seconds)
                     + Double(elapsed.components.attoseconds) * 1e-18
                 let produced = Self.identifiers(in: chain.tokens.buffer, count: steps)
-                // Only now, and for all `steps` at once: the bytes are written
-                // and the submission succeeded. A failure above leaves the ring
-                // exactly where it was, so a caller may retry rather than reset.
+                // Only after success: committing the cache advance before the submission is known to have landed would silently desync it from what the GPU actually wrote.
                 if let resident {
                     for block in program.attentionLayers {
                         resident.commit(layer: block.layer, tokenCount: block.tokenCount * steps)
@@ -96,36 +79,14 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
         return try outcome.get()
     }
 
-    // MARK: - The submission
-
     /// Encodes `steps` repeats of the region, joined, and waits once.
-    ///
-    /// **The encode is off the critical path when the shape repeats, which for a
-    /// generation is every batch but the first and the last.** Building the
-    /// command buffer is the largest host term the chain has left — measured at
-    /// 0.88 ms a token on Qwen2.5 against 0.45 for everything else — and none of
-    /// it depends on anything this submission produced: the dispatch list is a
-    /// pure function of the step count, and every value the region *reads* is
-    /// patched or staged at the next call's entry. So this waits with the *next*
-    /// buffer already encoded, stashed on ``MetalCompiledGraph/pendingChain``,
-    /// and a call whose shape matches commits host work measured in microseconds
-    /// instead. llama.cpp reaches the same overlap by encoding on a
-    /// `dispatch_apply` inside the wait; this reaches it without a thread.
-    ///
-    /// - Complexity: O(`steps` · *region steps*) on the host, off the critical
-    ///   path on a stash hit.
     private func submit(
         _ chain: MetalDecodeChain, steps: Int,
         plans: [[MetalKeyValueCache.AppendPlan?]], cache: MetalKeyValueCache?
     ) throws(EngineError) -> (device: Double, encode: Double) {
         let encodeStart = ContinuousClock.now
         let capacity = UInt32(cache?.shape.capacity ?? 0)
-        // Every step's ring state, before any of it is committed. Safe against
-        // the GPU for the reason one step's patch already was: nothing is in
-        // flight here — the previous submission was waited on before its call
-        // returned — and nothing of this one is submitted until the patch is
-        // done. This is also what keeps the stashed encode sound: the ring
-        // state a stashed buffer reads is written *here*, at its own call.
+        // Safe to patch here: nothing is in flight (previous submission was already waited on) and nothing of this one is submitted until the patch is done — including a stashed encode, whose ring state is written here too.
         for step in 0..<steps {
             patch(
                 chain.dynamicPayloads[step], into: chain.constants.buffer,
@@ -139,10 +100,6 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
         }
         commands.commit()
         let encoded = ContinuousClock.now - encodeStart
-        // The next submission's dispatches, encoded while this one runs. A
-        // failure here is not this submission's failure: the stash stays empty
-        // and the next call encodes inline, where the error can surface against
-        // the work it belongs to.
         if let ahead = try? encode(chain, steps: steps, cache: cache) {
             let pending = PendingChain(
                 commands: ahead, steps: steps, cache: cache, cacheless: cache == nil)
@@ -160,12 +117,7 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
     }
 
     /// The stashed command buffer, when its shape and cache are this call's.
-    ///
-    /// Taken destructively whatever the answer: a stash that did not match will
-    /// not match the call after this one either — same steps, same cache — and
-    /// holding a buffer that will never be committed pins whatever it bound.
-    ///
-    /// - Complexity: O(1).
+    // Taken destructively regardless of match — a non-matching stash won't match next time either, and holding it pins whatever it bound.
     private func take(
         steps: Int, cache: MetalKeyValueCache?
     ) -> (any MTLCommandBuffer)? {
@@ -175,18 +127,12 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
         }
         guard let candidate, candidate.steps == steps else { return nil }
         if candidate.cacheless { return cache == nil ? candidate.commands : nil }
-        // Identity against a *live* reference: the stash's weak cache going nil
-        // is exactly the dangling-bindings case the stash must not survive, and
-        // it cannot alias a fresh cache at the same address the way a stored
-        // `ObjectIdentifier` could.
+        // Compared against a live reference, not a stored ObjectIdentifier, so a freed cache can't silently alias a fresh one reallocated at the same address.
         guard let stashed = candidate.cache, let cache, stashed === cache else { return nil }
         return candidate.commands
     }
 
-    /// `steps` repeats of the region and its chaining tail, encoded and ended,
-    /// not committed.
-    ///
-    /// - Complexity: O(`steps` · *region steps*).
+    /// `steps` repeats of the region and its chaining tail, encoded and ended, not committed.
     private func encode(
         _ chain: MetalDecodeChain, steps: Int, cache: MetalKeyValueCache?
     ) throws(EngineError) -> any MTLCommandBuffer {
@@ -211,12 +157,7 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
     }
 
     /// Where each of `steps` appends lands, for every block that appends.
-    ///
-    /// The ring is not moved while this runs — the bookkeeping only advances
-    /// once the command buffer has completed — so step *k*'s plan is taken as of
-    /// *k* appends already having happened.
-    ///
-    /// - Complexity: O(`steps` · *layers*).
+    // The ring only advances once the command buffer completes, so step k's plan is computed as of k appends already having happened.
     func plan(
         over cache: MetalKeyValueCache?, steps: Int
     ) throws(EngineError) -> [[MetalKeyValueCache.AppendPlan?]] {
@@ -238,21 +179,10 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
         return all
     }
 
-    // MARK: - The boundary
-
     /// Copies the first step's residual stream and every step's tables in.
-    ///
-    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` for a missing or
-    ///   mis-sized value.
-    /// - Complexity: O(*bytes*), which is a few kilobytes per step.
     private func stage(
         _ inputs: [String: TensorView], into chain: MetalDecodeChain, steps: Int
     ) throws(EngineError) {
-        // At least, not exactly: a chain prepared for eight steps and run for
-        // three is handed tables sized for eight, because the caller allocated
-        // them once at the width it prepared. Only the first `steps` sets are
-        // copied and only the first `steps` sets are encoded, so what is beyond
-        // them is never read.
         func copy(
             _ name: String, _ destination: any MTLBuffer, _ byteCount: Int
         ) throws(EngineError) {
@@ -274,15 +204,7 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
         }
     }
 
-    /// Writes what this generation suppresses, and restates how many that is.
-    ///
-    /// Both halves are needed: the kernel skips an identifier by comparing
-    /// against the buffer, and it knows how far to compare from its constant.
-    /// A stale count with a fresh buffer suppresses the wrong set, which is a
-    /// terminator that stops being suppressed — a run that was asked to keep
-    /// going ending early, which nothing downstream can detect.
-    ///
-    /// - Complexity: O(`forbidden` + `steps`).
+    /// Writes what this generation suppresses, and restates how many. Both halves must stay in sync — a stale count with a fresh buffer would silently suppress the wrong set, with nothing downstream to catch it.
     private func suppress(_ forbidden: [Int], in chain: MetalDecodeChain, steps: Int) {
         let table = unsafe chain.constants.buffer.contents()
         for step in 0..<steps where step < chain.argmaxPayloads.count {
@@ -302,8 +224,6 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
     }
 
     /// The identifiers the argmax wrote, oldest first.
-    ///
-    /// - Complexity: O(`count`), which is at most the chain's width.
     private static func identifiers(in buffer: any MTLBuffer, count: Int) -> [Int] {
         unsafe buffer.contents().withMemoryRebound(to: UInt32.self, capacity: count) { raw in
             (0..<count).map { Int(unsafe raw[$0]) }

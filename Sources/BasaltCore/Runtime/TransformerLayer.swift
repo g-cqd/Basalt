@@ -1,99 +1,26 @@
-/// One transformer block, executed through the dispatcher and over a cache.
-///
-/// The proof that the stack holds: weights arrive from either loader, every
-/// primitive is chosen per operation and per shape by
-/// ``BackendDispatcher/backend(for:)``, and the block runs without knowing
-/// which file it came from or which silicon ran it.
-///
-/// ### The cache is not an optimisation here
-/// A block attends over a ``KeyValueCache`` rather than over the tokens it was
-/// handed, and there is no second path that does not. Decode reads the whole
-/// cache every token at 96-104% of the memory roof, so at long context the cache
-/// is the same size as the weights and its layout decides the token rate more
-/// than any kernel does. That makes "attention over a cache" the only shape this
-/// block has, and a single-token call simply the case where the cache holds one
-/// more position than it did.
-///
-/// The two projections that build keys and values append; the reduction runs
-/// over ``KeyValueCache/length(ofLayer:)``. The rotary embedding is applied to
-/// keys *before* they are cached, which is what lets a rolling window drop the
-/// oldest positions without invalidating the ones that remain.
-///
-/// ### What this block will and will not do
-/// It runs the llama shape — two normalisations, four attention projections
-/// with no bias, a gated feed-forward, one rotation of the whole head — plus
-/// the extra terms a checkpoint announces by shipping a tensor for them, which
-/// ``LayerTensorNames`` resolves and this block computes when they are there:
-/// a second normalisation on each sub-block's output, a per-head normalisation
-/// of the queries and keys, a bias on any projection — and the two terms the
-/// header announces instead, YaRN's temperature on the attention logits and
-/// Gemma 2's `tanh` cap on them. Everything a checkpoint
-/// might ask for beyond that is refused at construction by
-/// ``ArchitectureSupport``, which is built here when the caller does not supply
-/// one. A block that quietly dropped a term would produce fluent output and
-/// there is no test downstream that would notice.
-///
-/// ### The reduction is this block's own, and it is not the oracle's
-/// The two contractions in `TransformerLayer+Attention.swift` used to be
-/// transcribed scalar loops, on the reasoning that a per-operation backend needs
-/// something unfused to be checked against. That reasoning was about the wrong
-/// code: ``ReferenceBackend`` is the oracle, this is not, and profiling a real
-/// 795-token prefill found **93.7% of it inside those loops** — thirty times the
-/// GPU matmuls they were feeding. They are now vectorised, and what checks them
-/// is a dot product written out in the test suite at head widths and cache
-/// lengths no checkpoint on disk exercises.
-///
-/// ### What a compiling backend would do instead
-/// A backend that compiles takes the whole region — score, softmax, weighted sum
-/// — as one ``ComputeGraph``, with the cache among the values it holds resident
-/// rather than streams. Nothing here changes when it arrives: it is a second
-/// conformance to ``KeyValueCache`` and a region the planner already knows how
-/// to hand over. On a small model that backend has to earn its place against a
-/// vectorised host reduction now costing about ten milliseconds a token at 795
-/// positions, against a measured 145-193 µs for every synchronous GPU round trip
-/// it would add.
+/// One transformer block, executed through the dispatcher and over a cache. Keys are rotated *before* they're cached, not read out and rotated per query — that's what lets a rolling window drop the oldest positions without invalidating the rotation of the ones that remain. Terms beyond what `LayerTensorNames` finds tensors for are refused at construction by `ArchitectureSupport`, since a silently-dropped term produces fluent output with no test downstream to catch it.
 public struct TransformerLayer: Sendable {
-    // The three the attention reduction needs are not `private`, because it
-    // lives in `TransformerLayer+Attention.swift` and Swift's `private` does
-    // not cross a file. Everything only the projections touch stays private.
+    // `dispatcher`/`architecture` aren't `private` because `TransformerLayer+Attention.swift` needs them and Swift's `private` doesn't cross files; only projection-only state stays private.
     let dispatcher: BackendDispatcher
     let architecture: ArchitectureMetadata
     private let names: LayerTensorNames
     private let weights: ModelWeights
 
-    /// The frequency series *this block* rotates by, resolved once.
-    ///
-    /// This block's rather than the model's, because Gemma 3 and Gemma 4 give
-    /// their local blocks a base of 10 000 and their global blocks 1 000 000.
-    /// The series is picked out of ``ArchitectureSupport/rotary`` at
-    /// construction, so the per-token path still reads one array and knows
-    /// nothing about patterns.
+    /// Per-block, not per-model — Gemma 3/4 give local blocks a base of 10 000 and global blocks 1 000 000, so this can't be hoisted to a shared constant.
     private let inverseFrequencies: [Float]
 
-    /// The base ``inverseFrequencies`` was derived from, carried so that the
-    /// request states the same rotation twice rather than a table from one base
-    /// and a fallback from another.
+    /// The base `inverseFrequencies` was derived from — kept alongside it so a request states one rotation, not a table from one base and a fallback from another.
     private let ropeTheta: Float
 
-    /// What the checkpoint's RoPE scaling multiplies the attention logits by —
-    /// YaRN's attention temperature, and 1 for every other scheme.
+    /// YaRN's attention temperature; 1 for every other scaling scheme.
     let attentionScale: Float
 
-    /// What the attention scores are squashed towards inside the softmax, and
-    /// `nil` for the checkpoints that do not cap them.
     let attentionSoftcap: Float?
 
-    /// Which block this is, and therefore which slice of the cache it owns.
+    /// Which block this is — determines the slice of the cache it owns.
     let index: Int
 
-    /// - Parameter support: what the runtime has decided it can honour about
-    ///   this checkpoint. Supplied by ``LanguageModel`` so that a thirty-block
-    ///   model resolves it once; built here when absent, so a block used on its
-    ///   own is refused for the same reasons a whole model would be.
-    /// - Throws: ``EngineError/missingTensor(name:)`` when the block's tensors
-    ///   are not present under either naming convention, or
-    ///   ``EngineError/unsupportedArchitecture(feature:detail:)`` when the
-    ///   checkpoint needs a term this block does not compute.
+    /// `support` defaults to resolving fresh (refused the same way a whole model would be) — pass the shared instance from `LanguageModel` so a thirty-block model resolves it once, not per block.
     public init(
         layer index: Int, of weights: ModelWeights, dispatcher: BackendDispatcher,
         support: ArchitectureSupport? = nil
@@ -115,29 +42,7 @@ public struct TransformerLayer: Sendable {
         self.index = index
     }
 
-    /// Runs the block, appending this step's keys and values to `cache` and
-    /// attending over everything the cache holds.
-    ///
-    /// - Parameters:
-    ///   - hidden: `positions.count` rows of `embeddingDimension`, fp32.
-    ///   - positions: absolute position of each row, for the rotary embedding.
-    ///   - cache: this sequence's cache. A cache shaped for another model is
-    ///     refused rather than written into.
-    ///   - scratch: where the dozen intermediate buffers this block needs come
-    ///     from. Optional because the arithmetic does not depend on it; supplied
-    ///     by a generation loop, which is the only caller that runs this often
-    ///     enough for the allocator to show up in a profile.
-    /// - Returns: the block's output, same shape as `hidden`.
-    /// - Throws: ``EngineError/shapeMismatch(expected:actual:)`` for a cache of
-    ///   the wrong shape,
-    ///   ``EngineError/cacheCapacityExceeded(requested:capacity:)`` when the step
-    ///   will not fit, ``EngineError/noBackendAvailable(operation:)`` when no
-    ///   backend can hold the cache at this length, and whatever a loader or a
-    ///   backend throws.
-    /// - Complexity: O(*t* · *d* · (*d* + *f*)) for *t* tokens, *d* wide, with a
-    ///   feed-forward of *f*, plus O(*t* · *n* · *d*) for the attention over a
-    ///   cache holding *n* positions. The second term is the one that grows
-    ///   through a conversation.
+    /// `hidden` is `positions.count` rows of `embeddingDimension`, fp32; a `cache` shaped for another model is refused rather than written into.
     public func forward(
         hidden: TensorView, positions: [Int], cache: any KeyValueCache,
         scratch: ScratchArena? = nil
@@ -158,7 +63,6 @@ public struct TransformerLayer: Sendable {
                 ])
         }
 
-        // --- Attention ---
         let normalised = try normalise(hidden, gain: names.attentionNorm, scratch: scratch)
         let normalisedView = try normalised.view()
         let projectedQueries = try project(
@@ -168,10 +72,7 @@ public struct TransformerLayer: Sendable {
         let values = try project(
             normalisedView, by: names.value, bias: names.valueBias, scratch: scratch)
 
-        // Between the projection and the rotation, which is where Gemma3 and
-        // Qwen3 put it and the only place it can go: RoPE preserves each head's
-        // norm, so with a uniform gain the two orders agree and with the
-        // non-uniform gains these checkpoints actually ship they do not.
+        // Per-head norm before rotation — RoPE preserves norm only under a *uniform* gain, and these checkpoints ship non-uniform ones, so the order changes the answer; must match `TransformerBlockLowering`'s order.
         let normalisedQueries = try normalisePerHead(
             projectedQueries, gain: names.queryNorm, heads: heads, headDimension: headDimension,
             tokens: tokens, scratch: scratch)
@@ -199,21 +100,15 @@ public struct TransformerLayer: Sendable {
             try attended.view(), by: names.attentionOutput, bias: names.attentionOutputBias,
             scratch: scratch)
         scratch?.give(attended)
-        // `add` writes into its right-hand operand and returns it, so the
-        // residual stream now lives in the buffer handed to it and must not be
-        // recycled.
+        // `add` writes into (and returns) its right-hand operand — the residual now lives in that buffer, which must not also be `scratch?.give`n.
         let afterAttention = try add(
             hidden,
             try postNormalise(projected, gain: names.attentionPostNorm, scratch: scratch))
 
-        // --- Feed-forward ---
         let normalisedAgain = try normalise(
             try afterAttention.view(), gain: names.feedForwardNorm, scratch: scratch)
         let againView = try normalisedAgain.view()
-        // The gate's bias is added by the projection and therefore *before* the
-        // activation below, which is the one ordering point in the feed-forward:
-        // `silu(Wx + b)` and `silu(Wx) + b` have the same shape and the same
-        // magnitude and are different models.
+        // Gate's bias is added by the projection, before the activation — `silu(Wx + b)` and `silu(Wx) + b` have the same shape and magnitude and are different models.
         let gate = try project(againView, by: names.gate, bias: names.gateBias, scratch: scratch)
         let up = try project(againView, by: names.up, bias: names.upBias, scratch: scratch)
         scratch?.give(normalisedAgain)
@@ -238,8 +133,6 @@ public struct TransformerLayer: Sendable {
         return output
     }
 
-    // MARK: - Steps
-
     private func normalise(
         _ input: TensorView, gain name: String, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
@@ -251,26 +144,7 @@ public struct TransformerLayer: Sendable {
         return output
     }
 
-    /// Normalises each head of a projection over its own width, or hands it
-    /// back untouched when the checkpoint has no such gain.
-    ///
-    /// **The axis is the whole difficulty.** A projected query is
-    /// `[heads · headDimension, tokens]`, and ``NormalisationRequest`` takes the
-    /// axis it reduces over from ``TensorShape/leadingDimension`` — so the
-    /// obvious call normalises over every head at once and produces one scale
-    /// where there should be `heads` of them. It would not even fail loudly: a
-    /// `headDimension`-long gain against a `heads · headDimension`-long row is
-    /// a shape mismatch, but a single-head model has the two the same and every
-    /// other model gets a head with an unusual magnitude quietly flattened into
-    /// its neighbours.
-    ///
-    /// The fix is a *view*, not a copy. `MutableTensor` is `Data`-backed and
-    /// the projection is already laid out head-major within each token, so
-    /// re-describing the same bytes as `[headDimension, heads · tokens]` is a
-    /// retain and makes each row exactly one head of one token. The result is
-    /// re-described back the same way.
-    ///
-    /// - Complexity: O(*tokens* · *heads* · *headDimension*), no copy.
+    /// Reinterprets as `[headDimension, heads · tokens]` (a retain, not a copy) before normalising — calling straight through would reduce over all heads at once, producing one scale instead of `heads`, and would not even fail loudly: only a single-head model's shapes happen to collide.
     private func normalisePerHead(
         _ input: consuming MutableTensor, gain name: String?, heads: Int, headDimension: Int,
         tokens: Int, scratch: ScratchArena?
@@ -290,21 +164,7 @@ public struct TransformerLayer: Sendable {
         return try MutableTensor(dataType: .float32, shape: shape, bytes: output.bytes)
     }
 
-    /// Normalises a sub-block's output on its way back to the residual stream,
-    /// or hands it back untouched when the checkpoint has no such gain.
-    ///
-    /// **Why the placement is the whole point.** Gemma2, Gemma3 and OLMo2
-    /// compute `x + norm_post(f(norm_pre(x)))`, not `norm_post(x + f(...))` and
-    /// not `x + f(...)`. All three are finite, all three keep the residual
-    /// stream in range — the *pre*-normalisations see to that — and all three
-    /// produce fluent text. Only one of them is the model the checkpoint holds,
-    /// so the term goes here, between the projection and the addition, and
-    /// nowhere else.
-    ///
-    /// The row length is already the residual width, so this is the same
-    /// primitive the block's two pre-normalisations use with no reshaping.
-    ///
-    /// - Complexity: O(*tokens* · *width*).
+    /// Placement is exact: `x + norm_post(f(norm_pre(x)))`, not `norm_post(x + f(...))` or `x + f(...)` — all three are finite and produce fluent text, but only one matches the trained model.
     private func postNormalise(
         _ input: consuming MutableTensor, gain name: String?, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
@@ -315,23 +175,11 @@ public struct TransformerLayer: Sendable {
         return normalised
     }
 
-    /// One linear projection, with whatever bias the checkpoint ships beside it.
-    ///
-    /// ``MatrixMultiplyRequest`` has always carried a bias and every backend
-    /// has always applied it; what was missing was a name to look it up by.
-    /// That is the whole of what a Qwen2's attention biases needed, and it is
-    /// why they were refused rather than approximated: the arithmetic was
-    /// already here and the resolution was not.
-    ///
-    /// - Complexity: O(*rows* · *columns* · *inner*) in the backend, unchanged
-    ///   by the bias — it is one add per output, not one per multiply.
     private func project(
         _ input: TensorView, by name: String, bias biasName: String? = nil,
         scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
-        // `Optional.map` cannot carry a typed throw, so the bias is fetched
-        // with a plain branch rather than widening the error type for one
-        // optional.
+        // `Optional.map` can't carry a typed throw, so this is a plain branch rather than `.map` for one optional.
         var bias: TensorView?
         if let biasName { bias = try weights.view(of: biasName) }
         let request = try MatrixMultiplyRequest(
@@ -371,9 +219,6 @@ public struct TransformerLayer: Sendable {
 }
 
 extension TensorView {
-    /// The tensor's values as fp32, unpacking if needed.
-    ///
-    /// - Complexity: O(*n*) time and space.
     public func materialisedFloat32() throws(EngineError) -> [Float] {
         var buffer = MutableTensor(dataType: .float32, shape: shape)
         try BlockDequantiser.dequantise(self, into: &buffer)

@@ -1,9 +1,5 @@
 #include "include/CBasaltBNNS.h"
 
-// The whole point of this translation unit: the deprecation is acknowledged
-// here, once, instead of being propagated into Swift as an `@available` marker
-// that every caller would inherit. See the header for why `BNNSGraph` is the
-// right answer later and the wrong answer now.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
@@ -11,11 +7,7 @@
 #include <stddef.h>
 #include <string.h>
 
-/// A row-major matrix of `rows` x `columns`, contiguous.
-///
-/// `BNNSDataLayoutRowMajorMatrix` numbers its extents innermost-first — `size[0]`
-/// is the column count and `size[1]` the row count — which is the same order
-/// `TensorShape` uses, so a shape crosses this boundary unreversed.
+// BNNSDataLayoutRowMajorMatrix numbers extents innermost-first (size[0]=columns, size[1]=rows) — same order TensorShape uses, so shapes cross this boundary unreversed.
 static BNNSNDArrayDescriptor matrix(BNNSDataType type, int rows, int columns, void *data) {
     BNNSNDArrayDescriptor d;
     memset(&d, 0, sizeof d);
@@ -31,10 +23,7 @@ static BNNSNDArrayDescriptor matrix(BNNSDataType type, int rows, int columns, vo
     return d;
 }
 
-/// `C = A * Bt`, with `A` `m` x `k`, `B` `n` x `k` and `C` `m` x `n`.
-///
-/// `transB` is true and `transA` is false, so BNNS reads the weight matrix in
-/// the layout the model file already stores it in and no operand is copied.
+// transA=false, transB=true: BNNS reads B (the weight matrix) in the layout the model file already stores it in, with no copy.
 static int matmul(BNNSDataType operandType, const void *A, const void *B, float *C,
                   int m, int n, int k) {
     BNNSNDArrayDescriptor a = matrix(operandType, m, k, (void *)(uintptr_t)A);
@@ -56,8 +45,6 @@ bool basalt_bnns_available(void) {
     const float a = 2.0f, b = 3.0f;
     float c = 0.0f;
     if (basalt_bnns_matmul_f32(&a, &b, &c, 1, 1, 1) != 0) return false;
-    /* The value is checked as well as the status, because the failure a
-       deprecation eventually produces is a call that succeeds and does nothing. */
     return c == 6.0f;
 }
 

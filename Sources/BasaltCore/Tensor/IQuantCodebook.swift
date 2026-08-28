@@ -1,67 +1,23 @@
-/// The learned lattice codebooks the i-quants index into.
-///
-/// **Why a table and not a formula.** Every quantisation this package decoded
-/// before the i-quants reconstructs a weight from arithmetic on its own bits:
-/// a nibble, a scale, an offset. An i-quant does not. It stores an *index* into
-/// a fixed list of points chosen once, offline, by fitting a lattice to the
-/// distribution of real transformer weights, and the decoder's whole job is to
-/// look the point up. There is nothing in the bits to sanity-check the answer
-/// against, which is why a table with one wrong entry produces weights that are
-/// the right magnitude, the right sign distribution, and the wrong model — the
-/// failure mode ``ArchitectureSupport`` exists to name, arriving through a
-/// different door.
-///
-/// So the tables are transcribed from `ggml-common.h` mechanically and pinned by
-/// digest rather than by eye. ``IQuantCodebookTests`` asserts the FNV-1a hash of
-/// each table against a constant computed *from the C header*, not from this
-/// file, so a single mistyped lattice point is a test failure rather than a
-/// plausible-looking model. The digests are the reason it is safe to have a
-/// thousand magic numbers in a file.
-///
-/// **Layout.** `ggml` stores each entry as a `uint64` or `uint32` and casts the
-/// pointer to `uint8 *`, so entry *i*'s eight (or four) grid values are its
-/// little-endian bytes. That cast is reproduced here as an explicit shift, so
-/// nothing depends on this package being built for a little-endian target when
-/// `ggml`'s C did.
+/// The learned lattice codebooks the i-quants index into: a fixed list of points fitted offline, looked up by index rather than computed, so nothing in the bits can sanity-check a wrong entry. Tables are transcribed from `ggml-common.h` and pinned by FNV-1a digest in ``IQuantCodebookTests`` against the C header, so a mistyped point is a test failure rather than a plausible-looking wrong model.
 enum IQuantCodebook {
-    /// Byte *lane* of a packed lattice entry, little-endian, as `ggml`'s
-    /// `(const uint8_t *)(grid + i)` reads it.
-    ///
-    /// - Complexity: O(1).
+    /// Byte *lane* of a packed lattice entry, little-endian, as `ggml`'s `(const uint8_t *)(grid + i)` reads it.
     @inline(__always)
     static func lane(_ entry: UInt64, _ index: Int) -> Float {
         Float((entry >> UInt64(index * 8)) & 0xFF)
     }
 
-    /// As ``lane(_:_:)`` for the 32-bit grids.
-    ///
-    /// - Complexity: O(1).
     @inline(__always)
     static func lane(_ entry: UInt32, _ index: Int) -> Float {
         Float((entry >> UInt32(index * 8)) & 0xFF)
     }
 
-    /// Whether lane `index` of a sign byte is negative.
-    ///
-    /// `ggml` writes this as `signs & kmask_iq2xs[j]`, where `kmask_iq2xs` is
-    /// the eight powers of two — a bit test spelled as a table lookup. It is
-    /// spelled as a bit test here, which is the same eight values and one fewer
-    /// place for an index to be wrong.
-    ///
-    /// - Complexity: O(1).
+    /// `ggml` writes this as `signs & kmask_iq2xs[j]` (the eight powers of two); reproduced here as a direct bit test of the same eight values.
     @inline(__always)
     static func isNegative(_ signs: UInt8, _ index: Int) -> Bool {
         (signs >> UInt8(index)) & 1 == 1
     }
 
-    /// The sign byte an `IQ3_XXS` seven-bit sign code expands to.
-    ///
-    /// Only seven of the eight signs are stored. The eighth is whatever makes
-    /// the number of negative lanes even, so `ksigns_iq2xs[i]` is `i` with bit 7
-    /// set to the parity of `i`'s population count — an identity
-    /// ``IQuantCodebookTests`` asserts over all 128 entries, because a table
-    /// that is merely *transcribed* correctly and a table that *means* what the
-    /// decoder assumes are different claims.
+    /// Only seven of the eight signs are stored; the eighth makes the number of negative lanes even, so `ksigns_iq2xs[i]` is `i` with bit 7 set to the parity of `i`'s population count.
     static let signExpansion: [UInt8] = [
         0, 129, 130, 3, 132, 5, 6, 135, 136, 9, 10, 139, 12, 141, 142, 15,
         144, 17, 18, 147, 20, 149, 150, 23, 24, 153, 154, 27, 156, 29, 30, 159,
@@ -73,16 +29,11 @@ enum IQuantCodebook {
         240, 113, 114, 243, 116, 245, 246, 119, 120, 249, 250, 123, 252, 125, 126, 255
     ]
 
-    /// `IQ4_NL`'s sixteen non-uniformly spaced levels, shared by `IQ4_XS`.
-    ///
-    /// The one i-quant whose codebook is one-dimensional: a scalar quantiser
-    /// with levels fitted to a bell rather than spaced evenly, which is why the
-    /// values are not a linear ramp and cannot be reconstructed arithmetically.
+    /// Levels fitted to a bell rather than spaced evenly, so they are not a linear ramp and cannot be reconstructed arithmetically.
     static let nonLinearLevels: [Int8] = [
         -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113
     ]
 
-    /// `iq3xxs_grid`: 256 four-dimensional lattice points, one byte per lane.
     static let iq3xxsGrid: [UInt32] = [
         0x04040404, 0x04040414, 0x04040424, 0x04040c0c, 0x04040c1c, 0x04040c3e, 0x04041404, 0x04041414,
         0x04041c0c, 0x04042414, 0x04043e1c, 0x04043e2c, 0x040c040c, 0x040c041c, 0x040c0c04, 0x040c0c14,
@@ -118,8 +69,6 @@ enum IQuantCodebook {
         0x3e1c1c1c, 0x3e1c3404, 0x3e24140c, 0x3e24240c, 0x3e2c0404, 0x3e2c0414, 0x3e2c1424, 0x3e341c04
     ]
 
-    /// `iq3s_grid`: 512 four-dimensional lattice points. `IQ3_S` spends one more
-    /// bit per point than `IQ3_XXS` and spends it on a table twice the size.
     static let iq3sGrid: [UInt32] = [
         0x01010101, 0x01010103, 0x01010105, 0x0101010b, 0x0101010f, 0x01010301, 0x01010303, 0x01010305,
         0x01010309, 0x0101030d, 0x01010501, 0x01010503, 0x0101050b, 0x01010707, 0x01010901, 0x01010905,

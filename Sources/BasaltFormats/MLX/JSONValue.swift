@@ -1,15 +1,6 @@
 import Foundation
 import BasaltCore
 
-/// A JSON document as a closed enum, so nothing in this package ever holds an
-/// `Any`.
-///
-/// Both JSON files the MLX loader reads are partly open-ended: `config.json`
-/// carries per-architecture keys no shared model can enumerate, and a
-/// safetensors header is a map from arbitrary tensor names to entries. The
-/// obvious reach is `JSONSerialization` and `[String: Any]`, which then leaks a
-/// dynamic cast into every read. This is the same flexibility with a type: it
-/// decodes anything, and every access is a pattern match the compiler checks.
 enum JSONValue: Decodable, Sendable, Hashable {
     case null
     case bool(Bool)
@@ -26,9 +17,7 @@ enum JSONValue: Decodable, Sendable, Hashable {
         } else if let value = try? container.decode(Bool.self) {
             self = .bool(value)
         } else if let value = try? container.decode(Int.self) {
-            // Integers before doubles: `vocab_size` decoded as a `Double` and
-            // back is still exact at this scale, but a token id near 2^53 would
-            // not be, and the round trip is avoidable.
+            // Integers tried before doubles: exact at typical scale, but a token id near 2^53 would lose precision through Double — order avoids the round trip.
             self = .integer(value)
         } else if let value = try? container.decode(Double.self) {
             self = .number(value)
@@ -41,11 +30,6 @@ enum JSONValue: Decodable, Sendable, Hashable {
         }
     }
 
-    /// The value in the engine's format-neutral metadata vocabulary.
-    ///
-    /// - Returns: `nil` for JSON null, which carries no information a metadata
-    ///   consumer could act on.
-    /// - Complexity: O(*n*) in nodes beneath this one.
     var metadataValue: MetadataValue? {
         switch self {
         case .null: nil
@@ -54,9 +38,6 @@ enum JSONValue: Decodable, Sendable, Hashable {
         case .number(let value): .float(value)
         case .string(let value): .string(value)
         case .array(let values): .array(values.compactMap(\.metadataValue))
-        // Objects flatten to their sorted values: the metadata vocabulary is
-        // flat by design, and a nested object's keys are recoverable from the
-        // typed accessors that need them.
         case .object(let fields):
             .array(fields.keys.sorted().compactMap { fields[$0]?.metadataValue })
         }

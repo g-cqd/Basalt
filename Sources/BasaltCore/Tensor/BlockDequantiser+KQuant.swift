@@ -1,23 +1,8 @@
 import Foundation
 
-/// The K-quant super-block layouts, split from ``BlockDequantiser`` only to
-/// keep either file readable.
-///
-/// All three share the same idea: 256 weights under one fp16 pair, subdivided
-/// into sub-blocks with their own small scales, which is where the quality at
-/// four and a half bits per weight comes from and also where every
-/// re-implementation goes wrong.
+/// The K-quant super-block layouts: 256 weights under one fp16 pair, subdivided into sub-blocks with their own small scales.
 extension BlockDequantiser {
-    // MARK: - K-quant 256-weight super-blocks
-
-    /// Unpacks one of the eight 6-bit scale/minimum pairs from a K-quant's
-    /// twelve-byte scale field.
-    ///
-    /// The first four pairs are stored plainly in the low six bits of bytes 0-7;
-    /// the last four are split, taking four bits from bytes 8-11 and two more
-    /// from the top of bytes 0-7. This is `get_scale_min_k4` in `ggml-quants.c`
-    /// and it is reproduced exactly, because an off-by-one in the packing shows
-    /// up as a model that is fluent and subtly wrong rather than as a crash.
+    /// `get_scale_min_k4` from `ggml-quants.c`, reproduced exactly: the first four 6-bit scale/minimum pairs are plain in the low six bits of bytes 0-7, the last four are split across bytes 8-11 and the top of bytes 0-7.
     @inline(__always)
     static func scaleAndMinimum(
         _ index: Int, _ source: RawSpan, _ base: Int
@@ -33,23 +18,7 @@ extension BlockDequantiser {
         return (scale, minimum)
     }
 
-    /// `block_q3_K`: `{ uint8 hmask[32]; uint8 qs[64]; uint8 scales[12];
-    /// half d; }`, 110 bytes.
-    ///
-    /// The only K-quant whose weight is assembled from two *planes* rather than
-    /// from one field: two bits from `qs` and a third from a bitmask, and the
-    /// third bit is subtractive — set means add nothing, clear means subtract
-    /// four. Reading that mask the right way round matters more than usual,
-    /// because inverting it leaves the magnitudes and the scales untouched and
-    /// shifts every weight by one step.
-    ///
-    /// The sixteen 6-bit scales are packed across twelve bytes in a scheme of
-    /// their own, unrelated to ``scaleAndMinimum(_:_:_:)``: four bits in the
-    /// low nibbles of bytes 0-7 and the top two bits gathered from bytes 8-11.
-    /// `ggml` unpacks it with four `uint32` masks, and that is reproduced here
-    /// rather than rewritten byte-wise, so the two can be compared by eye.
-    ///
-    /// - Complexity: O(*n*), one pass.
+    /// `block_q3_K`: `{ uint8 hmask[32]; uint8 qs[64]; uint8 scales[12]; half d; }`, 110 bytes. The only K-quant assembled from two planes: two bits from `qs` and a third, subtractive bit from `hmask` (set = add nothing, clear = subtract four) — inverting the mask shifts every weight by one step rather than crashing. The sixteen 6-bit scales pack across the twelve `scales` bytes in a scheme unrelated to ``scaleAndMinimum(_:_:_:)``.
     static func dequantiseQ3_K(
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
@@ -103,12 +72,7 @@ extension BlockDequantiser {
         }
     }
 
-    /// `block_q4_K`: `{ half d; half dmin; uint8 scales[12]; uint8 qs[128]; }`,
-    /// 144 bytes.
-    ///
-    /// Reconstruction is `d * scale * q - dmin * minimum`: unlike `Q4_0` the
-    /// zero point is learned per sub-block, which is where most of the quality
-    /// at 4.5 bits per weight comes from.
+    /// `block_q4_K`: `{ half d; half dmin; uint8 scales[12]; uint8 qs[128]; }`, 144 bytes. Reconstruction is `d * scale * q - dmin * minimum`: unlike `Q4_0` the zero point is learned per sub-block.
     static func dequantiseQ4_K(
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
@@ -137,13 +101,7 @@ extension BlockDequantiser {
         }
     }
 
-    /// `block_q5_K`: `Q4_K` plus a 32-byte plane holding each weight's fifth
-    /// bit, 176 bytes.
-    ///
-    /// The high-bit plane is indexed by position within the 32-weight run and
-    /// selected by a mask that steps two bits per 64-weight group — so the same
-    /// byte serves all eight runs, which is why `u1`/`u2` shift rather than the
-    /// pointer advancing.
+    /// `block_q5_K`: `Q4_K` plus a 32-byte plane holding each weight's fifth bit, 176 bytes. The high-bit plane is indexed by position within the 32-weight run and selected by a mask stepping two bits per 64-weight group, so the same byte serves all eight runs (hence the mask shifts rather than the pointer advancing).
     static func dequantiseQ5_K(
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
@@ -180,14 +138,7 @@ extension BlockDequantiser {
         }
     }
 
-    /// `block_q6_K`: `{ uint8 ql[128]; uint8 qh[64]; int8 scales[16]; half d; }`,
-    /// 210 bytes.
-    ///
-    /// Six bits per weight, assembled from a nibble plane and a two-bit plane,
-    /// biased by -32, with a *signed* 8-bit scale per sixteen weights under one
-    /// fp16. The output ordering interleaves in strides of 32 across a
-    /// 128-weight half-block, which is the detail that makes a naive
-    /// re-implementation produce plausible garbage.
+    /// `block_q6_K`: `{ uint8 ql[128]; uint8 qh[64]; int8 scales[16]; half d; }`, 210 bytes, biased by -32. Output ordering interleaves in strides of 32 across a 128-weight half-block — the detail a naive re-implementation gets wrong.
     static func dequantiseQ6_K(
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
@@ -222,20 +173,7 @@ extension BlockDequantiser {
         }
     }
 
-    // MARK: - MLX affine
-
-    /// MLX's affine quantisation: `w = q * scale + bias`, with an fp16 scale
-    /// and bias per group, both from planes stored beside the weights.
-    ///
-    /// Weights are packed low-order-first into 32-bit words, so at 4 bits a
-    /// word holds eight consecutive weights with weight 0 in the low nibble.
-    /// That is the opposite of `Q4_0`'s split-plane arrangement, and together
-    /// with the separate scale tensors it is why an MLX 4-bit tensor and a GGUF
-    /// one cannot share a kernel even though both are "4-bit".
-    ///
-    /// At the popular settings — 4 bits, group 64 — this is 4 bits of weight
-    /// plus 4 bytes per 64 weights, exactly 4.5 bits per weight, which is the
-    /// same true rate as GGUF's `Q4_0`.
+    /// `w = q * scale + bias`. Weights are packed low-order-first into 32-bit words (at 4 bits, weight 0 is the low nibble) — the opposite of `Q4_0`'s split-plane arrangement, which is why an MLX 4-bit tensor and a GGUF one cannot share a kernel.
     static func dequantiseMLXAffine(
         _ source: RawSpan,
         scales: RawSpan,
