@@ -26,8 +26,7 @@ import Testing
 /// The same run re-attributed the region: the GEMVs are 92.6% of its bytes at
 /// 58.2 GB/s — at the roof — and attention is 5.3% of the bytes, 18% of the
 /// time, at 13.1 GB/s. That number is what made the reduction's accumulator
-/// worth moving into registers; see `attention_split2_*` and
-/// ``MetalRegisteredSplitTests``.
+/// worth moving into registers; see `attention_split2_*`.
 ///
 /// **So the reading is taken differently here, and the difference is the whole
 /// method.** Not one window over a generation, but the same region encoded

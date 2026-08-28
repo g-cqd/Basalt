@@ -35,7 +35,6 @@ struct AttentionParams {
     uint capacity;
     uint start;      // ring slot of the oldest resident position
     uint layer;
-    uint chunkCount; // threadgroups the cached positions are split across
     float scale;
 };
 

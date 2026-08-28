@@ -151,20 +151,10 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case elementwise = "elementwise"
     case appendCacheFloat16 = "kv_append_f16"
     case appendCacheFloat32 = "kv_append_f32"
-    /// The run-layout four-bit GEMV experiment. Compiled and raced by
-    /// `MetalGEMVRunsTests`; wired into no region until the race says so.
-    case gemvMLX4Runs = "gemv_mlx4_runs"
-    /// The qmv-arithmetic experiment on the shipping mapping, raced beside it.
-    case gemvMLX4QDot = "gemv_mlx4_qdot"
-    case attentionFloat16 = "attention_split_f16"
-    case attentionFloat32 = "attention_split_f32"
-    // The same reduction with its accumulator in registers and four positions
-    // scored per pass, specialised on the head dimension the way the flash
-    // pair is. The unspecialised pair above stays as the fallback for a shape
-    // the specialisation declines — and as the oracle the A/B runs against.
+    /// The decode reduction: register accumulator, four positions scored per
+    /// pass, specialised on the head dimension the way the flash pair is.
     case attentionSplitFloat16 = "attention_split2_f16"
     case attentionSplitFloat32 = "attention_split2_f32"
-    case attentionCombine = "attention_combine"
 
     // The same contraction on the matrix units, for a chunk of positions rather
     // than one. A different kernel and not a wider dispatch of the two above:
@@ -193,17 +183,11 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gatherFloat32 = "gather_f32"
     case gatherFloat16 = "gather_f16"
 
-    /// Threads one threadgroup of this kernel runs with.
-    ///
-    /// Three geometries, and the numbers are load-bearing rather than tuning
-    /// knobs. Every GEMV puts one simdgroup on one output row and eight rows in
-    /// a threadgroup, so 256 is `8 * 32` and changing it silently changes which
-    /// row a lane reduces. The tiled GEMMs run 128 threads as four simdgroups in
-    /// a 2x2 arrangement over a 64x64 tile, and the flash attention kernel runs
-    /// 128 as four simdgroups of eight query rows each. The dequantise kernels
-    /// are flat and 256 is simply a good occupancy. The fused kernels are 256
-    /// for the first reason again: `rms_norm` and the two split attention
-    /// kernels carve threadgroup memory by simdgroup and assume eight of them.
+    /// Threads one threadgroup of this kernel runs with. Load-bearing, not
+    /// tuning: a GEMV is one simdgroup per row and eight rows, so 256 is
+    /// `8 * 32`; the tiled GEMMs run 128 as four simdgroups over a 64x64 tile;
+    /// `rms_norm` and the split reduction carve threadgroup memory assuming
+    /// eight simdgroups.
     var threadsPerThreadgroup: Int {
         switch self {
         case .gemmFloat16, .gemmFloat32, .gemmFloat16Weights,

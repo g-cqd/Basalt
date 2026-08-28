@@ -223,13 +223,9 @@ struct MetalStepEncoding: @unchecked Sendable {
 
     /// The two pipeline objects a step's kernel resolves to.
     ///
-    /// Everything but the flash kernel comes from the table ``MetalContext``
-    /// filled at probe time. That one is specialised on the head dimension, and
-    /// a specialisation that was refused falls back to the unspecialised
-    /// pipeline — which is correct and takes the threadgroup accumulator, and
-    /// which ``MetalGraphBuilder/emitFlash(_:queries:heads:headDimension:tokens:keyValueHeads:layer:scale:)``
-    /// has already declined to emit, so reaching it means the region was built
-    /// against a different context than it is encoded on.
+    /// The specialised pairs come from the memoised cache the builder already
+    /// asked at emit time — the same context compiles and encodes a region, so
+    /// a decline here is a contract violation, not a condition.
     ///
     /// - Complexity: O(1) once the cache is warm.
     private static func pipelines(
@@ -240,9 +236,14 @@ struct MetalStepEncoding: @unchecked Sendable {
         {
             return specialised
         }
-        if case .attentionSplit(let headDimension) = kernel,
-            let specialised = context.flashPipelines.splitPair(headDimension: headDimension)
-        {
+        if case .attentionSplit(let headDimension) = kernel {
+            guard
+                let specialised = context.flashPipelines.splitPair(headDimension: headDimension)
+            else {
+                fatalError(
+                    "attention split pipeline for head \(headDimension) vanished between "
+                        + "compile and encode; one context must both build and encode a region")
+            }
             return specialised
         }
         let kernels = variants(of: kernel)
@@ -266,15 +267,9 @@ struct MetalStepEncoding: @unchecked Sendable {
         switch kernel {
         case .fixed(let named): (named, named)
         case .cacheAppend: (.appendCacheFloat32, .appendCacheFloat16)
-        case .attention: (.attentionFloat32, .attentionFloat16)
-        // Deliberately the *unspecialised* names, which is what makes the
-        // fallback below safe: `attention_split2_*` at the head dimension that
-        // means "unspecialised" is a kernel whose every loop bound is zero, so
-        // resolving a declined specialisation through the eager table would
-        // dispatch a no-op rather than fail. Naming the old pair here means a
-        // decline lands on the kernel this one replaces, which is correct at
-        // every shape.
-        case .attentionSplit: (.attentionFloat32, .attentionFloat16)
+        // Names only — the pipeline itself resolves through the specialised
+        // cache above; this pair supplies the threadgroup width.
+        case .attentionSplit: (.attentionSplitFloat32, .attentionSplitFloat16)
         case .attentionFlash: (.attentionFlashFloat32, .attentionFlashFloat16)
         }
     }

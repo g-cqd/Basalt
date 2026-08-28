@@ -94,13 +94,7 @@ struct MetalFoldPricingTests {
             let kind: String
             switch steps[consumer].kernel {
             case .cacheAppend: kind = "append"
-            // Both spellings of the split reduction, because which one a region
-            // lowers to is a pipeline choice and this is a question about the
-            // step list. Missing one is exactly the staleness this suite exists
-            // to catch, and it caught it: the specialised kernel landed and the
-            // query-rotation row silently stopped folding, reporting the
-            // baseline's 361 launches as though the fold were worthless.
-            case .attention, .attentionSplit: kind = "attention"
+            case .attentionSplit: kind = "attention"
             default: kind = "other"
             }
             guard kinds.contains(kind) else { continue }

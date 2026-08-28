@@ -103,14 +103,10 @@ final class FlashPipelineCache: Sendable {
     /// slots per lane over 32 lanes. Mirrors `SPLIT_MAX_TRIPS`.
     static let widestSplitHead = 4 * 32 * 2
 
-    /// Both element forms of the registered split reduction at `headDimension`,
-    /// or `nil` when the shape or the device declines it.
-    ///
-    /// Declines an odd head — the kernel reads the planes as element pairs, and
-    /// an odd width has a lone element at the end with no partner — and one past
-    /// ``widestSplitHead``, where the accumulator would not fit its register
-    /// array. Both fall back to `attention_split_*`, which is correct at every
-    /// shape and is what the engine ran before this kernel existed.
+    /// Both element forms of the split reduction at `headDimension`, or `nil`
+    /// for an odd head (the kernel reads the planes as pairs), one past
+    /// ``widestSplitHead``, or a device refusal — which the builder turns into
+    /// a named refusal of the region.
     ///
     /// - Complexity: O(1) on a hit.
     func splitPair(headDimension: Int) -> MetalStepEncoding.Pipeline? {
