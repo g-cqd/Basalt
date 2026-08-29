@@ -230,6 +230,7 @@ struct MetalAttentionSplitTests {
     @Test("where a decode region's device time goes")
     func regionShares() async throws {
         for name in [
+            "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
             "mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf", "SmolLM2-135M-Instruct-Q8_0.gguf",
         ] {
             guard let built = try await compile(model: name, context: 800) else { continue }

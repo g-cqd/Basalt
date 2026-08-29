@@ -364,9 +364,17 @@ GEMV_MLX_NORM_KERNEL(gemv_mlx4_r1_norm, decodeMLX4, 1)
 /// dispatch a shape: 1536x8960 20.5 -> 38.5 (1.88x), 24576x4864 37.4 -> 56.6,
 /// 151936x1536 36.3 -> 45.6, 8960x1536 25.8 -> 32.4, 256x1536 19.7 -> 21.7.
 /// It wins at every shape including the narrow one, which is why it needs no
-/// row-count threshold. Two rows a simdgroup is better again on the wide
-/// shapes (1.37x against 1.25x) and loses 7% at 256 rows, so it would need
-/// one; that trade is measured and unspent.
+/// row-count threshold.
+///
+/// **Two rows a simdgroup was tried against this and refused.** Measured
+/// against the old per-unit kernel the two-row arm looked better — 1.37x
+/// against this kernel's 1.25x — but that compared both to a third thing in
+/// one noisy window. Head to head at the same grid it loses exactly where it
+/// would have to win: 8960x1536, which is 59% of Qwen2.5-1.5B's q4_K bytes,
+/// goes 30.9 -> 27.6 GB/s, and the 151936-row head goes 41.5 -> 39.6. It wins
+/// only on 1536x8960 (29.0 -> 35.0) and the two shapes no model in the
+/// comparison set has. `gemv_q4_K_blk_r2` in `GPURoof/Variants.swift` keeps it
+/// as the priced negative.
 ///
 /// Not bit-identical to the kernel it replaces — the minimum hoist is an
 /// algebraic refactor and the accumulation order differs — but equal to fp32

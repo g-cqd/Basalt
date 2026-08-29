@@ -258,16 +258,18 @@ enum Variants {
     GEMV_SHARED_KERNEL(gemv_q6_K_s2, decodeQ6_K, 2)
     GEMV_SHARED_KERNEL(gemv_q6_K_s4, decodeQ6_K, 4)
 
-    /// `q6_K` in the same super-block shape the shipping `q4_K` kernel now has.
-    /// Its scales are plain `int8` — no six-bit packing to unpack — so the win
-    /// here is the activation held in registers, four independent accumulation
-    /// chains and two streams in flight, not a scale amortisation.
-    ///
-    /// The six-bit weight is assembled with float multiplies rather than the
-    /// shifts llama.cpp uses: `(qh & 0x03) << 4` on a `uchar4` invites
-    /// promotion questions, and `* 16.0f` on the float it becomes anyway is
-    /// the same value with none of them.
-    #define GEMV_Q6K_BLOCK_KERNEL(name, R)                                      \\
+    // The q6_K super-block kernel ships in `Quantised.metal` now too, so its
+    // prototype here would be a redefinition. Two rows a simdgroup measured
+    // slower than one at every shape for that packing, so nothing is left to
+    // price.
+
+
+    /// The shipping `q4_K` super-block kernel at `R` rows a simdgroup, so the
+    /// activation registers and the scale derivation are shared across R rows
+    /// instead of one. Duplicated rather than parameterised in the shipping
+    /// file because that file ships exactly one arm; this is here to price the
+    /// second.
+    #define GEMV_Q4K_ROWS_KERNEL(name, R)                                       \\
         kernel void name(                                                       \\
             device const uchar *weightBytes [[buffer(0)]],                      \\
             device const float *x [[buffer(1)]],                                \\
@@ -280,10 +282,9 @@ enum Variants {
             const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * (R); \\
             if (base >= p.rowCount) { return; }                                 \\
             const uint spare = p.rowCount - 1 - base;                           \\
-            const ushort tid = lane / 2, stream = lane % 2;                     \\
-            const ushort ip = tid / 8, il = tid % 8, l0 = 4 * il;               \\
-            const ushort is = 8 * ip + l0 / 16;                                 \\
-            const uint blocks = p.unitsPerRow / 64;                             \\
+            const ushort stream = lane / 8;                                     \\
+            const ushort it = lane % 8, iq = it / 4, ir = it % 4;               \\
+            const uint blocks = p.unitsPerRow / 32;                             \\
             device const uchar *rows[R];                                        \\
             for (short r = 0; r < (R); ++r) {                                   \\
                 const uint row = base + min((uint)r, spare);                    \\
@@ -292,31 +293,47 @@ enum Variants {
             }                                                                   \\
             float sumf[R];                                                      \\
             for (short r = 0; r < (R); ++r) { sumf[r] = 0.0f; }                 \\
-            for (uint ib = stream; ib < blocks; ib += 2) {                      \\
-                device const float *yb = x + (ulong)ib * 256 + 128 * ip + l0;   \\
-                const float4 y0 = *(device const float4 *)(yb + 0);             \\
-                const float4 y1 = *(device const float4 *)(yb + 32);            \\
-                const float4 y2 = *(device const float4 *)(yb + 64);            \\
-                const float4 y3 = *(device const float4 *)(yb + 96);            \\
+            for (uint ib = stream; ib < blocks; ib += 4) {                      \\
+                device const float *yb = x + (ulong)ib * 256 + 64 * iq + 8 * ir;\\
+                const float4 yl0 = *(device const float4 *)(yb + 0);            \\
+                const float4 yl1 = *(device const float4 *)(yb + 4);            \\
+                const float4 yl2 = *(device const float4 *)(yb + 32);           \\
+                const float4 yl3 = *(device const float4 *)(yb + 36);           \\
+                const float4 yh0 = *(device const float4 *)(yb + 128);          \\
+                const float4 yh1 = *(device const float4 *)(yb + 132);          \\
+                const float4 yh2 = *(device const float4 *)(yb + 160);          \\
+                const float4 yh3 = *(device const float4 *)(yb + 164);          \\
+                const float sumy0 = dot(yl0, 1.0f) + dot(yl1, 1.0f);            \\
+                const float sumy1 = dot(yl2, 1.0f) + dot(yl3, 1.0f);            \\
+                const float sumy2 = dot(yh0, 1.0f) + dot(yh1, 1.0f);            \\
+                const float sumy3 = dot(yh2, 1.0f) + dot(yh3, 1.0f);            \\
                 for (short r = 0; r < (R); ++r) {                               \\
-                    device const uchar *b = rows[r] + (ulong)ib * 210;          \\
-                    const float d = loadHalf(b + 208);                          \\
-                    device const uchar *sc = b + 192 + is;                      \\
-                    const uchar4 q1 = load4(b + 64 * ip + l0);                  \\
-                    const uchar4 q2 = load4(b + 64 * ip + l0 + 32);             \\
-                    const uchar4 qh = load4(b + 128 + 32 * ip + l0);            \\
-                    const float4 v0 = float4(q1 & 0x0F)                         \\
-                        + float4(qh & 0x03) * 16.0f - 32.0f;                    \\
-                    const float4 v1 = float4(q2 & 0x0F)                         \\
-                        + float4(qh & 0x0C) * 4.0f - 32.0f;                     \\
-                    const float4 v2 = float4(q1 >> 4)                           \\
-                        + float4(qh & 0x30) - 32.0f;                            \\
-                    const float4 v3 = float4(q2 >> 4)                           \\
-                        + float4(qh & 0xC0) * 0.25f - 32.0f;                    \\
-                    sumf[r] += d * (dot(y0, v0) * (float)signedByte(sc[0])      \\
-                                    + dot(y1, v1) * (float)signedByte(sc[2])    \\
-                                    + dot(y2, v2) * (float)signedByte(sc[4])    \\
-                                    + dot(y3, v3) * (float)signedByte(sc[6]));  \\
+                    device const uchar *b = rows[r] + (ulong)ib * 144;          \\
+                    const float d = loadHalf(b), dmin = loadHalf(b + 2);        \\
+                    device const uchar *sc = b + 4 + 2 * iq;                    \\
+                    const uchar s0 = sc[0], s1 = sc[1], s4 = sc[4];             \\
+                    const uchar s5 = sc[5], s8 = sc[8], s9 = sc[9];             \\
+                    const float k0 = (float)(s0 & 0x3F), k1 = (float)(s1 & 0x3F);\\
+                    const float n0 = (float)(s4 & 0x3F), n1 = (float)(s5 & 0x3F);\\
+                    const float k2 = (float)((s8 & 0x0F) | ((s0 & 0xC0) >> 2)); \\
+                    const float k3 = (float)((s9 & 0x0F) | ((s1 & 0xC0) >> 2)); \\
+                    const float n2 = (float)((s8 >> 4) | ((s4 & 0xC0) >> 2));   \\
+                    const float n3 = (float)((s9 >> 4) | ((s5 & 0xC0) >> 2));   \\
+                    device const uchar *q = b + 16 + 32 * iq + 8 * ir;          \\
+                    const uchar4 a0 = load4(q), a1 = load4(q + 4);              \\
+                    const uchar4 c0 = load4(q + 64), c1 = load4(q + 68);        \\
+                    float4 lo = float4(a0 & 0x0F) * yl0;                        \\
+                    lo = fma(float4(a1 & 0x0F), yl1, lo);                       \\
+                    float4 hi = float4(a0 >> 4) * yl2;                          \\
+                    hi = fma(float4(a1 >> 4), yl3, hi);                         \\
+                    float4 lo2 = float4(c0 & 0x0F) * yh0;                       \\
+                    lo2 = fma(float4(c1 & 0x0F), yh1, lo2);                     \\
+                    float4 hi2 = float4(c0 >> 4) * yh2;                         \\
+                    hi2 = fma(float4(c1 >> 4), yh3, hi2);                       \\
+                    sumf[r] += d * (dot(lo, 1.0f) * k0 + dot(hi, 1.0f) * k1     \\
+                                    + dot(lo2, 1.0f) * k2 + dot(hi2, 1.0f) * k3)\\
+                        - dmin * (sumy0 * n0 + sumy1 * n1                       \\
+                                  + sumy2 * n2 + sumy3 * n3);                   \\
                 }                                                               \\
             }                                                                   \\
             for (short r = 0; r < (R); ++r) {                                   \\
@@ -328,8 +345,7 @@ enum Variants {
             }                                                                   \\
         }
 
-    GEMV_Q6K_BLOCK_KERNEL(gemv_q6_K_blk, 1)
-    GEMV_Q6K_BLOCK_KERNEL(gemv_q6_K_blk_r2, 2)
+    GEMV_Q4K_ROWS_KERNEL(gemv_q4_K_blk_r2, 2)
 
     // The q4_K super-block kernel now ships in `Quantised.metal`, which this
     // library already includes, so defining it again here is a redefinition.
