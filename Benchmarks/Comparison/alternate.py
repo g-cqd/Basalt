@@ -53,8 +53,16 @@ GGUF = [
     "SmolLM2-135M-Instruct-Q6_K.gguf",
     "SmolLM2-135M-Instruct-Q8_0.gguf",
     "SmolLM2-135M-Instruct-f16.gguf",
+    # Only checkpoints `bench.py verify` grades text-identical belong here. A
+    # model whose tokeniser splits the prompt differently from llama.cpp's has
+    # the two engines doing different amounts of work, and timing that compares
+    # tokenisers rather than engines -- which is why TinyLlama is absent from
+    # this list at both its quantisations.
+    "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
+    "qwen2.5-0.5b-instruct-q6_k.gguf",
     "qwen2.5-0.5b-instruct-q8_0.gguf",
     "Qwen3-0.6B-Q8_0.gguf",
+    "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
 ]
 MLX = "mlx-qwen"
 
