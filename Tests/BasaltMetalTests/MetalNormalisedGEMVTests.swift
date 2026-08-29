@@ -346,13 +346,13 @@ struct MetalNormalisedGEMVTests {
                 "\(kernel.rawValue) binds a gain it does not declare")
             paired += 1
         }
-        // Sixteen: fifteen, plus `gemv_q4_K_blk` — the super-block form a q4_K
-        // projection now dispatches, which is a plain GEMV like any other and
-        // carries a twin like any other even though `normalisingFoldPays` is
-        // false for it and nothing dispatches that twin today. A kernel added
-        // without one is the omission this count exists to catch, and it has
-        // caught exactly that three times now.
-        #expect(paired == 16, "\(paired) plain GEMVs were reached, not sixteen")
+        // Seventeen: fifteen, plus the two super-block forms a `q4_K` and a
+        // `q6_K` projection now dispatch. Both are plain GEMVs like any other
+        // and carry twins like any other — `q4_K`'s twin is never dispatched,
+        // since `normalisingFoldPays` is false for it, while `q6_K`'s is. A
+        // kernel added without a twin is the omission this count exists to
+        // catch, and it has caught exactly that four times now.
+        #expect(paired == 17, "\(paired) plain GEMVs were reached, not seventeen")
         // A twin is never itself somebody's plain form, so the relation has no
         // cycle and `normalisesItsActivation` and `normalising` cannot both hold.
         for kernel in MetalKernel.allCases where kernel.normalisesItsActivation {

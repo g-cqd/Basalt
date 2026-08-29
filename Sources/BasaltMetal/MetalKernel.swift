@@ -39,6 +39,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvQ4_KBlock = "gemv_q4_K_blk"
     case gemvQ5_K = "gemv_q5_K"
     case gemvQ6_K = "gemv_q6_K"
+    /// The super-block decomposition; what a q6_K projection actually dispatches.
+    case gemvQ6_KBlock = "gemv_q6_K_blk"
     case gemvMLX4 = "gemv_mlx4"
     case gemvMLX8 = "gemv_mlx8"
 
@@ -55,6 +57,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvQ4_KBlockNormalising = "gemv_q4_K_blk_norm"
     case gemvQ5_KNormalising = "gemv_q5_K_norm"
     case gemvQ6_KNormalising = "gemv_q6_K_norm"
+    case gemvQ6_KBlockNormalising = "gemv_q6_K_blk_norm"
     case gemvMLX4Normalising = "gemv_mlx4_norm"
     case gemvMLX4OneRowNormalising = "gemv_mlx4_r1_norm"
     case gemvMLX8Normalising = "gemv_mlx8_norm"

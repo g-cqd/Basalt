@@ -65,7 +65,7 @@ struct MetalPacking: Sendable {
                 hasSiblingPlanes: false)
         // One interleave position: four outputs at strides of 32 inside a 128-weight half-block — the only decoder whose outputs aren't contiguous, so it alone emits scalars.
         case .q6_K:
-            MetalPacking(gemv: .gemvQ6_K, dequantise: .dequantiseQ6_K,
+            MetalPacking(gemv: .gemvQ6_KBlock, dequantise: .dequantiseQ6_K,
                 dequantiseHalf: .dequantiseHalfQ6_K, gather: .gatherQ6_K, weightsPerUnit: 4,
                 hasSiblingPlanes: false)
         case .mlxAffine(let bits, let groupSize):

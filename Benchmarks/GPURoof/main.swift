@@ -888,9 +888,10 @@ func run() {
                       "gemv_q8_0_wide_r2", "gemv_q8_0_wide_r4"]),
             ("Q4_K", ["gemv_q4_K", "gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide",
                       "gemv_q4_K_wide_r2", "gemv_q4_K_wide_r4",
-                      "gemv_q4_K_blk", "gemv_q4_K_blk_r2", "gemv_q4_K_blk_r4"]),
+                      "gemv_q4_K_blk"]),
             ("Q5_K", ["gemv_q5_K", "gemv_q5_K_r2"]),
-            ("Q6_K", ["gemv_q6_K", "gemv_q6_K_r2", "gemv_q6_K_r4"]),
+            ("Q6_K", ["gemv_q6_K", "gemv_q6_K_r2", "gemv_q6_K_r4",
+                      "gemv_q6_K_blk", "gemv_q6_K_blk_r2"]),
         ]
         let unitsFor: [String: Int] = [
             "gemv_q4_K_wide": 8, "gemv_q4_K_wide_r2": 8, "gemv_q4_K_wide_r4": 8,
@@ -1716,11 +1717,11 @@ func run() {
             ("Q5_1", ["gemv_q5_1_r2", "gemv_q5_1_r4", "gemv_q5_1_s2", "gemv_q5_1_s4"]),
             ("Q8_0", ["gemv_q8_0_r2", "gemv_q8_0_r4", "gemv_q8_0_wide", "gemv_q8_0_wide_r4",
                       "gemv_q8_0_s2", "gemv_q8_0_s4"]),
-            ("Q4_K", ["gemv_q4_K_blk", "gemv_q4_K_blk_r2", "gemv_q4_K_blk_r4",
-                      "gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide", "gemv_q4_K_wide_r4",
+            ("Q4_K", ["gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide", "gemv_q4_K_wide_r4",
                       "gemv_q4_K_s2", "gemv_q4_K_s4"]),
             ("Q5_K", ["gemv_q5_K_r2", "gemv_q5_K_s2", "gemv_q5_K_s4"]),
-            ("Q6_K", ["gemv_q6_K_r2", "gemv_q6_K_r4", "gemv_q6_K_s2", "gemv_q6_K_s4"]),
+            ("Q6_K", ["gemv_q6_K_blk", "gemv_q6_K_blk_r2",
+                      "gemv_q6_K_r2", "gemv_q6_K_r4", "gemv_q6_K_s2", "gemv_q6_K_s4"]),
         ] {
             guard let ship = shipping[family] else { continue }
             evaluate(ship.function, ship, into: reference)

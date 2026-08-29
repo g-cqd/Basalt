@@ -486,6 +486,118 @@ kernel void gemv_q4_K_blk_norm(
 
 #undef LOAD_ACTIVATION
 
+/// `q6_K` in the same super-block shape as `gemv_q4_K_blk`, and for the same
+/// reason: the per-unit contract makes a lane re-read its block's scale and
+/// `d` for every four bytes, and no amount of tuning inside that contract
+/// reaches the roof.
+///
+/// Its scales are plain `int8` — six-bit packing is `q4_K`'s problem, not this
+/// one's — so what wins here is the activation held in registers, four
+/// independent accumulation chains, and two super-blocks in flight per
+/// simdgroup rather than one sequential stream.
+///
+/// The six-bit weight is assembled with float multiplies rather than shifts:
+/// `(qh & 0x03) << 4` on a `uchar4` invites promotion questions, and
+/// `* 16.0f` on the float it becomes anyway is the same value with none of
+/// them. Sixteen lanes cover a super-block, so a lane reads twelve packed
+/// bytes — four of `ql`, four more thirty-two on, four of `qh` — for sixteen
+/// weights.
+///
+/// Measured against the per-unit kernel, GB/s of packed bytes, cold: 1536x8960
+/// 25.7 -> 49.0 (1.91x), 8960x1536 25.4 -> 47.7, 1536x1536 33.3 -> 60.2,
+/// 49152x1536 35.5 -> **62.2, which is the read roof**, 24576x4864 36.2 ->
+/// 59.9, and 256x1536 19.5 -> 29.0. It wins at every shape including the
+/// narrow one, so it needs no row-count threshold; two rows a simdgroup is
+/// slower everywhere here, unlike the per-unit form it replaces.
+///
+/// Not bit-identical to that kernel — the accumulation order differs — but
+/// 1.9e-07 against the largest row, which is fp32 rounding.
+#define GEMV_Q6K_BLOCK_BODY                                                         \
+    const uint base = group * ROWS_PER_THREADGROUP + simdgroup;                     \
+    if (base >= p.rowCount) { return; }                                             \
+    const ushort tid = lane / 2, stream = lane % 2;                                 \
+    const ushort ip = tid / 8, il = tid % 8, l0 = 4 * il;                           \
+    const ushort is = 8 * ip + l0 / 16;                                             \
+    const uint blocks = p.unitsPerRow / 64;                                         \
+    device const uchar *w =                                                         \
+        weightBytes + p.weightOffset + (ulong)base * p.rowStride;                   \
+    float sumf = 0.0f;                                                              \
+    for (uint ib = stream; ib < blocks; ib += 2) {                                  \
+        const uint at = ib * 256 + 128 * ip + l0;                                   \
+        LOAD_ACTIVATION(at)                                                         \
+        device const uchar *b = w + (ulong)ib * 210;                                \
+        const float d = loadHalf(b + 208);                                          \
+        device const uchar *sc = b + 192 + is;                                      \
+        const uchar4 q1 = load4(b + 64 * ip + l0);                                  \
+        const uchar4 q2 = load4(b + 64 * ip + l0 + 32);                             \
+        const uchar4 qh = load4(b + 128 + 32 * ip + l0);                            \
+        const float4 v0 = float4(q1 & 0x0F) + float4(qh & 0x03) * 16.0f - 32.0f;    \
+        const float4 v1 = float4(q2 & 0x0F) + float4(qh & 0x0C) * 4.0f - 32.0f;     \
+        const float4 v2 = float4(q1 >> 4) + float4(qh & 0x30) - 32.0f;              \
+        const float4 v3 = float4(q2 >> 4) + float4(qh & 0xC0) * 0.25f - 32.0f;      \
+        sumf += d * (dot(y0, v0) * (float)signedByte(sc[0])                         \
+                     + dot(y1, v1) * (float)signedByte(sc[2])                       \
+                     + dot(y2, v2) * (float)signedByte(sc[4])                       \
+                     + dot(y3, v3) * (float)signedByte(sc[6]));                     \
+    }                                                                               \
+    const float total = simd_sum(sumf);                                             \
+    if (lane == 0) {                                                                \
+        y[base] = add_residual(total, residual, base, p.hasResidual);               \
+    }
+
+#define LOAD_ACTIVATION(at)                                                         \
+    const float4 y0 = *(device const float4 *)(x + (at) + 0);                       \
+    const float4 y1 = *(device const float4 *)(x + (at) + 32);                      \
+    const float4 y2 = *(device const float4 *)(x + (at) + 64);                      \
+    const float4 y3 = *(device const float4 *)(x + (at) + 96);
+
+kernel void gemv_q6_K_blk(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    GEMV_Q6K_BLOCK_BODY
+}
+
+#undef LOAD_ACTIVATION
+
+/// The normalising twin, and unlike `q4_K`'s this one is dispatched: `q6_K`
+/// takes the fold, so a `q6_K` projection reading a normalised activation
+/// runs this rather than a separate `rms_norm` launch.
+#define LOAD_ACTIVATION(at)                                                         \
+    const float4 y0 = rms_apply4(*(device const float4 *)(x + (at) + 0),            \
+        scale, rms_gain4(gain, (at) + 0, p.hasGain));                               \
+    const float4 y1 = rms_apply4(*(device const float4 *)(x + (at) + 32),           \
+        scale, rms_gain4(gain, (at) + 32, p.hasGain));                              \
+    const float4 y2 = rms_apply4(*(device const float4 *)(x + (at) + 64),           \
+        scale, rms_gain4(gain, (at) + 64, p.hasGain));                              \
+    const float4 y3 = rms_apply4(*(device const float4 *)(x + (at) + 96),           \
+        scale, rms_gain4(gain, (at) + 96, p.hasGain));
+
+kernel void gemv_q6_K_blk_norm(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    device const float *gain [[buffer(7)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid2 [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid2), lane, simdgroup, partial),
+        p.columns, p.epsilon);
+    GEMV_Q6K_BLOCK_BODY
+}
+
+#undef LOAD_ACTIVATION
+
 DEQUANTISE_MLX_KERNEL(dequantise_mlx4, decodeMLX4)
 DEQUANTISE_MLX_KERNEL(dequantise_mlx8, decodeMLX8)
 DEQUANTISE_MLX_HALF_KERNEL(dequantise_half_mlx4, decodeMLX4)
