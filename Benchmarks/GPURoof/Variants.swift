@@ -66,6 +66,15 @@ enum Variants {
     /// `block_q4_K` at sixteen bytes per unit: eight lanes cover a super-block
     /// instead of thirty-two, and the scale pair is unpacked once per sixteen
     /// bytes rather than once per four.
+    ///
+    /// Four `packed_uchar4` loads rather than one `packed_uint4`, for the
+    /// reason `decodeQ8_0_wide` gives below and this decoder originally
+    /// ignored: the nibble plane is four-byte aligned *relative to the row*,
+    /// but a row begins at `weightOffset + index * rowStride` and
+    /// `weightOffset` is whatever remains after `bytesNoCopy` rounds the
+    /// buffer down to a page. `packed_uint4` wants four; `packed_uchar4` wants
+    /// one and is the only load that is legal at every offset a real
+    /// checkpoint produces.
     template <typename Sink>
     inline void decodeQ4_K_wide(device const uchar *row, uint unit, thread Sink &sink) {
         const uint block = unit >> 3, slot = unit & 7;
@@ -76,12 +85,12 @@ enum Variants {
         float s0, m0, s1, m1;
         scaleAndMinimum(pair * 2, scales, s0, m0);
         scaleAndMinimum(pair * 2 + 1, scales, s1, m1);
-        const uint4 raw = uint4(*(device const packed_uint4 *)(b + 16 + pair * 32 + offset));
+        device const uchar *q = b + 16 + pair * 32 + offset;
         const uint out = block * 256 + pair * 64 + offset;
         const float lowScale = d * s0, highScale = d * s1;
         const float lowBias = dmin * m0, highBias = dmin * m1;
         for (short j = 0; j < 4; ++j) {
-            const uchar4 packed = as_type<uchar4>(raw[j]);
+            const uchar4 packed = load4(q + j * 4);
             sink.emit4(out + j * 4, float4(packed & 0x0F) * lowScale - lowBias);
             sink.emit4(out + 32 + j * 4, float4(packed >> 4) * highScale - highBias);
         }

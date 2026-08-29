@@ -75,12 +75,33 @@
 //     Q4_K  0.66x    Q6_K  0.61x
 //
 // Q8_0 and fp16 are memory-bound and have nothing left in them. Q4_0 and Q5_0
-// pay a quarter of their time to unpack. **Q4_K and Q6_K pay two thirds**, and
-// the reason is load issue rather than arithmetic: the shipping unit is four
-// packed bytes, so a K-quant lane re-derives the super-block's scale pair — six
-// byte loads and two unaligned fp16 loads — for every four bytes of weight it
-// reads. Eleven load instructions per four useful bytes, against llama.cpp's
-// twelve per sixteen.
+// pay a quarter of their time to unpack. **Q4_K and Q6_K pay two thirds.**
+//
+// **The explanation this comment used to give for that was wrong, and `wide`
+// is the experiment that refuted it.** The claim was load issue: a K-quant lane
+// re-derives the super-block's scale pair — six byte loads and two unaligned
+// fp16 loads — for every four bytes of weight, eleven load instructions per
+// four useful bytes against llama.cpp's twelve per sixteen. `decodeQ4_K_wide`
+// tests exactly that by making the unit sixteen bytes, which amortises the
+// whole scale derivation over four times the weights. It is **slower at every
+// large shape measured**: 0.836x at 49152x1536, 0.823x at 24576x4864, 0.808x
+// at 1536x8960, 0.990x at 8960x1536, 0.993x at 151936x1536. Amortising the
+// metadata away buys nothing, so the metadata was not the cost — those loads
+// hit the same cache line for all 32 lanes and are nearly free.
+//
+// What the same sweep does show, bit-exactly, is a much smaller and entirely
+// different win: **rows per simdgroup**, and only for Q6_K. `gemv_q6_K_r4` is
+// 1.089x at 49152x1536, 1.136x at 8960x1536, 1.147x at 24576x4864 and 1.233x
+// at 151936x1536 — but 0.721x at 256x1536, so it needs a row-count threshold
+// like MLX's. Q4_K's `_r2` is 1.01-1.04x, inside the noise.
+//
+// So the K-quant deficit is neither metadata loads nor row parallelism. At
+// 8960x1536 the shipping Q4_K kernel moves 7.7 MB in 0.384 ms — 20.2 GB/s,
+// **3.1x off the 62.4 GB/s roof for the same bytes** — while Q8_0 at the same
+// grid reads 14.6 MB at 46.8. Per weight the two are within 20% of each other;
+// what Q4_K fails to do is convert half the bytes into twice the speed. That
+// is arithmetic in the unpack path, and closing it needs a different
+// decomposition rather than a wider unit or a wider row.
 //
 // **Per-dispatch GPU timestamps are not available on this part.**
 // `supportsCounterSampling(.atStageBoundary)` returns `true` and the device
@@ -842,11 +863,21 @@ func run() {
 
         // Shapes big enough that nothing survives in the system level cache.
         // The last two have K divisible by 256, which is what a K-quant needs.
+        // The last five are Qwen2.5-1.5B's own projections, in n x k, added
+        // because that is the model whose K-quant decode loses to llama.cpp by
+        // half and none of the four above is shaped like it. 256 x 1536 is the
+        // narrow one: 32 threadgroups on eight cores, which is where a wider
+        // R has always lost before.
         let shapes: [(Int, Int, String)] = [
             (49152, 576, "49152 x 576"),
             (151936, 896, "151936 x 896"),
             (49152, 1536, "49152 x 1536"),
             (24576, 4864, "24576 x 4864"),
+            (1536, 1536, "1536 x 1536 q/o"),
+            (256, 1536, "256 x 1536 k/v"),
+            (8960, 1536, "8960 x 1536 gate/up"),
+            (1536, 8960, "1536 x 8960 down"),
+            (151936, 1536, "151936 x 1536 head"),
         ]
         let families: [(String, [String])] = [
             ("Q4_0", ["gemv_q4_0", "gemv_q4_0_r2", "gemv_q4_0_r4"]),
