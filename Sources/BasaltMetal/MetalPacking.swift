@@ -43,8 +43,10 @@ struct MetalPacking: Sendable {
                 dequantiseHalf: .dequantiseHalfQ8_0, gather: .gatherQ8_0, weightsPerUnit: 4,
                 hasSiblingPlanes: false)
         // Four of the 128 nibble bytes, so one simdgroup covers a whole super-block's nibble plane in one contiguous read.
+        // The GEMV is the super-block form; the dequantise and gather paths keep
+        // the per-unit decoder, which is the right shape for a flat write.
         case .q4_K:
-            MetalPacking(gemv: .gemvQ4_K, dequantise: .dequantiseQ4_K,
+            MetalPacking(gemv: .gemvQ4_KBlock, dequantise: .dequantiseQ4_K,
                 dequantiseHalf: .dequantiseHalfQ4_K, gather: .gatherQ4_K, weightsPerUnit: 8,
                 hasSiblingPlanes: false)
         case .q5_K:

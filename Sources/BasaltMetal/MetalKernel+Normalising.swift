@@ -20,6 +20,7 @@ extension MetalKernel {
         case .gemvQ2_K: .gemvQ2_KNormalising
         case .gemvQ3_K: .gemvQ3_KNormalising
         case .gemvQ4_K: .gemvQ4_KNormalising
+        case .gemvQ4_KBlock: .gemvQ4_KBlockNormalising
         case .gemvQ5_K: .gemvQ5_KNormalising
         case .gemvQ6_K: .gemvQ6_KNormalising
         case .gemvMLX4: .gemvMLX4Normalising
@@ -33,8 +34,8 @@ extension MetalKernel {
 
     var normalisingFoldPays: Bool {
         switch self {
-        case .gemvQ4_0, .gemvQ4_1, .gemvQ5_0, .gemvQ5_1, .gemvQ4_K, .gemvQ5_K, .gemvMLX4,
-            .gemvMLX4OneRow:
+        case .gemvQ4_0, .gemvQ4_1, .gemvQ5_0, .gemvQ5_1, .gemvQ4_K, .gemvQ4_KBlock,
+            .gemvQ5_K, .gemvMLX4, .gemvMLX4OneRow:
             false
         default: true
         }

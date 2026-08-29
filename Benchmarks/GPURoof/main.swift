@@ -887,7 +887,8 @@ func run() {
             ("Q8_0", ["gemv_q8_0", "gemv_q8_0_r2", "gemv_q8_0_r4", "gemv_q8_0_wide",
                       "gemv_q8_0_wide_r2", "gemv_q8_0_wide_r4"]),
             ("Q4_K", ["gemv_q4_K", "gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide",
-                      "gemv_q4_K_wide_r2", "gemv_q4_K_wide_r4"]),
+                      "gemv_q4_K_wide_r2", "gemv_q4_K_wide_r4",
+                      "gemv_q4_K_blk", "gemv_q4_K_blk_r2", "gemv_q4_K_blk_r4"]),
             ("Q5_K", ["gemv_q5_K", "gemv_q5_K_r2"]),
             ("Q6_K", ["gemv_q6_K", "gemv_q6_K_r2", "gemv_q6_K_r4"]),
         ]
@@ -1715,7 +1716,8 @@ func run() {
             ("Q5_1", ["gemv_q5_1_r2", "gemv_q5_1_r4", "gemv_q5_1_s2", "gemv_q5_1_s4"]),
             ("Q8_0", ["gemv_q8_0_r2", "gemv_q8_0_r4", "gemv_q8_0_wide", "gemv_q8_0_wide_r4",
                       "gemv_q8_0_s2", "gemv_q8_0_s4"]),
-            ("Q4_K", ["gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide", "gemv_q4_K_wide_r4",
+            ("Q4_K", ["gemv_q4_K_blk", "gemv_q4_K_blk_r2", "gemv_q4_K_blk_r4",
+                      "gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide", "gemv_q4_K_wide_r4",
                       "gemv_q4_K_s2", "gemv_q4_K_s4"]),
             ("Q5_K", ["gemv_q5_K_r2", "gemv_q5_K_s2", "gemv_q5_K_s4"]),
             ("Q6_K", ["gemv_q6_K_r2", "gemv_q6_K_r4", "gemv_q6_K_s2", "gemv_q6_K_s4"]),
@@ -1730,13 +1732,24 @@ func run() {
                                     unitsPerBlock: unitsFor[function] ?? ship.unitsPerBlock, rows: r)
                 evaluate(function, kernel, into: outputs)
                 let got = outputs.contents().bindMemory(to: Float.self, capacity: rows)
+                // Reported against the row's own magnitude AND against the
+                // largest row, because the per-row denominator is floored at
+                // 1e-3: a dot product that cancels to near zero inflates the
+                // relative error without anything being wrong. An indexing
+                // fault shows up in `scaled`, which reassociation cannot move.
                 var worst = 0.0
+                var absolute = 0.0
+                var peak = 0.0
                 for i in 0..<rows {
                     let scale = Swift.max(abs(Double(want[i])), 1e-3)
                     worst = Swift.max(worst, abs(Double(got[i] - want[i])) / scale)
+                    absolute = Swift.max(absolute, abs(Double(got[i] - want[i])))
+                    peak = Swift.max(peak, abs(Double(want[i])))
                 }
+                let scaled = absolute / Swift.max(peak, 1e-30)
                 report("  \(pad(function, 24)) relative error \(String(format: "%.3e", worst))"
-                    + (worst < 1e-4 ? "  ok" : "  MISMATCH"))
+                    + "  vs peak \(String(format: "%.3e", scaled))"
+                    + (worst < 1e-4 || scaled < 1e-5 ? "  ok" : "  MISMATCH"))
             }
         }
 

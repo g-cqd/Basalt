@@ -328,6 +328,164 @@ GEMV_MLX_NORM_KERNEL(gemv_mlx8_norm, decodeMLX8, MLX8_ROWS_PER_SIMDGROUP)
 GEMV_MLX_KERNEL(gemv_mlx4_r1, decodeMLX4, 1)
 GEMV_MLX_NORM_KERNEL(gemv_mlx4_r1_norm, decodeMLX4, 1)
 
+/// `q4_K` as a super-block decomposition, which is the shape llama.cpp's
+/// `kernel_mul_mv_q4_K_f32` has and this engine's per-unit decoder does not.
+///
+/// **Why a whole kernel and not another decoder.** The `decodeX(row, unit,
+/// sink)` contract is one lane, four bytes, no state carried between units —
+/// and that is exactly what forces a K-quant lane to re-derive its
+/// super-block's scale pair for every four bytes it reads. Four things have to
+/// move together, which is why the earlier sixteen-byte-unit experiment moved
+/// one of them and lost:
+///
+///   1. Eight lanes own a super-block and four are in flight per simdgroup
+///      (`lane / 8`, block stride four), so there are four independent weight
+///      streams to cover DRAM latency instead of one.
+///   2. The activation is loaded once into registers — thirty-two floats a
+///      lane — and every multiply below reads a register. The per-unit form
+///      re-reads through `x` on each `emit4`.
+///   3. The scale pair is derived once per super-block rather than once per
+///      four bytes: the same six byte loads, paid a quarter as often.
+///   4. The minimum is hoisted. A sub-block's `m` is constant, so
+///      `sum (d*sc*q - dmin*m)*x` is `d*sc*sum(q*x) - dmin*m*sum(x)`, and the
+///      whole correction becomes four fused multiplies per super-block instead
+///      of a subtract on each of thirty-two weights.
+///
+/// Sixteen `float4` accumulation chains against the per-unit form's one scalar,
+/// which cannot issue faster than its own FMA latency.
+///
+/// **Byte loads, where llama.cpp uses aligned `uint16` ones.** Its blocks sit
+/// in an aligned allocation; ours start at `weightOffset + row * rowStride`
+/// and `weightOffset` is whatever survives page rounding, so only
+/// `packed_uchar4` (alignment one) is legal at every offset a real checkpoint
+/// produces. The amortisation is the win; the load width is not available.
+///
+/// Measured against the per-unit kernel, GB/s of packed bytes, cold, one
+/// dispatch a shape: 1536x8960 20.5 -> 38.5 (1.88x), 24576x4864 37.4 -> 56.6,
+/// 151936x1536 36.3 -> 45.6, 8960x1536 25.8 -> 32.4, 256x1536 19.7 -> 21.7.
+/// It wins at every shape including the narrow one, which is why it needs no
+/// row-count threshold. Two rows a simdgroup is better again on the wide
+/// shapes (1.37x against 1.25x) and loses 7% at 256 rows, so it would need
+/// one; that trade is measured and unspent.
+///
+/// Not bit-identical to the kernel it replaces — the minimum hoist is an
+/// algebraic refactor and the accumulation order differs — but equal to fp32
+/// rounding: 8.0e-07 against the largest row at 512x1536.
+#define GEMV_Q4K_BLOCK_BODY                                                         \
+    const uint base = group * ROWS_PER_THREADGROUP + simdgroup;                     \
+    if (base >= p.rowCount) { return; }                                             \
+    const ushort stream = lane / 8;                                                 \
+    const ushort it = lane % 8, iq = it / 4, ir = it % 4;                           \
+    const uint blocks = p.unitsPerRow / 32;                                         \
+    device const uchar *w =                                                         \
+        weightBytes + p.weightOffset + (ulong)base * p.rowStride;                   \
+    float sumf = 0.0f;                                                              \
+    for (uint ib = stream; ib < blocks; ib += 4) {                                  \
+        const uint at = ib * 256 + 64 * iq + 8 * ir;                                \
+        LOAD_ACTIVATION(at)                                                         \
+        const float sumy0 = dot(yl0, 1.0f) + dot(yl1, 1.0f);                        \
+        const float sumy1 = dot(yl2, 1.0f) + dot(yl3, 1.0f);                        \
+        const float sumy2 = dot(yh0, 1.0f) + dot(yh1, 1.0f);                        \
+        const float sumy3 = dot(yh2, 1.0f) + dot(yh3, 1.0f);                        \
+        device const uchar *b = w + (ulong)ib * 144;                                \
+        const float d = loadHalf(b), dmin = loadHalf(b + 2);                        \
+        device const uchar *sc = b + 4 + 2 * iq;                                    \
+        const uchar s0 = sc[0], s1 = sc[1], s4 = sc[4];                             \
+        const uchar s5 = sc[5], s8 = sc[8], s9 = sc[9];                             \
+        const float scale0 = (float)(s0 & 0x3F), scale1 = (float)(s1 & 0x3F);       \
+        const float min0 = (float)(s4 & 0x3F), min1 = (float)(s5 & 0x3F);           \
+        const float scale2 = (float)((s8 & 0x0F) | ((s0 & 0xC0) >> 2));             \
+        const float scale3 = (float)((s9 & 0x0F) | ((s1 & 0xC0) >> 2));             \
+        const float min2 = (float)((s8 >> 4) | ((s4 & 0xC0) >> 2));                 \
+        const float min3 = (float)((s9 >> 4) | ((s5 & 0xC0) >> 2));                 \
+        device const uchar *q = b + 16 + 32 * iq + 8 * ir;                          \
+        const uchar4 a0 = load4(q), a1 = load4(q + 4);                              \
+        const uchar4 c0 = load4(q + 64), c1 = load4(q + 68);                        \
+        float4 lo = float4(a0 & 0x0F) * yl0;                                        \
+        lo = fma(float4(a1 & 0x0F), yl1, lo);                                       \
+        float4 hi = float4(a0 >> 4) * yl2;                                          \
+        hi = fma(float4(a1 >> 4), yl3, hi);                                         \
+        float4 lo2 = float4(c0 & 0x0F) * yh0;                                       \
+        lo2 = fma(float4(c1 & 0x0F), yh1, lo2);                                     \
+        float4 hi2 = float4(c0 >> 4) * yh2;                                         \
+        hi2 = fma(float4(c1 >> 4), yh3, hi2);                                       \
+        sumf += d * (dot(lo, 1.0f) * scale0 + dot(hi, 1.0f) * scale1                \
+                     + dot(lo2, 1.0f) * scale2 + dot(hi2, 1.0f) * scale3)           \
+            - dmin * (sumy0 * min0 + sumy1 * min1 + sumy2 * min2 + sumy3 * min3);   \
+    }                                                                               \
+    const float total = simd_sum(sumf);                                             \
+    if (lane == 0) {                                                                \
+        y[base] = add_residual(total, residual, base, p.hasResidual);               \
+    }
+
+/// The plain activation read: eight `float4`s straight from `x`.
+#define LOAD_ACTIVATION(at)                                                         \
+    const float4 yl0 = *(device const float4 *)(x + (at) + 0);                      \
+    const float4 yl1 = *(device const float4 *)(x + (at) + 4);                      \
+    const float4 yl2 = *(device const float4 *)(x + (at) + 32);                     \
+    const float4 yl3 = *(device const float4 *)(x + (at) + 36);                     \
+    const float4 yh0 = *(device const float4 *)(x + (at) + 128);                    \
+    const float4 yh1 = *(device const float4 *)(x + (at) + 132);                    \
+    const float4 yh2 = *(device const float4 *)(x + (at) + 160);                    \
+    const float4 yh3 = *(device const float4 *)(x + (at) + 164);
+
+kernel void gemv_q4_K_blk(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    GEMV_Q4K_BLOCK_BODY
+}
+
+#undef LOAD_ACTIVATION
+
+/// The normalising twin. Never dispatched today — ``MetalKernel/normalisingFoldPays``
+/// is false for `q4_K`, so a `q4_K` projection keeps its normalisation as its
+/// own launch — but the plain-to-twin relation is total by construction and
+/// tested as such, and a packing that acquired the fold later would need this
+/// to exist rather than to be written then.
+#define LOAD_ACTIVATION(at)                                                         \
+    const float4 yl0 = rms_apply4(*(device const float4 *)(x + (at) + 0),           \
+        scale, rms_gain4(gain, (at) + 0, p.hasGain));                               \
+    const float4 yl1 = rms_apply4(*(device const float4 *)(x + (at) + 4),           \
+        scale, rms_gain4(gain, (at) + 4, p.hasGain));                               \
+    const float4 yl2 = rms_apply4(*(device const float4 *)(x + (at) + 32),          \
+        scale, rms_gain4(gain, (at) + 32, p.hasGain));                              \
+    const float4 yl3 = rms_apply4(*(device const float4 *)(x + (at) + 36),          \
+        scale, rms_gain4(gain, (at) + 36, p.hasGain));                              \
+    const float4 yh0 = rms_apply4(*(device const float4 *)(x + (at) + 128),         \
+        scale, rms_gain4(gain, (at) + 128, p.hasGain));                             \
+    const float4 yh1 = rms_apply4(*(device const float4 *)(x + (at) + 132),         \
+        scale, rms_gain4(gain, (at) + 132, p.hasGain));                             \
+    const float4 yh2 = rms_apply4(*(device const float4 *)(x + (at) + 160),         \
+        scale, rms_gain4(gain, (at) + 160, p.hasGain));                             \
+    const float4 yh3 = rms_apply4(*(device const float4 *)(x + (at) + 164),         \
+        scale, rms_gain4(gain, (at) + 164, p.hasGain));
+
+kernel void gemv_q4_K_blk_norm(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    device const float *gain [[buffer(7)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),
+        p.columns, p.epsilon);
+    GEMV_Q4K_BLOCK_BODY
+}
+
+#undef LOAD_ACTIVATION
+
 DEQUANTISE_MLX_KERNEL(dequantise_mlx4, decodeMLX4)
 DEQUANTISE_MLX_KERNEL(dequantise_mlx8, decodeMLX8)
 DEQUANTISE_MLX_HALF_KERNEL(dequantise_half_mlx4, decodeMLX4)
