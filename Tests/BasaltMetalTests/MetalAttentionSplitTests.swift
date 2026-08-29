@@ -224,6 +224,236 @@ struct MetalAttentionSplitTests {
         return (compiled, cache)
     }
 
+    /// What the barriers between a decode region's groups cost, which is the
+    /// question left when the kernels inside the groups run near their
+    /// ceilings alone. Arms alternate within each pass so both meet the same
+    /// window of the machine, and minima are kept for the usual one-sided
+    /// contamination reason.
+    @Test("what the group boundaries cost a decode region")
+    func regionBubble() async throws {
+        for name in [
+            "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
+            "SmolLM2-135M-Instruct-Q4_K_M.gguf",
+        ] {
+            guard let built = try await compile(model: name, context: 800) else { continue }
+            let region = built.region
+            var withBarriers = Double.infinity
+            var without = Double.infinity
+            var gemvOnly = Double.infinity
+            var gemvOnlyFree = Double.infinity
+            let others = Set(MetalGraphStep.Category.allCases).subtracting([.gemv])
+            for pass in 0..<11 {
+                let on = try region.probeDeviceSeconds(
+                    omitting: [], cache: built.cache, iterations: 1)
+                let off = try region.probeDeviceSeconds(
+                    omitting: [], cache: built.cache, iterations: 1, barriers: false)
+                let gOn = try region.probeDeviceSeconds(
+                    omitting: others, cache: built.cache, iterations: 1)
+                let gOff = try region.probeDeviceSeconds(
+                    omitting: others, cache: built.cache, iterations: 1, barriers: false)
+                if pass >= 2 {
+                    withBarriers = Swift.min(withBarriers, on)
+                    without = Swift.min(without, off)
+                    gemvOnly = Swift.min(gemvOnly, gOn)
+                    gemvOnlyFree = Swift.min(gemvOnlyFree, gOff)
+                }
+            }
+            let empty = try region.probeEmptySeconds()
+            let groups = region.program.groups.count
+            let bubble = (withBarriers - without) * 1000
+            print(
+                "[bubble] \(name) @ 800: \(region.program.steps.count) steps in "
+                    + "\(groups) groups\n"
+                    + "  whole, barriers on   \(withBarriers * 1000) ms\n"
+                    + "  whole, barriers off  \(without * 1000) ms   "
+                    + "bubble \(bubble) ms = \(bubble * 1000 / Double(groups)) us/boundary\n"
+                    + "  gemv only, on        \(gemvOnly * 1000) ms\n"
+                    + "  gemv only, off       \(gemvOnlyFree * 1000) ms\n"
+                    + "  empty floor          \(empty * 1000) ms")
+            #expect(withBarriers > 0)
+        }
+    }
+
+    /// The region's GEMV steps timed one shape class at a time, barrier-free,
+    /// against the bytes that class streams — so an in-region rate can be laid
+    /// beside the same kernel's isolated rate and the difference located
+    /// instead of inferred. An instrument, not an assertion.
+    ///
+    /// **Read one run's classes only against each other, never across runs.**
+    /// The first use of this instrument measured the gate/up class at 37 GB/s
+    /// and the sag looked structural; `regionMarginal`, minutes later in a
+    /// cooler window, measured the same fifty-six steps at 50.5 — the isolated
+    /// rate exactly. This machine's sustained-load drift reaches 30%, which is
+    /// larger than everything this file goes looking for.
+    @Test("in-region GEMV rate, per shape class")
+    func regionGEMVClasses() async throws {
+        guard
+            let built = try await compile(
+                model: "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", context: 800)
+        else { return }
+        let region = built.region
+        let steps = region.program.steps
+        var classes: [String: (indices: [Int], bytes: Int)] = [:]
+        for (index, step) in steps.enumerated() where step.category == .gemv {
+            guard case .gemv(let gp) = step.payload else { continue }
+            let label = "\(gp.rowCount) x \(gp.columns), stride \(gp.rowStride)"
+            var entry = classes[label] ?? ([], 0)
+            entry.indices.append(index)
+            entry.bytes += Int(gp.rowCount) * Int(gp.rowStride)
+            classes[label] = entry
+        }
+        let empty = try region.probeEmptySeconds()
+        var lines = ["[gemv classes] Qwen2.5-1.5B @ 800, barrier-free, minima of 9"]
+        var totalBytes = 0
+        var totalSeconds = 0.0
+        for (label, entry) in classes.sorted(by: { $0.value.bytes > $1.value.bytes }) {
+            let seconds = try region.probeStepsSeconds(
+                entry.indices, cache: built.cache, iterations: 9) - empty
+            let rate = Double(entry.bytes) / seconds / 1e9
+            totalBytes += entry.bytes
+            totalSeconds += seconds
+            lines.append(
+                "  \(label): \(entry.indices.count) steps, "
+                    + "\(Double(entry.bytes) / 1e6) MB, \(seconds * 1000) ms, "
+                    + "\(rate) GB/s")
+        }
+        lines.append(
+            "  sum of classes \(totalSeconds * 1000) ms over "
+                + "\(Double(totalBytes) / 1e6) MB")
+        let together = try region.probeStepsSeconds(
+            steps.indices.filter { steps[$0].category == .gemv }, cache: built.cache,
+            iterations: 9) - empty
+        lines.append(
+            "  all gemv steps in one run \(together * 1000) ms = "
+                + "\(Double(totalBytes) / 1e9 / together) GB/s")
+        print(lines.joined(separator: "\n"))
+        #expect(totalBytes > 0)
+    }
+
+    /// The gate/up class at 1, 2, ... N steps, with the marginal step derived
+    /// the way GPURoof derives it — (t(N) - t(1)) / (N - 1) — so a per-run
+    /// constant and a per-byte rate separate instead of blending.
+    @Test("in-region marginal rate of the gate/up class")
+    func regionMarginal() async throws {
+        guard
+            let built = try await compile(
+                model: "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", context: 800)
+        else { return }
+        let region = built.region
+        let steps = region.program.steps
+        var indices: [Int] = []
+        var stepBytes = 0
+        for (index, step) in steps.enumerated() where step.category == .gemv {
+            guard case .gemv(let gp) = step.payload,
+                gp.rowCount == 8960, gp.columns == 1536
+            else { continue }
+            indices.append(index)
+            stepBytes = Int(gp.rowCount) * Int(gp.rowStride)
+        }
+        var lines = ["[marginal] gate/up in-region, \(indices.count) steps of \(Double(stepBytes) / 1e6) MB"]
+        var one = 0.0
+        for count in [1, 2, 4, 8, 16, 32, indices.count] {
+            let subset = Array(indices.prefix(count))
+            let seconds = try region.probeStepsSeconds(
+                subset, cache: built.cache, iterations: 9)
+            if count == 1 { one = seconds }
+            let marginal = count > 1 ? (seconds - one) / Double(count - 1) : seconds
+            lines.append(
+                "  \(count) steps: \(seconds * 1000) ms, marginal "
+                    + "\(marginal * 1e6) us = \(Double(stepBytes) / 1e9 / marginal) GB/s")
+        }
+        print(lines.joined(separator: "\n"))
+        #expect(!indices.isEmpty)
+    }
+
+    /// What one submission costs beside its device time: the wall clock of a
+    /// probe pass minus the GPU interval is host encode, commit and wake — the
+    /// part of a token pipelining across command buffers could hide.
+    @Test("host time beside device time, per submission")
+    func hostGap() async throws {
+        for name in [
+            "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "SmolLM2-135M-Instruct-Q4_K_M.gguf",
+        ] {
+            guard let built = try await compile(model: name, context: 800) else { continue }
+            let passes = 16
+            var device = 0.0
+            let start = ContinuousClock.now
+            for _ in 0..<passes {
+                device += try built.region.probeDeviceSeconds(
+                    omitting: [], cache: built.cache, iterations: 1)
+            }
+            let wall = Double(
+                (ContinuousClock.now - start).components.attoseconds) / 1e18
+                + Double((ContinuousClock.now - start).components.seconds) * 0
+            let seconds = (ContinuousClock.now - start)
+            _ = seconds
+            let wallSeconds =
+                Double((ContinuousClock.now - start).components.seconds)
+                + Double((ContinuousClock.now - start).components.attoseconds) / 1e18
+            _ = wall
+            print(
+                "[host gap] \(name) @ 800: \(passes) passes, wall "
+                    + "\(wallSeconds / Double(passes) * 1000) ms/pass, device "
+                    + "\(device / Double(passes) * 1000) ms/pass, host "
+                    + "\((wallSeconds - device) / Double(passes) * 1000) ms/pass")
+            #expect(device > 0)
+        }
+    }
+
+    /// Whether folding the normalisation into the super-block q4_K GEMV pays
+    /// inside a compiled region. The refusal on the books was priced against
+    /// the per-unit kernel; both arms compile in one process through
+    /// `MetalKernel.q4KBlockFoldPays` and race pass by pass.
+    @Test("whether the q4_K normalisation fold pays with the super-block kernel")
+    func q4KFold() async throws {
+        for name in [
+            "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
+            "SmolLM2-135M-Instruct-Q4_K_M.gguf",
+        ] {
+            MetalKernel.q4KBlockFoldPays.withLock { $0 = true }
+            guard let folded = try await compile(model: name, context: 800) else {
+                MetalKernel.q4KBlockFoldPays.withLock { $0 = false }
+                continue
+            }
+            MetalKernel.q4KBlockFoldPays.withLock { $0 = false }
+            defer { MetalKernel.q4KBlockFoldPays.withLock { $0 = false } }
+            guard let unfolded = try await compile(model: name, context: 800) else { continue }
+            let raced = try MetalCompiledGraph.race(
+                [
+                    (folded.region, folded.cache), (unfolded.region, unfolded.cache),
+                ], passes: 21)
+            print(
+                "[q4K fold] \(name) @ 800: "
+                    + "folded \(raced[0] * 1000) ms "
+                    + "(\(folded.region.program.steps.count) steps, "
+                    + "\(folded.region.program.groups.count) groups) | "
+                    + "unfolded \(raced[1] * 1000) ms "
+                    + "(\(unfolded.region.program.steps.count) steps, "
+                    + "\(unfolded.region.program.groups.count) groups) | "
+                    + "\(raced[1] / raced[0])x")
+            #expect(raced[0] > 0)
+        }
+    }
+
+    /// Whether any of the four group orderings the prober knows is faster for
+    /// the model still losing its decode cell.
+    @Test("group orderings on the losing model")
+    func qwenOrderings() async throws {
+        guard
+            let built = try await compile(
+                model: "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", context: 800)
+        else { return }
+        let orderings = MetalCompiledGraph.Ordering.allCases
+        let raced = try built.region.raceOrderings(orderings, cache: built.cache)
+        _ = orderings
+        print(
+            "[orderings] Qwen2.5-1.5B @ 800: "
+                + zip(orderings, raced).map {
+                    "\($0): \($1.seconds * 1000) ms in \($1.groups) groups"
+                }.joined(separator: " | "))
+        #expect(!raced.isEmpty)
+    }
+
     /// Where a decode region's device time goes, one ablation per category.
     /// An instrument, not an assertion: the machine is shared, and the shares
     /// are what later kernel work is aimed with.

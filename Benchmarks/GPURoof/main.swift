@@ -892,9 +892,11 @@ func run() {
             let unitsPerRow: Int
             let grid: Int
         }
+        let onlyFamily = ProcessInfo.processInfo.environment["GPUROOF_FAMILY"]
         for (rows, columns, label) in shapes {
             report("  --- \(label) ---")
             for (family, functions) in families {
+                if let onlyFamily, family != onlyFamily { continue }
                 guard let ship = shipping[family] else { continue }
                 guard columns % ship.packing.blockElements == 0 else { continue }
                 let stride = ship.packing.rowStride(k: columns)
@@ -903,7 +905,14 @@ func run() {
                 // Enough copies that the working set is several times the 8 MB
                 // system level cache when the buffer allows, at least eight so
                 // the marginal averages over seven, at most sixty-four.
-                var copies = (48 * 1_048_576 + span - 1) / span
+                // `GPUROOF_COLDMB` widens the target: a rate that holds at
+                // 48 MB and sags at 512 is a working-set effect — TLB and DRAM
+                // behaviour at model scale — not a kernel's, and the in-region
+                // numbers stream the better part of a gigabyte.
+                let coldMB =
+                    ProcessInfo.processInfo.environment["GPUROOF_COLDMB"]
+                    .flatMap(Int.init) ?? 48
+                var copies = (coldMB * 1_048_576 + span - 1) / span
                 copies = Swift.max(copies, 8)
                 copies = Swift.min(copies, 64)
                 copies = Swift.min(copies, maxBytes / span)

@@ -1,3 +1,4 @@
+import Synchronization
 extension MetalKernel {
     /// Buffer index a normalising GEMV's gain row is bound at; plain twins don't declare it.
     static let gemvGainBufferIndex = 7
@@ -35,12 +36,20 @@ extension MetalKernel {
 
     var normalisingFoldPays: Bool {
         switch self {
-        case .gemvQ4_0, .gemvQ4_1, .gemvQ5_0, .gemvQ5_1, .gemvQ4_K, .gemvQ4_KBlock,
+        case .gemvQ4_0, .gemvQ4_1, .gemvQ5_0, .gemvQ5_1, .gemvQ4_K,
             .gemvQ5_K, .gemvMLX4, .gemvMLX4OneRow:
             false
+        // The refusal was priced against the per-unit kernel; the super-block
+        // form changed the trade, so the question is put to a compiled region
+        // through this knob rather than settled by the old number.
+        case .gemvQ4_KBlock: Self.q4KBlockFoldPays.withLock { $0 }
         default: true
         }
     }
+
+    /// Mutex-guarded so both fold arms can be built and raced in one process,
+    /// like `mlxFourBitRowsPerSimdgroup`.
+    static let q4KBlockFoldPays = Mutex(false)
 
     var normalisesItsActivation: Bool {
         Self.normalisingKernels.contains(self)

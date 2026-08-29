@@ -94,11 +94,19 @@ for path in sys.argv[1:]:
     streamed = collections.Counter()
     gathered = collections.Counter()
     per_type = collections.Counter()
+    # A model with no output.weight ties its head to token_embd, and a tied
+    # embedding is BOTH gathered (as the embedding) and streamed (as the LM
+    # head GEMV, every token). Counting it only as gathered undercounted
+    # Qwen2.5-1.5B's streamed bytes by 191 MB -- a fifth of the model -- and
+    # every effective-bandwidth number derived from this script with it.
+    tied = not any(name.startswith("output.weight") for name, *_ in tensors)
     for name, dims, ttype, off in tensors:
         b, tname = tensor_bytes(dims, ttype)
         per_type[tname] += b
         if name.startswith("token_embd"):
             gathered[tname] += b
+            if tied:
+                streamed[tname] += b
         else:
             streamed[tname] += b
     tot = sum(per_type.values())
