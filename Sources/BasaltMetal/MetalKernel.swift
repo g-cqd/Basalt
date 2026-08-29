@@ -165,10 +165,12 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
         Self.rowsPerThreadgroup * rowsPerSimdgroup
     }
 
-    /// Must agree with MLX4_ROWS_PER_SIMDGROUP / MLX8_ROWS_PER_SIMDGROUP in Quantised.metal.
+    /// Must agree with MLX4_ROWS_PER_SIMDGROUP / MLX8_ROWS_PER_SIMDGROUP and
+    /// with `GEMV_Q4K_BLOCK_BODY`'s hard-coded pair in Quantised.metal.
     var rowsPerSimdgroup: Int {
         switch self {
         case .gemvMLX4, .gemvMLX4Normalising: 4
+        case .gemvQ4_KBlock, .gemvQ4_KBlockNormalising: 2
         default: 1
         }
     }

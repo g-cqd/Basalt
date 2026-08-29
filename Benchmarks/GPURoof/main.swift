@@ -832,34 +832,19 @@ func run() {
     // ============================================== 3. the candidate geometries
     if wants("variants") {
         report("")
-        report("== candidate GEMV geometries, cold, one dispatch per shape ==")
-        report("  kernel                 shape             MB      tg      ms       GB/s   vs ship")
-
-        func priceKernel(_ kernel: Kernel, rows: Int, columns: Int, label: String,
-                         baseline: Double?) -> Double {
-            let stride = kernel.packing.rowStride(k: columns)
-            let bytes = rows * stride
-            var gp = GEMVParams(
-                columns: UInt32(columns), rowCount: UInt32(rows), rowStride: UInt32(stride),
-                weightOffset: 0, unitsPerRow: UInt32(kernel.units(k: columns)),
-                groupSize: UInt32(kernel.packing.blockElements),
-                groupsPerRow: UInt32(columns / kernel.packing.blockElements), hasResidual: 0)
-            let groups = MTLSize(width: kernel.threadgroups(rows: rows), height: 1, depth: 1)
-            let t = timeGPU { e in
-                e.setComputePipelineState(pipeline(kernel.function))
-                e.setBuffer(weights, offset: 0, index: 0)
-                e.setBuffer(activation, offset: 0, index: 1)
-                e.setBuffer(outputs, offset: 0, index: 2)
-                e.setBytes(&gp, length: MemoryLayout<GEMVParams>.stride, index: 3)
-                e.setBuffer(activation, offset: 0, index: 6)
-                e.dispatchThreadgroups(groups, threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-            }
-            let ratio = baseline.map { " \(fmt($0 / t, 3))x" } ?? ""
-            report("  \(pad(kernel.function, 22)) \(pad(label, 17)) "
-                + "\(pad(fmt(Double(bytes) / 1e6), 7))\(pad("\(groups.width)", 8))"
-                + "\(pad(fmt(t * 1e3, 4), 9))\(pad(fmt(gbps(bytes, t)), 7))\(ratio)")
-            return t
-        }
+        report("== candidate GEMV geometries: seated cold copies, interleaved minima ==")
+        report("  Every arm encodes `copies` dispatches of its kernel at non-overlapping")
+        report("  offsets, seated so no arm reads bytes another arm just warmed; the arms")
+        report("  race interleaved and the minimum is kept, because this file's own")
+        report("  `raceArms` doctrine is that consecutive medians cannot decide differences")
+        report("  smaller than the machine's drift. The rate is the *marginal* dispatch,")
+        report("  (t(N) - t(1)) / (N - 1), so the command buffer's ~13 us floor prices the")
+        report("  first copy and nothing else. This mode once bound offset 0 for every arm")
+        report("  and run — at 8960 x 1536 that is 97% of the 8 MB system level cache, and")
+        report("  the numbers it printed there were the cache's, not the kernel's.")
+        report("  `roof_rows_r1` is a bare read of the same bytes at the same grid: the")
+        report("  shape's ceiling, and the distance from it to an arm is decode work.")
+        report("  kernel                 shape                MB      tg     copies  ms        GB/s   vs ship")
 
         // Shapes big enough that nothing survives in the system level cache.
         // The last two have K divisible by 256, which is what a K-quant needs.
@@ -888,7 +873,7 @@ func run() {
                       "gemv_q8_0_wide_r2", "gemv_q8_0_wide_r4"]),
             ("Q4_K", ["gemv_q4_K", "gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide",
                       "gemv_q4_K_wide_r2", "gemv_q4_K_wide_r4",
-                      "gemv_q4_K_blk", "gemv_q4_K_blk_r2"]),
+                      "gemv_q4_K_blk", "gemv_q4_K_pair", "gemv_q4_K_pair_r2"]),
             ("Q5_K", ["gemv_q5_K", "gemv_q5_K_r2"]),
             ("Q6_K", ["gemv_q6_K", "gemv_q6_K_r2", "gemv_q6_K_r4",
                       "gemv_q6_K_blk"]),
@@ -898,22 +883,103 @@ func run() {
             "gemv_q8_0_wide": 2, "gemv_q8_0_wide_r2": 2, "gemv_q8_0_wide_r4": 2,
             "gemv_q5_0_wide": 1, "gemv_q5_0_wide_r2": 1, "gemv_q5_0_wide_r4": 1,
         ]
+        // Rows a simdgroup, where the name does not say so. The suffix rule
+        // priced a two-row kernel on a one-row grid once — half its simdgroups
+        // returned at the guard and the number read as a win.
+        let rowsFor: [String: Int] = ["gemv_q4_K_blk": 2]
+        struct VariantArm {
+            let function: String
+            let unitsPerRow: Int
+            let grid: Int
+        }
         for (rows, columns, label) in shapes {
             report("  --- \(label) ---")
             for (family, functions) in families {
                 guard let ship = shipping[family] else { continue }
                 guard columns % ship.packing.blockElements == 0 else { continue }
-                guard rows * ship.packing.rowStride(k: columns) <= maxBytes else { continue }
-                var baseline: Double?
+                let stride = ship.packing.rowStride(k: columns)
+                let span = rows * stride
+                guard span <= maxBytes else { continue }
+                // Enough copies that the working set is several times the 8 MB
+                // system level cache when the buffer allows, at least eight so
+                // the marginal averages over seven, at most sixty-four.
+                var copies = (48 * 1_048_576 + span - 1) / span
+                copies = Swift.max(copies, 8)
+                copies = Swift.min(copies, 64)
+                copies = Swift.min(copies, maxBytes / span)
+                copies = Swift.max(copies, 1)
+                let slots = copies
+
+                var arms: [VariantArm] = [
+                    VariantArm(function: "roof_rows_r1", unitsPerRow: stride / 4,
+                               grid: (rows + 7) / 8)
+                ]
                 for function in functions {
-                    let r = (function.hasSuffix("_r2") || function.hasSuffix("_s2")) ? 2
-                    : ((function.hasSuffix("_r4") || function.hasSuffix("_s4")) ? 4 : 1)
+                    let r = rowsFor[function]
+                        ?? ((function.hasSuffix("_r2") || function.hasSuffix("_s2")) ? 2
+                        : ((function.hasSuffix("_r4") || function.hasSuffix("_s4")) ? 4 : 1))
                     let kernel = Kernel(
                         function: function, packing: ship.packing,
                         unitsPerBlock: unitsFor[function] ?? ship.unitsPerBlock, rows: r)
-                    let t = priceKernel(kernel, rows: rows, columns: columns, label: label,
-                                        baseline: baseline)
-                    if baseline == nil { baseline = t }
+                    arms.append(
+                        VariantArm(function: function, unitsPerRow: kernel.units(k: columns),
+                                   grid: kernel.threadgroups(rows: rows)))
+                }
+
+                func body(_ arm: VariantArm, seat: Int, encoding: Int)
+                    -> (any MTLComputeCommandEncoder) -> Void
+                {
+                    { e in
+                        e.setComputePipelineState(pipeline(arm.function))
+                        e.setBuffer(weights, offset: 0, index: 0)
+                        e.setBuffer(activation, offset: 0, index: 1)
+                        e.setBuffer(outputs, offset: 0, index: 2)
+                        e.setBuffer(activation, offset: 0, index: 6)
+                        for copy in 0..<encoding {
+                            let slot = (seat + copy) % slots
+                            var gp = GEMVParams(
+                                columns: UInt32(columns), rowCount: UInt32(rows),
+                                rowStride: UInt32(stride),
+                                weightOffset: UInt32(slot * span),
+                                unitsPerRow: UInt32(arm.unitsPerRow),
+                                groupSize: UInt32(ship.packing.blockElements),
+                                groupsPerRow: UInt32(columns / ship.packing.blockElements),
+                                hasResidual: 0)
+                            e.setBytes(
+                                &gp, length: MemoryLayout<GEMVParams>.stride, index: 3)
+                            e.dispatchThreadgroups(
+                                MTLSize(width: arm.grid, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(
+                                    width: 256, height: 1, depth: 1))
+                        }
+                    }
+                }
+
+                let one = raceArms(
+                    arms.enumerated().map { index, arm in
+                        (arm.function, body(arm, seat: index, encoding: 1))
+                    }, passes: 5, warm: 2)
+                let many = copies > 1
+                    ? raceArms(
+                        arms.enumerated().map { index, arm in
+                            (arm.function, body(arm, seat: index, encoding: copies))
+                        }, passes: 3, warm: 1)
+                    : one
+                let marginals = arms.indices.map { index in
+                    copies > 1
+                        ? (many[index] - one[index]) / Double(copies - 1)
+                        : many[index]
+                }
+                let baseline = marginals[1]
+                for (index, arm) in arms.enumerated() {
+                    let marginal = marginals[index]
+                    let ratio = index == 0
+                        ? "  ceiling"
+                        : (index == 1 ? "" : " \(fmt(baseline / marginal, 3))x")
+                    report("  \(pad(arm.function, 22)) \(pad(label, 20)) "
+                        + "\(pad(fmt(Double(span) / 1e6), 7))\(pad("\(arm.grid)", 7))"
+                        + "\(pad("\(copies)", 7))\(pad(fmt(marginal * 1e3, 4), 10))"
+                        + "\(pad(fmt(gbps(span, marginal)), 7))\(ratio)")
                 }
             }
         }
@@ -1717,7 +1783,8 @@ func run() {
             ("Q5_1", ["gemv_q5_1_r2", "gemv_q5_1_r4", "gemv_q5_1_s2", "gemv_q5_1_s4"]),
             ("Q8_0", ["gemv_q8_0_r2", "gemv_q8_0_r4", "gemv_q8_0_wide", "gemv_q8_0_wide_r4",
                       "gemv_q8_0_s2", "gemv_q8_0_s4"]),
-            ("Q4_K", ["gemv_q4_K_blk_r2", "gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide", "gemv_q4_K_wide_r4",
+            ("Q4_K", ["gemv_q4_K_blk", "gemv_q4_K_pair", "gemv_q4_K_pair_r2",
+                      "gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide", "gemv_q4_K_wide_r4",
                       "gemv_q4_K_s2", "gemv_q4_K_s4"]),
             ("Q5_K", ["gemv_q5_K_r2", "gemv_q5_K_s2", "gemv_q5_K_s4"]),
             ("Q6_K", [
@@ -1727,7 +1794,8 @@ func run() {
             evaluate(ship.function, ship, into: reference)
             let want = reference.contents().bindMemory(to: Float.self, capacity: rows)
             for function in functions {
-                let r = (function.hasSuffix("_r2") || function.hasSuffix("_s2")) ? 2
+                let r = function == "gemv_q4_K_blk" ? 2
+                    : (function.hasSuffix("_r2") || function.hasSuffix("_s2")) ? 2
                     : ((function.hasSuffix("_r4") || function.hasSuffix("_s4")) ? 4 : 1)
                 let kernel = Kernel(function: function, packing: ship.packing,
                                     unitsPerBlock: unitsFor[function] ?? ship.unitsPerBlock, rows: r)

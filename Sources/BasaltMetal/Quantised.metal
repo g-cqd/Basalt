@@ -360,34 +360,46 @@ GEMV_MLX_NORM_KERNEL(gemv_mlx4_r1_norm, decodeMLX4, 1)
 /// `packed_uchar4` (alignment one) is legal at every offset a real checkpoint
 /// produces. The amortisation is the win; the load width is not available.
 ///
-/// Measured against the per-unit kernel, GB/s of packed bytes, cold, one
-/// dispatch a shape: 1536x8960 20.5 -> 38.5 (1.88x), 24576x4864 37.4 -> 56.6,
-/// 151936x1536 36.3 -> 45.6, 8960x1536 25.8 -> 32.4, 256x1536 19.7 -> 21.7.
-/// It wins at every shape including the narrow one, which is why it needs no
-/// row-count threshold.
+/// **Two rows a simdgroup, sharing one set of activation registers.** This
+/// was refused twice on measurements that turned out to be the ruler's:
+/// `GPURoof variants` once bound offset 0 for every arm and run, and at
+/// 8960x1536 that is 97% of the 8 MB system level cache — the numbers it
+/// printed there were the cache's. Under seated cold copies, interleaved
+/// minima and marginal rates, the two-row form wins at *every* shape,
+/// including the 256-row one where it had appeared to lose:
 ///
-/// **Two rows a simdgroup was tried against this and refused.** Measured
-/// against the old per-unit kernel the two-row arm looked better — 1.37x
-/// against this kernel's 1.25x — but that compared both to a third thing in
-/// one noisy window. Head to head at the same grid it loses exactly where it
-/// would have to win: 8960x1536, which is 59% of Qwen2.5-1.5B's q4_K bytes,
-/// goes 30.9 -> 27.6 GB/s, and the 151936-row head goes 41.5 -> 39.6. It wins
-/// only on 1536x8960 (29.0 -> 35.0) and the two shapes no model in the
-/// comparison set has. `gemv_q4_K_blk_r2` in `GPURoof/Variants.swift` keeps it
-/// as the priced negative.
+///     shape              bare read   one row   two rows
+///     8960x1536 gate/up     58.7       46.3      50.4
+///     1536x8960 down        57.7       53.0      59.7
+///     151936x1536 head      ~59        45.6      50.3
+///     1536x1536 q/o         ~60        46.1      50.2
+///     256x1536 k/v          ~60        33.3      42.3
+///
+/// So it needs no row-count threshold. The sixteen-lane redesign that would
+/// have restored full occupancy (`gemv_q4_K_pair` in `GPURoof/Variants.swift`)
+/// was priced against this and loses everywhere — the register pressure this
+/// kernel carries is evidently cheaper than giving up the sixteen-byte lane.
+///
+/// An overhanging pair's second row is clamped to the last real row and its
+/// store discarded, per `mlx_row_bases`' doctrine: rereading a real row is
+/// harmless, reading past the tensor is a fault.
 ///
 /// Not bit-identical to the kernel it replaces — the minimum hoist is an
 /// algebraic refactor and the accumulation order differs — but equal to fp32
 /// rounding: 8.0e-07 against the largest row at 512x1536.
 #define GEMV_Q4K_BLOCK_BODY                                                         \
-    const uint base = group * ROWS_PER_THREADGROUP + simdgroup;                     \
+    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 2;               \
     if (base >= p.rowCount) { return; }                                             \
+    const uint spare = p.rowCount - 1 - base;                                       \
     const ushort stream = lane / 8;                                                 \
     const ushort it = lane % 8, iq = it / 4, ir = it % 4;                           \
     const uint blocks = p.unitsPerRow / 32;                                         \
-    device const uchar *w =                                                         \
-        weightBytes + p.weightOffset + (ulong)base * p.rowStride;                   \
-    float sumf = 0.0f;                                                              \
+    device const uchar *rows[2];                                                    \
+    for (short r = 0; r < 2; ++r) {                                                 \
+        rows[r] = weightBytes + p.weightOffset                                      \
+            + (ulong)(base + min((uint)r, spare)) * p.rowStride;                    \
+    }                                                                               \
+    float sumf[2] = {0.0f, 0.0f};                                                   \
     for (uint ib = stream; ib < blocks; ib += 4) {                                  \
         const uint at = ib * 256 + 64 * iq + 8 * ir;                                \
         LOAD_ACTIVATION(at)                                                         \
@@ -395,35 +407,41 @@ GEMV_MLX_NORM_KERNEL(gemv_mlx4_r1_norm, decodeMLX4, 1)
         const float sumy1 = dot(yl2, 1.0f) + dot(yl3, 1.0f);                        \
         const float sumy2 = dot(yh0, 1.0f) + dot(yh1, 1.0f);                        \
         const float sumy3 = dot(yh2, 1.0f) + dot(yh3, 1.0f);                        \
-        device const uchar *b = w + (ulong)ib * 144;                                \
-        const float d = loadHalf(b), dmin = loadHalf(b + 2);                        \
-        device const uchar *sc = b + 4 + 2 * iq;                                    \
-        const uchar s0 = sc[0], s1 = sc[1], s4 = sc[4];                             \
-        const uchar s5 = sc[5], s8 = sc[8], s9 = sc[9];                             \
-        const float scale0 = (float)(s0 & 0x3F), scale1 = (float)(s1 & 0x3F);       \
-        const float min0 = (float)(s4 & 0x3F), min1 = (float)(s5 & 0x3F);           \
-        const float scale2 = (float)((s8 & 0x0F) | ((s0 & 0xC0) >> 2));             \
-        const float scale3 = (float)((s9 & 0x0F) | ((s1 & 0xC0) >> 2));             \
-        const float min2 = (float)((s8 >> 4) | ((s4 & 0xC0) >> 2));                 \
-        const float min3 = (float)((s9 >> 4) | ((s5 & 0xC0) >> 2));                 \
-        device const uchar *q = b + 16 + 32 * iq + 8 * ir;                          \
-        const uchar4 a0 = load4(q), a1 = load4(q + 4);                              \
-        const uchar4 c0 = load4(q + 64), c1 = load4(q + 68);                        \
-        float4 lo = float4(a0 & 0x0F) * yl0;                                        \
-        lo = fma(float4(a1 & 0x0F), yl1, lo);                                       \
-        float4 hi = float4(a0 >> 4) * yl2;                                          \
-        hi = fma(float4(a1 >> 4), yl3, hi);                                         \
-        float4 lo2 = float4(c0 & 0x0F) * yh0;                                       \
-        lo2 = fma(float4(c1 & 0x0F), yh1, lo2);                                     \
-        float4 hi2 = float4(c0 >> 4) * yh2;                                         \
-        hi2 = fma(float4(c1 >> 4), yh3, hi2);                                       \
-        sumf += d * (dot(lo, 1.0f) * scale0 + dot(hi, 1.0f) * scale1                \
-                     + dot(lo2, 1.0f) * scale2 + dot(hi2, 1.0f) * scale3)           \
-            - dmin * (sumy0 * min0 + sumy1 * min1 + sumy2 * min2 + sumy3 * min3);   \
+        for (short r = 0; r < 2; ++r) {                                             \
+            device const uchar *b = rows[r] + (ulong)ib * 144;                      \
+            const float d = loadHalf(b), dmin = loadHalf(b + 2);                    \
+            device const uchar *sc = b + 4 + 2 * iq;                                \
+            const uchar s0 = sc[0], s1 = sc[1], s4 = sc[4];                         \
+            const uchar s5 = sc[5], s8 = sc[8], s9 = sc[9];                         \
+            const float scale0 = (float)(s0 & 0x3F), scale1 = (float)(s1 & 0x3F);   \
+            const float min0 = (float)(s4 & 0x3F), min1 = (float)(s5 & 0x3F);       \
+            const float scale2 = (float)((s8 & 0x0F) | ((s0 & 0xC0) >> 2));         \
+            const float scale3 = (float)((s9 & 0x0F) | ((s1 & 0xC0) >> 2));         \
+            const float min2 = (float)((s8 >> 4) | ((s4 & 0xC0) >> 2));             \
+            const float min3 = (float)((s9 >> 4) | ((s5 & 0xC0) >> 2));             \
+            device const uchar *q = b + 16 + 32 * iq + 8 * ir;                      \
+            const uchar4 a0 = load4(q), a1 = load4(q + 4);                          \
+            const uchar4 c0 = load4(q + 64), c1 = load4(q + 68);                    \
+            float4 lo = float4(a0 & 0x0F) * yl0;                                    \
+            lo = fma(float4(a1 & 0x0F), yl1, lo);                                   \
+            float4 hi = float4(a0 >> 4) * yl2;                                      \
+            hi = fma(float4(a1 >> 4), yl3, hi);                                     \
+            float4 lo2 = float4(c0 & 0x0F) * yh0;                                   \
+            lo2 = fma(float4(c1 & 0x0F), yh1, lo2);                                 \
+            float4 hi2 = float4(c0 >> 4) * yh2;                                     \
+            hi2 = fma(float4(c1 >> 4), yh3, hi2);                                   \
+            sumf[r] += d * (dot(lo, 1.0f) * scale0 + dot(hi, 1.0f) * scale1         \
+                            + dot(lo2, 1.0f) * scale2 + dot(hi2, 1.0f) * scale3)    \
+                - dmin * (sumy0 * min0 + sumy1 * min1                               \
+                          + sumy2 * min2 + sumy3 * min3);                           \
+        }                                                                           \
     }                                                                               \
-    const float total = simd_sum(sumf);                                             \
-    if (lane == 0) {                                                                \
-        y[base] = add_residual(total, residual, base, p.hasResidual);               \
+    for (short r = 0; r < 2; ++r) {                                                 \
+        const float total = simd_sum(sumf[r]);                                      \
+        const uint row = base + (uint)r;                                            \
+        if (lane == 0 && row < p.rowCount) {                                        \
+            y[row] = add_residual(total, residual, row, p.hasResidual);             \
+        }                                                                           \
     }
 
 /// The plain activation read: eight `float4`s straight from `x`.

@@ -264,12 +264,16 @@ enum Variants {
     // price.
 
 
-    /// The shipping `q4_K` super-block kernel at `R` rows a simdgroup, so the
-    /// activation registers and the scale derivation are shared across R rows
-    /// instead of one. Duplicated rather than parameterised in the shipping
-    /// file because that file ships exactly one arm; this is here to price the
-    /// second.
-    #define GEMV_Q4K_ROWS_KERNEL(name, R)                                       \\
+    /// `q4_K` at sixteen lanes a super-block — `q6_K`'s proven geometry — with
+    /// two streams in flight instead of four. Two things this changes against
+    /// the shipping eight-lane form: k = 1536's six super-blocks split 3:3
+    /// across the streams instead of 2:1, and the live state drops to about
+    /// thirty floats a lane (four activation `float4`s, two accumulators, one
+    /// scale pair), which is the register footprint at which `gemv_q6_K_blk`
+    /// keeps `maxTotalThreadsPerThreadgroup` at 1024 where the shipping `q4_K`
+    /// form sits at 832. Each lane owns eight bytes of one sub-block pair, so
+    /// it derives exactly one scale/minimum pair per super-block.
+    #define GEMV_Q4K_PAIR_KERNEL(name, R)                                       \\
         kernel void name(                                                       \\
             device const uchar *weightBytes [[buffer(0)]],                      \\
             device const float *x [[buffer(1)]],                                \\
@@ -282,8 +286,8 @@ enum Variants {
             const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * (R); \\
             if (base >= p.rowCount) { return; }                                 \\
             const uint spare = p.rowCount - 1 - base;                           \\
-            const ushort stream = lane / 8;                                     \\
-            const ushort it = lane % 8, iq = it / 4, ir = it % 4;               \\
+            const ushort tid = lane / 2, stream = lane % 2;                     \\
+            const ushort pp = tid / 4, off = (tid % 4) * 8;                     \\
             const uint blocks = p.unitsPerRow / 32;                             \\
             device const uchar *rows[R];                                        \\
             for (short r = 0; r < (R); ++r) {                                   \\
@@ -293,47 +297,28 @@ enum Variants {
             }                                                                   \\
             float sumf[R];                                                      \\
             for (short r = 0; r < (R); ++r) { sumf[r] = 0.0f; }                 \\
-            for (uint ib = stream; ib < blocks; ib += 4) {                      \\
-                device const float *yb = x + (ulong)ib * 256 + 64 * iq + 8 * ir;\\
-                const float4 yl0 = *(device const float4 *)(yb + 0);            \\
-                const float4 yl1 = *(device const float4 *)(yb + 4);            \\
-                const float4 yl2 = *(device const float4 *)(yb + 32);           \\
-                const float4 yl3 = *(device const float4 *)(yb + 36);           \\
-                const float4 yh0 = *(device const float4 *)(yb + 128);          \\
-                const float4 yh1 = *(device const float4 *)(yb + 132);          \\
-                const float4 yh2 = *(device const float4 *)(yb + 160);          \\
-                const float4 yh3 = *(device const float4 *)(yb + 164);          \\
-                const float sumy0 = dot(yl0, 1.0f) + dot(yl1, 1.0f);            \\
-                const float sumy1 = dot(yl2, 1.0f) + dot(yl3, 1.0f);            \\
-                const float sumy2 = dot(yh0, 1.0f) + dot(yh1, 1.0f);            \\
-                const float sumy3 = dot(yh2, 1.0f) + dot(yh3, 1.0f);            \\
+            for (uint ib = stream; ib < blocks; ib += 2) {                      \\
+                device const float *yb = x + (ulong)ib * 256 + 64 * pp + off;   \\
+                const float4 y0 = *(device const float4 *)(yb + 0);             \\
+                const float4 y1 = *(device const float4 *)(yb + 4);             \\
+                const float4 y2 = *(device const float4 *)(yb + 32);            \\
+                const float4 y3 = *(device const float4 *)(yb + 36);            \\
+                const float sumyLow = dot(y0, 1.0f) + dot(y1, 1.0f);            \\
+                const float sumyHigh = dot(y2, 1.0f) + dot(y3, 1.0f);           \\
                 for (short r = 0; r < (R); ++r) {                               \\
                     device const uchar *b = rows[r] + (ulong)ib * 144;          \\
                     const float d = loadHalf(b), dmin = loadHalf(b + 2);        \\
-                    device const uchar *sc = b + 4 + 2 * iq;                    \\
-                    const uchar s0 = sc[0], s1 = sc[1], s4 = sc[4];             \\
-                    const uchar s5 = sc[5], s8 = sc[8], s9 = sc[9];             \\
-                    const float k0 = (float)(s0 & 0x3F), k1 = (float)(s1 & 0x3F);\\
-                    const float n0 = (float)(s4 & 0x3F), n1 = (float)(s5 & 0x3F);\\
-                    const float k2 = (float)((s8 & 0x0F) | ((s0 & 0xC0) >> 2)); \\
-                    const float k3 = (float)((s9 & 0x0F) | ((s1 & 0xC0) >> 2)); \\
-                    const float n2 = (float)((s8 >> 4) | ((s4 & 0xC0) >> 2));   \\
-                    const float n3 = (float)((s9 >> 4) | ((s5 & 0xC0) >> 2));   \\
-                    device const uchar *q = b + 16 + 32 * iq + 8 * ir;          \\
+                    float s0, m0, s1, m1;                                       \\
+                    scaleAndMinimum(pp * 2, b + 4, s0, m0);                     \\
+                    scaleAndMinimum(pp * 2 + 1, b + 4, s1, m1);                 \\
+                    device const uchar *q = b + 16 + 32 * pp + off;             \\
                     const uchar4 a0 = load4(q), a1 = load4(q + 4);              \\
-                    const uchar4 c0 = load4(q + 64), c1 = load4(q + 68);        \\
-                    float4 lo = float4(a0 & 0x0F) * yl0;                        \\
-                    lo = fma(float4(a1 & 0x0F), yl1, lo);                       \\
-                    float4 hi = float4(a0 >> 4) * yl2;                          \\
-                    hi = fma(float4(a1 >> 4), yl3, hi);                         \\
-                    float4 lo2 = float4(c0 & 0x0F) * yh0;                       \\
-                    lo2 = fma(float4(c1 & 0x0F), yh1, lo2);                     \\
-                    float4 hi2 = float4(c0 >> 4) * yh2;                         \\
-                    hi2 = fma(float4(c1 >> 4), yh3, hi2);                       \\
-                    sumf[r] += d * (dot(lo, 1.0f) * k0 + dot(hi, 1.0f) * k1     \\
-                                    + dot(lo2, 1.0f) * k2 + dot(hi2, 1.0f) * k3)\\
-                        - dmin * (sumy0 * n0 + sumy1 * n1                       \\
-                                  + sumy2 * n2 + sumy3 * n3);                   \\
+                    float4 lo = float4(a0 & 0x0F) * y0;                         \\
+                    lo = fma(float4(a1 & 0x0F), y1, lo);                        \\
+                    float4 hi = float4(a0 >> 4) * y2;                           \\
+                    hi = fma(float4(a1 >> 4), y3, hi);                          \\
+                    sumf[r] += d * (dot(lo, 1.0f) * s0 + dot(hi, 1.0f) * s1)    \\
+                        - dmin * (sumyLow * m0 + sumyHigh * m1);                \\
                 }                                                               \\
             }                                                                   \\
             for (short r = 0; r < (R); ++r) {                                   \\
@@ -345,7 +330,14 @@ enum Variants {
             }                                                                   \\
         }
 
-    GEMV_Q4K_ROWS_KERNEL(gemv_q4_K_blk_r2, 2)
+    GEMV_Q4K_PAIR_KERNEL(gemv_q4_K_pair, 1)
+    GEMV_Q4K_PAIR_KERNEL(gemv_q4_K_pair_r2, 2)
+
+    // The two-row super-block arm won its race — 50.4 against 46.3 GB/s at
+    // 8960x1536, and ahead at every other shape including 256 rows — and is
+    // now the body of the shipping `gemv_q4_K_blk` itself, so its prototype
+    // here would be a redefinition of a slower thing.
+
 
     // The q4_K super-block kernel now ships in `Quantised.metal`, which this
     // library already includes, so defining it again here is a redefinition.
