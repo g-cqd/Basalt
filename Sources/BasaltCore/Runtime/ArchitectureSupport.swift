@@ -31,7 +31,7 @@ public struct ArchitectureSupport: Sendable, Hashable {
             "per-layer rotary bases",
             "mixture-of-experts routing",
             "layer normalisation with a bias",
-            "normalisation after the sub-block instead of before",
+            "a block that normalises neither before nor after its sub-blocks",
             "attention bias",
             "feed-forward bias",
         ] + RotaryScaling.refusableFeatures
@@ -61,7 +61,7 @@ public struct ArchitectureSupport: Sendable, Hashable {
             weightsCarry: weights.contains)
         try Self.refuseTensorFeatures(in: weights)
         try Self.refuseUndiscoverableBias(in: weights)
-        try Self.refusePostNormalisation(in: weights)
+        try Self.refuseUnnormalisedBlocks(in: weights)
         // Last: a checkpoint with a named shape is refused by that name, not by an incidental missing tensor.
         try Self.refuseUnresolvableTensors(in: weights)
 

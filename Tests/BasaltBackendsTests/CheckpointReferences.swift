@@ -144,46 +144,22 @@ enum CheckpointReferences {
         let because: String
     }
 
-    /// OLMo-2 1B Instruct, Q4_K_M — `allenai/OLMo-2-0425-1B-Instruct-GGUF`,
-    /// `OLMo-2-0425-1B-Instruct-Q4_K_M.gguf`.
+    /// Gemma 4 E4B, IQ2_M — the checkpoint this runtime still declines, and
+    /// the reason the refusal path stays under test now that OLMo-2 runs.
     ///
-    /// Downloaded to widen the halved side beyond Qwen, and refused twice over,
-    /// which is the honest outcome and worth writing down both times.
+    /// Refused as `per-layer attention geometry`: the header declares
+    /// `gemma4.attention.key_length_swa = 256` against a `key_length` of 512,
+    /// and this runtime has one head width, one rotary table set and one cache
+    /// plane geometry by construction. Behind that sit four more refusals it
+    /// would reach — per-layer embeddings, key/value cache sharing across
+    /// layers, sliding-window attention, and per-layer rotary bases.
     ///
-    /// - The **tokeniser** declines it first: the header names a `dbrx`
-    ///   pre-tokeniser this package does not implement, which is why
-    ///   `bench.py verify` reports it UNSUPPORTED and never reaches the model.
-    /// - Feeding identifiers goes past that and reaches the **tensor layout**,
-    ///   which declines it too. OLMo-2 normalises *after* attention and after
-    ///   the feed-forward instead of before, so it ships no `attn_norm.weight`
-    ///   at all. This runtime normalises before each sub-block and optionally
-    ///   after; it cannot express before-less.
-    ///
-    /// The rotary pairing is not what stops it — `olmo2` is on llama.cpp's
-    /// halved side and this loader now agrees — so this file does not extend the
-    /// pairing evidence. It is recorded so the next person does not spend the
-    /// download finding that out again.
-    ///
-    /// The refusal matched here is the second one. Through `BasaltRun` — and so
-    /// through `bench.py` — the first fires instead and reads
-    /// `unsupportedPreTokenizer("dbrx")`.
-    static let olmo2 = Refusal(
-        file: "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf", family: "olmo2", because: "attn_norm")
+    /// Its quantisation is deliberately not the obstacle: every tensor type in
+    /// the file decodes. That keeps this case about *architecture*, which is
+    /// what this suite grades.
+    static let gemma4 = Refusal(
+        file: "gemma-4-E4B-it-UD-IQ2_M.gguf", family: "gemma4",
+        because: "per-layer attention geometry")
 
-    /// TinyLlama 1.1B Chat at Q2_K is **no longer refused** and so is no longer
-    /// listed here.
-    ///
-    /// It was the control for the quantisation axis, showing that a refusal
-    /// could be about a block layout rather than a family. That is now settled
-    /// the other way: `Q2_K` and the `Q3_K` tensors a `Q2_K_M` mix carries
-    /// alongside it both decode, on the host and on Metal, and the file
-    /// continues this suite's short prompt exactly as llama.cpp continues it.
-    ///
-    /// Its gate moved rather than disappeared. A text comparison still cannot
-    /// grade it — TinyLlama's SentencePiece splits the benchmark prompt into
-    /// 892 pieces where llama.cpp makes 889, which is why ``tinyLlama`` is
-    /// excluded from the default set too — so the decoder is held by
-    /// `Q2KAgreementTests`, which reads the same 45 tensors through this
-    /// packing and through the trusted `Q4_K_M` reading of the same weights.
-    static let refused: [Refusal] = [olmo2]
+    static let refused: [Refusal] = [gemma4]
 }

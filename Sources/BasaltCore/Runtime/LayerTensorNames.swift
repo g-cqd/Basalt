@@ -1,11 +1,13 @@
 /// Resolves one transformer block's tensors, whichever naming convention the file uses, by presence rather than by ``ModelWeights/format`` (so a converter that mixes conventions still loads). Optional names are not conveniences: each is a term in the arithmetic that the header usually says nothing about — the tensor's presence is the only announcement, and a resolved optional name instructs ``TransformerLayer`` to compute one more term.
 public struct LayerTensorNames: Sendable, Hashable {
-    public let attentionNorm: String
+    /// `nil` for a block that normalises only after its sub-blocks (OLMo 2, EXAONE 4) and reads the residual stream unnormalised on the way in.
+    public let attentionNorm: String?
     public let query: String
     public let key: String
     public let value: String
     public let attentionOutput: String
-    public let feedForwardNorm: String
+    /// `nil` for the same reason as ``attentionNorm``.
+    public let feedForwardNorm: String?
     public let gate: String
     public let up: String
     public let down: String
@@ -107,12 +109,15 @@ public struct LayerTensorNames: Sendable, Hashable {
             let feedForwardNorm =
                 convention.feedForwardNorm.first(where: weights.contains)
                 ?? convention.feedForwardNorm[convention.feedForwardNorm.count - 1]
-            self.attentionNorm = convention.attentionNorm
+            // Resolved by presence, not by convention: a pre-norm-absent block has no such tensor, and demanding one refuses a family this runtime can otherwise run. A block that has neither pre- nor post-normalisation is a different matter and is refused at the gate.
+            self.attentionNorm =
+                weights.contains(convention.attentionNorm) ? convention.attentionNorm : nil
             self.query = convention.query
             self.key = convention.key
             self.value = convention.value
             self.attentionOutput = convention.attentionOutput
-            self.feedForwardNorm = feedForwardNorm
+            self.feedForwardNorm =
+                weights.contains(feedForwardNorm) ? feedForwardNorm : nil
             self.gate = convention.gate
             self.up = convention.up
             self.down = convention.down
@@ -143,9 +148,8 @@ public struct LayerTensorNames: Sendable, Hashable {
     /// Resolved by convention (only ``query`` is checked for presence before a convention is chosen), so a name here isn't necessarily one the file contains — ``ArchitectureSupport`` closes that gap at the gate, before a checkpoint dies on its first forward pass naming a tensor it never had.
     public var required: [String] {
         [
-            attentionNorm, query, key, value, attentionOutput,
-            feedForwardNorm, gate, up, down,
-        ]
+            query, key, value, attentionOutput, gate, up, down,
+        ] + [attentionNorm, feedForwardNorm].compactMap(\.self)
     }
 
     public var all: [String] {

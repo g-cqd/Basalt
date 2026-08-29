@@ -63,8 +63,14 @@ public struct TransformerLayer: Sendable {
                 ])
         }
 
-        let normalised = try normalise(hidden, gain: names.attentionNorm, scratch: scratch)
-        let normalisedView = try normalised.view()
+        // A pre-norm-absent block (OLMo 2, EXAONE 4) reads the residual stream
+        // unnormalised. Left `nil` rather than copied so the arena is never
+        // handed a buffer it did not issue.
+        var normalised: MutableTensor?
+        if let gain = names.attentionNorm {
+            normalised = try normalise(hidden, gain: gain, scratch: scratch)
+        }
+        let normalisedView = try normalised?.view() ?? hidden
         let projectedQueries = try project(
             normalisedView, by: names.query, bias: names.queryBias, scratch: scratch)
         let projectedKeys = try project(
@@ -105,13 +111,23 @@ public struct TransformerLayer: Sendable {
             hidden,
             try postNormalise(projected, gain: names.attentionPostNorm, scratch: scratch))
 
-        let normalisedAgain = try normalise(
-            try afterAttention.view(), gain: names.feedForwardNorm, scratch: scratch)
-        let againView = try normalisedAgain.view()
+        var normalisedAgain: MutableTensor?
+        if let gain = names.feedForwardNorm {
+            normalisedAgain = try normalise(
+                try afterAttention.view(), gain: gain, scratch: scratch)
+        }
+        // Spelled as a branch, not `??`: a throwing right-hand side widens the
+        // typed throw to `any Error`.
+        let againView: TensorView
+        if let normalisedAgain {
+            againView = try normalisedAgain.view()
+        } else {
+            againView = try afterAttention.view()
+        }
         // Gate's bias is added by the projection, before the activation — `silu(Wx + b)` and `silu(Wx) + b` have the same shape and magnitude and are different models.
         let gate = try project(againView, by: names.gate, bias: names.gateBias, scratch: scratch)
         let up = try project(againView, by: names.up, bias: names.upBias, scratch: scratch)
-        scratch?.give(normalisedAgain)
+        if let normalisedAgain { scratch?.give(normalisedAgain) }
 
         let activationRequest = try ActivationRequest(
             input: try up.view(), gate: try gate.view(), kind: architecture.activation)
@@ -129,7 +145,7 @@ public struct TransformerLayer: Sendable {
             try afterAttention.view(),
             try postNormalise(down, gain: names.feedForwardPostNorm, scratch: scratch))
         scratch?.give(afterAttention)
-        scratch?.give(normalised)
+        if let normalised { scratch?.give(normalised) }
         return output
     }
 
@@ -144,14 +160,33 @@ public struct TransformerLayer: Sendable {
         return output
     }
 
-    /// Reinterprets as `[headDimension, heads · tokens]` (a retain, not a copy) before normalising — calling straight through would reduce over all heads at once, producing one scale instead of `heads`, and would not even fail loudly: only a single-head model's shapes happen to collide.
+    /// Normalises a projected query or key, over the width its own gain names.
+    ///
+    /// **Two widths are in the wild and the gain is what distinguishes them.**
+    /// Qwen3 and Gemma 3 normalise per head, so the gain is `headDimension`
+    /// long and this reinterprets as `[headDimension, heads · tokens]` — a
+    /// retain, not a copy. OLMo 2 normalises the whole projection in one go,
+    /// so its gain is `heads · headDimension` long and the row is left as it
+    /// is. The two produce `heads` scales and one scale respectively; picking
+    /// wrongly does not fail loudly, because only a single-head model's shapes
+    /// collide, so the width is read off the tensor rather than assumed from
+    /// the family.
     private func normalisePerHead(
         _ input: consuming MutableTensor, gain name: String?, heads: Int, headDimension: Int,
         tokens: Int, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
         guard let name else { return input }
+        let width = heads * headDimension
+        let elements = try weights.view(of: name).shape.elementCount
+        let perRow: Int
+        switch elements {
+        case headDimension: perRow = headDimension
+        case width: perRow = width
+        default:
+            throw EngineError.shapeMismatch(expected: [headDimension, width], actual: [elements])
+        }
         let shape = input.shape
-        let perHead = try TensorShape([headDimension, heads * tokens])
+        let perHead = try TensorShape([perRow, (width / perRow) * tokens])
         let reinterpreted = try MutableTensor(
             dataType: input.dataType, shape: perHead, bytes: input.bytes)
         let request = try NormalisationRequest(

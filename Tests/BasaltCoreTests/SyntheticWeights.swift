@@ -63,9 +63,20 @@ enum SyntheticWeights {
 
         var placements: [TensorPlacement] = []
         for name in names {
-            // The embedding is the one tensor whose declared shape is checked,
-            // so it gets the layout a real one has: one row per token.
-            let dimensions = name == "token_embd.weight" ? [width, vocabularySize] : [4, 1]
+            // Only tensors whose declared shape is actually read get a real
+            // layout. The embedding is one: one row per token. The query and
+            // key normalisation gains became another when the runtime started
+            // resolving their width from the tensor — `headDimension` long is
+            // the per-head form, against `heads * headDimension` for the
+            // whole-projection one OLMo 2 ships.
+            let dimensions: [Int]
+            if name == "token_embd.weight" {
+                dimensions = [width, vocabularySize]
+            } else if name.hasSuffix("attn_q_norm.weight") || name.hasSuffix("attn_k_norm.weight") {
+                dimensions = [headDimension, 1]
+            } else {
+                dimensions = [4, 1]
+            }
             placements.append(
                 TensorPlacement(
                     descriptor: try TensorDescriptor(

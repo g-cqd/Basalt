@@ -23,6 +23,18 @@ enum GGUFPreTokenizer {
                 #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"#
                     + #"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#)
 
+        // allenai/OLMo-2-0425-1B-Instruct: Llama 3's regex to the byte, spelled
+        // Removed/inverted rather than Isolated. Same segmentation, and the
+        // name is `dbrx` only because that is the entry llama.cpp's table
+        // reuses for it — resemblance of names is exactly what this table
+        // refuses to reason from, so it is transcribed from OLMo 2's own
+        // published tokenizer.json.
+        case "dbrx", "olmo2":
+            split(
+                #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"#
+                    + #"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#,
+                behaviour: "Removed", invert: true)
+
         case "qwen2":
             split(
                 #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}"#
@@ -46,16 +58,23 @@ enum GGUFPreTokenizer {
         ])
     }
 
-    private static func split(_ pattern: String) -> Config {
+    /// - Parameters:
+    ///   - behaviour: `Isolated` keeps the matched run as a piece. `Removed`
+    ///     with `invert` true is the same segmentation spelled inside out —
+    ///     the match is what survives rather than what is dropped — and OLMo 2
+    ///     ships Llama 3's exact regex that way, which is why these are
+    ///     parameters and not constants.
+    private static func split(
+        _ pattern: String, behaviour: String = "Isolated", invert: Bool = false
+    ) -> Config {
         Config([
             "type": "Sequence",
             "pretokenizers": [
                 Config([
                     "type": "Split",
                     "pattern": Config(["Regex": Config(pattern)]),
-                    // Isolated: the matched run is a piece, not a delimiter to drop — OLMo 2 spells the same regex with Removed/invert instead, which is why this is per-family rather than shared.
-                    "behavior": "Isolated",
-                    "invert": false,
+                    "behavior": Config(behaviour),
+                    "invert": Config(invert),
                 ]),
                 byteLevel(usingRegex: false),
             ],

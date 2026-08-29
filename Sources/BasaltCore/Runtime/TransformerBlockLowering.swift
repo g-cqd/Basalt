@@ -34,10 +34,15 @@ struct TransformerBlockLowering {
                     + "SoftmaxRequest.softcap carries the term")
         }
 
-        let normalised = try builder.emit(
-            .rmsNorm, [input, builder.constant(try weights.view(of: names.attentionNorm))],
-            named: local("attn_norm"), shape: [width, tokens],
-            attributes: GraphAttributes(epsilon: architecture.normEpsilon))
+        // A pre-norm-absent block emits no node at all and the sub-block reads
+        // the residual stream directly, which is what OLMo 2 was trained as.
+        var normalised = input
+        if let gain = names.attentionNorm {
+            normalised = try builder.emit(
+                .rmsNorm, [input, builder.constant(try weights.view(of: gain))],
+                named: local("attn_norm"), shape: [width, tokens],
+                attributes: GraphAttributes(epsilon: architecture.normEpsilon))
+        }
 
         let queries = try project(
             &builder, normalised, by: names.query, bias: names.queryBias,
@@ -88,11 +93,13 @@ struct TransformerBlockLowering {
             ],
             named: local("residual"), shape: [width, tokens])
 
-        let normalisedAgain = try builder.emit(
-            .rmsNorm,
-            [afterAttention, builder.constant(try weights.view(of: names.feedForwardNorm))],
-            named: local("ffn_norm"), shape: [width, tokens],
-            attributes: GraphAttributes(epsilon: architecture.normEpsilon))
+        var normalisedAgain = afterAttention
+        if let gain = names.feedForwardNorm {
+            normalisedAgain = try builder.emit(
+                .rmsNorm, [afterAttention, builder.constant(try weights.view(of: gain))],
+                named: local("ffn_norm"), shape: [width, tokens],
+                attributes: GraphAttributes(epsilon: architecture.normEpsilon))
+        }
         let feedForward = architecture.feedForwardDimension
         // Gate's bias is added by the projection, before the activation — `silu(Wx + b)` and `silu(Wx) + b` have the same shape and magnitude and are different models.
         let gate = try project(
@@ -152,14 +159,29 @@ struct TransformerBlockLowering {
             attributes: GraphAttributes(rowLength: width))
     }
 
+    /// The width is read off the gain, exactly as `TransformerLayer` reads it:
+    /// a `headDimension`-long gain normalises per head (Qwen3, Gemma 3), a
+    /// `heads · headDimension`-long one normalises the whole projection
+    /// (OLMo 2). The two must agree with the host path or the compiled region
+    /// and the oracle compute different models.
     private func normalisePerHead(
         _ builder: inout DecodeGraphBuilder, _ input: String, gain name: String?, heads: Int,
         headDimension: Int, tokens: Int, named output: String, of weights: ModelWeights
     ) throws(EngineError) -> String {
         guard let name else { return input }
+        let gain = try weights.view(of: name)
+        let width = heads * headDimension
+        let elements = gain.shape.elementCount
+        let perRow: Int
+        switch elements {
+        case headDimension: perRow = headDimension
+        case width: perRow = width
+        default:
+            throw EngineError.shapeMismatch(expected: [headDimension, width], actual: [elements])
+        }
         return try builder.emit(
-            .rmsNorm, [input, builder.constant(try weights.view(of: name))],
-            named: output, shape: [headDimension, heads * tokens],
+            .rmsNorm, [input, builder.constant(gain)],
+            named: output, shape: [perRow, (width / perRow) * tokens],
             attributes: GraphAttributes(epsilon: architecture.normEpsilon))
     }
 

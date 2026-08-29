@@ -148,6 +148,11 @@ DEFAULT_MODELS = [
     "SmolLM2-135M-Instruct-Q6_K.gguf",
     "SmolLM2-135M-Instruct-Q8_0.gguf",
     "SmolLM2-135M-Instruct-f16.gguf",
+    # A fourth architecture, and the reason this list is not three families in
+    # six quantisations: OLMo 2 normalises AFTER each sub-block and ships no
+    # `attn_norm`, and normalises whole query and key projections rather than
+    # per head. Both were refusals until the runtime learned them.
+    "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
     "qwen2.5-0.5b-instruct-q6_k.gguf",
     "qwen2.5-0.5b-instruct-q8_0.gguf",
     "Qwen3-0.6B-Q8_0.gguf",
@@ -200,15 +205,6 @@ EXCLUDED_MODELS = {
         "below. The architecture is verified instead by "
         "ArchitectureCheckpointTests, which feeds llama.cpp's identifiers "
         "straight in and gets llama.cpp's identifiers back, all 24 of them."
-    ),
-    "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf": (
-        "Basalt's tokeniser refuses the `dbrx` pre-tokeniser its header names, "
-        "so no text comparison can start. Past that it is refused again, for "
-        "the architecture: OLMo-2 normalises after each sub-block rather than "
-        "before and ships no `attn_norm.weight`. Both refusals are correct, "
-        "and the second is now a NAMED refusal at the gate -- "
-        "`normalisation after the sub-block instead of before` -- rather than a "
-        "`missingTensor` thrown from the first forward pass."
     ),
     "gemma-2b-it-q4_k_m.gguf": (
         "Verified at the IDENTIFIER level by GemmaCheckpointTests. It used to "

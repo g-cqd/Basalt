@@ -106,20 +106,42 @@ extension ArchitectureSupport {
         }
     }
 
-    /// Refuses a checkpoint whose blocks carry a post-normalisation gain and no pre-normalisation gain (the OLMo-2/EXAONE-4 shape), which this runtime cannot run.
-    static func refusePostNormalisation(in weights: ModelWeights) throws(EngineError) {
+    /// Refuses a block that normalises nowhere.
+    ///
+    /// This used to refuse the post-norm-only shape as well — OLMo 2 and
+    /// EXAONE 4, which normalise on the way back to the residual stream and
+    /// not on the way in. That shape now runs: pre-normalisation is resolved
+    /// by presence rather than by convention, and a block without it emits no
+    /// node and reads the residual stream directly.
+    ///
+    /// What is left is the genuinely unrunnable case. A block with neither
+    /// gain is not a normalisation placement this runtime lacks, it is a
+    /// transformer missing a term altogether, and running it would produce
+    /// fluent text that means something the checkpoint does not.
+    static func refuseUnnormalisedBlocks(in weights: ModelWeights) throws(EngineError) {
         for layer in 0..<weights.architecture.layerCount {
             guard let names = try? LayerTensorNames(layer: layer, in: weights) else { continue }
-            guard let post = names.attentionPostNorm ?? names.feedForwardPostNorm else { continue }
-            guard !weights.contains(names.attentionNorm) else { continue }
+            // Per sub-block, not per block. A block whose feed-forward is
+            // normalised and whose attention is not is not a placement — it is
+            // a llama with a tensor missing, and running it unnormalised is the
+            // fluent-wrong-text failure this gate exists for.
+            let unnormalised: String?
+            if names.attentionNorm == nil, names.attentionPostNorm == nil {
+                unnormalised = "attention"
+            } else if names.feedForwardNorm == nil, names.feedForwardPostNorm == nil {
+                unnormalised = "feed-forward"
+            } else {
+                unnormalised = nil
+            }
+            guard let sub = unnormalised else { continue }
             throw EngineError.unsupportedArchitecture(
-                feature: "normalisation after the sub-block instead of before",
+                feature: "a block that normalises neither before nor after its sub-blocks",
                 detail:
-                    "\(post) is present and \(names.attentionNorm) is not, so block \(layer) "
-                    + "normalises its sub-block outputs on the way back to the residual stream "
-                    + "and its inputs not at all. This runtime normalises before the sub-block "
-                    + "and optionally after it; there is nowhere to put a block that only does "
-                    + "the second")
+                    "block \(layer)'s \(sub) sub-block carries neither a pre-normalisation gain "
+                    + "nor a post-normalisation one, so it reads and writes the residual stream "
+                    + "unnormalised. That is a missing term rather than a placement this runtime "
+                    + "does not implement, and a transformer missing one produces fluent text "
+                    + "that means something the checkpoint does not")
         }
     }
 
