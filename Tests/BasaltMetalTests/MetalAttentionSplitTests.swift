@@ -366,6 +366,35 @@ struct MetalAttentionSplitTests {
         #expect(!indices.isEmpty)
     }
 
+    /// Whether each checkpoint's decode actually chains, and why not when it
+    /// does not — the difference between one submission per token and one per
+    /// eight, which is where the host gap lives.
+    @Test("which models chain")
+    func whoChains() async throws {
+        for name in [
+            "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
+            "SmolLM2-135M-Instruct-Q4_K_M.gguf", "qwen2.5-0.5b-instruct-q8_0.gguf",
+        ] {
+            let url = Self.models.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            guard let backend = MetalFixtures.backend() else { return }
+            let weights = try ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
+                .load(at: url)
+            let model = try LanguageModel(
+                weights: weights,
+                dispatcher: BackendDispatcher(backends: [ReferenceBackend(), backend]))
+            let shape = try KeyValueCacheShape(
+                architecture: weights.architecture, capacity: 864,
+                storage: .none(.float16), eviction: .refuse, budgetBytes: 1 << 32)
+            let cache = try MetalKeyValueCache(shape: shape, on: backend)
+            let prepared = await model.preparingDecode(over: cache)
+            let steps = prepared.model.compiledDecoder?.chainedSteps ?? -1
+            print(
+                "[chains] \(name): chainedSteps \(steps)"
+                    + (prepared.declined.map { " — \($0)" } ?? ""))
+        }
+    }
+
     /// What one submission costs beside its device time: the wall clock of a
     /// probe pass minus the GPU interval is host encode, commit and wake — the
     /// part of a token pipelining across command buffers could hide.
@@ -454,9 +483,13 @@ struct MetalAttentionSplitTests {
         #expect(!raced.isEmpty)
     }
 
-    /// Where a decode region's device time goes, one ablation per category.
-    /// An instrument, not an assertion: the machine is shared, and the shares
-    /// are what later kernel work is aimed with.
+    /// Where a decode region's device time goes, one ablation per category —
+    /// with the whole and the ablation raced in the same alternated passes,
+    /// because this instrument's first form probed them sequentially and
+    /// reported a 1.1 ms sampling share for a region that contains no
+    /// sampling steps at all: the machine drifted more between two probes
+    /// than most categories cost. Minima over interleaved passes, like every
+    /// other race here. An instrument, not an assertion.
     @Test("where a decode region's device time goes")
     func regionShares() async throws {
         for name in [
@@ -464,16 +497,36 @@ struct MetalAttentionSplitTests {
             "mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf", "SmolLM2-135M-Instruct-Q8_0.gguf",
         ] {
             guard let built = try await compile(model: name, context: 800) else { continue }
-            let whole = try built.region.probeDeviceSeconds(
-                omitting: [], cache: built.cache, iterations: 16)
+            let region = built.region
+            let steps = region.program.steps
+            let present = MetalGraphStep.Category.allCases.filter { category in
+                steps.contains { $0.category == category }
+            }
+            var whole = Double.infinity
+            var without = [MetalGraphStep.Category: Double](
+                uniqueKeysWithValues: present.map { ($0, Double.infinity) })
+            for pass in 0..<9 {
+                let all = try region.probeDeviceSeconds(
+                    omitting: [], cache: built.cache, iterations: 1)
+                if pass >= 2 { whole = Swift.min(whole, all) }
+                for category in present {
+                    let ablated = try region.probeDeviceSeconds(
+                        omitting: [category], cache: built.cache, iterations: 1)
+                    if pass >= 2 {
+                        without[category] = Swift.min(without[category]!, ablated)
+                    }
+                }
+            }
             #expect(whole > 0, "\(name): the region reported no device time")
             var lines = ["[shares] \(name) @ 800: whole \(whole * 1000) ms"]
-            for category in MetalGraphStep.Category.allCases {
-                let without = try built.region.probeDeviceSeconds(
-                    omitting: [category], cache: built.cache, iterations: 16)
-                lines.append("  \(category.rawValue): \((whole - without) * 1000) ms")
+            for category in present {
+                let count = steps.lazy.filter { $0.category == category }.count
+                lines.append(
+                    "  \(category.rawValue): \((whole - without[category]!) * 1000) ms "
+                        + "over \(count) steps")
             }
             print(lines.joined(separator: "\n"))
         }
     }
+
 }
