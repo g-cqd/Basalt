@@ -1,22 +1,18 @@
 ---
-status: pending
-blocked-by: 
+status: done
+blocked-by:
 date: 2026-10-22
 ---
 
 # 0004 — Constrain decoding to a JSON schema
 
-`JSONObjectSchema` admits one shape: an object of required integer properties in a fixed order. Tool
-calls and structured output need strings, enums, booleans, nested objects and arrays.
+**Landed** as `BasaltStructured` and the generic `ByteGrammar`, `GrammarConstraint` and `TokenTrie` in
+`BasaltCore`; the design and its evidence are ADR-0004 and the diary.
 
-## Probes
+`JSONGrammar(schema:)` reads a JSON Schema document (object, array, string with length bounds, enumeration or
+`const`, bounded integer, number, boolean, null) and is a `DecodingConstraint` through `GrammarConstraint`,
+which `LanguageModel.stream` already takes. Judged by AemiJSON's parser and validator over generated and
+mutated documents, by AemiKernel's UTF-8 validator exhaustively for two bytes, and end to end by SmolLM2-135M
+writing a tool call that AemiJSON validates (`JSONGenerationTests`, cancelled without the checkpoint).
 
-- A byte-level pushdown automaton for a JSON-schema subset, checked against ADJSON's parser on generated
-  documents: everything it accepts parses, and every valid instance it was built for is accepted.
-- Mask cost per token over a 128k vocabulary, walking a trie of token spellings rather than every token,
-  with the per-state cache measured rather than assumed to help.
-
-## What lands
-
-The automaton in `BasaltCore` (no dependency), schema reading in `BasaltText` through ADJSONCore, and
-`JSONObjectSchema` kept or retired by measurement.
+What remains is in 0012, 0013 and 0014.

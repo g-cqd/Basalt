@@ -38,6 +38,9 @@ the machine throttling. Each was undone by measuring again, not by arguing.
 
 - **One oracle.** `ReferenceBackend` is the acceptance gate for every backend, and it lives with the
   tests, never shipped beside the thing it judges.
+- **One opinion about JSON, and it is AemiJSON's.** What is valid JSON, what conforms to a schema and what a
+  well-formed string is are decided by AemiJSON and AemiKernel. This package writes the stepper a mask needs and
+  judges it against them; it does not restate their rules (ADR-0004).
 - **Refuse rather than approximate.** A checkpoint term the engine cannot express is refused with its
   name, never substituted. Plausible fluent output from the wrong model is the failure this engine is
   built to prevent.

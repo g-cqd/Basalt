@@ -15,6 +15,7 @@ GEMM is twenty-fold.
 | `BasaltCore` | Protocols, the capability model, the dispatcher, the decode loop | No |
 | `BasaltFormats` | GGUF and MLX loaders | No |
 | `BasaltText` | Tokenizers and chat templates (Hugging Face swift-transformers, swift-jinja) | No |
+| `BasaltStructured` | Constrained decoding to a JSON Schema, read and judged by AemiJSON | No |
 | `BasaltBackends` | The reference backend every other one is judged against | No |
 | `BasaltMetal` | Hand-written Metal kernels and compiled decode regions | No |
 | `BasaltMPS` | `MPSMatrixMultiplication` | No |

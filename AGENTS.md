@@ -13,7 +13,7 @@ reading the source: the commands, the gates and the traps.
 Scripts/quality.sh              # format, metrics, tags, analyzers, benchmarks build, release tests
 Scripts/quality.sh --check      # verify only; what the pre-push hook and CI run
 Scripts/analyzers.sh            # deadwood, dolly (against .dolly-baseline.json), arcleak
-BASALT_DEV=1 swift package --disable-sandbox lint   # the reusable workflow's lint step
+swift package --disable-sandbox lint               # the reusable workflow's lint step
 swift test -c release --enable-testable-imports     # tests, without the other gates
 cd Benchmarks && swift package benchmark            # the ordo-one suites
 Benchmarks/Comparison/build.sh && Benchmarks/Comparison/bench.py verify   # the llama.cpp comparison

@@ -27,6 +27,7 @@ hooks and the reusable CI workflow. TerminalKit, AemiJSON, aemi and `ask` are th
    `BasaltRun` and `GPURoof`, as TerminalKit holds its benchmarks, so the engine's graph no longer
    resolves ordo-one/benchmark and four transitive packages.
 6. **aemi is a dev dependency**, resolved only under `BASALT_DEV`, for its `lint` and `format` plugins.
+   *(Amended by ADR-0004: aemi is now a normal dependency, for AemiKernel, and the flag is gone.)*
 7. **One script, two hooks, one workflow.** `Scripts/quality.sh`; project-hooks' pre-commit lint and a
    pre-push task in `RP/.project-hooks.yml`; `RP/.github/workflows/basalt.yml` calling aemi's reusable
    `swift-quality.yml` with `package-path: basalt`, pinned by SHA.
