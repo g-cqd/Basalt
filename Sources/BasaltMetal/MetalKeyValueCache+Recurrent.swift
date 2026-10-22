@@ -64,8 +64,11 @@ struct RecurrentPlanes: @unchecked Sendable {
 /// the oracle and the tests read. Neither is ever read stale: `recurrentState` reads the device back first when a
 /// region was the last writer, and a region uploads first when the host path was.
 extension MetalKeyValueCache {
-    /// The host store, current: when a compiled region wrote last, the device state is read back before it is
-    /// returned. The caller may rewrite what it is handed, so the device mirror is then treated as behind.
+    /// The host store, current. **Stale after a compiled region writes**: the region rewrites the device mirror in
+    /// place and the host store is behind until it is read back, so a caller that held the store across a region's
+    /// run and reads it again without asking here sees the state from before. This accessor reads the device back
+    /// first when a region wrote last. The caller may rewrite what it is handed, so the device mirror is then
+    /// treated as behind, and the next region uploads it before it runs.
     public var recurrentState: RecurrentStateStore? {
         guard let recurrentStore else { return nil }
         recurrentAuthority.withLock { authority in
@@ -99,6 +102,8 @@ extension MetalKeyValueCache {
             if authority == .host { copyHostStateToDevice() }
             authority = .device
         }
+        // Whatever runs next moves the state on from any copy taken before it.
+        recurrentSnapshot.withLock { $0.consumed = nil }
     }
 
     /// Counts tokens on the host store without touching its tensors, so a region that ran does not pay a read-back
@@ -159,5 +164,73 @@ extension MetalKeyValueCache {
                 }
             }
         }
+    }
+}
+
+/// The state as the newest chained submission found it, so that a stop token in the middle of a batch can be undone.
+struct RecurrentSnapshot: @unchecked Sendable {
+    var convolution: (any MTLBuffer)?
+    var delta: (any MTLBuffer)?
+
+    /// Tokens the state had consumed when the copy was taken; `nil` when the copy is not (or no longer) the state to
+    /// return to.
+    var consumed: Int?
+}
+
+extension MetalKeyValueCache {
+    /// The buffers a chained submission copies the state into, allocated on first use: a cache that never chains pays
+    /// nothing for them.
+    func recurrentSnapshotBuffers() -> (convolution: any MTLBuffer, delta: any MTLBuffer)? {
+        guard let planes = recurrentPlanes else { return nil }
+        return recurrentSnapshot.withLock { snapshot in
+            if snapshot.convolution == nil || snapshot.delta == nil {
+                snapshot.convolution = planes.convolution.device
+                    .makeBuffer(length: planes.convolution.length, options: .storageModeShared)
+                snapshot.delta = planes.delta.device
+                    .makeBuffer(length: planes.delta.length, options: .storageModeShared)
+            }
+            guard let convolution = snapshot.convolution, let delta = snapshot.delta else {
+                return nil
+            }
+            return (convolution, delta)
+        }
+    }
+
+    /// Records that the copy a chained submission took holds the state after `consumed` tokens. Called once the
+    /// submission has completed, before the host store's counter moves on.
+    func noteBatchStart(consumed: Int) {
+        recurrentSnapshot.withLock { $0.consumed = consumed }
+    }
+
+    public var holdsBatchStartState: Bool {
+        recurrentSnapshot.withLock { $0.consumed != nil }
+    }
+
+    public func rewindRecurrentStateToBatchStart() throws(EngineError) {
+        guard let planes = recurrentPlanes, let recurrentStore else {
+            throw EngineError.unsupportedArchitecture(
+                feature: "rewinding a recurrent state", detail: "this cache holds none")
+        }
+        let restored: EngineError? = recurrentSnapshot.withLock { snapshot in
+            guard let consumed = snapshot.consumed, let convolution = snapshot.convolution,
+                let delta = snapshot.delta
+            else {
+                return EngineError.unsupportedArchitecture(
+                    feature: "rewinding a recurrent state",
+                    detail:
+                        "no chained submission has left a copy of the state to return to, or "
+                        + "something has run on the cache since it did")
+            }
+            recurrentAuthority.withLock { authority in
+                unsafe memcpy(planes.convolution.contents(), convolution.contents(), planes.convolution.length)
+                unsafe memcpy(planes.delta.contents(), delta.contents(), planes.delta.length)
+                // The host copy is the stale one now; only its counter is brought back, with the calls the store has.
+                recurrentStore.reset()
+                recurrentStore.advance(by: consumed)
+                authority = .device
+            }
+            return nil
+        }
+        if let restored { throw restored }
     }
 }

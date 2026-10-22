@@ -4,7 +4,7 @@ import Metal
 import Synchronization
 
 /// A key/value cache resident in device memory so a compiled region can attend over it without crossing the host boundary. Both keys and values are stored position-major (unlike the host cache, which stores values element-major) to match how Flash.metal's simdgroups distribute the attention contraction — a mismatch would decode plausible-looking garbage rather than fail.
-public final class MetalKeyValueCache: KeyValueCache {
+public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
     public let shape: KeyValueCacheShape
 
     /// The host copy of the linear-attention state, and the device mirror a compiled region rewrites in place.
@@ -12,6 +12,7 @@ public final class MetalKeyValueCache: KeyValueCache {
     let recurrentStore: RecurrentStateStore?
     let recurrentPlanes: RecurrentPlanes?
     let recurrentAuthority = Mutex(RecurrentAuthority.coherent)
+    let recurrentSnapshot = Mutex(RecurrentSnapshot())
 
     /// The two device planes, allocated once and never replaced; @unchecked Sendable because only their contents change, under this cache's lock or one command buffer at a time.
     struct Planes: @unchecked Sendable {

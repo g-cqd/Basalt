@@ -67,6 +67,11 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
                     Double(elapsed.components.seconds)
                     + Double(elapsed.components.attoseconds) * 1e-18
                 let produced = Self.identifiers(in: chain.tokens.buffer, count: steps)
+                // The copy this submission took holds the state after as many tokens as the store had consumed before it ran.
+                if program.cacheRequirement?.recurrent != nil, let resident {
+                    resident.noteBatchStart(
+                        consumed: (resident.recurrentStore?.consumedTokenCount ?? 0))
+                }
                 // Only after success: committing the cache advance before the submission is known to have landed would silently desync it from what the GPU actually wrote.
                 if let resident {
                     for block in program.attentionLayers {
@@ -141,7 +146,11 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
     private func encode(
         _ chain: MetalDecodeChain, steps: Int, cache: MetalKeyValueCache?
     ) throws(EngineError) -> any MTLCommandBuffer {
-        guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
+        guard let commands = context.queue.makeCommandBufferWithUnretainedReferences() else {
+            throw refusal("the queue refused a command buffer for a chained decode")
+        }
+        try copyRecurrentState(for: cache, on: commands)
+        guard
             let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
         else {
             throw refusal("the queue refused a command encoder for a chained decode")
@@ -159,6 +168,25 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
         }
         encoder.endEncoding()
         return commands
+    }
+
+    /// The first thing a chained submission does for a hybrid model: copy every block's state aside, so that a stop token in the middle of the batch can return to it. A device copy of a few tens of megabytes, once per batch.
+    private func copyRecurrentState(
+        for cache: MetalKeyValueCache?, on commands: any MTLCommandBuffer
+    ) throws(EngineError) {
+        guard program.cacheRequirement?.recurrent != nil, let cache,
+            let planes = cache.recurrentPlanes, let snapshot = cache.recurrentSnapshotBuffers()
+        else { return }
+        guard let blit = commands.makeBlitCommandEncoder() else {
+            throw refusal("the queue refused a blit encoder to copy the recurrent state aside")
+        }
+        blit.copy(
+            from: planes.convolution, sourceOffset: 0, to: snapshot.convolution,
+            destinationOffset: 0, size: planes.convolution.length)
+        blit.copy(
+            from: planes.delta, sourceOffset: 0, to: snapshot.delta, destinationOffset: 0,
+            size: planes.delta.length)
+        blit.endEncoding()
     }
 
     /// Where each of `steps` appends lands, for every block that appends.

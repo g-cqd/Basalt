@@ -221,13 +221,40 @@ public struct TokenStream: AsyncSequence, Sendable {
             if dropped > 0 {
                 tokens.removeLast(dropped)
                 covered -= dropped
-                try cache.truncate(toLength: cache.length(ofLayer: 0) - dropped)
+                if cache.shape.recurrent != nil {
+                    try rewindAndReplay(steps: steps, kept: kept)
+                } else {
+                    try cache.truncate(toLength: cache.length(ofLayer: 0) - dropped)
+                }
             }
             // Called even though this constraint was already known to be unaffected by these tokens — the protocol requires every emitted token to be advanced past, and a future constraint that isn't always invariant must not silently miss them.
             for token in tokens[first...] { try constraint?.advance(to: token) }
             buffered = Array(tokens[first...])
             delivered = 0
             pending = reason
+        }
+
+        /// A recurrent state cannot be cut back by `dropped` tokens, so the batch is undone whole and its kept steps run again: the state goes back to the batch's start, the keys and values are truncated by every step the batch took, and the first `kept` steps are replayed through the single-step path. The result is the state a run that never batched would have, by construction and not by argument.
+        private mutating func rewindAndReplay(steps: Int, kept: Int) throws(EngineError) {
+            guard let rewinding = cache as? any RecurrentStateRewinding,
+                rewinding.holdsBatchStartState, let decoder = model.compiledDecoder
+            else {
+                throw EngineError.unsupportedArchitecture(
+                    feature: "a stop inside a chained batch over a recurrent state",
+                    detail:
+                        "the state has folded every token of the batch into one matrix and this "
+                        + "cache holds no copy of it from before the batch")
+            }
+            try rewinding.rewindRecurrentStateToBatchStart()
+            for layer in 0 ..< cache.shape.layerCount {
+                try cache.truncate(toLength: cache.length(ofLayer: layer) - steps, layer: layer)
+            }
+            // `covered` is already where the kept steps end; their inputs are the tokens from the batch's start.
+            let start = covered - kept
+            for offset in 0 ..< kept {
+                _ = try decoder.logits(
+                    token: tokens[start + offset], position: start + offset, cache: cache)
+            }
         }
 
         private mutating func conclude(_ reason: FinishReason) -> Int? {

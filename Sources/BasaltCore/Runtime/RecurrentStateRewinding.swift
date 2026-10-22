@@ -1,0 +1,17 @@
+/// A cache that can put a recurrent state back where the newest chained decode submission found it.
+///
+/// A recurrent state cannot be cut back token by token: it has folded every token into one matrix and keeps no
+/// record of which wrote what. A chained submission decides several tokens before the host can check any of them
+/// against a stop condition, so a stop in the middle of a batch needs the state as it stood before the batch. A cache
+/// that holds such a copy conforms; the stream then rewinds to it, truncates the keys and values by the whole batch,
+/// and replays the steps it keeps through the ordinary single-step path, which leaves the same state a run that
+/// never batched would have.
+public protocol RecurrentStateRewinding: KeyValueCache {
+    /// Whether the copy taken by the newest chained submission is still the state to return to: nothing has run
+    /// on the cache since.
+    var holdsBatchStartState: Bool { get }
+
+    /// Restores the recurrent state, and the count of tokens it has consumed, to the start of the newest chained
+    /// submission. The keys and values are not touched: the caller truncates them.
+    func rewindRecurrentStateToBatchStart() throws(EngineError)
+}
