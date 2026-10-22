@@ -1,5 +1,5 @@
 import BasaltCore
-import Foundation
+public import Foundation
 import Hub
 import Tokenizers
 

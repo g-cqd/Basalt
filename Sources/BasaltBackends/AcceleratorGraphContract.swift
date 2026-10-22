@@ -1,4 +1,4 @@
-import BasaltCore
+public import BasaltCore
 
 public enum AcceleratorGraphContract {
     public static let verifiedBuild = "26A5388g"

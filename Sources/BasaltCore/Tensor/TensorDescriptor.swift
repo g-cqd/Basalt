@@ -1,4 +1,4 @@
-import Foundation
+public import Foundation
 
 /// Where one named tensor lives inside a model file, and what it holds — metadata only, no bytes, so loading a 4 GiB model is an operation on a few hundred small structs. Bytes are materialised on demand by ``ModelWeights/view(of:)``.
 public struct TensorDescriptor: Sendable, Hashable {

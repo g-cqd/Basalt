@@ -6,6 +6,7 @@ import Testing
 
 @testable import BasaltCore
 @testable import BasaltMetal
+import Synchronization
 
 /// What a decode step's *schedule* costs, as distinct from what its kernels do.
 ///

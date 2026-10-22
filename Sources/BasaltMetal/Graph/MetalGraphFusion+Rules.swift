@@ -1,4 +1,5 @@
 import BasaltCore
+import Synchronization
 
 extension MetalGraphFusion {
     /// A residual add whose sum the next node normalises.

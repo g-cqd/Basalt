@@ -1,4 +1,4 @@
-import Foundation
+public import Foundation
 
 /// Measured backend performance, keyed by backend identifier; a backend absent here declares itself unmeasured and competes on capability alone.
 public struct CalibrationProfile: Sendable, Equatable, Codable {

@@ -1,4 +1,4 @@
-import BasaltCore
+public import BasaltCore
 import func Foundation.cosf
 import func Foundation.erff
 import func Foundation.expf

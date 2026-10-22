@@ -4,6 +4,7 @@ import Foundation
 import Testing
 
 @testable import BasaltMetal
+import Synchronization
 
 /// How many kernel launches a region encodes, and how many *groups* those fall
 /// into.

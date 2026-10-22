@@ -1,4 +1,4 @@
-import BasaltCore
+public import BasaltCore
 
 import struct Foundation.Data
 

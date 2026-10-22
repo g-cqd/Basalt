@@ -1,7 +1,7 @@
-import BasaltCore
-import Foundation
+public import BasaltCore
+package import Foundation
 import Metal
-import MetalPerformanceShaders
+package import MetalPerformanceShaders
 
 extension MPSMatrixBackend {
     /// The weight matrix is described to MPS exactly as the model file stores it — `n` rows of `k`, row-major — so `transposeRight` lets the buffer stay a zero-copy wrap of the mapped pages.

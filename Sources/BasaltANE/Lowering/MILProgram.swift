@@ -1,6 +1,6 @@
 import BasaltCore
 
-import struct Foundation.Data
+public import struct Foundation.Data
 
 public struct MILProgram: Sendable, Equatable {
     public let text: String

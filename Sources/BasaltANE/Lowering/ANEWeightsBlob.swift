@@ -1,6 +1,6 @@
 import BasaltCore
 
-import struct Foundation.Data
+public import struct Foundation.Data
 
 /// Layout: u32 version=1 at +0, u32 dtype=2 (fp16) at +4; per-tensor header at +64+64*i is u32 magic=0xDEAD_BEEF, u32 version=1, u64 byte count, u64 absolute data offset; header table and each tensor's data are padded to 4 KiB.
 /// BLOBFILE(offset:) must point at the tensor's header, not its data — pointing at the data compiles cleanly and silently produces wrong numbers.

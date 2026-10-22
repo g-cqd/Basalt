@@ -1,5 +1,6 @@
 import func Foundation.cosf
 import func Foundation.sinf
+import Synchronization
 
 /// Running several decode steps per submission. Chaining is only valid when no sampler/penalty/mask can change the answer — the caller must establish that; this type does not check it.
 extension CompiledDecoder {

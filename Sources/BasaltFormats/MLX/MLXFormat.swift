@@ -1,5 +1,5 @@
-import Foundation
-import BasaltCore
+public import Foundation
+public import BasaltCore
 
 /// MLX packs quantised weights low-order-first into `uint32` words and keeps each tensor's scales/biases as separate sibling tensors rather than inside the block — opposite of GGUF on both counts.
 public enum MLXFormat: ModelFormat {

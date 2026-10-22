@@ -1,4 +1,4 @@
-import Foundation
+public import Foundation
 
 public protocol ModelFormat: Sendable {
     static var formatIdentifier: String { get }

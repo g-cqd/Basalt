@@ -1,6 +1,7 @@
-import BasaltCore
+public import BasaltCore
 import Foundation
 import Metal
+import Synchronization
 
 /// Running several decode steps in one submission: N sets of ring constants patched, N repeats of the region encoded back to back with the argmax and gather between them, one commit, one wait, and `N` identifiers read back instead of `N` logit rows.
 extension MetalCompiledGraph: ChainedDecodeGraph {

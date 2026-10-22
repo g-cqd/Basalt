@@ -1,4 +1,4 @@
-import BasaltCore
+public import BasaltCore
 
 public enum ANEGraphConstraints {
     /// Verified only against macOS 27.0 build 26A5388g; compiler is undocumented.

@@ -1,5 +1,5 @@
-import Foundation
-import BasaltCore
+public import Foundation
+public import BasaltCore
 
 /// Layout in order: 4-byte magic `GGUF`, version, tensor count, metadata-pair count, the pairs, one descriptor per tensor, padding to `general.alignment`, then the data.
 /// v2 and v3 differ only in the signedness of a few metadata tags — the binary layout is identical, so both are accepted and anything else is refused by version rather than misparsed.

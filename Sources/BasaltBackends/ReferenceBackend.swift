@@ -1,4 +1,4 @@
-import BasaltCore
+public import BasaltCore
 
 /// A value type holding only its capabilities: `Sendable` implicitly, safe to call from any number of tasks at once. `preferredThreadCount` of 1 means no internal parallelism, not a concurrency limit.
 public struct ReferenceBackend: ComputeBackend, ProbeableBackend {

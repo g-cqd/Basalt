@@ -1,4 +1,5 @@
 import Hub
+import Foundation
 
 /// GGUF stores the pre-tokenizer only as a name (llama.cpp keeps the actual regex in its own source, looked up by that name, and a wrong mapping is not a crash but a prompt understood slightly less well, forever); the table below holds only splits transcribed from a real published `tokenizer.json`, refusing anything absent, because families do not group by name resemblance — OLMo 2 uses Llama 3's regex with different behavior/invert flags, and Falcon runs a 4-stage sequence.
 enum GGUFPreTokenizer {

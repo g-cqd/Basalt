@@ -6,6 +6,7 @@ import Testing
 
 @testable import BasaltCore
 @testable import BasaltMetal
+import Synchronization
 
 /// `attention_split2_*` against a host oracle in Double, and the shares of a
 /// shipping decode region's device time. The oracle computes plain two-pass

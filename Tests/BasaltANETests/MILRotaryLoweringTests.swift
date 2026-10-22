@@ -2,6 +2,7 @@ import BasaltCore
 import Testing
 
 @testable import BasaltANE
+import Foundation
 
 /// Golden-text tests for the rotary embedding: the exact MIL it lowers to, and
 /// the exact bytes of the rotation it generates.

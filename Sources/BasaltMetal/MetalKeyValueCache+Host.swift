@@ -1,4 +1,4 @@
-import BasaltCore
+public import BasaltCore
 import Metal
 
 /// The host-side append/read methods a caller that is not a compiled region uses; neither is on the decode path, so neither is optimised.

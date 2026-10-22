@@ -4,6 +4,7 @@ import Foundation
 import Testing
 
 @testable import BasaltMetal
+import Metal
 
 /// The one-dispatch attention a prompt chunk runs, against the same chunk run
 /// one operation at a time through ``ReferenceBackend``.

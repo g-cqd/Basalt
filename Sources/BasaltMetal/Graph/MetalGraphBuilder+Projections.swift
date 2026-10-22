@@ -1,6 +1,7 @@
 import BasaltCore
 import Foundation
 import Metal
+import Synchronization
 
 extension MetalGraphBuilder {
     mutating func emitMatmul(

@@ -1,7 +1,7 @@
 import BasaltCore
 import Darwin
-import Foundation
-import Metal
+public import Foundation
+public import Metal
 import Synchronization
 
 /// `Sendable`: the macOS 27 SDK annotates `MTLDevice`/`MTLCommandQueue` as such, but not `MTLBuffer` — which is why buffers that outlive a call live in ``WeightBuffers`` behind a lock.

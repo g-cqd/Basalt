@@ -1,4 +1,4 @@
-import BasaltCore
+public import BasaltCore
 import CBasaltAMX
 
 // fp32-accumulate is the only usable path: the coprocessor's fp16-accumulate mode is not a real accumulator (`2049 + 1.0` returns `2048.0`), and the array issues 1024 MACs/slot regardless of input precision, so fp32 accumulation costs exactly 2x with no way to buy it back.

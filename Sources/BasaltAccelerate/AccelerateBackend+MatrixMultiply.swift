@@ -1,4 +1,4 @@
-import BasaltCore
+public import BasaltCore
 import CBasaltBNNS
 import Foundation
 

@@ -1,4 +1,4 @@
-import BasaltCore
+public import BasaltCore
 
 /// An unnamed `ggml_type` is not a parse failure — the header still reads — so it survives as ``GGMLType/unknown(_:)`` and decoding fails only when that tensor's weights are read.
 /// `IQ2_M` names a recipe, not a `ggml_type`: decoding it needs `IQ2_S`, `IQ3_XXS`, `IQ3_S`, `IQ4_XS`, `Q3_K` and `Q4_K` together, which is why exactly those four i-quants are cases here.

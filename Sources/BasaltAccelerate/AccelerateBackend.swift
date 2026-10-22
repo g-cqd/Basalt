@@ -1,4 +1,4 @@
-import BasaltCore
+public import BasaltCore
 import CBasaltBNNS
 
 // The only public fp16 GEMM path: Accelerate's BLAS on this build has no `cblas_hgemm` at all (not deprecated, absent from the exported symbol list), so `sgemm` is fp32-only and BNNS is not a preference over cblas, it is the sole fp16 route.

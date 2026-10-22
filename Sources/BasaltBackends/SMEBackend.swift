@@ -1,4 +1,4 @@
-import BasaltCore
+public import BasaltCore
 
 /// SME stub, unimplemented: a real port needs streaming mode (`smstart`/`smstop`) around each kernel, a runtime-read vector length via `rdsvl` (512 bits on M4, 128-2048 architecturally — never a fixed tile size), and the ZA accumulator tile via `fmopa`/`bfmopa` outer-product instructions.
 /// The enable bit is per-thread and `await` moves threads, so a real kernel needs a dedicated pinned `Thread` per cluster and must never run inside a Swift `async` function — the next matrix instruction on a resumed thread would take SIGILL.

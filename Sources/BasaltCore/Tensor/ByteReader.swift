@@ -1,4 +1,4 @@
-import Foundation
+public import Foundation
 
 /// A bounds-checked little-endian cursor over mapped bytes. Both file parsers read their headers through this and nothing else, so every read is range-checked and unsafe pointer work stays confined to the numeric kernels.
 public struct ByteReader: Sendable {

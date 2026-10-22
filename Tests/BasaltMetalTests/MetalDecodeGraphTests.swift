@@ -4,6 +4,7 @@ import Foundation
 import Testing
 
 @testable import BasaltMetal
+import Synchronization
 
 /// A whole decode step compiled into one region, against the same step run one
 /// operation at a time through ``ReferenceBackend``.

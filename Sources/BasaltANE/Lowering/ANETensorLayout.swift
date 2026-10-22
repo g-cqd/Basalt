@@ -1,4 +1,4 @@
-import BasaltCore
+public import BasaltCore
 
 /// `[1, C, S, 1]` compiles and then fails at evaluate — rejected here, at lowering time, rather than shipped.
 public enum ANETensorLayout: Sendable, Hashable {

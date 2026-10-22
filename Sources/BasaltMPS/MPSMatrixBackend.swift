@@ -1,4 +1,4 @@
-import BasaltCore
+public import BasaltCore
 import Metal
 import MetalPerformanceShaders
 
