@@ -47,7 +47,7 @@ enum MPSFixtures {
         name: String = "fixture"
     ) throws -> TensorView {
         var bytes = Data(capacity: rows * columns * type.byteWidth)
-        for index in 0..<(rows * columns) {
+        for index in 0 ..< (rows * columns) {
             let value = Self.value(index: index, seed: seed)
             if type == .float16 {
                 let pattern = Float16(value).bitPattern
@@ -67,7 +67,7 @@ enum MPSFixtures {
     }
 
     static func values(rows: Int, columns: Int, seed: Int) -> [Float] {
-        (0..<(rows * columns)).map { Float(Self.value(index: $0, seed: seed)) }
+        (0 ..< (rows * columns)).map { Float(Self.value(index: $0, seed: seed)) }
     }
 
     private static func value(index: Int, seed: Int) -> Double {
@@ -103,10 +103,10 @@ enum MPSFixtures {
         left: [Float], right: [Float], rows: Int, columns: Int, inner: Int
     ) -> Double {
         var worst = 0.0
-        for row in 0..<rows {
-            for column in 0..<columns {
+        for row in 0 ..< rows {
+            for column in 0 ..< columns {
                 var magnitude = 0.0
-                for step in 0..<inner {
+                for step in 0 ..< inner {
                     magnitude += abs(
                         Double(left[row * inner + step]) * Double(right[column * inner + step]))
                 }
@@ -126,12 +126,12 @@ enum MPSFixtures {
     /// a tensor inside a mapped GGUF starts wherever the header left it, so the
     /// base is rounded down to its page and the remainder becomes an offset.
     ///
-    /// - Parameter lead: bytes of padding before the tensor. Both values matter
-    ///   and they exercise different code. An even lead lands on an fp16 element
-    ///   boundary and takes the wrapping path; an odd one cannot, because
-    ///   `MPSMatrix`'s offset is in bytes but must sit on an element boundary, and
-    ///   the backend has to notice and copy rather than read every value
-    ///   straddling two neighbours.
+    /// `lead`: bytes of padding before the tensor. Both values matter
+    /// and they exercise different code. An even lead lands on an fp16 element
+    /// boundary and takes the wrapping path; an odd one cannot, because
+    /// `MPSMatrix`'s offset is in bytes but must sit on an element boundary, and
+    /// the backend has to notice and copy rather than read every value
+    /// straddling two neighbours.
     /// - Complexity: O(*rows* · *columns*).
     static func misalignedTensor(
         rows: Int, columns: Int, seed: Int, lead: Int = 3
@@ -145,12 +145,12 @@ enum MPSFixtures {
         let descriptor = try TensorDescriptor(
             name: "misaligned", shape: try TensorShape([columns, rows]),
             quantisation: .none(.float16), dataOffset: 0)
-        return try TensorView(descriptor: descriptor, bytes: backing[start..<(start + needed)])
+        return try TensorView(descriptor: descriptor, bytes: backing[start ..< (start + needed)])
     }
 
     /// Shapes worth checking: a decode step, a small square, an oblong off every
     /// tile boundary, and one wide enough that a wrong row stride cannot hide.
     static let shapes: [(rows: Int, columns: Int, inner: Int)] = [
-        (1, 128, 256), (8, 8, 8), (37, 53, 100), (64, 192, 320),
+        (1, 128, 256), (8, 8, 8), (37, 53, 100), (64, 192, 320)
     ]
 }

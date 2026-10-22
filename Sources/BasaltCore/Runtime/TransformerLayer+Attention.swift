@@ -6,7 +6,8 @@ extension TransformerLayer {
         heads: Int, headDimension: Int, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
         let outputShape = try TensorShape([heads * headDimension, tokens])
-        var output = scratch?.take(dataType: .float32, shape: outputShape)
+        var output =
+            scratch?.take(dataType: .float32, shape: outputShape)
             ?? MutableTensor(dataType: .float32, shape: outputShape)
         let length = cache.length(ofLayer: index)
         guard length > 0, tokens > 0 else { return output }
@@ -24,38 +25,42 @@ extension TransformerLayer {
         let keyShape = try TensorShape([headDimension, length])
         let valueShape = try TensorShape([length, headDimension])
         let scoreShape = try TensorShape([length, tokens])
-        var keyScratch = scratch?.take(dataType: .float32, shape: keyShape)
+        var keyScratch =
+            scratch?.take(dataType: .float32, shape: keyShape)
             ?? MutableTensor(dataType: .float32, shape: keyShape)
-        var valueScratch = scratch?.take(dataType: .float32, shape: valueShape)
+        var valueScratch =
+            scratch?.take(dataType: .float32, shape: valueShape)
             ?? MutableTensor(dataType: .float32, shape: valueShape)
-        var scores = scratch?.take(dataType: .float32, shape: scoreShape)
+        var scores =
+            scratch?.take(dataType: .float32, shape: scoreShape)
             ?? MutableTensor(dataType: .float32, shape: scoreShape)
-        var weighted = scratch?.take(dataType: .float32, shape: scoreShape)
+        var weighted =
+            scratch?.take(dataType: .float32, shape: scoreShape)
             ?? MutableTensor(dataType: .float32, shape: scoreShape)
 
         let causalOffset = length - tokens
 
-        for keyValueHead in 0..<cache.shape.keyValueHeadCount {
+        for keyValueHead in 0 ..< cache.shape.keyValueHeadCount {
             try cache.read(.keys, layer: index, head: keyValueHead, into: &keyScratch)
             try cache.read(.values, layer: index, head: keyValueHead, into: &valueScratch)
 
-            for head in 0..<heads
+            for head in 0 ..< heads
             where architecture.keyValueHead(forQueryHead: head) == keyValueHead {
                 queries.withSpan(of: Float.self) { queryValues in
                     keyScratch.withSpan(of: Float.self) { keyValues in
                         scores.withMutableSpan(of: Float.self) { destination in
-                            for query in 0..<tokens {
+                            for query in 0 ..< tokens {
                                 let queryBase = (query * heads + head) * headDimension
                                 let queryHead = queryValues.extracting(
-                                    queryBase..<(queryBase + headDimension))
+                                    queryBase ..< (queryBase + headDimension))
                                 let row = query * length
                                 let visible = Swift.min(length, query + causalOffset + 1)
-                                for key in 0..<visible {
+                                for key in 0 ..< visible {
                                     let keyBase = key * headDimension
                                     destination[row + key] = Self.dot(
                                         queryHead,
                                         keyValues.extracting(
-                                            keyBase..<(keyBase + headDimension)))
+                                            keyBase ..< (keyBase + headDimension)))
                                 }
                             }
                         }
@@ -66,19 +71,19 @@ extension TransformerLayer {
                 weighted.withSpan(of: Float.self) { attentionWeights in
                     valueScratch.withSpan(of: Float.self) { valueValues in
                         output.withMutableSpan(of: Float.self) { destination in
-                            for query in 0..<tokens {
+                            for query in 0 ..< tokens {
                                 let row = query * length
                                 let outputBase = (query * heads + head) * headDimension
                                 let visible = Swift.min(length, query + causalOffset + 1)
                                 let weightRow = attentionWeights.extracting(
-                                    row..<(row + visible))
-                                for element in 0..<headDimension {
+                                    row ..< (row + visible))
+                                for element in 0 ..< headDimension {
                                     // Values are stored element-major, so this walk over positions is contiguous.
                                     let valueBase = element * length
                                     destination[outputBase + element] = Self.dot(
                                         weightRow,
                                         valueValues.extracting(
-                                            valueBase..<(valueBase + visible)))
+                                            valueBase ..< (valueBase + visible)))
                                 }
                             }
                         }

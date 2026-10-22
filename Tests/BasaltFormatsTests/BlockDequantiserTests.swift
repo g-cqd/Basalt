@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltFormats
@@ -61,10 +61,10 @@ struct BlockDequantiserTests {
         // nibble j. The low nibbles must land at outputs 0-15 and the high ones
         // at 16-31 — not interleaved, which is the mistake this pins.
         var bytes = half(0.5)
-        for index in 0..<16 { bytes.append(UInt8(index) | (UInt8(15 - index) << 4)) }
+        for index in 0 ..< 16 { bytes.append(UInt8(index) | (UInt8(15 - index) << 4)) }
         let values = try decode(.q4_0, bytes, count: 32)
 
-        for index in 0..<16 {
+        for index in 0 ..< 16 {
             #expect(values[index] == Float(index - 8) * 0.5)
             #expect(values[16 + index] == Float((15 - index) - 8) * 0.5)
         }
@@ -72,9 +72,9 @@ struct BlockDequantiserTests {
 
     @Test func `Q4_1 uses a learned offset instead of Q4_0's implicit -8`() throws {
         var bytes = half(0.25) + half(-1.0)
-        for index in 0..<16 { bytes.append(UInt8(index) | (UInt8(index) << 4)) }
+        for index in 0 ..< 16 { bytes.append(UInt8(index) | (UInt8(index) << 4)) }
         let values = try decode(.q4_1, bytes, count: 32)
-        for index in 0..<16 {
+        for index in 0 ..< 16 {
             #expect(abs(values[index] - (Float(index) * 0.25 - 1)) < 1e-5)
             #expect(abs(values[16 + index] - (Float(index) * 0.25 - 1)) < 1e-5)
         }
@@ -85,9 +85,9 @@ struct BlockDequantiserTests {
         // reader that took the wrong sixteen bits produces the mirror image.
         var bytes = half(1.0)
         bytes.append(contentsOf: littleEndianBytes(UInt32(0x0000_FFFF)))
-        for index in 0..<16 { bytes.append(UInt8(index) | (UInt8(index) << 4)) }
+        for index in 0 ..< 16 { bytes.append(UInt8(index) | (UInt8(index) << 4)) }
         let values = try decode(.q5_0, bytes, count: 32)
-        for index in 0..<16 {
+        for index in 0 ..< 16 {
             #expect(values[index] == Float(index + 16 - 16))
             #expect(values[16 + index] == Float(index - 16))
         }
@@ -96,9 +96,9 @@ struct BlockDequantiserTests {
     @Test func `Q5_1 is Q5_0 with an offset and no -16 bias`() throws {
         var bytes = half(2.0) + half(3.0)
         bytes.append(contentsOf: littleEndianBytes(UInt32(0xFFFF_0000)))
-        for _ in 0..<16 { bytes.append(UInt8(1) | (UInt8(2) << 4)) }
+        for _ in 0 ..< 16 { bytes.append(UInt8(1) | (UInt8(2) << 4)) }
         let values = try decode(.q5_1, bytes, count: 32)
-        for index in 0..<16 {
+        for index in 0 ..< 16 {
             #expect(values[index] == 1 * 2 + 3)
             #expect(values[16 + index] == (2 + 16) * 2 + 3)
         }
@@ -108,9 +108,9 @@ struct BlockDequantiserTests {
         // -128 read as unsigned would be +128, and the sign is the whole
         // content of an 8-bit quantisation.
         var bytes = half(0.125)
-        for index in 0..<32 { bytes.append(UInt8(bitPattern: Int8(index) &- 16)) }
+        for index in 0 ..< 32 { bytes.append(UInt8(bitPattern: Int8(index) &- 16)) }
         let values = try decode(.q8_0, bytes, count: 32)
-        for index in 0..<32 {
+        for index in 0 ..< 32 {
             #expect(values[index] == Float(index - 16) * 0.125)
         }
     }
@@ -120,22 +120,22 @@ struct BlockDequantiserTests {
         // slope and a mis-mapped scale index is visible as a discontinuity.
         var bytes = half(1.0) + half(1.0)
         var scales = [UInt8](repeating: 0, count: 12)
-        for pair in 0..<4 {
+        for pair in 0 ..< 4 {
             scales[pair] = UInt8(pair + 1)  // low four scales, plain 6-bit
             scales[pair + 4] = 0  // low four minimums
         }
-        for pair in 0..<4 {
+        for pair in 0 ..< 4 {
             scales[pair + 8] = UInt8(pair + 5)  // high four scales, low nibble
         }
         bytes.append(contentsOf: scales)
-        for _ in 0..<128 { bytes.append(0x21) }  // low nibble 1, high nibble 2
+        for _ in 0 ..< 128 { bytes.append(0x21) }  // low nibble 1, high nibble 2
         let values = try decode(.q4_K, bytes, count: 256)
 
         // The fixture packs scale i+1 at index i for all eight sub-blocks —
         // the first four plainly, the last four through the split encoding —
         // so the decoded slopes must run 1..8 in order. A mis-mapped split
         // index shows up as a repeated or skipped slope.
-        for group in 0..<4 {
+        for group in 0 ..< 4 {
             #expect(values[group * 64] == Float(group * 2 + 1) * 1)
             #expect(values[group * 64 + 32] == Float(group * 2 + 2) * 2)
         }
@@ -145,10 +145,10 @@ struct BlockDequantiserTests {
         // A negative scale is the point: `scales` is int8, and reading it as
         // unsigned flips the sign of a quarter of every tensor.
         var bytes = [UInt8](repeating: 0, count: 210)
-        for index in 0..<128 { bytes[index] = 0x10 }  // low nibble 0, high nibble 1
-        for index in 0..<64 { bytes[128 + index] = 0b0000_0001 }  // q1 gets +16
-        for index in 0..<16 { bytes[192 + index] = UInt8(bitPattern: Int8(-2)) }
-        bytes[208...209] = ArraySlice(half(0.5))
+        for index in 0 ..< 128 { bytes[index] = 0x10 }  // low nibble 0, high nibble 1
+        for index in 0 ..< 64 { bytes[128 + index] = 0b0000_0001 }  // q1 gets +16
+        for index in 0 ..< 16 { bytes[192 + index] = UInt8(bitPattern: Int8(-2)) }
+        bytes[208 ... 209] = ArraySlice(half(0.5))
         let values = try decode(.q6_K, bytes, count: 256)
 
         // q1 = 0 | (1 << 4) = 16, minus the 32 bias = -16, times scale -2,
@@ -205,11 +205,11 @@ struct BlockDequantiserTests {
         let budgets: [QuantisationScheme: Double] = [
             .none(.float32): 1e-6, .none(.float16): 1e-6,
             .q8_0: 0.01, .q6_K: 0.02, .q5_K: 0.06, .q5_1: 0.06, .q5_0: 0.07,
-            .q4_K: 0.10, .q4_1: 0.14, .q4_0: 0.14,
+            .q4_K: 0.10, .q4_1: 0.14, .q4_0: 0.14
         ]
         let names = [
             "token_embd.weight", "blk.0.attn_q.weight", "blk.0.ffn_down.weight",
-            "blk.15.ffn_gate.weight", "blk.29.attn_v.weight", "output_norm.weight",
+            "blk.15.ffn_gate.weight", "blk.29.attn_v.weight", "output_norm.weight"
         ]
         for name in names {
             let scheme = try quantised.descriptor(of: name).quantisation
@@ -231,7 +231,7 @@ struct BlockDequantiserTests {
         // 39% of its own file — which is exactly what the first run against
         // these fixtures found.
         let expected: [String: QuantisationScheme] = [
-            "Q4_0": .q4_1, "Q4_K_M": .q5_0, "Q5_K_M": .q5_1,
+            "Q4_0": .q4_1, "Q4_K_M": .q5_0, "Q5_K_M": .q5_1
         ]
         for (build, scheme) in expected {
             let weights = try GGUFFormat.load(
@@ -248,7 +248,7 @@ struct BlockDequantiserTests {
         #expect(reference.count == candidate.count)
         var squaredError: Double = 0
         var squaredSignal: Double = 0
-        for index in 0..<reference.count {
+        for index in 0 ..< reference.count {
             let error = Double(reference[index] - candidate[index])
             squaredError += error * error
             squaredSignal += Double(reference[index]) * Double(reference[index])
@@ -269,21 +269,21 @@ struct BlockDequantiserTests {
         try BlockDequantiser.dequantise(view, into: &whole)
         let all = try whole.toFloat32Array()
 
-        let slice = try view.rows(3..<7)
+        let slice = try view.rows(3 ..< 7)
         var part = MutableTensor(dataType: .float32, shape: slice.shape)
         try BlockDequantiser.dequantise(slice, into: &part)
         let some = try part.toFloat32Array()
 
         #expect(some.count == 4 * rowLength)
-        #expect(Array(all[(3 * rowLength)..<(7 * rowLength)]) == some)
+        #expect(Array(all[(3 * rowLength) ..< (7 * rowLength)]) == some)
     }
 
     @Test func `a row slice outside the tensor is refused`() throws {
         let weights = try GGUFFormat.load(
             at: try ModelFixtures.require(ModelFixtures.gguf("Q6_K"), "download"))
         let view = try weights.view(of: "blk.0.ffn_gate.weight")
-        #expect(throws: EngineError.self) { try view.rows(0..<100_000) }
-        #expect(throws: EngineError.self) { try view.rows(-1..<2) }
+        #expect(throws: EngineError.self) { try view.rows(0 ..< 100_000) }
+        #expect(throws: EngineError.self) { try view.rows(-1 ..< 2) }
     }
 
     private func dequantised(_ weights: ModelWeights, _ name: String) throws -> [Float] {

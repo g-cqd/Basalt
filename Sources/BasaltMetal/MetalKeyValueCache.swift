@@ -29,12 +29,13 @@ public final class MetalKeyValueCache: KeyValueCache {
     public init(shape: KeyValueCacheShape, on backend: MetalBackend) throws(EngineError) {
         let element: TensorDataType
         switch shape.storage {
-        case .none(let type) where type == .float16 || type == .float32: element = type
-        default:
-            throw EngineError.unsupportedQuantisation(
-                "a device-resident cache stores f16 or f32, not \(shape.storage)")
+            case .none(let type) where type == .float16 || type == .float32: element = type
+            default:
+                throw EngineError.unsupportedQuantisation(
+                    "a device-resident cache stores f16 or f32, not \(shape.storage)")
         }
-        let elements = shape.layerCount * shape.keyValueHeadCount * shape.headDimension
+        let elements =
+            shape.layerCount * shape.keyValueHeadCount * shape.headDimension
             * shape.capacity
         let planeBytes = element.byteCount(forElements: elements + Self.slack(of: shape))
         let limit = backend.capabilities.maxAllocationBytes
@@ -81,7 +82,7 @@ public final class MetalKeyValueCache: KeyValueCache {
 
     public func reset() {
         state.withLock { book in
-            for layer in 0..<shape.layerCount {
+            for layer in 0 ..< shape.layerCount {
                 book.nextSlot[layer] = 0
                 book.length[layer] = 0
                 book.evicted[layer] = 0
@@ -97,7 +98,8 @@ public final class MetalKeyValueCache: KeyValueCache {
                 return EngineError.shapeMismatch(expected: [resident], actual: [length])
             }
             let dropped = resident - length
-            book.nextSlot[layer] = (book.nextSlot[layer] + shape.capacity - dropped)
+            book.nextSlot[layer] =
+                (book.nextSlot[layer] + shape.capacity - dropped)
                 % shape.capacity
             book.length[layer] = length
             return nil

@@ -100,7 +100,7 @@ extension MILLowering {
             "conv", result: rotated, dimensions: output.milDimensions,
             arguments: [
                 ("dilations", dilations), ("groups", groups), ("pad", padding),
-                ("pad_type", padType), ("strides", strides), ("weight", kernel), ("x", x),
+                ("pad_type", padType), ("strides", strides), ("weight", kernel), ("x", x)
             ])
         let direct = emitter.symbols.temporary("\(node.output.name)_direct")
         emitter.operation(
@@ -135,13 +135,13 @@ extension MILLowering {
             bytes[element * 2 + 1] = UInt8(truncatingIfNeeded: pattern >> 8)
         }
         let half = headDimension / 2
-        for head in 0..<heads {
+        for head in 0 ..< heads {
             let base = head * block
-            for index in 0..<half {
+            for index in 0 ..< half {
                 let (first, second) =
                     switch pairing {
-                    case .halved: (index, index + half)
-                    case .interleaved: (2 * index, 2 * index + 1)
+                        case .halved: (index, index + half)
+                        case .interleaved: (2 * index, 2 * index + 1)
                     }
                 write(negative, at: base + first * headDimension + second)
                 write(positive, at: base + second * headDimension + first)

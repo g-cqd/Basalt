@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import BasaltCore
@@ -15,7 +16,7 @@ struct SchemaConstraintTests {
     private static let pieces = [
         "{", "}", "\"", ":", ",", " ", "\n", "a", "b", "ab", "score", "sc", "ore",
         "0", "1", "2", "5", "9", "12", "20", "21", "99", "-",
-        "\":", "\"a", "a\"", "12,", "\"}", "{\"", "hello", "true", "null", "[",
+        "\":", "\"a", "a\"", "12,", "\"}", "{\"", "hello", "true", "null", "["
     ]
 
     private func alphabet(extra: [String] = []) throws -> TokenAlphabet {
@@ -54,14 +55,14 @@ struct SchemaConstraintTests {
     @Test func `the shortest document the constraint allows is the object asked for`() throws {
         let alphabet = try alphabet()
         let schema = try JSONObjectSchema(
-            integerProperties: ["a", "b"], bounds: 1...20, whitespaceRun: 0)
+            integerProperties: ["a", "b"], bounds: 1 ... 20, whitespaceRun: 0)
         let emitted = try run(schema, alphabet) { $0[0] }
         #expect(text(emitted, alphabet) == "{\"a\":1,\"b\":1}")
     }
 
     @Test func `only one character opens the object`() throws {
         let alphabet = try alphabet()
-        let schema = try JSONObjectSchema(integerProperties: ["a"], bounds: 1...20)
+        let schema = try JSONObjectSchema(integerProperties: ["a"], bounds: 1 ... 20)
         let constraint = SchemaConstraint(schema: schema, alphabet: alphabet)
         let opening = Set(constraint.allowedTokens().map { alphabet.spelling(of: $0) })
         #expect(opening.contains(Array("{".utf8)))
@@ -80,7 +81,7 @@ struct SchemaConstraintTests {
         // constrained one must not be able to: an object half emitted and then
         // abandoned is exactly the failure the constraint exists to remove.
         let alphabet = try alphabet()
-        let schema = try JSONObjectSchema(integerProperties: ["a"], bounds: 1...20)
+        let schema = try JSONObjectSchema(integerProperties: ["a"], bounds: 1 ... 20)
         var constraint = SchemaConstraint(schema: schema, alphabet: alphabet)
         let control = alphabet.vocabularySize - 1
         #expect(alphabet.spelling(of: control).isEmpty)
@@ -99,7 +100,7 @@ struct SchemaConstraintTests {
         // leave the model with a committed value it cannot finish.
         let alphabet = try alphabet()
         let schema = try JSONObjectSchema(
-            integerProperties: ["a"], bounds: 1...20, whitespaceRun: 0)
+            integerProperties: ["a"], bounds: 1 ... 20, whitespaceRun: 0)
         var constraint = SchemaConstraint(schema: schema, alphabet: alphabet)
         for piece in ["{", "\"", "a", "\"", ":", "2"] {
             let token = try #require(Self.pieces.firstIndex(of: piece))
@@ -117,7 +118,7 @@ struct SchemaConstraintTests {
     @Test func `a value cannot begin with a digit no completion could rescue`() throws {
         let alphabet = try alphabet()
         let schema = try JSONObjectSchema(
-            integerProperties: ["a"], bounds: 30...40, whitespaceRun: 0)
+            integerProperties: ["a"], bounds: 30 ... 40, whitespaceRun: 0)
         var constraint = SchemaConstraint(schema: schema, alphabet: alphabet)
         for piece in ["{", "\"", "a", "\"", ":"] {
             try constraint.advance(to: try #require(Self.pieces.firstIndex(of: piece)))
@@ -135,7 +136,7 @@ struct SchemaConstraintTests {
     @Test func `every property is required and the order is the declared one`() throws {
         let alphabet = try alphabet()
         let schema = try JSONObjectSchema(
-            integerProperties: ["a", "b"], bounds: 1...9, whitespaceRun: 0)
+            integerProperties: ["a", "b"], bounds: 1 ... 9, whitespaceRun: 0)
         var constraint = SchemaConstraint(schema: schema, alphabet: alphabet)
         for piece in ["{", "\"", "a", "\"", ":", "1"] {
             try constraint.advance(to: try #require(Self.pieces.firstIndex(of: piece)))
@@ -162,7 +163,7 @@ struct SchemaConstraintTests {
         // inside such a token would then have no legal path at all.
         let alphabet = try alphabet()
         let schema = try JSONObjectSchema(
-            integerProperties: ["a"], bounds: 1...9, whitespaceRun: 0)
+            integerProperties: ["a"], bounds: 1 ... 9, whitespaceRun: 0)
         var constraint = SchemaConstraint(schema: schema, alphabet: alphabet)
         for piece in ["{\"", "a"] {
             try constraint.advance(to: try #require(Self.pieces.firstIndex(of: piece)))
@@ -179,7 +180,7 @@ struct SchemaConstraintTests {
     @Test func `whitespace is permitted where JSON permits it and is bounded`() throws {
         let alphabet = try alphabet()
         let schema = try JSONObjectSchema(
-            integerProperties: ["a"], bounds: 1...9, whitespaceRun: 2)
+            integerProperties: ["a"], bounds: 1 ... 9, whitespaceRun: 2)
         var constraint = SchemaConstraint(schema: schema, alphabet: alphabet)
         let space = try #require(Self.pieces.firstIndex(of: " "))
         try constraint.advance(to: try #require(Self.pieces.firstIndex(of: "{")))
@@ -194,7 +195,7 @@ struct SchemaConstraintTests {
     @Test func `negative values are reachable exactly when the bounds admit them`() throws {
         let alphabet = try alphabet()
         let minus = try #require(Self.pieces.firstIndex(of: "-"))
-        for (bounds, reachable) in [(-5...5, true), (1...20, false)] {
+        for (bounds, reachable) in [(-5 ... 5, true), (1 ... 20, false)] {
             let schema = try JSONObjectSchema(
                 integerProperties: ["a"], bounds: bounds, whitespaceRun: 0)
             var constraint = SchemaConstraint(schema: schema, alphabet: alphabet)
@@ -207,15 +208,15 @@ struct SchemaConstraintTests {
 
     @Test func `the mask keeps the allowed logits and flattens everything else`() throws {
         let alphabet = try alphabet()
-        let schema = try JSONObjectSchema(integerProperties: ["a"], bounds: 1...9)
+        let schema = try JSONObjectSchema(integerProperties: ["a"], bounds: 1 ... 9)
         let constraint = SchemaConstraint(schema: schema, alphabet: alphabet)
-        var logits = (0..<alphabet.vocabularySize).map { Float($0) * 0.5 - 3 }
+        var logits = (0 ..< alphabet.vocabularySize).map { Float($0) * 0.5 - 3 }
         let original = logits
         try constraint.mask(&logits)
 
         let allowed = Set(constraint.allowedTokens())
         #expect(!allowed.isEmpty)
-        for token in 0..<alphabet.vocabularySize {
+        for token in 0 ..< alphabet.vocabularySize {
             if allowed.contains(token) {
                 #expect(logits[token] == original[token], "an allowed logit was altered")
             } else {
@@ -225,7 +226,7 @@ struct SchemaConstraintTests {
         // And a masked row is still something a sampler can draw from: the
         // policy's softmax gives the forbidden tokens exactly zero mass.
         let distribution = SamplingPolicy.temperature(1).distribution(from: logits)
-        for token in 0..<alphabet.vocabularySize where !allowed.contains(token) {
+        for token in 0 ..< alphabet.vocabularySize where !allowed.contains(token) {
             #expect(distribution[token] == 0)
         }
         #expect(abs(distribution.reduce(0, +) - 1) < 1e-5)
@@ -233,7 +234,7 @@ struct SchemaConstraintTests {
 
     @Test func `a row of the wrong width is refused rather than partly masked`() throws {
         let alphabet = try alphabet()
-        let schema = try JSONObjectSchema(integerProperties: ["a"], bounds: 1...9)
+        let schema = try JSONObjectSchema(integerProperties: ["a"], bounds: 1 ... 9)
         let constraint = SchemaConstraint(schema: schema, alphabet: alphabet)
         var logits = [Float](repeating: 0, count: alphabet.vocabularySize - 1)
         #expect(throws: EngineError.self) { try constraint.mask(&logits) }
@@ -246,7 +247,7 @@ struct SchemaConstraintTests {
         // infinities that the sampler draws arbitrarily from.
         let alphabet = try TokenAlphabet(strings: [0: "{", 1: "x"], vocabularySize: 2)
         let schema = try JSONObjectSchema(
-            integerProperties: ["a"], bounds: 1...9, whitespaceRun: 0)
+            integerProperties: ["a"], bounds: 1 ... 9, whitespaceRun: 0)
         var constraint = SchemaConstraint(schema: schema, alphabet: alphabet)
         try constraint.advance(to: 0)
         #expect(constraint.allowedTokens().isEmpty)
@@ -256,16 +257,16 @@ struct SchemaConstraintTests {
 
     @Test func `a schema with a duplicate or empty key is refused at construction`() throws {
         #expect(throws: EngineError.self) {
-            try JSONObjectSchema(integerProperties: ["a", "a"], bounds: 1...9)
+            try JSONObjectSchema(integerProperties: ["a", "a"], bounds: 1 ... 9)
         }
         #expect(throws: EngineError.self) {
-            try JSONObjectSchema(integerProperties: [""], bounds: 1...9)
+            try JSONObjectSchema(integerProperties: [""], bounds: 1 ... 9)
         }
         #expect(throws: EngineError.self) {
-            try JSONObjectSchema(integerProperties: [], bounds: 1...9)
+            try JSONObjectSchema(integerProperties: [], bounds: 1 ... 9)
         }
         #expect(throws: EngineError.self) {
-            try JSONObjectSchema(integerProperties: ["needs \"escaping\""], bounds: 1...9)
+            try JSONObjectSchema(integerProperties: ["needs \"escaping\""], bounds: 1 ... 9)
         }
     }
 
@@ -274,7 +275,7 @@ struct SchemaConstraintTests {
         // domain's own 1...20 scale, every axis required.
         let alphabet = try alphabet()
         let schema = try JSONObjectSchema(
-            integerProperties: ["a", "b", "ab"], bounds: 1...20, whitespaceRun: 1)
+            integerProperties: ["a", "b", "ab"], bounds: 1 ... 20, whitespaceRun: 1)
         var generator = SeededGenerator(seed: 4)
         let emitted = try run(schema, alphabet) { allowed in
             allowed[Int(generator.next() % UInt64(allowed.count))]
@@ -291,8 +292,6 @@ struct SchemaConstraintTests {
         let data = Data(rendered.utf8)
         let decoded = try JSONDecoder().decode([String: Int].self, from: data)
         #expect(decoded.keys.sorted() == ["a", "ab", "b"])
-        #expect(decoded.values.allSatisfy { (1...20).contains($0) })
+        #expect(decoded.values.allSatisfy { (1 ... 20).contains($0) })
     }
 }
-
-import Foundation

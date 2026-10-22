@@ -27,7 +27,7 @@ extension MetalGraphBuilder {
                 bindings: [
                     queries, MetalGraphStep.Binding(.cacheKeys, at: 1),
                     MetalGraphStep.Binding(.cacheValues, at: 2),
-                    MetalGraphStep.Binding(.buffer(output), at: 3),
+                    MetalGraphStep.Binding(.buffer(output), at: 3)
                 ],
                 payload: .attention(parameters), payloadIndex: 4,
                 threadgroups: MTLSize(

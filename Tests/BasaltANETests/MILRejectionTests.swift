@@ -32,7 +32,7 @@ struct MILRejectionTests {
     // MARK: - Data types
 
     @Test(arguments: [
-        TensorDataType.float32, .bfloat16, .int32, .int8, .uint8,
+        TensorDataType.float32, .bfloat16, .int32, .int8, .uint8
     ])
     func `a livein that is not fp16 is refused`(type: TensorDataType) throws {
         let shape = try GraphFixtures.channelSequence(channels: 8, sequence: 4)
@@ -61,7 +61,7 @@ struct MILRejectionTests {
                     operation: .relu, inputs: ["x"],
                     output: GraphFixtures.value("h", shape, type: .float32)),
                 GraphNode(
-                    operation: .relu, inputs: ["h"], output: GraphFixtures.value("y", shape)),
+                    operation: .relu, inputs: ["h"], output: GraphFixtures.value("y", shape))
             ])
         #expect(reason { try MILLowering.lower(graph) }?.contains("every edge") == true)
     }
@@ -165,7 +165,7 @@ struct MILRejectionTests {
             name: "rope",
             inputs: [
                 GraphFixtures.value("x", wide), GraphFixtures.value("rcos", narrow),
-                GraphFixtures.value("rsin", wide),
+                GraphFixtures.value("rsin", wide)
             ],
             outputs: [GraphFixtures.value("y", wide)],
             nodes: [

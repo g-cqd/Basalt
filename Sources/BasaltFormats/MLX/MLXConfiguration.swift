@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 
 struct MLXConfiguration: Sendable {
     private struct Payload: Decodable, Sendable {
@@ -122,9 +122,9 @@ struct MLXConfiguration: Sendable {
 
     private static func activation(_ name: String?) -> ActivationFunction {
         switch name {
-        case "gelu": .gelu
-        case "gelu_pytorch_tanh", "gelu_new": .geluTanh
-        default: .silu
+            case "gelu": .gelu
+            case "gelu_pytorch_tanh", "gelu_new": .geluTanh
+            default: .silu
         }
     }
 

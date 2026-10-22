@@ -29,6 +29,6 @@ struct TokenPieces: Sendable {
     /// An id outside the vocabulary appends nothing: a sampler producing one is a bug elsewhere, and a replacement character would hide that bug in the model's output instead of surfacing it.
     func appendBytes(of identifier: Int, to bytes: inout [UInt8]) {
         guard identifier >= 0, identifier < count else { return }
-        bytes.append(contentsOf: storage[bounds[identifier]..<bounds[identifier + 1]])
+        bytes.append(contentsOf: storage[bounds[identifier] ..< bounds[identifier + 1]])
     }
 }

@@ -161,12 +161,12 @@ struct MetalGraphBuilder {
         for step in steps {
             let offset = table.append(step.payload)
             switch step.payload {
-            case .append, .attention:
-                guard let layer = step.layer else { continue }
-                dynamic.append(
-                    MetalCompiledGraph.DynamicPayload(
-                        offset: offset, payload: step.payload, layer: layer))
-            default: continue
+                case .append, .attention:
+                    guard let layer = step.layer else { continue }
+                    dynamic.append(
+                        MetalCompiledGraph.DynamicPayload(
+                            offset: offset, payload: step.payload, layer: layer))
+                default: continue
             }
         }
         guard let constants = context.copiedBuffer(Data(table.bytes)) else {
@@ -199,7 +199,7 @@ struct MetalGraphBuilder {
                 !stepWrites.isDisjoint(with: reads) || !stepWrites.isDisjoint(with: writes)
                 || !stepReads.isDisjoint(with: writes)
             if conflicts, index > start {
-                groups.append(start..<index)
+                groups.append(start ..< index)
                 start = index
                 reads = []
                 writes = []
@@ -207,7 +207,7 @@ struct MetalGraphBuilder {
             reads.formUnion(stepReads)
             writes.formUnion(stepWrites)
         }
-        if start < steps.count { groups.append(start..<steps.count) }
+        if start < steps.count { groups.append(start ..< steps.count) }
         return groups
     }
 

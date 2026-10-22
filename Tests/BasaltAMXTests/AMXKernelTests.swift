@@ -46,11 +46,11 @@ struct AMXKernelTests {
         #expect(status == 0)
 
         var worst = 0.0
-        for row in 0..<m {
-            for column in 0..<n {
+        for row in 0 ..< m {
+            for column in 0 ..< n {
                 var exact = 0.0
                 var magnitude = 0.0
-                for step in 0..<k {
+                for step in 0 ..< k {
                     let term = Double(a[row * k + step]) * Double(b[step * n + column])
                     exact += term
                     magnitude += abs(term)
@@ -80,8 +80,8 @@ struct AMXKernelTests {
         // `b` is k rows of n; `w` is the same values as n rows of k.
         let b = Self.half(count: k * n, seed: 9)
         var w = [Float16](repeating: 0, count: n * k)
-        for column in 0..<n {
-            for step in 0..<k { w[column * k + step] = b[step * n + column] }
+        for column in 0 ..< n {
+            for step in 0 ..< k { w[column * k + step] = b[step * n + column] }
         }
         let straight = try Self.multiply(a, b, m: m, n: n, k: k, transposed: false)
         let transposed = try Self.multiply(a, w, m: m, n: n, k: k, transposed: true)
@@ -107,11 +107,12 @@ struct AMXKernelTests {
         let (m, n, k) = (65, 130, 200)
         let a = Self.half(count: m * k, seed: 31)
         let weights = try AMXFixtures.tensor(rows: n, columns: k, seed: 37, name: "w")
-        let w = (0..<(n * k)).map { index -> Float16 in
-            let low = UInt16(weights.bytes[weights.bytes.startIndex + index * 2])
-            let high = UInt16(weights.bytes[weights.bytes.startIndex + index * 2 + 1])
-            return Float16(bitPattern: low | (high << 8))
-        }
+        let w = (0 ..< (n * k))
+            .map { index -> Float16 in
+                let low = UInt16(weights.bytes[weights.bytes.startIndex + index * 2])
+                let high = UInt16(weights.bytes[weights.bytes.startIndex + index * 2 + 1])
+                return Float16(bitPattern: low | (high << 8))
+            }
         let perCall = try Self.multiply(a, w, m: m, n: n, k: k, transposed: true)
 
         let panels = try #require(PackedPanels(weights: weights, columns: n, inner: k))
@@ -154,7 +155,7 @@ struct AMXKernelTests {
     /// handler, so "does not race" is the other one.
     @Test func `the SIGILL probe is idempotent and safe to call concurrently`() async {
         let answers = await withTaskGroup(of: Bool.self) { group in
-            for _ in 0..<16 { group.addTask { camx_available() } }
+            for _ in 0 ..< 16 { group.addTask { camx_available() } }
             var seen: [Bool] = []
             for await answer in group { seen.append(answer) }
             return seen
@@ -167,7 +168,7 @@ struct AMXKernelTests {
 
     /// Deterministic fp16 values on a multiple of 1/8, mixed sign.
     static func half(count: Int, seed: Int) -> [Float16] {
-        (0..<count).map { Float16(Double(($0 &* 7 &+ seed &* 13) % 17 - 8) / 8) }
+        (0 ..< count).map { Float16(Double(($0 &* 7 &+ seed &* 13) % 17 - 8) / 8) }
     }
 
     /// `C = A · B` or `C = A · Bᵀ` through the C entry points.

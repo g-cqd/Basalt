@@ -1,10 +1,10 @@
 import BasaltBackends
 import BasaltCore
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BasaltMetal
-import Synchronization
 
 /// A whole decode step compiled into one region, against the same step run one
 /// operation at a time through ``ReferenceBackend``.
@@ -37,12 +37,12 @@ struct MetalDecodeGraphTests {
     /// Builds the same model twice: once over the oracle alone, once over the
     /// GPU with its decode step compiled.
     ///
-    /// - Parameter prefillWidth: the prompt width to compile a batched region
-    ///   for, so that the comparison below exercises the compiled *prefill* path
-    ///   as well as the compiled decode one. Every caller passes the same number
-    ///   it later hands ``compare(_:prefill:decode:tolerance:)``, because a
-    ///   region is compiled for a width and a mismatch would silently fall back
-    ///   to the per-operation path and test nothing.
+    /// `prefillWidth`: the prompt width to compile a batched region
+    /// for, so that the comparison below exercises the compiled *prefill* path
+    /// as well as the compiled decode one. Every caller passes the same number
+    /// it later hands ``compare(_:prefill:decode:tolerance:)``, because a
+    /// region is compiled for a width and a mismatch would silently fall back
+    /// to the per-operation path and test nothing.
     private func setup(
         backend: MetalBackend, storage: QuantisationScheme, layers: Int = 3, heads: Int = 6,
         keyValueHeads: Int = 2, headDimension: Int = 6, feedForward: Int = 14,
@@ -92,11 +92,12 @@ struct MetalDecodeGraphTests {
         _ setup: Setup, prefill: Int, decode: Int, tolerance: Float
     ) throws -> (worst: Float, tokens: [Int]) {
         var state: UInt64 = 0x9E37_79B9_7F4A_7C15
-        let prompt = (0..<prefill).map { _ -> Int in
-            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            return Int(state >> 40) % setup.vocabulary
-        }
-        let positions = Array(0..<prefill)
+        let prompt = (0 ..< prefill)
+            .map { _ -> Int in
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                return Int(state >> 40) % setup.vocabulary
+            }
+        let positions = Array(0 ..< prefill)
         let expectedPrefill = try setup.reference.logitsOfLastPosition(
             tokens: prompt, positions: positions, cache: setup.hostCache)
         let producedPrefill = try setup.compiled.logitsOfLastPosition(
@@ -116,7 +117,7 @@ struct MetalDecodeGraphTests {
         try account(expectedPrefill, producedPrefill, step: "prefill")
 
         var tokens = [SamplingPolicy.argmax(expectedPrefill)]
-        for step in 1..<Swift.max(decode, 2) {
+        for step in 1 ..< Swift.max(decode, 2) {
             let position = prefill + step - 1
             let expected = try setup.reference.logitsOfLastPosition(
                 tokens: [tokens[step - 1]], positions: [position], cache: setup.hostCache)
@@ -292,7 +293,7 @@ struct MetalDecodeGraphTests {
         #expect(plan.fallbackNodes.isEmpty, "nodes left to the per-operation path")
         #expect(plan.regions.count == 1, "the step splits into \(plan.regions.count) regions")
         #expect(plan.dispatchCount == 1, "one submission per token is the whole point")
-        #expect(plan.regions.first?.nodes == 0..<graph.nodes.count)
+        #expect(plan.regions.first?.nodes == 0 ..< graph.nodes.count)
         // Sixteen nodes a block for the llama shape, plus the final
         // normalisation and the head.
         #expect(graph.nodes.count == 3 * 16 + 2)
@@ -337,7 +338,7 @@ struct MetalDecodeGraphTests {
         // Eleven a block since the combine folded into the registered split's
         // one-chunk epilogue; twelve before it, and the head.
         #expect((compiled as? MetalCompiledGraph)?.stepCount == 3 * 11 + 1)
-        #expect(compiled.coveredNodes == 0..<graph.nodes.count)
+        #expect(compiled.coveredNodes == 0 ..< graph.nodes.count)
     }
 
     @Test

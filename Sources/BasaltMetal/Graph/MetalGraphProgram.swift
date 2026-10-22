@@ -44,11 +44,11 @@ struct MetalGraphProgram: Sendable {
             // Set before the emit — a pooled buffer may only go to a value whose level is past its last reader's, and allocation is judged against this.
             builder.level = index < builder.nodeLevels.count ? builder.nodeLevels[index] : 0
             switch fusion.actions[index] {
-            case .folded: break
-            case .emit: try builder.emit(node)
-            case .fused(let fold):
-                try builder.emit(
-                    node, fold: fold.kind, absorbing: fold.absorbed.map { graph.nodes[$0] })
+                case .folded: break
+                case .emit: try builder.emit(node)
+                case .fused(let fold):
+                    try builder.emit(
+                        node, fold: fold.kind, absorbing: fold.absorbed.map { graph.nodes[$0] })
             }
             // After the emit, never before — a buffer returned first could be handed straight back as this node's own output, aliasing an operand it's still reading.
             builder.recycle(after: index)

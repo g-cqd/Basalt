@@ -30,6 +30,6 @@ public struct MappedFile: Sendable {
                 available: byteCount)
         }
         let start = bytes.startIndex + offset
-        return bytes[start..<(start + count)]
+        return bytes[start ..< (start + count)]
     }
 }

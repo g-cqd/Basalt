@@ -35,7 +35,7 @@ struct ArchitectureSupportTests {
     @Test(
         arguments: [
             ("blk.0.ffn_gate_inp.weight", "mixture-of-experts routing"),
-            ("blk.0.attn_norm.bias", "layer normalisation with a bias"),
+            ("blk.0.attn_norm.bias", "layer normalisation with a bias")
         ])
     func `a tensor this runtime would ignore is a refusal`(
         tensor: String, feature: String
@@ -55,7 +55,7 @@ struct ArchitectureSupportTests {
             "blk.0.post_ffw_norm.weight", "model.layers.0.post_feedforward_layernorm.weight",
             "blk.1.attn_q.bias", "blk.0.attn_output.bias", "blk.0.ffn_up.bias",
             "model.layers.0.self_attn.k_proj.bias", "model.layers.1.mlp.down_proj.bias",
-            "blk.0.attn_q_norm.weight", "model.layers.0.self_attn.k_norm.weight",
+            "blk.0.attn_q_norm.weight", "model.layers.0.self_attn.k_norm.weight"
         ])
     func `a term the block now computes is run rather than refused`(tensor: String) throws {
         // The refusals these replace were never about the tensor being
@@ -91,7 +91,7 @@ struct ArchitectureSupportTests {
         let weights = try SyntheticWeights.llama(
             contextLength: 32768,
             metadata: [
-                ("sliding_window", .integer(4096)), ("use_sliding_window", .boolean(false)),
+                ("sliding_window", .integer(4096)), ("use_sliding_window", .boolean(false))
             ])
         #expect(refusal(weights) == nil)
     }
@@ -114,7 +114,7 @@ struct ArchitectureSupportTests {
         // checkpoint.
         let both = try SyntheticWeights.llama(
             metadata: [
-                ("final_logit_softcapping", .float(30)), ("attn_logit_softcapping", .float(50)),
+                ("final_logit_softcapping", .float(30)), ("attn_logit_softcapping", .float(50))
             ])
         #expect(refusal(both) == nil)
         let sut = try ArchitectureSupport(of: both)
@@ -138,7 +138,7 @@ struct ArchitectureSupportTests {
 
     @Test(
         arguments: [
-            ("attention_bias", "attention bias"), ("mlp_bias", "feed-forward bias"),
+            ("attention_bias", "attention bias"), ("mlp_bias", "feed-forward bias")
         ])
     func `a bias the header promises and no block carries is refused`(
         key: String, feature: String
@@ -231,10 +231,10 @@ struct ArchitectureSupportTests {
     static func postNormalised(layers: Int = 2) throws -> ModelWeights {
         var absent: Set<String> = []
         var present: [String] = []
-        for layer in 0..<layers {
+        for layer in 0 ..< layers {
             absent.formUnion(["blk.\(layer).attn_norm.weight", "blk.\(layer).ffn_norm.weight"])
             present += [
-                "blk.\(layer).post_attention_norm.weight", "blk.\(layer).post_ffw_norm.weight",
+                "blk.\(layer).post_attention_norm.weight", "blk.\(layer).post_ffw_norm.weight"
             ]
         }
         return try SyntheticWeights.llama(
@@ -246,7 +246,7 @@ struct ArchitectureSupportTests {
     /// after them. Not a placement this runtime lacks; a missing term.
     static func unnormalised(layers: Int = 2) throws -> ModelWeights {
         var absent: Set<String> = []
-        for layer in 0..<layers {
+        for layer in 0 ..< layers {
             absent.formUnion(["blk.\(layer).attn_norm.weight", "blk.\(layer).ffn_norm.weight"])
         }
         return try SyntheticWeights.llama(
@@ -299,7 +299,7 @@ struct ArchitectureSupportTests {
         let weights = try SyntheticWeights.llama(
             architecture: "gemma3",
             extraTensors: [
-                "blk.0.post_attention_norm.weight", "blk.0.post_ffw_norm.weight",
+                "blk.0.post_attention_norm.weight", "blk.0.post_ffw_norm.weight"
             ])
         #expect(refusal(weights) == nil)
     }
@@ -308,7 +308,7 @@ struct ArchitectureSupportTests {
 
     @Test(
         arguments: [
-            "blk.0.ffn_gate.weight", "blk.1.attn_output.weight",
+            "blk.0.ffn_gate.weight", "blk.1.attn_output.weight"
         ])
     func `a tensor a block will read and the file lacks is refused at the gate`(
         tensor: String
@@ -376,8 +376,7 @@ struct ArchitectureSupportTests {
     /// same expression that throws it proves only that the expression is
     /// itself.
     private static func provocations() throws -> [(feature: String, weights: ModelWeights)] {
-        func scheme(_ name: String, _ extra: [(String, MetadataValue)] = []) throws -> ModelWeights
-        {
+        func scheme(_ name: String, _ extra: [(String, MetadataValue)] = []) throws -> ModelWeights {
             try SyntheticWeights.llama(
                 metadata: [("llama.rope.scaling.type", .string(name))] + extra)
         }
@@ -457,7 +456,7 @@ struct ArchitectureSupportTests {
             ("longrope RoPE scaling", try scheme("longrope")),
             ("su RoPE scaling", try scheme("su")),
             ("dynamic RoPE scaling", try scheme("dynamic")),
-            ("mrope RoPE scaling", try scheme("mrope")),
+            ("mrope RoPE scaling", try scheme("mrope"))
         ]
     }
 

@@ -1,4 +1,5 @@
 import Testing
+
 import func Foundation.logf
 import func Foundation.powf
 
@@ -13,9 +14,10 @@ import func Foundation.powf
 struct RotaryScalingTests {
     /// The unscaled series, written out independently of the implementation.
     private func baseline(headDimension: Int, theta: Float) -> [Float] {
-        (0..<(headDimension / 2)).map {
-            1 / powf(theta, Float(2 * $0) / Float(headDimension))
-        }
+        (0 ..< (headDimension / 2))
+            .map {
+                1 / powf(theta, Float(2 * $0) / Float(headDimension))
+            }
     }
 
     @Test func `an unscaled model gets the series it was trained with`() {
@@ -33,7 +35,7 @@ struct RotaryScalingTests {
         let base = baseline(headDimension: 32, theta: 10000)
         let sut = RotaryScaling.linear(factor: 4)
             .inverseFrequencies(headDimension: 32, theta: 10000)
-        for pair in 0..<base.count {
+        for pair in 0 ..< base.count {
             #expect(sut[pair] == base[pair] / 4)
         }
     }
@@ -55,16 +57,17 @@ struct RotaryScalingTests {
         #expect(abs(sut[63] - base[63] / 32) < 1e-12)
         // And in between the ramp is monotone in the same direction as the
         // series, so nothing crosses over.
-        for pair in 1..<sut.count {
+        for pair in 1 ..< sut.count {
             #expect(sut[pair] <= sut[pair - 1])
             #expect(sut[pair] <= base[pair])
             #expect(sut[pair] >= base[pair] / 32)
         }
         // Non-vacuity: the band actually contains components, or this test is
         // only checking the two endpoints.
-        let interpolated = (0..<sut.count).filter {
-            sut[$0] != base[$0] && abs(sut[$0] - base[$0] / 32) > 1e-12
-        }
+        let interpolated = (0 ..< sut.count)
+            .filter {
+                sut[$0] != base[$0] && abs(sut[$0] - base[$0] / 32) > 1e-12
+            }
         #expect(!interpolated.isEmpty, "no component fell in the smoothing band")
     }
 
@@ -85,7 +88,7 @@ struct RotaryScalingTests {
 
         let base = baseline(headDimension: headDimension, theta: theta)
         var multipliers = [Float](repeating: 1, count: base.count)
-        for pair in 0..<base.count {
+        for pair in 0 ..< base.count {
             let wavelength = 2 * Float.pi / base[pair]
             if wavelength < trained / high {
                 multipliers[pair] = 1
@@ -97,12 +100,14 @@ struct RotaryScalingTests {
             }
         }
 
-        let closedForm = RotaryScaling.llama3(
-            factor: factor, lowFrequencyFactor: low, highFrequencyFactor: high,
-            originalContextLength: Int(trained)
-        ).inverseFrequencies(headDimension: headDimension, theta: theta)
+        let closedForm =
+            RotaryScaling.llama3(
+                factor: factor, lowFrequencyFactor: low, highFrequencyFactor: high,
+                originalContextLength: Int(trained)
+            )
+            .inverseFrequencies(headDimension: headDimension, theta: theta)
 
-        for pair in 0..<base.count {
+        for pair in 0 ..< base.count {
             let viaMultiplier = base[pair] / multipliers[pair]
             #expect(
                 abs(closedForm[pair] - viaMultiplier) <= 1e-6 * abs(viaMultiplier),
@@ -112,8 +117,7 @@ struct RotaryScalingTests {
 
     // MARK: - YaRN
 
-    @Test func `yarn leaves a fast enough component alone and stretches one that turns too slowly`()
-    {
+    @Test func `yarn leaves a fast enough component alone and stretches one that turns too slowly`() {
         // The convention, stated the way the paper states it rather than the
         // way the code computes it. A component is measured by how many turns
         // it completes inside the *trained* window: more than `beta_fast` and
@@ -126,15 +130,17 @@ struct RotaryScalingTests {
         let trained = 32768
         let theta: Float = 1_000_000
         let headDimension = 128
-        let sut = RotaryScaling.yarn(
-            factor: factor, originalContextLength: trained, betaFast: 32, betaSlow: 1,
-            attentionFactor: nil
-        ).inverseFrequencies(headDimension: headDimension, theta: theta)
+        let sut =
+            RotaryScaling.yarn(
+                factor: factor, originalContextLength: trained, betaFast: 32, betaSlow: 1,
+                attentionFactor: nil
+            )
+            .inverseFrequencies(headDimension: headDimension, theta: theta)
         let base = baseline(headDimension: headDimension, theta: theta)
 
         var untouched = 0
         var stretched = 0
-        for pair in 0..<base.count {
+        for pair in 0 ..< base.count {
             let rotations = Float(trained) / (2 * Float.pi / base[pair])
             if rotations > 32 {
                 #expect(sut[pair] == base[pair], "pair \(pair) turns \(rotations) times and moved")
@@ -165,10 +171,12 @@ struct RotaryScalingTests {
         let trained = 131_072
         let theta: Float = 10_000
         let headDimension = 128
-        let sut = RotaryScaling.yarn(
-            factor: factor, originalContextLength: trained, betaFast: 32, betaSlow: 1,
-            attentionFactor: nil
-        ).inverseFrequencies(headDimension: headDimension, theta: theta)
+        let sut =
+            RotaryScaling.yarn(
+                factor: factor, originalContextLength: trained, betaFast: 32, betaSlow: 1,
+                attentionFactor: nil
+            )
+            .inverseFrequencies(headDimension: headDimension, theta: theta)
         let base = baseline(headDimension: headDimension, theta: theta)
 
         func correction(_ rotations: Float) -> Float {
@@ -219,7 +227,8 @@ struct RotaryScalingTests {
             RotaryScaling.llama3(
                 factor: 32, lowFrequencyFactor: 1, highFrequencyFactor: 4,
                 originalContextLength: 8192
-            ).attentionScale == 1)
+            )
+            .attentionScale == 1)
     }
 
     @Test func `the factor the case carries is the whole root, and reaches the logits squared`() {
@@ -254,7 +263,7 @@ struct RotaryScalingTests {
                 ("llama.rope.scaling.type", .string("yarn")),
                 ("llama.rope.scaling.factor", .float(4)),
                 ("llama.rope.scaling.original_context_length", .integer(8192)),
-                ("llama.rope.scaling.attn_factor", .float(1)),
+                ("llama.rope.scaling.attn_factor", .float(1))
             ]), family: "llama")
         #expect(
             abs(gguf.attentionScale - fit * fit) <= 1e-5 * fit * fit,
@@ -265,7 +274,7 @@ struct RotaryScalingTests {
                 ("llama.rope.scaling.type", .string("yarn")),
                 ("llama.rope.scaling.factor", .float(4)),
                 ("llama.rope.scaling.original_context_length", .integer(8192)),
-                ("llama.rope.scaling.attn_factor", .float(0.8)),
+                ("llama.rope.scaling.attn_factor", .float(0.8))
             ]), family: "llama")
         let expected = 0.8 * fit
         #expect(abs(scaled.attentionScale - expected * expected) <= 1e-5 * expected * expected)
@@ -276,7 +285,7 @@ struct RotaryScalingTests {
                 ("rope_scaling.rope_type", .string("yarn")),
                 ("rope_scaling.factor", .float(4)),
                 ("rope_scaling.original_max_position_embeddings", .integer(8192)),
-                ("rope_scaling.attention_factor", .float(1)),
+                ("rope_scaling.attention_factor", .float(1))
             ]), family: "llama")
         #expect(huggingFace.attentionScale == 1)
     }
@@ -295,7 +304,7 @@ struct RotaryScalingTests {
             ("rope_scaling.factor", .float(32)),
             ("rope_scaling.high_freq_factor", .float(4)),
             ("rope_scaling.low_freq_factor", .float(1)),
-            ("rope_scaling.original_max_position_embeddings", .integer(8192)),
+            ("rope_scaling.original_max_position_embeddings", .integer(8192))
         ])
         let sut = try RotaryScaling(metadata: metadata, family: "llama")
         #expect(
@@ -308,7 +317,7 @@ struct RotaryScalingTests {
     @Test func `GGUF's namespaced linear factor is read under the family prefix`() throws {
         let metadata = ModelMetadata([
             ("llama.rope.scaling.type", .string("linear")),
-            ("llama.rope.scaling.factor", .float(8)),
+            ("llama.rope.scaling.factor", .float(8))
         ])
         #expect(try RotaryScaling(metadata: metadata, family: "llama") == .linear(factor: 8))
     }
@@ -317,7 +326,7 @@ struct RotaryScalingTests {
     func `a scheme the forward pass cannot express is refused by name`(scheme: String) throws {
         let metadata = ModelMetadata([
             ("llama.rope.scaling.type", .string(scheme)),
-            ("llama.rope.scaling.factor", .float(4)),
+            ("llama.rope.scaling.factor", .float(4))
         ])
         #expect(throws: EngineError.self) {
             try RotaryScaling(metadata: metadata, family: "llama")
@@ -341,7 +350,7 @@ struct RotaryScalingTests {
             ("rope_scaling.original_max_position_embeddings", .integer(32768)),
             ("rope_scaling.beta_fast", .float(16)),
             ("rope_scaling.beta_slow", .float(2)),
-            ("rope_scaling.attention_factor", .float(1.25)),
+            ("rope_scaling.attention_factor", .float(1.25))
         ])
         #expect(
             try RotaryScaling(metadata: metadata, family: "qwen2")
@@ -361,7 +370,7 @@ struct RotaryScalingTests {
         let metadata = ModelMetadata([
             ("llama.rope.scaling.type", .string("yarn")),
             ("llama.rope.scaling.factor", .float(2)),
-            ("llama.rope.scaling.original_context_length", .integer(8192)),
+            ("llama.rope.scaling.original_context_length", .integer(8192))
         ])
         #expect(
             try RotaryScaling(metadata: metadata, family: "llama")
@@ -372,7 +381,7 @@ struct RotaryScalingTests {
 
     @Test func `yarn without the window it was trained on is refused rather than assumed`() throws {
         let metadata = ModelMetadata([
-            ("rope_scaling.rope_type", .string("yarn")), ("rope_scaling.factor", .float(4)),
+            ("rope_scaling.rope_type", .string("yarn")), ("rope_scaling.factor", .float(4))
         ])
         do {
             _ = try RotaryScaling(metadata: metadata, family: "llama")
@@ -392,7 +401,7 @@ struct RotaryScalingTests {
         // a model that has quietly lost its sense of distance.
         let metadata = ModelMetadata([
             ("rope_scaling.rope_type", .string("llama3")),
-            ("rope_scaling.factor", .float(32)),
+            ("rope_scaling.factor", .float(32))
         ])
         #expect(throws: EngineError.self) {
             try RotaryScaling(metadata: metadata, family: "llama")

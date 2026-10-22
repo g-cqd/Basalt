@@ -34,7 +34,7 @@ extension MetalCompiledGraph {
             Self.resources(writtenBy: group, in: program, residency: residency)
         }
         var best = [Double](repeating: .infinity, count: orderings.count)
-        for pass in 0..<(passes + warm) {
+        for pass in 0 ..< (passes + warm) {
             for (arm, ordering) in orderings.enumerated() {
                 guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
                     let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
@@ -48,12 +48,12 @@ extension MetalCompiledGraph {
                     }
                     guard position + 1 < cut.count else { continue }
                     switch ordering {
-                    case .scoped, .emitted: encoder.memoryBarrier(scope: .buffers)
-                    case .resources:
-                        if !written[position].isEmpty {
-                            encoder.memoryBarrier(resources: written[position])
-                        }
-                    case .none: break
+                        case .scoped, .emitted: encoder.memoryBarrier(scope: .buffers)
+                        case .resources:
+                            if !written[position].isEmpty {
+                                encoder.memoryBarrier(resources: written[position])
+                            }
+                        case .none: break
                     }
                 }
                 encoder.endEncoding()
@@ -84,14 +84,14 @@ extension MetalCompiledGraph {
         let residency = Residency(cache)
         let groups = program.groups
         var best = [Double](repeating: .infinity, count: dropping.count)
-        for pass in 0..<(passes + warm) {
+        for pass in 0 ..< (passes + warm) {
             for (arm, omitted) in dropping.enumerated() {
                 guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
                     let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
                 else {
                     throw refusal("the queue refused a command encoder for a probe")
                 }
-                for repetition in 0..<Swift.max(repeats, 1) {
+                for repetition in 0 ..< Swift.max(repeats, 1) {
                     for (position, group) in groups.enumerated() {
                         for index in group {
                             encode(index, on: encoder, residency: residency, using: complete)
@@ -138,13 +138,13 @@ extension MetalCompiledGraph {
         let residency = Residency(cache)
         var seconds: [Double] = []
         seconds.reserveCapacity(iterations)
-        for _ in 0..<iterations {
+        for _ in 0 ..< iterations {
             guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
                 let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
             else {
                 throw refusal("the queue refused a command encoder for a probe")
             }
-            for repetition in 0..<repeats {
+            for repetition in 0 ..< repeats {
                 for (position, run) in runs.enumerated() {
                     for index in run {
                         encode(index, on: encoder, residency: residency, using: complete)
@@ -170,7 +170,7 @@ extension MetalCompiledGraph {
         passes: Int = 9, warm: Int = 2
     ) throws(EngineError) -> [Double] {
         var best = [Double](repeating: .infinity, count: arms.count)
-        for pass in 0..<(passes + warm) {
+        for pass in 0 ..< (passes + warm) {
             for (index, arm) in arms.enumerated() {
                 let seconds = try arm.region.probeStepsSeconds(
                     arm.region.program.steps.indices, cache: arm.cache, iterations: 1,
@@ -190,9 +190,9 @@ extension MetalCompiledGraph {
         for index in group {
             for source in program.steps[index].writes where seen.insert(source).inserted {
                 switch source {
-                case .buffer(let slot): found.append(program.buffers[slot].buffer)
-                case .cacheKeys: if let keys = residency.keys { found.append(keys) }
-                case .cacheValues: if let values = residency.values { found.append(values) }
+                    case .buffer(let slot): found.append(program.buffers[slot].buffer)
+                    case .cacheKeys: if let keys = residency.keys { found.append(keys) }
+                    case .cacheValues: if let values = residency.values { found.append(values) }
                 }
             }
         }
@@ -220,7 +220,7 @@ extension MetalCompiledGraph {
 
         var total = 0.0
         let residency = Residency(cache)
-        for _ in 0..<iterations {
+        for _ in 0 ..< iterations {
             guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
                 let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
             else {
@@ -259,7 +259,7 @@ extension MetalCompiledGraph {
             grouped
             ? program.groups.map { $0.filter(held.contains) }.filter { !$0.isEmpty } : [kept]
         var best = Double.infinity
-        for _ in 0..<iterations {
+        for _ in 0 ..< iterations {
             guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
                 let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
             else {
@@ -285,7 +285,7 @@ extension MetalCompiledGraph {
     /// Minimum device seconds for an empty submission; `gpuEndTime - gpuStartTime` is nonzero even for an empty command buffer, so callers subtract this floor.
     func probeEmptySeconds(iterations: Int = 32) throws(EngineError) -> Double {
         var best = Double.infinity
-        for _ in 0..<iterations {
+        for _ in 0 ..< iterations {
             guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
                 let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
             else {

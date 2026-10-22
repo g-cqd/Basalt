@@ -11,8 +11,8 @@ struct MetalGraphStep: Sendable {
 
         var isSplitReduction: Bool {
             switch self {
-            case .attentionSplit: true
-            default: false
+                case .attentionSplit: true
+                default: false
             }
         }
     }
@@ -115,14 +115,14 @@ struct MetalGraphStep: Sendable {
 
     var category: Category {
         switch payload {
-        case .gemv: .gemv
-        case .gemm: .gemm
-        case .norm: .normalisation
-        case .rope: .rotation
-        case .elementwise: .elementwise
-        case .append: .cacheAppend
-        case .attention: .attention
-        case .argmax, .gather: .sampling
+            case .gemv: .gemv
+            case .gemm: .gemm
+            case .norm: .normalisation
+            case .rope: .rotation
+            case .elementwise: .elementwise
+            case .append: .cacheAppend
+            case .attention: .attention
+            case .argmax, .gather: .sampling
         }
     }
 

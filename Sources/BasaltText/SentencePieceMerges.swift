@@ -28,7 +28,7 @@ enum SentencePieceMerges {
             }
             // Within one built piece, operand ids order the merges, and the position after that ordering makes the final comparator total, so the result doesn't depend on whether sort is stable.
             candidates[start...].sort { ($0.left, $0.right) < ($1.left, $1.right) }
-            for offset in start..<candidates.count { candidates[offset].rank = offset - start }
+            for offset in start ..< candidates.count { candidates[offset].rank = offset - start }
         }
 
         // Best score first, ties by built-piece id: ascending id is ascending frequency order in every SentencePiece vocabulary, and the only ordering available when a converter has flattened all scores to zero.

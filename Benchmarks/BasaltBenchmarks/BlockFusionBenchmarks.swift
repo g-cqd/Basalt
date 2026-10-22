@@ -39,7 +39,7 @@ enum WholeTransformerBlock {
 
     static func weight(_ name: String, _ count: Int, seed: Int) throws -> TensorView {
         var bytes = Data(capacity: count * 2)
-        for index in 0..<count {
+        for index in 0 ..< count {
             let value = Float16(Double((index &* 7 &+ seed &* 13) % 9 - 4) / 8)
             bytes.append(UInt8(truncatingIfNeeded: value.bitPattern))
             bytes.append(UInt8(truncatingIfNeeded: value.bitPattern >> 8))
@@ -56,7 +56,7 @@ enum WholeTransformerBlock {
             "ffn_norm.weight": try weight("ffn_norm.weight", channels, seed: 1),
             "ffn_gate.weight": try weight("ffn_gate.weight", hidden * channels, seed: 2),
             "ffn_up.weight": try weight("ffn_up.weight", hidden * channels, seed: 3),
-            "ffn_down.weight": try weight("ffn_down.weight", channels * hidden, seed: 4),
+            "ffn_down.weight": try weight("ffn_down.weight", channels * hidden, seed: 4)
         ]
         for (offset, projection) in ["q", "k", "v", "output"].enumerated() {
             constants["attn_\(projection).weight"] = try weight(
@@ -89,13 +89,14 @@ enum WholeTransformerBlock {
     /// The two rotary embeddings.
     static func rotaryNodes(channels: Int, sequence: Int) throws -> [GraphNode] {
         let wide = try TensorShape([sequence, 1, channels, 1])
-        return ["q", "k"].map { projection in
-            GraphNode(
-                operation: .rope, inputs: [projection, "rcos", "rsin"],
-                output: value("\(projection)r", wide),
-                attributes: GraphAttributes(
-                    theta: 10000, pairing: .halved, headDimension: channels))
-        }
+        return ["q", "k"]
+            .map { projection in
+                GraphNode(
+                    operation: .rope, inputs: [projection, "rcos", "rsin"],
+                    output: value("\(projection)r", wide),
+                    attributes: GraphAttributes(
+                        theta: 10000, pairing: .halved, headDimension: channels))
+            }
     }
 
     /// Everything after the rotary embeddings: the attention core, the output
@@ -128,7 +129,7 @@ enum WholeTransformerBlock {
                 operation: .multiply, inputs: ["activated", "up"], output: value("gated", inner)),
             GraphNode(
                 operation: .matmul, inputs: ["gated", "ffn_down.weight"], output: value("down", wide)),
-            GraphNode(operation: .add, inputs: ["h", "down"], output: value("block_out", wide)),
+            GraphNode(operation: .add, inputs: ["h", "down"], output: value("block_out", wide))
         ]
     }
 
@@ -170,7 +171,7 @@ enum WholeTransformerBlock {
         return ComputeGraph(
             name: "block.post",
             inputs: [
-                value("x", wide), value("qr", wide), value("kr", wide), value("v", wide),
+                value("x", wide), value("qr", wide), value("kr", wide), value("v", wide)
             ],
             outputs: [value("block_out", wide)],
             constants: constants,

@@ -34,9 +34,9 @@ struct KeyValueCacheTruncationTests {
         var tensor = MutableTensor(
             dataType: .float32, shape: try TensorShape([width, tokenCount]))
         tensor.withMutableSpan(of: Float.self) { destination in
-            for token in 0..<tokenCount {
-                for head in 0..<shape.keyValueHeadCount {
-                    for element in 0..<shape.headDimension {
+            for token in 0 ..< tokenCount {
+                for head in 0 ..< shape.keyValueHeadCount {
+                    for element in 0 ..< shape.headDimension {
                         destination[token * width + head * shape.headDimension + element] =
                             base + Float(token) * 100 + Float(head) * 10 + Float(element)
                     }
@@ -78,7 +78,7 @@ struct KeyValueCacheTruncationTests {
         _ cache: some KeyValueCache, shape: KeyValueCacheShape, count: Int, layer: Int = 0,
         from first: Int = 0
     ) throws {
-        for token in first..<(first + count) {
+        for token in first ..< (first + count) {
             try cache.append(
                 keys: try step(tokenCount: 1, shape: shape, base: Float(token) * 10),
                 values: try step(tokenCount: 1, shape: shape, base: Float(token) * 10 + 1000),
@@ -193,7 +193,7 @@ struct KeyValueCacheTruncationTests {
         try fill(never, shape: shape, count: 1, from: 90)
 
         #expect(rolledBack.length(ofLayer: 0) == never.length(ofLayer: 0))
-        for head in 0..<shape.keyValueHeadCount {
+        for head in 0 ..< shape.keyValueHeadCount {
             #expect(try readKeys(rolledBack, head: head) == (try readKeys(never, head: head)))
             #expect(try readValues(rolledBack, head: head) == (try readValues(never, head: head)))
         }
@@ -206,7 +206,7 @@ struct KeyValueCacheTruncationTests {
         // had already run.
         let shape = try shape(layers: 3, capacity: 8)
         let sut = try InMemoryKeyValueCache(shape: shape)
-        for layer in 0..<3 { try fill(sut, shape: shape, count: 4, layer: layer) }
+        for layer in 0 ..< 3 { try fill(sut, shape: shape, count: 4, layer: layer) }
 
         try sut.truncate(toLength: 1, layer: 1)
 
@@ -234,11 +234,11 @@ struct KeyValueCacheTruncationTests {
         // can detect.
         let shape = try shape(layers: 4, capacity: 8)
         let sut = try InMemoryKeyValueCache(shape: shape)
-        for layer in 0..<4 { try fill(sut, shape: shape, count: 6, layer: layer) }
+        for layer in 0 ..< 4 { try fill(sut, shape: shape, count: 6, layer: layer) }
 
         try sut.truncate(toLength: 3)
 
-        for layer in 0..<4 {
+        for layer in 0 ..< 4 {
             #expect(sut.length(ofLayer: layer) == 3)
             #expect(try readKeys(sut, layer: layer) == [0, 1, 10, 11, 20, 21])
         }
@@ -298,8 +298,8 @@ struct KeyValueCacheTruncationTests {
         let sut = try InMemoryKeyValueCache(shape: shape)
         var model: [Int] = []
 
-        for round in 0..<20 {
-            for token in (round * 3)..<(round * 3 + 3) {
+        for round in 0 ..< 20 {
+            for token in (round * 3) ..< (round * 3 + 3) {
                 try fill(sut, shape: shape, count: 1, from: token)
                 model.append(token)
                 if model.count > shape.capacity {
@@ -316,9 +316,10 @@ struct KeyValueCacheTruncationTests {
 
             #expect(sut.length(ofLayer: 0) == model.count)
             #expect(
-                try readKeys(sut) == model.flatMap {
-                    [Float($0) * 10, Float($0) * 10 + 1]
-                }, "round \(round)")
+                try readKeys(sut)
+                    == model.flatMap {
+                        [Float($0) * 10, Float($0) * 10 + 1]
+                    }, "round \(round)")
         }
         #expect(sut.residentByteCount == shape.byteCount)
     }

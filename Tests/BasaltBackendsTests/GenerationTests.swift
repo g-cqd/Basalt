@@ -1,7 +1,7 @@
-import Foundation
-import Synchronization
 import BasaltCore
 import BasaltFormats
+import Foundation
+import Synchronization
 import Testing
 
 @testable import BasaltBackends
@@ -112,7 +112,7 @@ struct GenerationTests {
     @Test func `a logit row is the vocabulary wide and picks a real token`() throws {
         let sut = try model()
         let logits = try sut.logitsOfLastPosition(
-            tokens: prompt, positions: Array(0..<prompt.count), cache: try cache(for: sut))
+            tokens: prompt, positions: Array(0 ..< prompt.count), cache: try cache(for: sut))
         #expect(logits.count == sut.architecture.vocabularySize)
         #expect(logits.allSatisfy { $0.isFinite })
         let chosen = SamplingPolicy.argmax(logits)
@@ -224,7 +224,7 @@ struct GenerationTests {
             try sut.stream(
                 prompt: prompt, options: GenerationOptions(maximumTokens: 6),
                 cache: try cache(for: sut)))
-        let sequence = Array(free[1...2])
+        let sequence = Array(free[1 ... 2])
 
         let stopped = try sut.stream(
             prompt: prompt,
@@ -306,7 +306,7 @@ struct GenerationTests {
         let sut = try LanguageModel(weights: weights, dispatcher: dispatcher())
         let alphabet = try alphabet(weights)
         let schema = try JSONObjectSchema(
-            integerProperties: ["pace", "voice"], bounds: 1...20, whitespaceRun: 1)
+            integerProperties: ["pace", "voice"], bounds: 1 ... 20, whitespaceRun: 1)
 
         let stream = try sut.stream(
             prompt: prompt,
@@ -332,10 +332,11 @@ struct GenerationTests {
         // And it parses, with the shape and the bounds the schema asked for.
         let rendered = String(
             decoding: tokens.flatMap { alphabet.spelling(of: $0) }, as: UTF8.self)
-        let decoded = try JSONDecoder().decode(
-            [String: Int].self, from: Data(rendered.utf8))
+        let decoded = try JSONDecoder()
+            .decode(
+                [String: Int].self, from: Data(rendered.utf8))
         #expect(decoded.keys.sorted() == ["pace", "voice"])
-        #expect(decoded.values.allSatisfy { (1...20).contains($0) })
+        #expect(decoded.values.allSatisfy { (1 ... 20).contains($0) })
     }
 
     @Test func `an unconstrained run of the same prompt is not the object`() async throws {
@@ -350,8 +351,9 @@ struct GenerationTests {
                 cache: try cache(for: sut)))
         let rendered = String(
             decoding: tokens.flatMap { alphabet.spelling(of: $0) }, as: UTF8.self)
-        let parsed = try? JSONDecoder().decode(
-            [String: Int].self, from: Data(rendered.utf8))
+        let parsed = try? JSONDecoder()
+            .decode(
+                [String: Int].self, from: Data(rendered.utf8))
         #expect(parsed == nil, "the model produced the object unprompted: \(rendered)")
     }
 

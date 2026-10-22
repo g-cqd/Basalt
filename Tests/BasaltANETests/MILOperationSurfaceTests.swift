@@ -58,7 +58,7 @@ struct MILOperationSurfaceTests {
         // used to justify giving up on rope a third time.
         for signature in [
             "slice_by_index(begin=,end=,x=)", "clip(alpha=,beta=,x=)", "sqrt(x=)",
-            "rsqrt(epsilon=,x=)",
+            "rsqrt(epsilon=,x=)"
         ] {
             #expect(ANEGraphConstraints.acceptedOperations[signature] != nil)
             #expect(ANEGraphConstraints.rejectedOperations[signature] == nil)
@@ -89,13 +89,13 @@ struct MILOperationSurfaceTests {
             statements: [
                 RawMILProbe.int32Vector("sbg", [0, 2, 0, 0]),
                 RawMILProbe.int32Vector("sen", [1, 6, 1, 32]),
-                RawMILProbe.statement([1, 4, 1, 32], "y", "slice_by_index(begin=sbg,end=sen,x=x)"),
+                RawMILProbe.statement([1, 4, 1, 32], "y", "slice_by_index(begin=sbg,end=sen,x=x)")
             ],
             inputs: [RawMILProbe.Edge("x", [1, 8, 1, 32], values: values)],
             outputs: [RawMILProbe.Edge("y", [1, 4, 1, 32])])
         #expect(
             RawMILProbe.worstError(
-                try #require(channels.values?["y"]), Array(values[(2 * 32)..<(6 * 32)])) == 0)
+                try #require(channels.values?["y"]), Array(values[(2 * 32) ..< (6 * 32)])) == 0)
 
         // And on the innermost axis, which is the one padded to a 64-byte row
         // stride — so a slice there is also a check that the padding is not
@@ -104,12 +104,12 @@ struct MILOperationSurfaceTests {
             statements: [
                 RawMILProbe.int32Vector("sbg", [0, 0, 0, 8]),
                 RawMILProbe.int32Vector("sen", [1, 8, 1, 24]),
-                RawMILProbe.statement([1, 8, 1, 16], "y", "slice_by_index(begin=sbg,end=sen,x=x)"),
+                RawMILProbe.statement([1, 8, 1, 16], "y", "slice_by_index(begin=sbg,end=sen,x=x)")
             ],
             inputs: [RawMILProbe.Edge("x", [1, 8, 1, 32], values: values)],
             outputs: [RawMILProbe.Edge("y", [1, 8, 1, 16])])
         var expected: [Float] = []
-        for channel in 0..<8 { expected += values[(channel * 32 + 8)..<(channel * 32 + 24)] }
+        for channel in 0 ..< 8 { expected += values[(channel * 32 + 8) ..< (channel * 32 + 24)] }
         #expect(RawMILProbe.worstError(try #require(sequence.values?["y"]), expected) == 0)
     }
 
@@ -120,7 +120,7 @@ struct MILOperationSurfaceTests {
             statements: [
                 RawMILProbe.scalar("fp16", "clo", "-0.5"),
                 RawMILProbe.scalar("fp16", "chi", "0.75"),
-                RawMILProbe.statement(MILCandidate.full, "y", "clip(alpha=clo,beta=chi,x=x)"),
+                RawMILProbe.statement(MILCandidate.full, "y", "clip(alpha=clo,beta=chi,x=x)")
             ],
             inputs: [RawMILProbe.Edge("x", MILCandidate.full, values: values)],
             outputs: [RawMILProbe.Edge("y", MILCandidate.full)])
@@ -136,7 +136,7 @@ struct MILOperationSurfaceTests {
                 RawMILProbe.scalar("int32", "cax", "1"),
                 RawMILProbe.scalar("bool", "cil", "false"),
                 RawMILProbe.statement(
-                    [1, 16, 1, 32], "y", "concat(axis=cax,interleave=cil,values=(x, x))"),
+                    [1, 16, 1, 32], "y", "concat(axis=cax,interleave=cil,values=(x, x))")
             ],
             inputs: [RawMILProbe.Edge("x", MILCandidate.full, values: values)],
             outputs: [RawMILProbe.Edge("y", [1, 16, 1, 32])])
@@ -164,7 +164,7 @@ struct MILOperationSurfaceTests {
         let shape = [1, channels, 1, sequence]
         let block = RotaryFixture.rotation(headDimension: headDimension, pairing: pairing)
         var kernel: [Float] = []
-        for _ in 0..<heads { kernel += block }
+        for _ in 0 ..< heads { kernel += block }
         let values = RawMILProbe.ramp(channels * sequence)
         let tables = RotaryFixture.tables(
             headDimension: headDimension, heads: heads, positions: positions, theta: theta,
@@ -180,12 +180,12 @@ struct MILOperationSurfaceTests {
                     "conv(dilations=csd,groups=cgp,pad=cpd,pad_type=cpt,strides=csd,weight=pm,x=x)"),
                 RawMILProbe.statement(shape, "ta", "mul(x=x,y=rcos)"),
                 RawMILProbe.statement(shape, "tb", "mul(x=rot,y=rsin)"),
-                RawMILProbe.statement(shape, "y", "add(x=ta,y=tb)"),
+                RawMILProbe.statement(shape, "y", "add(x=ta,y=tb)")
             ],
             inputs: [
                 RawMILProbe.Edge("x", shape, values: values),
                 RawMILProbe.Edge("rcos", shape, values: tables.cosines),
-                RawMILProbe.Edge("rsin", shape, values: tables.sines),
+                RawMILProbe.Edge("rsin", shape, values: tables.sines)
             ],
             outputs: [RawMILProbe.Edge("y", shape)],
             constants: [
@@ -207,7 +207,7 @@ struct MILOperationSurfaceTests {
     ) throws {
         // One head, the simplest case: the kernel is the whole [C, C] map.
         let error = try convolutionRope(
-            headDimension: 64, heads: 1, sequence: 16, positions: Array(0..<16), pairing: pairing)
+            headDimension: 64, heads: 1, sequence: 16, positions: Array(0 ..< 16), pairing: pairing)
         #expect(error < Self.tolerance, "\(pairing.rawValue) drifted by \(error)")
     }
 
@@ -217,7 +217,7 @@ struct MILOperationSurfaceTests {
         // activation would be 32 MiB; grouped by head it is 1 MiB, because every
         // head rotates the same way and `groups` says so.
         let error = try convolutionRope(
-            headDimension: 128, heads: 8, sequence: 4, positions: Array(0..<4), pairing: pairing)
+            headDimension: 128, heads: 8, sequence: 4, positions: Array(0 ..< 4), pairing: pairing)
         #expect(error < Self.tolerance, "\(pairing.rawValue) drifted by \(error)")
     }
 
@@ -229,7 +229,7 @@ struct MILOperationSurfaceTests {
         // the padded 64-byte row stride and the dense layout disagree. Positions
         // are non-contiguous, because a cache with eviction does not produce
         // contiguous ones.
-        let positions = (0..<sequence).map { 37 + $0 * 5 }
+        let positions = (0 ..< sequence).map { 37 + $0 * 5 }
         let error = try convolutionRope(
             headDimension: 128, heads: 4, sequence: sequence, positions: positions,
             pairing: .halved)
@@ -248,7 +248,7 @@ struct MILOperationSurfaceTests {
         let shape = [1, channels, 1, sequence]
         let halfShape = [1, channels / 2, 1, sequence]
         let values = RawMILProbe.ramp(channels * sequence)
-        let positions = Array(0..<sequence)
+        let positions = Array(0 ..< sequence)
         let tables = RotaryFixture.tables(
             headDimension: headDimension, heads: heads, positions: positions, theta: 10000,
             pairing: .halved)
@@ -268,12 +268,12 @@ struct MILOperationSurfaceTests {
                     shape, "rot", "concat(axis=cax,interleave=cil,values=(nhi, lo))"),
                 RawMILProbe.statement(shape, "ta", "mul(x=x,y=rcos)"),
                 RawMILProbe.statement(shape, "tb", "mul(x=rot,y=rsin)"),
-                RawMILProbe.statement(shape, "y", "add(x=ta,y=tb)"),
+                RawMILProbe.statement(shape, "y", "add(x=ta,y=tb)")
             ],
             inputs: [
                 RawMILProbe.Edge("x", shape, values: values),
                 RawMILProbe.Edge("rcos", shape, values: tables.cosines),
-                RawMILProbe.Edge("rsin", shape, values: tables.sines),
+                RawMILProbe.Edge("rsin", shape, values: tables.sines)
             ],
             outputs: [RawMILProbe.Edge("y", shape)])
         let expected = RotaryFixture.rope(
@@ -292,15 +292,15 @@ struct MILOperationSurfaceTests {
         let (channels, tokens) = (64, 16)
         let shape = [tokens, channels]
         let matrix = RotaryFixture.rotation(headDimension: channels, pairing: .halved)
-        let positions = Array(0..<tokens)
+        let positions = Array(0 ..< tokens)
         let tables = RotaryFixture.tables(
             headDimension: channels, heads: 1, positions: positions, theta: 10000,
             pairing: .halved)
         // This layout is [token][channel]; the tables are built channel-major.
         func transposed(_ values: [Float]) -> [Float] {
             var result = [Float](repeating: 0, count: values.count)
-            for channel in 0..<channels {
-                for token in 0..<tokens {
+            for channel in 0 ..< channels {
+                for token in 0 ..< tokens {
                     result[token * channels + channel] = values[channel * tokens + token]
                 }
             }
@@ -315,18 +315,18 @@ struct MILOperationSurfaceTests {
                     shape, "rot", "matmul(transpose_x=mtx,transpose_y=mty,x=x,y=pm)"),
                 RawMILProbe.statement(shape, "ta", "mul(x=x,y=rcos)"),
                 RawMILProbe.statement(shape, "tb", "mul(x=rot,y=rsin)"),
-                RawMILProbe.statement(shape, "y", "add(x=ta,y=tb)"),
+                RawMILProbe.statement(shape, "y", "add(x=ta,y=tb)")
             ],
             inputs: [
                 RawMILProbe.Edge("x", shape, values: values),
                 RawMILProbe.Edge("rcos", shape, values: transposed(tables.cosines)),
-                RawMILProbe.Edge("rsin", shape, values: transposed(tables.sines)),
+                RawMILProbe.Edge("rsin", shape, values: transposed(tables.sines))
             ],
             outputs: [RawMILProbe.Edge("y", shape)],
             constants: [RawMILProbe.Constant("pm", [channels, channels], matrix)])
         var channelMajor = [Float](repeating: 0, count: values.count)
-        for channel in 0..<channels {
-            for token in 0..<tokens {
+        for channel in 0 ..< channels {
+            for token in 0 ..< tokens {
                 channelMajor[channel * tokens + token] = values[token * channels + channel]
             }
         }

@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -50,7 +50,8 @@ struct QueryKeyNormalisationTests {
             .forward(
                 hidden: try TensorFixtures.float32(hidden, shape: [width, positions.count]),
                 positions: positions, cache: store
-            ).toFloat32Array()
+            )
+            .toFloat32Array()
         return (output, store)
     }
 
@@ -97,7 +98,7 @@ struct QueryKeyNormalisationTests {
         // something, which is what makes the ordering observable at all.
         let after = try run(normalised, hidden: hidden, positions: [1])
 
-        for head in 0..<heads {
+        for head in 0 ..< heads {
             let before = try keys(of: raw.cache, head: head, length: 1)
             let observed = try keys(of: after.cache, head: head, length: 1)
             let expected = try rotatedHead(
@@ -107,7 +108,7 @@ struct QueryKeyNormalisationTests {
             // gain, same shape, and a different model.
             let misordered = rootMeanSquareNormalise(
                 try rotatedHead(before, position: 1, headDimension: headDimension), gain: gain)
-            for element in 0..<headDimension {
+            for element in 0 ..< headDimension {
                 #expect(
                     Tolerance.agree(observed[element], expected[element], relative: 1e-5),
                     "head \(head) element \(element) is \(observed[element])")
@@ -134,8 +135,8 @@ struct QueryKeyNormalisationTests {
         var scaled = keyWeights.values
         // Rows are output channels, and the second head owns the second half of
         // them, so scaling those rows scales that head's projection alone.
-        for row in headDimension..<(2 * headDimension) {
-            for column in 0..<width { scaled[row * width + column] *= 10 }
+        for row in headDimension ..< (2 * headDimension) {
+            for column in 0 ..< width { scaled[row * width + column] *= 10 }
         }
         sut.set("blk.0.attn_k.weight", shape: keyWeights.shape, values: scaled)
         sut.set(
@@ -186,7 +187,7 @@ struct QueryKeyNormalisationTests {
         let after = try run(normalised, hidden: hidden, positions: [0, 0])
 
         let scale = 1 / Float(headDimension).squareRoot()
-        for head in 0..<heads {
+        for head in 0 ..< heads {
             let raw = try keys(of: before.cache, head: head, length: 2)
             #expect(
                 try keys(of: after.cache, head: head, length: 2) == raw,
@@ -194,15 +195,15 @@ struct QueryKeyNormalisationTests {
 
             let plane = try values(of: after.cache, head: head, length: 2)
             let query = rootMeanSquareNormalise(
-                Array(raw[headDimension..<(2 * headDimension)]), gain: gain)
+                Array(raw[headDimension ..< (2 * headDimension)]), gain: gain)
             var first: Float = 0
             var second: Float = 0
-            for element in 0..<headDimension {
+            for element in 0 ..< headDimension {
                 first += query[element] * raw[element]
                 second += query[element] * raw[headDimension + element]
             }
             let weight = 1 / (1 + Foundation.expf(scale * (second - first)))
-            for element in 0..<headDimension {
+            for element in 0 ..< headDimension {
                 let index = width + head * headDimension + element
                 let expected =
                     hidden[index] + weight * plane[element * 2]

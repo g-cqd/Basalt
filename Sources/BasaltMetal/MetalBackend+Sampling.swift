@@ -25,18 +25,22 @@ extension MetalBackend {
         }
         var parameters = ArgmaxParams(
             count: UInt32(logits.count), slot: 0, forbiddenCount: UInt32(banned.count))
-        if let failure = context.dispatch(.argmax, threadgroups: 1, { encoder in
-            encoder.setBuffer(row, offset: 0, index: 0)
-            encoder.setBuffer(chosen, offset: 0, index: 1)
-            unsafe encoder.setBytes(
-                &parameters, length: MemoryLayout<ArgmaxParams>.stride, index: 2)
-            encoder.setBuffer(suppressed, offset: 0, index: 3)
-        }) {
+        if let failure = context.dispatch(
+            .argmax, threadgroups: 1,
+            { encoder in
+                encoder.setBuffer(row, offset: 0, index: 0)
+                encoder.setBuffer(chosen, offset: 0, index: 1)
+                unsafe encoder.setBytes(
+                    &parameters, length: MemoryLayout<ArgmaxParams>.stride, index: 2)
+                encoder.setBuffer(suppressed, offset: 0, index: 3)
+            })
+        {
             throw failure
         }
-        return unsafe chosen.contents().withMemoryRebound(to: UInt32.self, capacity: 1) {
-            Int(unsafe $0.pointee)
-        }
+        return unsafe chosen.contents()
+            .withMemoryRebound(to: UInt32.self, capacity: 1) {
+                Int(unsafe $0.pointee)
+            }
     }
 
     /// Must agree exactly with LanguageModel.gather(...) — except subnormals, which the GPU flushes to zero and the host doesn't; invisible in practice since the following normalisation divides by the row's own magnitude.
@@ -92,11 +96,12 @@ extension MetalBackend {
                         }
                     })
                 if let refused { throw refused }
-                produced = unsafe out.contents().withMemoryRebound(
-                    to: Float.self, capacity: described.rowElements
-                ) { values in
-                    (0..<described.rowElements).map { unsafe values[$0] }
-                }
+                produced = unsafe out.contents()
+                    .withMemoryRebound(
+                        to: Float.self, capacity: described.rowElements
+                    ) { values in
+                        (0 ..< described.rowElements).map { unsafe values[$0] }
+                    }
             } catch {
                 failure = error
             }

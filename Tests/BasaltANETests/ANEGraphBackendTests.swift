@@ -1,9 +1,9 @@
 import BasaltCore
 import Testing
 
-@testable import BasaltANE
-
 import struct Foundation.Data
+
+@testable import BasaltANE
 
 /// The backend as the dispatcher sees it: what it declares, what it refuses,
 /// and what it does with a region.
@@ -21,10 +21,10 @@ struct ANEGraphBackendTests {
 
     @Test func `the probe refuses with a reason where the hardware is absent`() {
         switch ANEGraphBackend.probe(calibration: .appleM1) {
-        case .available(let backend):
-            #expect(backend.identifier == "ane.compiled")
-        case .unavailable(let reason):
-            #expect(reason.contains("compiled regions are not usable here"))
+            case .available(let backend):
+                #expect(backend.identifier == "ane.compiled")
+            case .unavailable(let reason):
+                #expect(reason.contains("compiled regions are not usable here"))
         }
     }
 
@@ -87,7 +87,7 @@ struct ANEGraphBackendTests {
         let plan = dispatcher.plan(try TransformerBlockFixture.wholeBlock())
         #expect(plan.regions.count == 1)
         #expect(plan.regions[0].backend == "ane.compiled")
-        #expect(plan.regions[0].nodes == 0..<18)
+        #expect(plan.regions[0].nodes == 0 ..< 18)
         #expect(plan.fallbackNodes.isEmpty)
         // Eighteen nodes, one dispatch. The same block split at the rotary
         // embeddings is four dispatches, which at the 89 µs floor is 267 µs of
@@ -101,7 +101,7 @@ struct ANEGraphBackendTests {
         let graph = try TransformerBlockFixture.wholeBlock(
             channels: 64, hidden: 128, sequence: 8)
         let compiled = try await sut.compile(graph)
-        #expect(compiled.coveredNodes == 0..<18)
+        #expect(compiled.coveredNodes == 0 ..< 18)
         // Seven weight matrices plus two gains — everything a real block owns —
         // compiled in rather than streamed, which is where the 1.9x over the
         // general graph API comes from.
@@ -131,11 +131,11 @@ struct ANEGraphBackendTests {
                     operation: .rope, inputs: ["q", "rcos", "rsin"], output: value("qr"),
                     attributes: GraphAttributes(pairing: .halved, headDimension: 16)),
                 GraphNode(operation: .softmax, inputs: ["qr"], output: value("a")),
-                GraphNode(operation: .multiply, inputs: ["a", "x"], output: value("out")),
+                GraphNode(operation: .multiply, inputs: ["a", "x"], output: value("out"))
             ])
         let plan = dispatcher.plan(graph)
         #expect(plan.regions.count == 1)
-        #expect(plan.regions[0].nodes == 0..<5)
+        #expect(plan.regions[0].nodes == 0 ..< 5)
         #expect(plan.fallbackNodes.isEmpty)
         #expect(plan.dispatchCount == 1)
     }
@@ -147,7 +147,7 @@ struct ANEGraphBackendTests {
         let sut = try backend()
         let compiled = try await sut.compile(try TransformerBlockFixture.graph())
         #expect(compiled.backend == "ane.compiled")
-        #expect(compiled.coveredNodes == 0..<7)
+        #expect(compiled.coveredNodes == 0 ..< 7)
         // The number that tells the planner whether compiling was worth it.
         #expect(compiled.dispatchOverheadSeconds == 0.000_089)
     }
@@ -180,17 +180,17 @@ struct ANEGraphBackendTests {
                 GraphNode(
                     operation: .relu, inputs: ["x"], output: GraphFixtures.value("h", shape)),
                 GraphNode(
-                    operation: .add, inputs: ["h", "h"], output: GraphFixtures.value("y", shape)),
+                    operation: .add, inputs: ["h", "h"], output: GraphFixtures.value("y", shape))
             ])
         let compiled = try await sut.compile(graph)
         var input = MutableTensor(dataType: .float32, shape: shape)
         input.withMutableSpan(of: Float.self) { values in
-            for index in 0..<values.count { values[index] = Float(index % 9) - 4 }
+            for index in 0 ..< values.count { values[index] = Float(index % 9) - 4 }
         }
         var outputs = ["y": MutableTensor(dataType: .float32, shape: shape)]
         try compiled.execute(inputs: ["x": try input.view()], outputs: &outputs)
         let produced = try #require(outputs["y"]).toFloat32Array()
-        let expected = (0..<shape.elementCount).map { Swift.max(Float($0 % 9) - 4, 0) * 2 }
+        let expected = (0 ..< shape.elementCount).map { Swift.max(Float($0 % 9) - 4, 0) * 2 }
         #expect(produced == expected)
     }
 
@@ -204,12 +204,12 @@ struct ANEGraphBackendTests {
             try GraphFixtures.singleNode(.relu, channels: 16, sequence: 32))
         var input = MutableTensor(dataType: .float16, shape: shape)
         input.withMutableSpan(of: Float16.self) { values in
-            for index in 0..<values.count { values[index] = Float16(index % 9) - 4 }
+            for index in 0 ..< values.count { values[index] = Float16(index % 9) - 4 }
         }
         var outputs = ["y": MutableTensor(dataType: .float16, shape: shape)]
         try compiled.execute(inputs: ["x": try input.view()], outputs: &outputs)
         let produced = try #require(outputs["y"]).toFloat32Array()
-        #expect(produced == (0..<shape.elementCount).map { Swift.max(Float($0 % 9) - 4, 0) })
+        #expect(produced == (0 ..< shape.elementCount).map { Swift.max(Float($0 % 9) - 4, 0) })
     }
 
     @Test(.enabled(if: ANERuntime.isAvailable))
@@ -243,8 +243,10 @@ struct ANEGraphBackendTests {
         let results = await withTaskGroup(of: Bool.self) { group in
             for width in [8, 16, 24, 32, 40, 48] {
                 group.addTask {
-                    guard let graph = try? GraphFixtures.singleNode(
-                        .relu, channels: width, sequence: 32) else { return false }
+                    guard
+                        let graph = try? GraphFixtures.singleNode(
+                            .relu, channels: width, sequence: 32)
+                    else { return false }
                     return (try? await sut.compile(graph)) != nil
                 }
             }
@@ -264,11 +266,11 @@ struct ANEGraphBackendTests {
         let compiled = try await sut.compile(
             try GraphFixtures.singleNode(.relu, channels: 16, sequence: 32))
         await withTaskGroup(of: Bool.self) { group in
-            for worker in 0..<8 {
+            for worker in 0 ..< 8 {
                 group.addTask {
                     var input = MutableTensor(dataType: .float16, shape: shape)
                     input.withMutableSpan(of: Float16.self) { values in
-                        for index in 0..<values.count { values[index] = Float16(worker) }
+                        for index in 0 ..< values.count { values[index] = Float16(worker) }
                     }
                     var outputs = ["y": MutableTensor(dataType: .float16, shape: shape)]
                     guard let view = try? input.view(),

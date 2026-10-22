@@ -43,7 +43,7 @@ struct RotaryPairingTests {
                     ("general.architecture", .string(family)),
                     ("\(family).block_count", .integer(2)),
                     ("\(family).embedding_length", .integer(64)),
-                    ("\(family).attention.head_count", .integer(4)),
+                    ("\(family).attention.head_count", .integer(4))
                 ]))
             return metadata.ropePairing.rawValue
         } catch {
@@ -94,7 +94,7 @@ struct RotaryPairingTests {
         let all = [
             GGUFFamily.interleavedFamilies, GGUFFamily.halvedFamilies,
             GGUFFamily.sectionedFamilies, GGUFFamily.unrotatedFamilies,
-            Set(GGUFFamily.sectionBranchingFamilies.keys),
+            Set(GGUFFamily.sectionBranchingFamilies.keys)
         ]
         for (index, left) in all.enumerated() {
             for right in all[(index + 1)...] {
@@ -145,7 +145,7 @@ struct RotaryPairingTests {
                 ("general.architecture", .string(family)),
                 ("\(family).block_count", .integer(2)),
                 ("\(family).embedding_length", .integer(64)),
-                ("\(family).attention.head_count", .integer(4)),
+                ("\(family).attention.head_count", .integer(4))
             ]
             if sections {
                 pairs.append(("\(family).rope.dimension_sections", .array([.integer(16)])))
@@ -168,7 +168,7 @@ struct RotaryPairingTests {
             ("gemma", .geluTanh), ("gemma3", .geluTanh), ("gemma4-assistant", .geluTanh),
             ("falcon", .geluTanh), ("phi2", .geluTanh), ("starcoder2", .geluTanh),
             ("codeshell", .geluTanh), ("grok", .geluTanh), ("gptneox", .geluTanh),
-            ("starcoder", .geluTanh), ("bert", .geluTanh), ("modern-bert", .geluTanh),
+            ("starcoder", .geluTanh), ("bert", .geluTanh), ("modern-bert", .geluTanh)
         ])
     func `the feed-forward each family runs is the one llama_cpp runs`(
         family: String, activation: ActivationFunction
@@ -184,7 +184,7 @@ struct RotaryPairingTests {
                 ("general.architecture", .string(family)),
                 ("\(family).block_count", .integer(2)),
                 ("\(family).embedding_length", .integer(64)),
-                ("\(family).attention.head_count", .integer(4)),
+                ("\(family).attention.head_count", .integer(4))
             ]))
         #expect(metadata.activation == activation, "\(family)")
     }

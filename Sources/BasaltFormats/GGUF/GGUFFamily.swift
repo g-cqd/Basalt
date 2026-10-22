@@ -30,7 +30,7 @@ enum GGUFFamily {
         "granite", "granite_swa", "granitehybrid", "granitemoe", "graniteswitch", "internlm2",
         "llada", "llama", "llama-embed", "llama4", "maincoder", "minicpm", "mistral3", "mistral4",
         "muse-glimmer", "nanbeige", "neo-bert", "olmo", "plm", "pockettts", "smollm3", "starcoder",
-        "xverse",
+        "xverse"
     ]
 
     /// `LLAMA_ROPE_TYPE_NEOX` — the Hugging Face layout the converter leaves alone.
@@ -44,22 +44,22 @@ enum GGUFFamily {
         "nomic-bert-moe", "olmo2", "olmoe", "openelm", "orion", "pangu-embedded", "phi2", "phi3",
         "phimoe", "plamo", "plamo2", "plamo3", "qwen", "qwen2", "qwen2moe", "qwen3", "qwen3moe",
         "qwen3next", "rnd1", "seed_oss", "smallthinker", "stablelm", "starcoder2", "step35",
-        "talkie",
+        "talkie"
     ]
 
     static let sectionedFamilies: Set<String> = [
-        "paddleocr", "qwen2vl", "qwen35", "qwen35moe", "qwen3tts", "qwen3vl", "qwen3vlmoe",
+        "paddleocr", "qwen2vl", "qwen35", "qwen35moe", "qwen3tts", "qwen3vl", "qwen3vlmoe"
     ]
 
     static let unrotatedFamilies: Set<String> = [
         "arwkv7", "bloom", "gpt2", "gptj", "jais", "jamba", "jina-bert-v2", "kimi-k3",
         "kimi-linear", "mamba", "mamba2", "mpt", "nemotron_h", "nemotron_h_moe", "refact", "rwkv6",
-        "rwkv6qwen2", "rwkv7", "t5", "t5encoder", "wavtokenizer-dec",
+        "rwkv6qwen2", "rwkv7", "t5", "t5encoder", "wavtokenizer-dec"
     ]
 
     /// `dflash` is deliberately absent (branches on unread hyperparameter `dsv4_hc_mult`) — left `.undecided` rather than guessed either way.
     static let sectionBranchingFamilies: [String: Rotation] = [
-        "glm4": .interleaved, "glm4moe": .halved, "hunyuan_vl": .halved,
+        "glm4": .interleaved, "glm4moe": .halved, "hunyuan_vl": .halved
     ]
 
     static func activation(of family: String) -> ActivationFunction? {
@@ -70,7 +70,7 @@ enum GGUFFamily {
     static let tanhGeluFamilies: Set<String> = [
         "bert", "codeshell", "falcon", "gemma", "gemma-embedding", "gemma2", "gemma3", "gemma3n",
         "gemma4", "gemma4-assistant", "gptneox", "grok", "modern-bert", "phi2", "starcoder",
-        "starcoder2",
+        "starcoder2"
     ]
 
     /// Feed-forwards this runtime cannot express (squared ReLU: arcee/jais2/nemotron; clamped SwiGLU: gpt-oss) — refused rather than run as the nearest approximation.

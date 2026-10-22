@@ -144,20 +144,21 @@ extension MetalDecodeChain {
         var dynamic = [[MetalCompiledGraph.DynamicPayload]](repeating: [], count: steps)
         var argmaxPayloads: [Int] = []
         chained.reserveCapacity(steps * (program.steps.count + 2))
-        for step in 0..<steps {
+        for step in 0 ..< steps {
             for original in program.steps {
                 let moved = original.substituting(
                     substitution, payload: Self.turning(original, at: step))
                 chained.append(moved)
                 switch moved.payload {
-                case .append, .attention:
-                    // Not interned: sharing a slot across steps before they are patched would give every step the same ring position, each overwriting the last.
-                    let offset = payloads.appendUnique(moved.payload)
-                    guard let layer = moved.layer else { continue }
-                    dynamic[step].append(
-                        MetalCompiledGraph.DynamicPayload(
-                            offset: offset, payload: moved.payload, layer: layer))
-                default: payloads.append(moved.payload)
+                    case .append, .attention:
+                        // Not interned: sharing a slot across steps before they are patched would give every step the same ring position, each overwriting the last.
+                        let offset = payloads.appendUnique(moved.payload)
+                        guard let layer = moved.layer else { continue }
+                        dynamic[step]
+                            .append(
+                                MetalCompiledGraph.DynamicPayload(
+                                    offset: offset, payload: moved.payload, layer: layer))
+                    default: payloads.append(moved.payload)
                 }
             }
             for chaining in tail.steps(at: step) {
@@ -177,14 +178,14 @@ extension MetalDecodeChain {
         let stride = program.steps.count + 2
         var groups: [Range<Int>] = []
         groups.reserveCapacity(steps * (program.groups.count + 2))
-        for step in 0..<steps {
+        for step in 0 ..< steps {
             let base = step * stride
             for group in program.groups {
-                groups.append((base + group.lowerBound)..<(base + group.upperBound))
+                groups.append((base + group.lowerBound) ..< (base + group.upperBound))
             }
             // Each chaining kernel depends on what the previous one wrote, so neither can join a barrier-free run.
-            groups.append((base + program.steps.count)..<(base + program.steps.count + 1))
-            groups.append((base + program.steps.count + 1)..<(base + stride))
+            groups.append((base + program.steps.count) ..< (base + program.steps.count + 1))
+            groups.append((base + program.steps.count + 1) ..< (base + stride))
         }
 
         return MetalDecodeChain(
@@ -204,19 +205,19 @@ extension MetalDecodeChain {
     /// `step` with its rotation told where its own tables begin; query and key rotations have different widths, so a shared offset would rotate the keys by the wrong angle.
     private static func turning(_ step: MetalGraphStep, at index: Int) -> MetalGraphStep.Payload {
         switch step.payload {
-        case .rope(var parameters):
-            parameters.tableOffset =
-                UInt32(index) * parameters.headCount * parameters.headDimension
-                * parameters.tokenCount
-            return .rope(parameters)
-        // Separate case, not merged with `.rope`: both payloads name a `headCount` field, but append's means the key/value head count, not the same thing `.rope`'s does.
-        case .append(var parameters) where parameters.hasRope != 0:
-            parameters.tableOffset =
-                UInt32(index) * parameters.headCount * parameters.headDimension
-                * parameters.tokenCount
-            return .append(parameters)
-        default:
-            return step.payload
+            case .rope(var parameters):
+                parameters.tableOffset =
+                    UInt32(index) * parameters.headCount * parameters.headDimension
+                    * parameters.tokenCount
+                return .rope(parameters)
+            // Separate case, not merged with `.rope`: both payloads name a `headCount` field, but append's means the key/value head count, not the same thing `.rope`'s does.
+            case .append(var parameters) where parameters.hasRope != 0:
+                parameters.tableOffset =
+                    UInt32(index) * parameters.headCount * parameters.headDimension
+                    * parameters.tokenCount
+                return .append(parameters)
+            default:
+                return step.payload
         }
     }
 }

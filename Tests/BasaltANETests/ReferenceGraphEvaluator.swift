@@ -2,6 +2,8 @@ import BasaltBackends
 import BasaltCore
 
 import struct Foundation.Data
+import func Foundation.exp
+import func Foundation.tanh
 
 /// Evaluates a ``ComputeGraph`` the slow, obvious way, so a compiled region has
 /// something independent to be wrong against.
@@ -40,7 +42,7 @@ struct ReferenceGraphEvaluator {
 
     /// Runs every node in order.
     ///
-    /// - Parameter inputs: one matrix per graph input, `[token][channel]`.
+    /// `inputs`: one matrix per graph input, `[token][channel]`.
     /// - Returns: one matrix per graph output.
     /// - Complexity: O(*nodes* · *tokens* · *channels²*) — it is an oracle, not
     ///   a backend.
@@ -68,62 +70,62 @@ struct ReferenceGraphEvaluator {
             return value
         }
         switch node.operation {
-        case .identity: return try operand(0)
-        case .relu: return try map(operand(0)) { Swift.max($0, 0) }
-        case .sigmoid: return try map(operand(0)) { 1 / (1 + Foundation.exp(-$0)) }
-        case .tanh: return try map(operand(0)) { Foundation.tanh($0) }
-        case .exponential: return try map(operand(0)) { Foundation.exp($0) }
-        case .absolute: return try map(operand(0)) { Swift.abs($0) }
-        case .add: return try combine(operand(0), try operand(1), +)
-        case .subtract: return try combine(operand(0), try operand(1), -)
-        case .multiply: return try combine(operand(0), try operand(1), *)
-        case .gelu:
-            // The tanh approximation, matching what the lowering emits.
-            return try map(operand(0)) { value in
-                let inner = 0.797_884_560_802_865_4 * (value + 0.044_715 * value * value * value)
-                return 0.5 * value * (1 + Foundation.tanh(inner))
-            }
-        case .silu:
-            return try activation(operand(0), gate: nil, kind: .silu)
-        case .matmul:
-            // A weight on the right is a projection; a value on the right is one
-            // of attention's two contractions.
-            guard graph.constants[node.inputs[1]] != nil else {
-                return try contract(
-                    operand(0), try operand(1),
-                    transposeRight: node.attributes.transposeRight ?? true)
-            }
-            return try project(operand(0), weightName: node.inputs[1], graph: graph, node: node)
-        case .rmsNorm:
-            let gain = node.inputs.count > 1 ? graph.constants[node.inputs[1]] : nil
-            return try normalise(
-                operand(0), gain: gain, epsilon: node.attributes.epsilon ?? 1e-5)
-        case .softmax:
-            return try softmax(operand(0), scale: node.attributes.scale ?? 1)
-        case .layerNorm:
-            var result = try layerNorm(operand(0), epsilon: node.attributes.epsilon ?? 1e-5)
-            if node.inputs.count > 1, let gain = graph.constants[node.inputs[1]] {
-                let values = try Self.unpack(gain)
-                result = result.map { row in row.indices.map { row[$0] * values[$0] } }
-            }
-            if node.inputs.count > 2, let bias = graph.constants[node.inputs[2]] {
-                let values = try Self.unpack(bias)
-                result = result.map { row in row.indices.map { row[$0] + values[$0] } }
-            }
-            return result
-        case .reduceMean:
-            return try operand(0).map { row in [row.reduce(0, +) / Double(row.count)] }
-        case .rope:
-            return try rotate(operand(0), node: node)
-        case .attention:
-            // Deliberately not evaluated here. This oracle judges regions the
-            // accelerator compiles, and that node is absent from
-            // ``ANEGraphConstraints/supportedOperations`` because it owns a
-            // key/value cache — state, which this evaluator has no notion of.
-            // The GPU's own suite checks it against ``ReferenceBackend`` over a
-            // real cache.
-            throw EngineError.unsupportedOperation(
-                backend: "reference.graph", operation: "attention holds a key/value cache")
+            case .identity: return try operand(0)
+            case .relu: return try map(operand(0)) { Swift.max($0, 0) }
+            case .sigmoid: return try map(operand(0)) { 1 / (1 + Foundation.exp(-$0)) }
+            case .tanh: return try map(operand(0)) { Foundation.tanh($0) }
+            case .exponential: return try map(operand(0)) { Foundation.exp($0) }
+            case .absolute: return try map(operand(0)) { Swift.abs($0) }
+            case .add: return try combine(operand(0), try operand(1), +)
+            case .subtract: return try combine(operand(0), try operand(1), -)
+            case .multiply: return try combine(operand(0), try operand(1), *)
+            case .gelu:
+                // The tanh approximation, matching what the lowering emits.
+                return try map(operand(0)) { value in
+                    let inner = 0.797_884_560_802_865_4 * (value + 0.044_715 * value * value * value)
+                    return 0.5 * value * (1 + Foundation.tanh(inner))
+                }
+            case .silu:
+                return try activation(operand(0), gate: nil, kind: .silu)
+            case .matmul:
+                // A weight on the right is a projection; a value on the right is one
+                // of attention's two contractions.
+                guard graph.constants[node.inputs[1]] != nil else {
+                    return try contract(
+                        operand(0), try operand(1),
+                        transposeRight: node.attributes.transposeRight ?? true)
+                }
+                return try project(operand(0), weightName: node.inputs[1], graph: graph, node: node)
+            case .rmsNorm:
+                let gain = node.inputs.count > 1 ? graph.constants[node.inputs[1]] : nil
+                return try normalise(
+                    operand(0), gain: gain, epsilon: node.attributes.epsilon ?? 1e-5)
+            case .softmax:
+                return try softmax(operand(0), scale: node.attributes.scale ?? 1)
+            case .layerNorm:
+                var result = try layerNorm(operand(0), epsilon: node.attributes.epsilon ?? 1e-5)
+                if node.inputs.count > 1, let gain = graph.constants[node.inputs[1]] {
+                    let values = try Self.unpack(gain)
+                    result = result.map { row in row.indices.map { row[$0] * values[$0] } }
+                }
+                if node.inputs.count > 2, let bias = graph.constants[node.inputs[2]] {
+                    let values = try Self.unpack(bias)
+                    result = result.map { row in row.indices.map { row[$0] + values[$0] } }
+                }
+                return result
+            case .reduceMean:
+                return try operand(0).map { row in [row.reduce(0, +) / Double(row.count)] }
+            case .rope:
+                return try rotate(operand(0), node: node)
+            case .attention:
+                // Deliberately not evaluated here. This oracle judges regions the
+                // accelerator compiles, and that node is absent from
+                // ``ANEGraphConstraints/supportedOperations`` because it owns a
+                // key/value cache — state, which this evaluator has no notion of.
+                // The GPU's own suite checks it against ``ReferenceBackend`` over a
+                // real cache.
+                throw EngineError.unsupportedOperation(
+                    backend: "reference.graph", operation: "attention holds a key/value cache")
         }
     }
 
@@ -164,7 +166,7 @@ struct ReferenceGraphEvaluator {
         let right =
             transposeRight
             ? other
-            : (0..<columns).map { column in (0..<rows).map { other[$0][column] } }
+            : (0 ..< columns).map { column in (0 ..< rows).map { other[$0][column] } }
         let request = try MatrixMultiplyRequest(
             input: try Self.view(input, name: "left"),
             weights: try Self.view(right, name: "right"))
@@ -255,12 +257,13 @@ struct ReferenceGraphEvaluator {
         _ left: Matrix, _ right: Matrix, _ operation: (Double, Double) -> Double
     ) -> Matrix {
         left.indices.map { row in
-            left[row].indices.map { column in
-                // Broadcast a single-column operand across the row, which is
-                // what a reduced mean produces.
-                let other = right[row].count == 1 ? right[row][0] : right[row][column]
-                return operation(left[row][column], other)
-            }
+            left[row].indices
+                .map { column in
+                    // Broadcast a single-column operand across the row, which is
+                    // what a reduced mean produces.
+                    let other = right[row].count == 1 ? right[row][0] : right[row][column]
+                    return operation(left[row][column], other)
+                }
         }
     }
 
@@ -279,7 +282,7 @@ struct ReferenceGraphEvaluator {
         for row in matrix {
             for value in row {
                 let pattern = Float(value).bitPattern
-                for byte in 0..<4 { data.append(UInt8(truncatingIfNeeded: pattern >> (8 * byte))) }
+                for byte in 0 ..< 4 { data.append(UInt8(truncatingIfNeeded: pattern >> (8 * byte))) }
             }
         }
         let descriptor = try TensorDescriptor(
@@ -289,11 +292,9 @@ struct ReferenceGraphEvaluator {
     }
 
     private static func matrix(_ flat: [Float], rows: Int, columns: Int) -> Matrix {
-        (0..<rows).map { row in
-            (0..<columns).map { Double(flat[row * columns + $0]) }
-        }
+        (0 ..< rows)
+            .map { row in
+                (0 ..< columns).map { Double(flat[row * columns + $0]) }
+            }
     }
 }
-
-import func Foundation.exp
-import func Foundation.tanh

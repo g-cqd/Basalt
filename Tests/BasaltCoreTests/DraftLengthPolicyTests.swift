@@ -46,7 +46,7 @@ struct DraftLengthPolicyTests {
 
     @Test func `a draft that is never accepted still emits one token a round`() {
         let sut = bandwidthBound(acceptanceRate: 0)
-        for length in 0...8 {
+        for length in 0 ... 8 {
             #expect(sut.expectedTokens(forDraftLength: length) == 1)
         }
     }
@@ -92,7 +92,7 @@ struct DraftLengthPolicyTests {
             targetFixedCost: 1.0, targetMarginalCost: 0.02, draftCost: 1.0,
             acceptanceRate: 1.0)
         let plain = sut.expectedTokens(forDraftLength: 0) / sut.expectedSeconds(forDraftLength: 0)
-        for length in 1...8 {
+        for length in 1 ... 8 {
             let rate =
                 sut.expectedTokens(forDraftLength: length)
                 / sut.expectedSeconds(forDraftLength: length)
@@ -189,8 +189,9 @@ struct DraftLengthPolicyTests {
         let unbounded = bandwidthBound(acceptanceRate: 0.9, maximum: 32)
         #expect(unbounded.draftLength > 3)
         #expect(unbounded.draftLength < 32, "the optimum should be interior, not the ceiling")
-        #expect(bandwidthBound(acceptanceRate: 0.9, maximum: 64).draftLength
-            == unbounded.draftLength)
+        #expect(
+            bandwidthBound(acceptanceRate: 0.9, maximum: 64).draftLength
+                == unbounded.draftLength)
     }
 
     // MARK: - Adapting
@@ -211,7 +212,7 @@ struct DraftLengthPolicyTests {
         let initial = sut.draftLength
         sut.observe(accepted: 4, proposed: 4)
         #expect(sut.draftLength <= initial + 3, "one round moved the length too far")
-        for _ in 0..<40 { sut.observe(accepted: 4, proposed: 4) }
+        for _ in 0 ..< 40 { sut.observe(accepted: 4, proposed: 4) }
         #expect(sut.acceptanceRate > 0.95)
         #expect(sut.draftLength > initial)
     }
@@ -221,7 +222,7 @@ struct DraftLengthPolicyTests {
         // zero-proposal round must not be read as zero acceptance — that would
         // be a latch the policy could never leave.
         var sut = bandwidthBound(acceptanceRate: 0.8)
-        for _ in 0..<10 { sut.observe(accepted: 0, proposed: 0) }
+        for _ in 0 ..< 10 { sut.observe(accepted: 0, proposed: 0) }
         #expect(sut.acceptanceRate == 0.8)
     }
 
@@ -236,7 +237,7 @@ struct DraftLengthPolicyTests {
         // costs are a property of the machine. Measuring the second must not
         // discard the first.
         var sut = bandwidthBound(acceptanceRate: 0.5)
-        for _ in 0..<20 { sut.observe(accepted: 4, proposed: 4) }
+        for _ in 0 ..< 20 { sut.observe(accepted: 4, proposed: 4) }
         let learned = sut.acceptanceRate
         let recalibrated = sut.measuring(
             targetFixedCost: 2.0, targetMarginalCost: 0.01, draftCost: 0.05)

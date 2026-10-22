@@ -58,7 +58,7 @@ public enum ANEGraphConstraints {
         "a constant declared [1, C, 1, 1] or [C, 1, 1]": "the only shapes a per-channel vector "
             + "may take against a [1, C, 1, S] activation",
         "a constant declared [1, C, 1, S]": "a constant may be the activation's own full shape, "
-            + "so a region whose positions never change could compile its rotary tables in",
+            + "so a region whose positions never change could compile its rotary tables in"
     ]
 
     public static let rejectedOperations: [String: String] = [
@@ -80,7 +80,7 @@ public enum ANEGraphConstraints {
         "matmul with a rank-4 operand": "rejected; a [1, C, 1, S] projection must lower to a 1x1 "
             + "conv, and a contraction between two of them must squeeze to rank 2 first",
         "a constant declared [C] or [1, C]": "rejected against a [1, C, 1, S] activation; see "
-            + "``channelBroadcastDimensions``",
+            + "``channelBroadcastDimensions``"
     ]
 
     /// Shapes that broadcast against a `[1, C, 1, S]` activation: `[1, C, 1, 1]`/`[C, 1, 1]` compile, `[C]`/`[1, C]` are rejected at compile.

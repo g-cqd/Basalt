@@ -1,5 +1,6 @@
-import struct Foundation.Data
 import Testing
+
+import struct Foundation.Data
 
 @testable import BasaltCore
 
@@ -28,7 +29,7 @@ struct IQuantDequantiserTests {
         var index = hex.startIndex
         while index < hex.endIndex {
             let next = hex.index(index, offsetBy: 2)
-            out.append(try #require(UInt8(hex[index..<next], radix: 16)))
+            out.append(try #require(UInt8(hex[index ..< next], radix: 16)))
             index = next
         }
         return out
@@ -38,12 +39,13 @@ struct IQuantDequantiserTests {
     private func floats(_ hex: String) throws -> [Float] {
         let raw = try bytes(hex)
         try #require(raw.count % 4 == 0)
-        return stride(from: 0, to: raw.count, by: 4).map { offset in
-            let bits =
-                UInt32(raw[offset]) | UInt32(raw[offset + 1]) << 8
-                | UInt32(raw[offset + 2]) << 16 | UInt32(raw[offset + 3]) << 24
-            return Float(bitPattern: bits)
-        }
+        return stride(from: 0, to: raw.count, by: 4)
+            .map { offset in
+                let bits =
+                    UInt32(raw[offset]) | UInt32(raw[offset + 1]) << 8
+                    | UInt32(raw[offset + 2]) << 16 | UInt32(raw[offset + 3]) << 24
+                return Float(bitPattern: bits)
+            }
     }
 
     private func decode(_ scheme: QuantisationScheme, _ raw: [UInt8], count: Int) throws -> [Float] {
@@ -63,7 +65,7 @@ struct IQuantDequantiserTests {
         let want = try floats(expected)
         let got = try decode(scheme, try bytes(input), count: want.count)
         try #require(got.count == want.count, sourceLocation: sourceLocation)
-        let wrong = (0..<want.count).filter { got[$0].bitPattern != want[$0].bitPattern }
+        let wrong = (0 ..< want.count).filter { got[$0].bitPattern != want[$0].bitPattern }
         let report =
             "\(comment.description): \(wrong.count) of \(want.count) weights differ, first at "
             + "\(wrong.first.map(String.init) ?? "-")"
@@ -111,7 +113,7 @@ struct IQuantDequantiserTests {
     @Test(
         arguments: [
             (QuantisationScheme.q3_K, 110), (.iq2_S, 82), (.iq3_XXS, 98),
-            (.iq3_S, 110), (.iq4_XS, 136),
+            (.iq3_S, 110), (.iq4_XS, 136)
         ])
     func `each new packing states ggml's own block size`(
         scheme: QuantisationScheme, bytes: Int

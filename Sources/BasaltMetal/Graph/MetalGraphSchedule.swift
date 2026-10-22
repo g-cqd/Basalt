@@ -14,16 +14,16 @@ enum MetalGraphSchedule {
 
         var description: String {
             switch self {
-            case .notAPermutation(let order, let steps):
-                "the schedule has \(order) entries for \(steps) steps"
-            case .conflictReordered(let emitted, let then):
-                "step \(emitted) was emitted before step \(then) and they conflict, and the "
-                    + "schedule runs them the other way round — the later one would read a "
-                    + "buffer before the launch that fills it"
-            case .conflictInsideGroup(let first, let second):
-                "steps \(first) and \(second) conflict and share a group, so they would race"
-            case .groupsDoNotTile(let covered, let steps):
-                "the groups cover \(covered) of \(steps) steps"
+                case .notAPermutation(let order, let steps):
+                    "the schedule has \(order) entries for \(steps) steps"
+                case .conflictReordered(let emitted, let then):
+                    "step \(emitted) was emitted before step \(then) and they conflict, and the "
+                        + "schedule runs them the other way round — the later one would read a "
+                        + "buffer before the launch that fills it"
+                case .conflictInsideGroup(let first, let second):
+                    "steps \(first) and \(second) conflict and share a group, so they would race"
+                case .groupsDoNotTile(let covered, let steps):
+                    "the groups cover \(covered) of \(steps) steps"
             }
         }
     }
@@ -81,7 +81,7 @@ enum MetalGraphSchedule {
                 || !reads[first].isDisjoint(with: writes[second])
         }
         for first in steps.indices {
-            for second in (first + 1)..<steps.count where conflict(first, second) {
+            for second in (first + 1) ..< steps.count where conflict(first, second) {
                 if position[first] > position[second] {
                     found.append(.conflictReordered(emitted: first, then: second))
                 }

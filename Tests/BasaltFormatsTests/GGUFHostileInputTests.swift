@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltFormats
@@ -69,7 +69,7 @@ struct GGUFHostileInputTests {
         // extent, an offset. A parser that reads one field without checking its
         // room fails on exactly one of these prefixes and on no fixture.
         let full = GGUFHeaderWriter.minimalLlama().data()
-        for length in 0..<full.count {
+        for length in 0 ..< full.count {
             let outcome = try load(full.prefix(length))
             guard case .failure = outcome else {
                 Issue.record("a \(length)-byte prefix of a \(full.count)-byte file loaded")
@@ -192,7 +192,7 @@ struct GGUFHostileInputTests {
         elements.append(GGUFHeaderWriter.littleEndian(UInt64(1)))
         elements.append(Data([0]))
         var payload = elements
-        for _ in 0..<9 {
+        for _ in 0 ..< 9 {
             var nested = GGUFHeaderWriter.littleEndian(UInt32(9))
             nested.append(GGUFHeaderWriter.littleEndian(UInt64(1)))
             nested.append(payload)

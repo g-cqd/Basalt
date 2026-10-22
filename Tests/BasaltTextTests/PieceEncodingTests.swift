@@ -10,7 +10,7 @@ struct PieceEncodingTests {
         let alphabet = PieceEncoding.byteLevelAlphabet
         #expect(alphabet.scalars.count == 256)
         #expect(Set(alphabet.scalars).count == 256)
-        for byte in UInt8.min...UInt8.max {
+        for byte in UInt8.min ... UInt8.max {
             #expect(alphabet.byte(for: alphabet.scalars[Int(byte)]) == byte)
         }
     }
@@ -62,7 +62,7 @@ struct PieceEncodingTests {
     @Test(arguments: [
         ("<0x00>", UInt8?(0x00)), ("<0x0A>", 0x0A), ("<0xFF>", 0xFF), ("<0xab>", 0xAB),
         ("<0x1>", nil), ("<0xGG>", nil), ("<0x0A", nil), ("0x0A>", nil), ("<0x0A>>", nil),
-        ("abcdef", nil), ("", nil),
+        ("abcdef", nil), ("", nil)
     ])
     func `only the exact six-character escape is read as a byte`(
         token: String, expected: UInt8?

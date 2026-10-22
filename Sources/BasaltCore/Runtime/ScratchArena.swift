@@ -1,4 +1,5 @@
 import Synchronization
+
 import struct Foundation.Data
 
 /// Safe by construction — `MutableTensor`'s copy-on-write `Data` means a `give(_:)` while a view still points into the buffer costs a copy, not an aliasing bug — and `Sendable` via a `Mutex` rather than an actor, since a hop would cost more than the allocation it avoids.
@@ -40,7 +41,7 @@ public final class ScratchArena: Sendable {
         guard var buffer = recycled else {
             return MutableTensor(dataType: dataType, shape: shape)
         }
-        buffer.resetBytes(in: buffer.startIndex..<buffer.endIndex)
+        buffer.resetBytes(in: buffer.startIndex ..< buffer.endIndex)
         // Cannot throw: `bytes` was computed from this dataType and shape.
         guard let tensor = try? MutableTensor(dataType: dataType, shape: shape, bytes: buffer) else {
             return MutableTensor(dataType: dataType, shape: shape)

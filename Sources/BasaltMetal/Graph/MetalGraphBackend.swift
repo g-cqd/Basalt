@@ -24,7 +24,7 @@ extension MetalBackend: GraphBackend {
             }
             end += 1
         }
-        return start..<end
+        return start ..< end
     }
 
     /// Runs on its own `Thread`, not the cooperative pool: occupying a pool thread for seconds would starve every other task in the process.
@@ -36,7 +36,7 @@ extension MetalBackend: GraphBackend {
         let context = self.context
         let limit = capabilities.maxAllocationBytes
         let resident = maximumCompiledConstantBytes
-        let coveredNodes = 0..<graph.nodes.count
+        let coveredNodes = 0 ..< graph.nodes.count
         let outcome: Result<MetalGraphProgram, EngineError> = await withCheckedContinuation {
             continuation in
             let thread = Thread {

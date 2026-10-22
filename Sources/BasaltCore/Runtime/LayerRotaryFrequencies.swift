@@ -50,8 +50,9 @@ public struct LayerRotaryFrequencies: Sendable, Hashable {
         var pattern: [Bool] = []
 
         if let declared = metadata.first(of: [
-            key("rope.freq_base_swa"), key("rope.local_freq_base"), "rope_local_base_freq",
-        ])?.floatValue, declared > 0, declared != base {
+            key("rope.freq_base_swa"), key("rope.local_freq_base"), "rope_local_base_freq"
+        ])?
+        .floatValue, declared > 0, declared != base {
             guard
                 let flags = Self.localLayers(
                     metadata: metadata, key: key, layerCount: architecture.layerCount)
@@ -98,7 +99,7 @@ public struct LayerRotaryFrequencies: Sendable, Hashable {
                 return flags.map { $0 != 0 }
             }
             if value.arrayValue == nil, let period = value.intValue, period > 0 {
-                return (0..<layerCount).map { $0 % period < period - 1 }
+                return (0 ..< layerCount).map { $0 % period < period - 1 }
             }
         }
         if let types = metadata.first(of: [key("attention.layer_types"), "layer_types"])?

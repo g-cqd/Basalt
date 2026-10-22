@@ -18,11 +18,11 @@ struct AMXBackendTests {
         // assertion is that it returns at all, and that a part without the
         // coprocessor is reported with a reason somebody could act on.
         switch AMXBackend.probe(calibration: .appleM1) {
-        case .available(let backend):
-            #expect(backend.identifier == AMXBackend.backendIdentifier)
-        case .unavailable(let reason):
-            #expect(!reason.isEmpty, "an unavailable backend must say what it checked")
-            #expect(reason.contains(HardwareProbe.machineModel))
+            case .available(let backend):
+                #expect(backend.identifier == AMXBackend.backendIdentifier)
+            case .unavailable(let reason):
+                #expect(!reason.isEmpty, "an unavailable backend must say what it checked")
+                #expect(reason.contains(HardwareProbe.machineModel))
         }
     }
 
@@ -37,8 +37,9 @@ struct AMXBackendTests {
     func `every shape agrees with the oracle to within the stated tolerance`(
         shape: (rows: Int, columns: Int, inner: Int)
     ) throws {
-        guard let worst = try AMXFixtures.disagreement(
-            rows: shape.rows, columns: shape.columns, inner: shape.inner)
+        guard
+            let worst = try AMXFixtures.disagreement(
+                rows: shape.rows, columns: shape.columns, inner: shape.inner)
         else { return }
         #expect(
             worst < AMXFixtures.tolerance,
@@ -57,8 +58,9 @@ struct AMXBackendTests {
     @Test func `the bias is added to every row and to no column twice`() throws {
         guard AMXFixtures.backend() != nil else { return }
         let bias = try AMXFixtures.tensor(rows: 1, columns: 48, seed: 77, name: "b")
-        guard let worst = try AMXFixtures.disagreement(
-            rows: 12, columns: 48, inner: 64, bias: bias)
+        guard
+            let worst = try AMXFixtures.disagreement(
+                rows: 12, columns: 48, inner: 64, bias: bias)
         else { return }
         // The oracle adds the bias too, so this passes only if both do it the
         // same way — which is the failure mode worth catching, since adding it
@@ -123,7 +125,7 @@ struct AMXBackendTests {
         guard let backend = AMXFixtures.backend() else { return }
         let input = try AMXFixtures.tensor(rows: 4, columns: 32, seed: 1)
         var bytes = Data(capacity: 8 * 32 * 4)
-        for index in 0..<(8 * 32) {
+        for index in 0 ..< (8 * 32) {
             let pattern = Float(index % 5).bitPattern
             for shift in stride(from: 0, to: 32, by: 8) {
                 bytes.append(UInt8(truncatingIfNeeded: pattern >> UInt32(shift)))

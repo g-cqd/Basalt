@@ -1,7 +1,7 @@
-import Foundation
 import BasaltBackends
 import BasaltCore
 import BasaltFormats
+import Foundation
 import Testing
 
 /// A real Gemma, greedily decoded, against llama.cpp's answer for the same
@@ -35,7 +35,7 @@ struct GemmaCheckpointTests {
 
     /// llama.cpp's greedy continuation, ending at its own end-of-sequence.
     private let expected = [
-        7127, 235265, 109, 21404, 235269, 1517, 603, 573, 6037, 576, 6081, 235292, 109, 29437, 1,
+        7127, 235265, 109, 21404, 235269, 1517, 603, 573, 6037, 576, 6081, 235292, 109, 29437, 1
     ]
 
     private func dispatcher() -> BackendDispatcher {
@@ -67,11 +67,11 @@ struct GemmaCheckpointTests {
 
         var tokens = prompt
         var produced: [Int] = []
-        for _ in 0..<expected.count {
+        for _ in 0 ..< expected.count {
             let logits = try model.logitsOfLastPosition(
                 tokens: produced.isEmpty ? prompt : [tokens[tokens.count - 1]],
                 positions: produced.isEmpty
-                    ? Array(0..<prompt.count) : [tokens.count - 1],
+                    ? Array(0 ..< prompt.count) : [tokens.count - 1],
                 cache: cache)
             let next = SamplingPolicy.argmax(logits)
             produced.append(next)

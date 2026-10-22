@@ -46,14 +46,14 @@ struct LayerRotaryFrequencyTests {
                 "gemma3.attention.sliding_window_pattern",
                 .array([
                     .boolean(true), .boolean(true), .boolean(true), .boolean(true),
-                    .boolean(true), .boolean(false),
+                    .boolean(true), .boolean(false)
                 ])
-            ),
+            )
         ])
         #expect(sut.variesByLayer)
         #expect(sut.globalBase == 1_000_000)
         #expect(sut.localBase == 10_000)
-        for layer in 0..<5 {
+        for layer in 0 ..< 5 {
             #expect(sut.isLocal(layer), "block \(layer) should be a local one")
             #expect(sut.base(ofLayer: layer) == 10_000)
         }
@@ -72,7 +72,7 @@ struct LayerRotaryFrequencyTests {
         // read the other must not disagree about which block is which.
         let fromPeriod = try rotary(extra: [
             ("gemma3.rope.freq_base_swa", .float(10_000)),
-            ("gemma3.attention.sliding_window_pattern", .integer(6)),
+            ("gemma3.attention.sliding_window_pattern", .integer(6))
         ])
         #expect(fromPeriod.localLayers == [true, true, true, true, true, false])
         // And off the end of one period, so that a period is not just a way of
@@ -81,11 +81,12 @@ struct LayerRotaryFrequencyTests {
             layers: 12,
             extra: [
                 ("gemma3.rope.freq_base_swa", .float(10_000)),
-                ("gemma3.attention.sliding_window_pattern", .integer(6)),
+                ("gemma3.attention.sliding_window_pattern", .integer(6))
             ])
-        #expect(twelve.localLayers == [true, true, true, true, true, false] + [
-            true, true, true, true, true, false,
-        ])
+        #expect(
+            twelve.localLayers == [true, true, true, true, true, false] + [
+                true, true, true, true, true, false
+            ])
     }
 
     @Test func `layer types name the same blocks in words`() throws {
@@ -98,9 +99,9 @@ struct LayerRotaryFrequencyTests {
                     "layer_types",
                     .array([
                         .string("sliding_attention"), .string("sliding_attention"),
-                        .string("full_attention"),
+                        .string("full_attention")
                     ])
-                ),
+                )
             ])
         #expect(sut.localLayers == [true, true, false])
         #expect(sut.base(ofLayer: 1) == 10_000)
@@ -117,7 +118,7 @@ struct LayerRotaryFrequencyTests {
                 (
                     "gemma3.attention.sliding_window_pattern",
                     .array([.boolean(true), .boolean(true), .boolean(true), .boolean(false)])
-                ),
+                )
             ])
         }
     }
@@ -152,7 +153,7 @@ struct LayerRotaryFrequencyTests {
                 ("gemma3.rope.freq_base_swa", .float(10_000)),
                 ("gemma3.attention.sliding_window_pattern", .integer(6)),
                 ("gemma3.rope.scaling.type", .string("linear")),
-                ("gemma3.rope.scaling.factor", .float(8)),
+                ("gemma3.rope.scaling.factor", .float(8))
             ])
             Issue.record("a stretched checkpoint with two bases was accepted")
         } catch let error as EngineError {
@@ -183,7 +184,8 @@ struct LayerRotaryFrequencyTests {
         for family in ["llama", "qwen2", "mistral", "phi3"] {
             let sut = try ArchitectureSupport(
                 of: try SyntheticWeights.llama(architecture: family)
-            ).rotary
+            )
+            .rotary
             #expect(!sut.variesByLayer, "\(family)")
             #expect(sut.table(ofLayer: 0) == sut.global, "\(family)")
         }
@@ -198,7 +200,7 @@ struct LayerRotaryFrequencyTests {
         let sut = try weights(
             extra: [
                 ("gemma3.rope.freq_base_swa", .float(10_000)),
-                ("gemma3.attention.sliding_window_pattern", .integer(6)),
+                ("gemma3.attention.sliding_window_pattern", .integer(6))
             ])
         let support = try ArchitectureSupport(of: sut)
         #expect(support.rotary.variesByLayer)

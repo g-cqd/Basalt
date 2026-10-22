@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -28,7 +28,7 @@ struct ReferenceBackendTests {
         // error shows up as a permutation rather than as a small difference.
         let size = 5
         var identity = [Float](repeating: 0, count: size * size)
-        for index in 0..<size { identity[index * size + index] = 1 }
+        for index in 0 ..< size { identity[index * size + index] = 1 }
         let values = TensorFixtures.values(count: 3 * size, seed: 1)
 
         let result = try multiply(
@@ -72,11 +72,12 @@ struct ReferenceBackendTests {
 
         #expect(result.count == rows * columns)
         let budget = Tolerance.float32DotProduct(terms: inner)
-        for row in 0..<rows {
-            for column in 0..<columns {
+        for row in 0 ..< rows {
+            for column in 0 ..< columns {
                 var expected: Float = 0
-                for index in 0..<inner {
-                    expected += inputValues[row * inner + index]
+                for index in 0 ..< inner {
+                    expected +=
+                        inputValues[row * inner + index]
                         * weightValues[column * inner + index]
                 }
                 #expect(
@@ -146,7 +147,7 @@ struct ReferenceBackendTests {
             try TensorFixtures.float16(inputValues, shape: [inner]),
             try TensorFixtures.float16(weightValues, shape: [inner, 2]))
 
-        for index in 0..<exact.count {
+        for index in 0 ..< exact.count {
             #expect(
                 Tolerance.agree(
                     exact[index], rounded[index],
@@ -156,7 +157,7 @@ struct ReferenceBackendTests {
     }
 
     @Test(arguments: [
-        QuantisationScheme.q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q4_K, .q5_K, .q6_K,
+        QuantisationScheme.q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q4_K, .q5_K, .q6_K
     ])
     func `every packing multiplies to what dequantising it first would give`(
         scheme: QuantisationScheme
@@ -173,7 +174,7 @@ struct ReferenceBackendTests {
         // held below 0x40 so that whichever pair of them a block treats as an
         // fp16 scale is finite — the exponent field cannot reach all-ones — and
         // the test measures indexing rather than the fixture's luck.
-        for index in 0..<packed.count {
+        for index in 0 ..< packed.count {
             packed[index] = UInt8(truncatingIfNeeded: index &* 37 &+ 11) & 0x3F
         }
         let descriptor = try TensorDescriptor(

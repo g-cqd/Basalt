@@ -34,7 +34,7 @@ struct AMXWorkerTests {
     func `concurrent callers from the cooperative pool all get right answers`() async throws {
         guard AMXFixtures.backend() != nil else { return }
         let errors = await withTaskGroup(of: Double?.self) { group in
-            for index in 0..<16 {
+            for index in 0 ..< 16 {
                 group.addTask {
                     try? AMXFixtures.disagreement(
                         rows: 4 + index, columns: 32 + index, inner: 64)
@@ -70,7 +70,7 @@ struct AMXWorkerTests {
         let afterFirst = backend.packed.residentBytes
         #expect(afterFirst > 0, "nothing was packed")
 
-        for _ in 0..<8 { try backend.matrixMultiply(request, into: &output) }
+        for _ in 0 ..< 8 { try backend.matrixMultiply(request, into: &output) }
         #expect(
             backend.packed.residentBytes == afterFirst,
             "the same weights were packed again")

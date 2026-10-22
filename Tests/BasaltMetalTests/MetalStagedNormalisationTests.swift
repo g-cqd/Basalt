@@ -104,7 +104,7 @@ struct MetalStagedNormalisationTests {
             ("SmolLM2-135M-Instruct-Q6_K.gguf", false),
             ("SmolLM2-135M-Instruct-Q8_0.gguf", false),
             ("qwen2.5-0.5b-instruct-q8_0.gguf", false),
-            ("Qwen3-0.6B-Q8_0.gguf", false),
+            ("Qwen3-0.6B-Q8_0.gguf", false)
         ])
     func `a real checkpoint compiles its normalising GEMVs to the staged form`(
         name: String, expected: Bool
@@ -218,8 +218,7 @@ struct MetalStagedNormalisationTests {
     /// is meaningless on its own: what makes 6144 the right number is that
     /// SmolLM2, Qwen2.5 and Qwen3 normalise at 576, 896 and 1024 columns, and
     /// that a 3072-wide operand measured 0.85x and a 4864-wide one 0.76x.
-    @Test func `the staging width rule takes every model in the suite and stops before the cliff`()
-    {
+    @Test func `the staging width rule takes every model in the suite and stops before the cliff`() {
         func stages(columns: Int) -> Bool {
             columns * MemoryLayout<Float>.stride <= MetalKernel.stagedNormalisingByteLimit
         }

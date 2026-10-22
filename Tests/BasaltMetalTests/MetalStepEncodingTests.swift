@@ -81,20 +81,20 @@ struct MetalStepEncodingTests {
         _ source: MetalGraphStep.Source, in program: MetalGraphProgram
     ) -> Bound {
         switch source {
-        case .buffer(let slot):
-            slot < program.buffers.count
-                ? .buffer(ObjectIdentifier(program.buffers[slot].buffer)) : .unresolved
-        case .cacheKeys: .keys
-        case .cacheValues: .values
+            case .buffer(let slot):
+                slot < program.buffers.count
+                    ? .buffer(ObjectIdentifier(program.buffers[slot].buffer)) : .unresolved
+            case .cacheKeys: .keys
+            case .cacheValues: .values
         }
     }
 
     /// What the reduced encoding actually binds.
     private func bound(_ binding: MetalStepEncoding.Binding) -> Bound {
         switch binding.plane {
-        case .keys: .keys
-        case .values: .values
-        case .none: binding.buffer.map { .buffer(ObjectIdentifier($0)) } ?? .unresolved
+            case .keys: .keys
+            case .values: .values
+            case .none: binding.buffer.map { .buffer(ObjectIdentifier($0)) } ?? .unresolved
         }
     }
 

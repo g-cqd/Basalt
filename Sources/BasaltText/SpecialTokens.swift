@@ -46,6 +46,6 @@ public struct SpecialTokens: Sendable, Hashable {
     /// llama.cpp carries the same literal list for the same reason (checkpoints often hold these without naming them in a `*_token_id` key); literals rather than a pattern, since a pattern would also match `<|end_header_id|>`, which doesn't end anything.
     static let endOfGenerationTexts: Set<String> = [
         "<|endoftext|>", "<|im_end|>", "<|end|>", "<end_of_turn>", "<|eot_id|>",
-        "<|eom_id|>", "<|end_of_text|>", "<EOT>", "<｜end▁of▁sentence｜>", "<eos>",
+        "<|eom_id|>", "<|end_of_text|>", "<EOT>", "<｜end▁of▁sentence｜>", "<eos>"
     ]
 }

@@ -11,10 +11,10 @@ import Testing
 struct MPSMatrixBackendTests {
     @Test func `probing answers rather than trapping, whatever this machine has`() {
         switch MPSMatrixBackend.probe(calibration: .appleM1) {
-        case .available(let backend):
-            #expect(backend.identifier == MPSMatrixBackend.backendIdentifier)
-        case .unavailable(let reason):
-            #expect(!reason.isEmpty, "an unavailable backend must say what it checked")
+            case .available(let backend):
+                #expect(backend.identifier == MPSMatrixBackend.backendIdentifier)
+            case .unavailable(let reason):
+                #expect(!reason.isEmpty, "an unavailable backend must say what it checked")
         }
     }
 
@@ -68,7 +68,7 @@ struct MPSMatrixBackendTests {
         guard let backend = MPSFixtures.matrixBackend() else { return }
         let inner = 4095
         var ones = Data(capacity: inner * 2)
-        for _ in 0..<inner {
+        for _ in 0 ..< inner {
             let pattern = Float16(1).bitPattern
             ones.append(UInt8(truncatingIfNeeded: pattern))
             ones.append(UInt8(truncatingIfNeeded: pattern >> 8))
@@ -170,7 +170,7 @@ struct MPSMatrixBackendTests {
         try backend.matrixMultiply(request, into: &output)
         let afterFirst = backend.context.weights.residentBytes
         #expect(afterFirst > 0, "nothing was wrapped")
-        for _ in 0..<4 { try backend.matrixMultiply(request, into: &output) }
+        for _ in 0 ..< 4 { try backend.matrixMultiply(request, into: &output) }
         #expect(
             backend.context.weights.residentBytes == afterFirst,
             "the same pages were wired again")

@@ -8,27 +8,27 @@ public enum PieceEncoding: Sendable, Hashable {
     /// Throws `malformedVocabulary` for a token holding a scalar outside `byteLevel`'s alphabet — refused rather than passed through as raw UTF-8, which is exactly how a mis-declared vocabulary would reach production reading almost right.
     func appendBytes(of token: String, to bytes: inout [UInt8]) throws(TokenizerError) {
         switch self {
-        case .byteLevel:
-            for scalar in token.unicodeScalars {
-                guard let byte = Self.byteLevelAlphabet.byte(for: scalar) else {
-                    throw TokenizerError.malformedVocabulary(
-                        "token \(token.debugDescription) holds \(scalar.debugDescription), "
-                            + "which is not in the byte-level alphabet")
+            case .byteLevel:
+                for scalar in token.unicodeScalars {
+                    guard let byte = Self.byteLevelAlphabet.byte(for: scalar) else {
+                        throw TokenizerError.malformedVocabulary(
+                            "token \(token.debugDescription) holds \(scalar.debugDescription), "
+                                + "which is not in the byte-level alphabet")
+                    }
+                    bytes.append(byte)
                 }
-                bytes.append(byte)
-            }
-        case .sentencePiece:
-            if let byte = Self.byteFallbackValue(of: token) {
-                bytes.append(byte)
-                return
-            }
-            for scalar in token.unicodeScalars {
-                if scalar == Self.metaspace {
-                    bytes.append(0x20)
-                } else {
-                    UTF8.encode(scalar) { bytes.append($0) }
+            case .sentencePiece:
+                if let byte = Self.byteFallbackValue(of: token) {
+                    bytes.append(byte)
+                    return
                 }
-            }
+                for scalar in token.unicodeScalars {
+                    if scalar == Self.metaspace {
+                        bytes.append(0x20)
+                    } else {
+                        UTF8.encode(scalar) { bytes.append($0) }
+                    }
+                }
         }
     }
 
@@ -56,14 +56,14 @@ public enum PieceEncoding: Sendable, Hashable {
         init() {
             // Scalars that stand for themselves: printable ASCII except space, plus Latin-1's printable range; everything else is assigned U+0100 upward in byte order — GPT-2's `bytes_to_unicode`.
             var direct: Set<UInt8> = []
-            for range in [UInt8(0x21)...0x7E, UInt8(0xA1)...0xAC, UInt8(0xAE)...0xFF] {
+            for range in [UInt8(0x21) ... 0x7E, UInt8(0xA1) ... 0xAC, UInt8(0xAE) ... 0xFF] {
                 direct.formUnion(range)
             }
             var scalars: [Unicode.Scalar] = []
             scalars.reserveCapacity(256)
             var bytes = [UInt16](repeating: .max, count: Self.scalarBound)
             var next = UInt32(0x100)
-            for byte in UInt8.min...UInt8.max {
+            for byte in UInt8.min ... UInt8.max {
                 let value = direct.contains(byte) ? UInt32(byte) : next
                 if !direct.contains(byte) { next += 1 }
                 // Every value here is a Unicode scalar by construction — either a byte below 0x100 or a counter that stops at 0x143 — so the `?? "\u{FFFD}"` fallback never actually fires.
@@ -89,10 +89,10 @@ public enum PieceEncoding: Sendable, Hashable {
 extension Unicode.Scalar {
     fileprivate var hexadecimalValue: UInt8? {
         switch self {
-        case "0"..."9": UInt8(value - 0x30)
-        case "a"..."f": UInt8(value - 0x61 + 10)
-        case "A"..."F": UInt8(value - 0x41 + 10)
-        default: nil
+            case "0" ... "9": UInt8(value - 0x30)
+            case "a" ... "f": UInt8(value - 0x61 + 10)
+            case "A" ... "F": UInt8(value - 0x41 + 10)
+            default: nil
         }
     }
 }

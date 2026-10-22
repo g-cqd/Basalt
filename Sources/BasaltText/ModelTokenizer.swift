@@ -31,13 +31,13 @@ public struct ModelTokenizer: TextTokenizer {
 
     public init(weights: ModelWeights) throws(TokenizerError) {
         switch weights.tokenizer {
-        case .embedded:
-            try self.init(ggufMetadata: weights.metadata)
-        case .sidecarFile(let path):
-            try self.init(
-                huggingFaceDirectory: URL(fileURLWithPath: path).deletingLastPathComponent())
-        case .absent:
-            throw TokenizerError.noTokenizer
+            case .embedded:
+                try self.init(ggufMetadata: weights.metadata)
+            case .sidecarFile(let path):
+                try self.init(
+                    huggingFaceDirectory: URL(fileURLWithPath: path).deletingLastPathComponent())
+            case .absent:
+                throw TokenizerError.noTokenizer
         }
     }
 

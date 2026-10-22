@@ -122,10 +122,10 @@ public struct TensorView: Sendable {
         func slicePlane(_ plane: Data?) -> Data? {
             guard let plane, planeRowBytes > 0 else { return nil }
             let planeStart = plane.startIndex + range.lowerBound * planeRowBytes
-            return plane[planeStart..<(planeStart + range.count * planeRowBytes)]
+            return plane[planeStart ..< (planeStart + range.count * planeRowBytes)]
         }
         return try TensorView(
-            descriptor: sliced, bytes: bytes[start..<(start + range.count * rowBytes)],
+            descriptor: sliced, bytes: bytes[start ..< (start + range.count * rowBytes)],
             scales: slicePlane(scales), biases: slicePlane(biases))
     }
 }
@@ -194,16 +194,16 @@ public struct MutableTensor: Sendable {
 
     public func toFloat32Array() throws(EngineError) -> [Float] {
         switch dataType {
-        case .float32:
-            return unsafe bytes.withUnsafeBytes { raw in
-                unsafe Array(raw.bindMemory(to: Float.self))
-            }
-        case .float16:
-            return unsafe bytes.withUnsafeBytes { raw in
-                unsafe raw.bindMemory(to: Float16.self).map(Float.init)
-            }
-        default:
-            throw EngineError.unsupportedQuantisation("cannot widen \(dataType.rawValue) to f32")
+            case .float32:
+                return unsafe bytes.withUnsafeBytes { raw in
+                    unsafe Array(raw.bindMemory(to: Float.self))
+                }
+            case .float16:
+                return unsafe bytes.withUnsafeBytes { raw in
+                    unsafe raw.bindMemory(to: Float16.self).map(Float.init)
+                }
+            default:
+                throw EngineError.unsupportedQuantisation("cannot widen \(dataType.rawValue) to f32")
         }
     }
 }

@@ -38,14 +38,14 @@ public struct MPSMatrixBackend: ComputeBackend, ProbeableBackend {
     /// Never traps; MPS ships with every macOS that has Metal, and the kernel object's nullable initialiser is handled in ``MPSMatrixBackend/matrixMultiply(_:into:)``.
     public static func probe(calibration: CalibrationProfile) -> BackendAvailability {
         switch MPSContext.make() {
-        case .success(let context):
-            guard MPSSupportsMTLDevice(context.device) else {
-                return .unavailable(
-                    reason: "MPSSupportsMTLDevice is false for \(context.device.name)")
-            }
-            return .available(MPSMatrixBackend(context: context, calibration: calibration))
-        case .failure(let reason):
-            return .unavailable(reason: reason)
+            case .success(let context):
+                guard MPSSupportsMTLDevice(context.device) else {
+                    return .unavailable(
+                        reason: "MPSSupportsMTLDevice is false for \(context.device.name)")
+                }
+                return .available(MPSMatrixBackend(context: context, calibration: calibration))
+            case .failure(let reason):
+                return .unavailable(reason: reason)
         }
     }
 

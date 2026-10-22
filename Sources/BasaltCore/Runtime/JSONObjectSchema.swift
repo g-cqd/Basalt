@@ -76,35 +76,40 @@ public struct JSONObjectSchema: Sendable, Hashable {
         next.whitespace = 0
 
         switch state.phase {
-        case .start:
-            guard byte == UInt8(ascii: "{") else { return nil }
-            next.phase = .beforeKey(0)
-        case .beforeKey(let index):
-            guard byte == UInt8(ascii: "\""), index < keyBytes.count else { return nil }
-            next.phase = .inKey(index: index, offset: 0)
-        case .inKey(let index, let offset):
-            let key = keyBytes[index]
-            if offset < key.count {
-                guard byte == key[offset] else { return nil }
-                next.phase = .inKey(index: index, offset: offset + 1)
-            } else {
-                guard byte == UInt8(ascii: "\"") else { return nil }
-                next.phase = .beforeColon(index)
-            }
-        case .beforeColon(let index):
-            guard byte == UInt8(ascii: ":") else { return nil }
-            next.phase = .beforeValue(index)
-        case .beforeValue(let index):
-            if byte == UInt8(ascii: "-") {
-                guard bounds.lowerBound < 0 else { return nil }
-                next.phase = .inValue(index: index, magnitude: 0, digits: 0, negative: true)
-            } else {
-                guard let digit = Self.digit(byte), acceptsFirstDigit(digit, negative: false)
-                else { return nil }
-                next.phase = .inValue(index: index, magnitude: digit, digits: 1, negative: false)
-            }
-        case .inValue(let index, let magnitude, let digits, let negative):
-            if let digit = Self.digit(byte) {
+            case .start:
+                guard byte == UInt8(ascii: "{") else { return nil }
+                next.phase = .beforeKey(0)
+            case .beforeKey(let index):
+                guard byte == UInt8(ascii: "\""), index < keyBytes.count else { return nil }
+                next.phase = .inKey(index: index, offset: 0)
+            case .inKey(let index, let offset):
+                let key = keyBytes[index]
+                if offset < key.count {
+                    guard byte == key[offset] else { return nil }
+                    next.phase = .inKey(index: index, offset: offset + 1)
+                } else {
+                    guard byte == UInt8(ascii: "\"") else { return nil }
+                    next.phase = .beforeColon(index)
+                }
+            case .beforeColon(let index):
+                guard byte == UInt8(ascii: ":") else { return nil }
+                next.phase = .beforeValue(index)
+            case .beforeValue(let index):
+                if byte == UInt8(ascii: "-") {
+                    guard bounds.lowerBound < 0 else { return nil }
+                    next.phase = .inValue(index: index, magnitude: 0, digits: 0, negative: true)
+                } else {
+                    guard let digit = Self.digit(byte), acceptsFirstDigit(digit, negative: false)
+                    else { return nil }
+                    next.phase = .inValue(index: index, magnitude: digit, digits: 1, negative: false)
+                }
+            case .inValue(let index, let magnitude, let digits, let negative):
+                guard let digit = Self.digit(byte) else {
+                    guard digits > 0, let value = signed(magnitude, negative: negative),
+                        bounds.contains(value)
+                    else { return nil }
+                    return step(State(phase: .afterValue(index), whitespace: 0), byte)
+                }
                 // The digit right after a minus sign is still a "first digit" and gets the same leading-zero rule.
                 guard digits > 0 else {
                     guard acceptsFirstDigit(digit, negative: negative) else { return nil }
@@ -122,25 +127,19 @@ public struct JSONObjectSchema: Sendable, Hashable {
                 else { return nil }
                 next.phase = .inValue(
                     index: index, magnitude: extended, digits: digits + 1, negative: negative)
-            } else {
-                guard digits > 0, let value = signed(magnitude, negative: negative),
-                    bounds.contains(value)
-                else { return nil }
-                return step(State(phase: .afterValue(index), whitespace: 0), byte)
-            }
-        case .afterValue(let index):
-            if byte == UInt8(ascii: ",") {
-                guard index + 1 < keyBytes.count else { return nil }
-                next.phase = .beforeKey(index + 1)
-            } else if byte == UInt8(ascii: "}") {
-                // Every property is required, so the object may only close once the last key has a value.
-                guard index + 1 == keyBytes.count else { return nil }
-                next.phase = .done
-            } else {
+            case .afterValue(let index):
+                if byte == UInt8(ascii: ",") {
+                    guard index + 1 < keyBytes.count else { return nil }
+                    next.phase = .beforeKey(index + 1)
+                } else if byte == UInt8(ascii: "}") {
+                    // Every property is required, so the object may only close once the last key has a value.
+                    guard index + 1 == keyBytes.count else { return nil }
+                    next.phase = .done
+                } else {
+                    return nil
+                }
+            case .done:
                 return nil
-            }
-        case .done:
-            return nil
         }
         return next
     }
@@ -166,7 +165,7 @@ public struct JSONObjectSchema: Sendable, Hashable {
             guard !lowOverflowed else { return false }
             let (high, highOverflowed) = low.addingReportingOverflow(scale - 1)
             guard !highOverflowed else { return false }
-            let range = negative ? (-high)...(-low) : low...high
+            let range = negative ? (-high) ... (-low) : low ... high
             if range.overlaps(bounds) { return true }
             guard remaining > 0, scale <= Int.max / 10 else { return false }
             remaining -= 1
@@ -186,8 +185,8 @@ public struct JSONObjectSchema: Sendable, Hashable {
 
     private func allowsWhitespace(_ phase: State.Phase) -> Bool {
         switch phase {
-        case .start, .beforeKey, .beforeColon, .beforeValue, .afterValue: whitespaceRun > 0
-        case .inKey, .inValue, .done: false
+            case .start, .beforeKey, .beforeColon, .beforeValue, .afterValue: whitespaceRun > 0
+            case .inKey, .inValue, .done: false
         }
     }
 

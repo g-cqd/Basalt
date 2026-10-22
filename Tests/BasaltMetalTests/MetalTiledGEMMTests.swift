@@ -23,10 +23,10 @@ struct MetalTiledGEMMTests {
         a: [Float], w: [Float16], rows: Int, columns: Int, inner: Int
     ) -> [Float] {
         var out = [Float](repeating: 0, count: rows * columns)
-        for row in 0..<rows {
-            for column in 0..<columns {
+        for row in 0 ..< rows {
+            for column in 0 ..< columns {
                 var total: Float = 0
-                for k in 0..<inner {
+                for k in 0 ..< inner {
                     total += Float(Float16(a[row * inner + k])) * Float(w[column * inner + k])
                 }
                 out[row * columns + column] = total
@@ -48,7 +48,7 @@ struct MetalTiledGEMMTests {
         var weightBytes = Data(count: weightLead)
         for value in w {
             var bits = value.bitPattern.littleEndian
-            for _ in 0..<2 {
+            for _ in 0 ..< 2 {
                 weightBytes.append(UInt8(truncatingIfNeeded: bits))
                 bits >>= 8
             }
@@ -56,7 +56,7 @@ struct MetalTiledGEMMTests {
         var activationBytes = Data(capacity: a.count * 4)
         for value in a {
             var bits = value.bitPattern.littleEndian
-            for _ in 0..<4 {
+            for _ in 0 ..< 4 {
                 activationBytes.append(UInt8(truncatingIfNeeded: bits))
                 bits >>= 8
             }
@@ -94,8 +94,8 @@ struct MetalTiledGEMMTests {
     private func operands(
         rows: Int, columns: Int, inner: Int
     ) -> (a: [Float], w: [Float16]) {
-        let a = (0..<(rows * inner)).map { Float($0 % 17) * 0.03125 - 0.25 }
-        let w = (0..<(columns * inner)).map { Float16(Float($0 % 13) * 0.03125 - 0.1875) }
+        let a = (0 ..< (rows * inner)).map { Float($0 % 17) * 0.03125 - 0.25 }
+        let w = (0 ..< (columns * inner)).map { Float16(Float($0 % 13) * 0.03125 - 0.1875) }
         return (a, w)
     }
 
@@ -121,7 +121,7 @@ struct MetalTiledGEMMTests {
             (rows: 96, columns: 80, inner: 64),  // whole tiles both ways
             (rows: 37, columns: 70, inner: 96),  // edges on both axes
             (rows: 64, columns: 64, inner: 32),  // one k-block only
-            (rows: 130, columns: 24, inner: 160),  // tall and narrow
+            (rows: 130, columns: 24, inner: 160)  // tall and narrow
         ])
     func `the mixed GEMM reaches the same answer at either staging width`(
         shape: (rows: Int, columns: Int, inner: Int)
@@ -136,7 +136,7 @@ struct MetalTiledGEMMTests {
             (MetalKernel.gemmFloat16Weights, 0), (.gemmFloat16WeightsNarrow, 0),
             // The offset a vector load cannot start on, which is what sends a
             // real projection down the narrow path.
-            (.gemmFloat16WeightsNarrow, 2),
+            (.gemmFloat16WeightsNarrow, 2)
         ] {
             let got = try run(
                 kernel, backend: backend, a: a, w: w, rows: shape.rows,
@@ -168,7 +168,7 @@ struct MetalTiledGEMMTests {
         arguments: [
             (rows: 64, columns: 64, inner: 32),  // one tile, one k-block
             (rows: 128, columns: 192, inner: 64),  // several tiles both ways
-            (rows: 64, columns: 128, inner: 576),  // the reduction a projection has
+            (rows: 64, columns: 128, inner: 576)  // the reduction a projection has
         ])
     func `the unchecked GEMM agrees with the checked one wherever it may run`(
         shape: (rows: Int, columns: Int, inner: Int)
@@ -204,22 +204,29 @@ struct MetalTiledGEMMTests {
     @Test func `a projection takes the wide staging only when its runs are aligned`() {
         // An inner extent that is not a multiple of four cannot start a run on a
         // boundary whatever the offset is.
-        #expect(TiledGEMM.float16Weights.kernel(inner: 30, weightOffset: 0, rows: 64, columns: 64)
-            == .gemmFloat16WeightsNarrow)
-        #expect(TiledGEMM.float16Weights.kernel(inner: 32, weightOffset: 0, rows: 37, columns: 64)
-            == .gemmFloat16Weights)
+        #expect(
+            TiledGEMM.float16Weights.kernel(inner: 30, weightOffset: 0, rows: 64, columns: 64)
+                == .gemmFloat16WeightsNarrow)
+        #expect(
+            TiledGEMM.float16Weights.kernel(inner: 32, weightOffset: 0, rows: 37, columns: 64)
+                == .gemmFloat16Weights)
         // A `half4` needs eight bytes, a `float4` sixteen, and the same offset
         // therefore decides differently for the two element types.
-        #expect(TiledGEMM.float16Weights.kernel(inner: 32, weightOffset: 8, rows: 37, columns: 64)
-            == .gemmFloat16Weights)
-        #expect(TiledGEMM.float16Weights.kernel(inner: 32, weightOffset: 4, rows: 64, columns: 64)
-            == .gemmFloat16WeightsNarrow)
-        #expect(TiledGEMM.float32.kernel(inner: 32, weightOffset: 8, rows: 64, columns: 64)
-            == .gemmFloat32Narrow)
-        #expect(TiledGEMM.float32.kernel(inner: 32, weightOffset: 16, rows: 64, columns: 64)
-            == .gemmFloat32)
-        #expect(TiledGEMM.float16.kernel(inner: 32, weightOffset: 8, rows: 64, columns: 64)
-            == .gemmFloat16)
+        #expect(
+            TiledGEMM.float16Weights.kernel(inner: 32, weightOffset: 8, rows: 37, columns: 64)
+                == .gemmFloat16Weights)
+        #expect(
+            TiledGEMM.float16Weights.kernel(inner: 32, weightOffset: 4, rows: 64, columns: 64)
+                == .gemmFloat16WeightsNarrow)
+        #expect(
+            TiledGEMM.float32.kernel(inner: 32, weightOffset: 8, rows: 64, columns: 64)
+                == .gemmFloat32Narrow)
+        #expect(
+            TiledGEMM.float32.kernel(inner: 32, weightOffset: 16, rows: 64, columns: 64)
+                == .gemmFloat32)
+        #expect(
+            TiledGEMM.float16.kernel(inner: 32, weightOffset: 8, rows: 64, columns: 64)
+                == .gemmFloat16)
     }
 
     /// The unchecked kernel is taken only when all three extents are exact, and
@@ -236,23 +243,29 @@ struct MetalTiledGEMMTests {
             inner: 576, weightOffset: 0, rows: 512, columns: 576)
         #expect(exact == .gemmFloat16WeightsExact)
         // A row edge: the benchmark's second prompt chunk.
-        #expect(TiledGEMM.float16Weights.kernel(
-            inner: 576, weightOffset: 0, rows: 283, columns: 576) == .gemmFloat16Weights)
+        #expect(
+            TiledGEMM.float16Weights.kernel(
+                inner: 576, weightOffset: 0, rows: 283, columns: 576) == .gemmFloat16Weights)
         // A column edge.
-        #expect(TiledGEMM.float16Weights.kernel(
-            inner: 576, weightOffset: 0, rows: 512, columns: 100) == .gemmFloat16Weights)
+        #expect(
+            TiledGEMM.float16Weights.kernel(
+                inner: 576, weightOffset: 0, rows: 512, columns: 100) == .gemmFloat16Weights)
         // A reduction that is not a whole number of 32-deep blocks.
-        #expect(TiledGEMM.float16Weights.kernel(
-            inner: 592, weightOffset: 0, rows: 512, columns: 576) == .gemmFloat16Weights)
+        #expect(
+            TiledGEMM.float16Weights.kernel(
+                inner: 592, weightOffset: 0, rows: 512, columns: 576) == .gemmFloat16Weights)
         // An unaligned weight keeps the narrow staging, which has no unchecked
         // twin however exact the extents are.
-        #expect(TiledGEMM.float16Weights.kernel(
-            inner: 576, weightOffset: 4, rows: 512, columns: 576) == .gemmFloat16WeightsNarrow)
+        #expect(
+            TiledGEMM.float16Weights.kernel(
+                inner: 576, weightOffset: 4, rows: 512, columns: 576) == .gemmFloat16WeightsNarrow)
         // And the two families the per-operation path runs have none at all.
-        #expect(TiledGEMM.float32.kernel(inner: 64, weightOffset: 0, rows: 512, columns: 576)
-            == .gemmFloat32)
-        #expect(TiledGEMM.float16.kernel(inner: 64, weightOffset: 0, rows: 512, columns: 576)
-            == .gemmFloat16)
+        #expect(
+            TiledGEMM.float32.kernel(inner: 64, weightOffset: 0, rows: 512, columns: 576)
+                == .gemmFloat32)
+        #expect(
+            TiledGEMM.float16.kernel(inner: 64, weightOffset: 0, rows: 512, columns: 576)
+                == .gemmFloat16)
     }
 
     // MARK: - Argument tables
@@ -300,7 +313,8 @@ struct MetalTiledGEMMTests {
             // one of them, so a test that stopped reaching it would fail here.
             #expect(
                 declared.isSuperset(of: placeholders),
-                "\(kernel.rawValue) no longer declares \(placeholders.sorted()), so the placeholder list binds a buffer no kernel has")
+                "\(kernel.rawValue) no longer declares \(placeholders.sorted()), so the placeholder list binds a buffer no kernel has"
+            )
             checked += 1
         }
         #expect(checked >= 24, "only \(checked) GEMV kernels were reached")
@@ -318,8 +332,8 @@ struct MetalTiledGEMMTests {
         }
         var reflection: MTLComputePipelineReflection?
         guard
-            let _ = try? unsafe context.device.makeComputePipelineState(
-                function: function, options: .bindingInfo, reflection: &reflection),
+            (try? unsafe context.device.makeComputePipelineState(
+                function: function, options: .bindingInfo, reflection: &reflection)) != nil,
             let bindings = reflection?.bindings
         else { return nil }
         return Set(bindings.filter { $0.type == .buffer }.map(\.index))

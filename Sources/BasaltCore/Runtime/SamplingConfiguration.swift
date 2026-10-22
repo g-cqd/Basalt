@@ -35,7 +35,7 @@ public struct SamplingConfiguration: Sendable, Hashable {
         if let topP, topP > 0, topP < 1 {
             var cumulative: Float = 0
             var reached = keep
-            for rank in 0..<keep {
+            for rank in 0 ..< keep {
                 cumulative += probabilities[ordered[rank]]
                 if cumulative >= topP {
                     reached = rank + 1
@@ -47,7 +47,7 @@ public struct SamplingConfiguration: Sendable, Hashable {
         if let minP, minP > 0 {
             let floor = minP * probabilities[ordered[0]]
             var reached = keep
-            for rank in 0..<keep where probabilities[ordered[rank]] < floor {
+            for rank in 0 ..< keep where probabilities[ordered[rank]] < floor {
                 reached = rank
                 break
             }
@@ -57,13 +57,13 @@ public struct SamplingConfiguration: Sendable, Hashable {
         guard keep < ordered.count else { return }
 
         var total: Float = 0
-        for rank in 0..<keep { total += probabilities[ordered[rank]] }
-        for rank in keep..<ordered.count { probabilities[ordered[rank]] = 0 }
+        for rank in 0 ..< keep { total += probabilities[ordered[rank]] }
+        for rank in keep ..< ordered.count { probabilities[ordered[rank]] = 0 }
         guard total > 0 else {
             // Zero total only happens if the whole row was zero mass; fall back to the single most likely token rather than dividing by zero.
             probabilities[ordered[0]] = 1
             return
         }
-        for rank in 0..<keep { probabilities[ordered[rank]] /= total }
+        for rank in 0 ..< keep { probabilities[ordered[rank]] /= total }
     }
 }

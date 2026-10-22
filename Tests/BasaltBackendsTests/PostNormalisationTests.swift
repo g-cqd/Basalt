@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -39,8 +39,9 @@ struct PostNormalisationTests {
         return try TransformerLayer(layer: 0, of: weights, dispatcher: dispatcher())
             .forward(
                 hidden: try TensorFixtures.float32(hidden, shape: [width, tokens]),
-                positions: Array(0..<tokens), cache: cache
-            ).toFloat32Array()
+                positions: Array(0 ..< tokens), cache: cache
+            )
+            .toFloat32Array()
     }
 
     /// A gain no two elements of which agree, so that a normalisation applied
@@ -63,8 +64,8 @@ struct PostNormalisationTests {
         let before = try run(plain, hidden: hidden)
         let after = try run(posted, hidden: hidden)
 
-        for token in 0..<tokens {
-            let rows = (token * width)..<((token + 1) * width)
+        for token in 0 ..< tokens {
+            let rows = (token * width) ..< ((token + 1) * width)
             let residual = Array(hidden[rows])
             // What attention contributed, recovered from the run that does not
             // normalise it: the block adds the projection to the residual, so
@@ -75,7 +76,7 @@ struct PostNormalisationTests {
             // rather than the term. Same primitive, same gain, same row length,
             // fluent output, different model.
             let wrong = rootMeanSquareNormalise(Array(before[rows]), gain: gain)
-            for index in 0..<width {
+            for index in 0 ..< width {
                 #expect(
                     Tolerance.agree(after[rows.lowerBound + index], expected[index], relative: 1e-5),
                     "token \(token) element \(index) is \(after[rows.lowerBound + index])")
@@ -84,9 +85,10 @@ struct PostNormalisationTests {
                 zip(Array(after[rows]), wrong).contains { !Tolerance.agree($0, $1, relative: 1e-3) },
                 "normalising the residual sum would have given the same answer")
             #expect(
-                zip(Array(after[rows]), Array(before[rows])).contains {
-                    !Tolerance.agree($0, $1, relative: 1e-3)
-                }, "the term made no difference, so nothing was applied")
+                zip(Array(after[rows]), Array(before[rows]))
+                    .contains {
+                        !Tolerance.agree($0, $1, relative: 1e-3)
+                    }, "the term made no difference, so nothing was applied")
         }
     }
 
@@ -103,20 +105,21 @@ struct PostNormalisationTests {
         let before = try run(plain, hidden: hidden)
         let after = try run(posted, hidden: hidden)
 
-        for token in 0..<tokens {
-            let rows = (token * width)..<((token + 1) * width)
+        for token in 0 ..< tokens {
+            let rows = (token * width) ..< ((token + 1) * width)
             let residual = Array(hidden[rows])
             let contributed = zip(Array(before[rows]), residual).map(-)
             let expected = zip(residual, rootMeanSquareNormalise(contributed, gain: gain)).map(+)
-            for index in 0..<width {
+            for index in 0 ..< width {
                 #expect(
                     Tolerance.agree(after[rows.lowerBound + index], expected[index], relative: 1e-5),
                     "token \(token) element \(index) is \(after[rows.lowerBound + index])")
             }
             #expect(
-                zip(Array(after[rows]), Array(before[rows])).contains {
-                    !Tolerance.agree($0, $1, relative: 1e-3)
-                }, "the term made no difference, so nothing was applied")
+                zip(Array(after[rows]), Array(before[rows]))
+                    .contains {
+                        !Tolerance.agree($0, $1, relative: 1e-3)
+                    }, "the term made no difference, so nothing was applied")
         }
     }
 
@@ -136,12 +139,12 @@ struct PostNormalisationTests {
         let before = try run(plain, hidden: hidden)
         let after = try run(posted, hidden: hidden)
 
-        for token in 0..<tokens {
-            let rows = (token * width)..<((token + 1) * width)
+        for token in 0 ..< tokens {
+            let rows = (token * width) ..< ((token + 1) * width)
             let residual = Array(hidden[rows])
             let contributed = zip(Array(before[rows]), residual).map(-)
             let expected = zip(residual, rootMeanSquareNormalise(contributed, gain: gain)).map(+)
-            for index in 0..<width {
+            for index in 0 ..< width {
                 #expect(
                     Tolerance.agree(after[rows.lowerBound + index], expected[index], relative: 1e-5))
             }
@@ -159,12 +162,14 @@ struct PostNormalisationTests {
         var sut = HandBuiltModel(
             width: width, heads: 2, keyValueHeads: 2, headDimension: 4, feedForward: 8)
         sut.addBlock(0, seed: 102)
-        let block = ["attn_norm", "attn_q", "attn_k", "attn_v", "attn_output", "ffn_norm",
-            "ffn_gate", "ffn_up", "ffn_down"]
+        let block = [
+            "attn_norm", "attn_q", "attn_k", "attn_v", "attn_output", "ffn_norm",
+            "ffn_gate", "ffn_up", "ffn_down"
+        ]
         let huggingFace = [
             "input_layernorm", "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj",
             "self_attn.o_proj", "pre_feedforward_layernorm", "mlp.gate_proj", "mlp.up_proj",
-            "mlp.down_proj",
+            "mlp.down_proj"
         ]
         var renamed = HandBuiltModel(
             width: width, heads: 2, keyValueHeads: 2, headDimension: 4, feedForward: 8)

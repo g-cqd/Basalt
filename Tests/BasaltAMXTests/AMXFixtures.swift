@@ -63,7 +63,7 @@ enum AMXFixtures {
         // a fixture is not a hot path, and the suite has no business spending an
         // `unsafe` on one.
         var bytes = Data(capacity: rows * columns * 2)
-        for index in 0..<(rows * columns) {
+        for index in 0 ..< (rows * columns) {
             let pattern = Float16(Self.value(index: index, seed: seed)).bitPattern
             bytes.append(UInt8(truncatingIfNeeded: pattern))
             bytes.append(UInt8(truncatingIfNeeded: pattern >> 8))
@@ -78,7 +78,7 @@ enum AMXFixtures {
     ///
     /// - Complexity: O(*rows* · *columns*).
     static func values(rows: Int, columns: Int, seed: Int) -> [Float] {
-        (0..<(rows * columns)).map { Float(Self.value(index: $0, seed: seed)) }
+        (0 ..< (rows * columns)).map { Float(Self.value(index: $0, seed: seed)) }
     }
 
     /// One fixture value: a multiple of 1/8 in [-1, 1].
@@ -101,19 +101,18 @@ enum AMXFixtures {
 
     /// Worst backward error between `produced` and `expected`.
     ///
-    /// - Parameters:
-    ///   - left: `m` rows of `k`.
-    ///   - right: `n` rows of `k` — the engine's weight layout, not its transpose.
-    /// - Complexity: O(*m* · *n* · *k*).
+    /// `left`: `m` rows of `k`.
+    /// `right`: `n` rows of `k` — the engine's weight layout, not its transpose.
+    /// `Complexity`: O(*m* · *n* · *k*).
     static func backwardError(
         _ produced: [Float], against expected: [Float],
         left: [Float], right: [Float], rows: Int, columns: Int, inner: Int
     ) -> Double {
         var worst = 0.0
-        for row in 0..<rows {
-            for column in 0..<columns {
+        for row in 0 ..< rows {
+            for column in 0 ..< columns {
                 var magnitude = 0.0
-                for step in 0..<inner {
+                for step in 0 ..< inner {
                     magnitude += abs(
                         Double(left[row * inner + step]) * Double(right[column * inner + step]))
                 }
@@ -151,6 +150,6 @@ enum AMXFixtures {
     /// cares about that it did not: a single-token decode step, and a shape whose
     /// every extent is off a tile boundary.
     static let shapes: [(rows: Int, columns: Int, inner: Int)] = [
-        (32, 32, 32), (64, 64, 64), (100, 37, 53), (129, 256, 300), (7, 64, 40), (1, 96, 128),
+        (32, 32, 32), (64, 64, 64), (100, 37, 53), (129, 256, 300), (7, 64, 40), (1, 96, 128)
     ]
 }

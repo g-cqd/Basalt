@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -12,7 +12,7 @@ import Testing
 struct ReferenceBackendElementwiseTests {
     private let sut = ReferenceBackend()
 
-        // MARK: - Normalisation
+    // MARK: - Normalisation
 
     @Test func `RMS normalisation of a constant row is the sign of the constant`() throws {
         // A row of identical values has RMS equal to that value, so it
@@ -59,11 +59,11 @@ struct ReferenceBackendElementwiseTests {
         try sut.softmax(request, into: &output)
         let result = try output.toFloat32Array()
 
-        for row in 0..<3 {
-            let slice = Array(result[(row * 4)..<((row + 1) * 4)])
+        for row in 0 ..< 3 {
+            let slice = Array(result[(row * 4) ..< ((row + 1) * 4)])
             #expect(Tolerance.agree(slice.reduce(0, +), 1, relative: 1e-6))
             #expect(slice.allSatisfy { $0 > 0 })
-            let inputSlice = Array(values[(row * 4)..<((row + 1) * 4)])
+            let inputSlice = Array(values[(row * 4) ..< ((row + 1) * 4)])
             let byInput = inputSlice.indices.sorted { inputSlice[$0] < inputSlice[$1] }
             let byOutput = slice.indices.sorted { slice[$0] < slice[$1] }
             #expect(byInput == byOutput)
@@ -93,7 +93,7 @@ struct ReferenceBackendElementwiseTests {
         // Row r attends to r + 1 positions, each equally since the scores are
         // equal, and to nothing beyond.
         let firstRow: [Float] = [1, 0, 0]
-        #expect(Array(result[0...2]) == firstRow)
+        #expect(Array(result[0 ... 2]) == firstRow)
         #expect(Tolerance.agree(result[3], 0.5, relative: 1e-6))
         #expect(result[5] == 0)
         #expect(Tolerance.agree(result[6], 1.0 / 3, relative: 1e-6))
@@ -137,10 +137,12 @@ struct ReferenceBackendElementwiseTests {
         try sut.rotaryEmbedding(request, into: &output)
         let result = try output.toFloat32Array()
 
-        for pair in 0..<8 {
-            let before = values[2 * pair] * values[2 * pair] + values[2 * pair + 1]
+        for pair in 0 ..< 8 {
+            let before =
+                values[2 * pair] * values[2 * pair] + values[2 * pair + 1]
                 * values[2 * pair + 1]
-            let after = result[2 * pair] * result[2 * pair] + result[2 * pair + 1]
+            let after =
+                result[2 * pair] * result[2 * pair] + result[2 * pair + 1]
                 * result[2 * pair + 1]
             #expect(Tolerance.agree(before, after, relative: 1e-5))
         }
@@ -204,7 +206,7 @@ struct ReferenceBackendElementwiseTests {
         let exact = try apply(.gelu)
         let approximate = try apply(.geluTanh)
         #expect(exact != approximate)
-        for index in 0..<exact.count {
+        for index in 0 ..< exact.count {
             #expect(abs(exact[index] - approximate[index]) < 0.005)
         }
     }

@@ -24,50 +24,50 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
 
     public static let ggufSchemes: Set<QuantisationScheme> = [
         .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q4_K, .q5_K, .q6_K,
-        .none(.float16), .none(.float32),
+        .none(.float16), .none(.float32)
     ]
 
     /// How many weights share one block header.
     public var blockElementCount: Int {
         switch self {
-        case .none: 1
-        case .q4_0, .q4_1, .q5_0, .q5_1, .q8_0: 32
-        case .q2_K, .q3_K, .q4_K, .q5_K, .q6_K: 256
-        case .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS: 256
-        case .mlxAffine(_, let groupSize): groupSize
-        case .opaque(_, let elements, _): elements
+            case .none: 1
+            case .q4_0, .q4_1, .q5_0, .q5_1, .q8_0: 32
+            case .q2_K, .q3_K, .q4_K, .q5_K, .q6_K: 256
+            case .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS: 256
+            case .mlxAffine(_, let groupSize): groupSize
+            case .opaque(_, let elements, _): elements
         }
     }
 
     /// Exact `ggml` struct sizes, header included (see ``BlockDequantiser`` for the field-by-field layout); asserted against real tensor sizes in every GGUF file opened.
     public var blockByteCount: Int {
         switch self {
-        case .none(let type): type.byteWidth
-        case .q4_0: 2 + 16
-        case .q4_1: 2 + 2 + 16
-        case .q5_0: 2 + 4 + 16
-        case .q5_1: 2 + 2 + 4 + 16
-        case .q8_0: 2 + 32
-        case .q2_K: 16 + 64 + 2 + 2
-        case .q3_K: 32 + 64 + 12 + 2
-        case .q4_K: 2 + 2 + 12 + 128
-        case .q5_K: 2 + 2 + 12 + 32 + 128
-        case .q6_K: 128 + 64 + 16 + 2
-        case .iq2_S: 2 + 64 + 8 + 8
-        case .iq3_XXS: 2 + 96
-        case .iq3_S: 2 + 64 + 8 + 32 + 4
-        case .iq4_XS: 2 + 2 + 4 + 128
-        // MLX stores scale/bias as separate sibling tensors, counted by ``auxiliaryBytesPerBlock`` instead.
-        case .mlxAffine(let bits, let groupSize): (groupSize * bits) / 8
-        case .opaque(_, _, let bytes): bytes
+            case .none(let type): type.byteWidth
+            case .q4_0: 2 + 16
+            case .q4_1: 2 + 2 + 16
+            case .q5_0: 2 + 4 + 16
+            case .q5_1: 2 + 2 + 4 + 16
+            case .q8_0: 2 + 32
+            case .q2_K: 16 + 64 + 2 + 2
+            case .q3_K: 32 + 64 + 12 + 2
+            case .q4_K: 2 + 2 + 12 + 128
+            case .q5_K: 2 + 2 + 12 + 32 + 128
+            case .q6_K: 128 + 64 + 16 + 2
+            case .iq2_S: 2 + 64 + 8 + 8
+            case .iq3_XXS: 2 + 96
+            case .iq3_S: 2 + 64 + 8 + 32 + 4
+            case .iq4_XS: 2 + 2 + 4 + 128
+            // MLX stores scale/bias as separate sibling tensors, counted by ``auxiliaryBytesPerBlock`` instead.
+            case .mlxAffine(let bits, let groupSize): (groupSize * bits) / 8
+            case .opaque(_, _, let bytes): bytes
         }
     }
 
     /// Zero for every ggml packing (scales interleaved); 4 for MLX affine (sibling tensors). Matters in two opposite ways: a tensor's own length must exclude these bytes or the file won't validate, and the roofline must include them or decode is priced too cheap.
     public var auxiliaryBytesPerBlock: Int {
         switch self {
-        case .mlxAffine: 4
-        default: 0
+            case .mlxAffine: 4
+            default: 0
         }
     }
 
@@ -86,8 +86,8 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
 
     public var dequantisedType: TensorDataType {
         switch self {
-        case .none(let type): type
-        default: .float32
+            case .none(let type): type
+            default: .float32
         }
     }
 

@@ -67,13 +67,13 @@ public struct OperationDescriptor: Sendable, Hashable {
     public var flopCount: Int {
         let elements = rows * columns * batchCount
         return switch kind {
-        // Sparse activation cuts arithmetic in the same proportion as bytes: an expert that doesn't fire is neither read nor multiplied.
-        case .gemm, .gemv: 2 * rows * batchCount * effectiveWeightElements
-        case .rmsNorm: 4 * elements
-        case .softmax: 5 * elements
-        case .rope: 6 * elements
-        case .activation: 4 * elements
-        case .dequantise: 4 * elements
+            // Sparse activation cuts arithmetic in the same proportion as bytes: an expert that doesn't fire is neither read nor multiplied.
+            case .gemm, .gemv: 2 * rows * batchCount * effectiveWeightElements
+            case .rmsNorm: 4 * elements
+            case .softmax: 5 * elements
+            case .rope: 6 * elements
+            case .activation: 4 * elements
+            case .dequantise: 4 * elements
         }
     }
 
@@ -82,15 +82,15 @@ public struct OperationDescriptor: Sendable, Hashable {
             activationType.byteWidth * (rows * inner + rows * columns) * batchCount
         let operandBytes =
             switch kind {
-            case .gemm, .gemv:
-                (effectiveWeightElements / Swift.max(weightQuantisation.blockElementCount, 1))
-                    * weightQuantisation.blockByteCount + activationBytes
-            case .dequantise:
-                ((rows * columns) / Swift.max(weightQuantisation.blockElementCount, 1))
-                    * weightQuantisation.blockByteCount
-                    + weightQuantisation.dequantisedType.byteCount(forElements: rows * columns)
-            case .rmsNorm, .softmax, .rope, .activation:
-                2 * activationType.byteWidth * rows * columns * batchCount
+                case .gemm, .gemv:
+                    (effectiveWeightElements / Swift.max(weightQuantisation.blockElementCount, 1))
+                        * weightQuantisation.blockByteCount + activationBytes
+                case .dequantise:
+                    ((rows * columns) / Swift.max(weightQuantisation.blockElementCount, 1))
+                        * weightQuantisation.blockByteCount
+                        + weightQuantisation.dequantisedType.byteCount(forElements: rows * columns)
+                case .rmsNorm, .softmax, .rope, .activation:
+                    2 * activationType.byteWidth * rows * columns * batchCount
             }
         return operandBytes + keyValueCacheByteCount
     }

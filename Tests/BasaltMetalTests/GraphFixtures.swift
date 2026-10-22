@@ -57,10 +57,11 @@ struct GraphFixtures {
     /// - Complexity: O(*count*).
     static func values(count: Int, seed: UInt64, scale: Float = 0.5) -> [Float] {
         var state = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-        return (0..<count).map { _ in
-            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            return (Float(state >> 40) / Float(1 << 24) * 2 - 1) * scale
-        }
+        return (0 ..< count)
+            .map { _ in
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                return (Float(state >> 40) / Float(1 << 24) * 2 - 1) * scale
+            }
     }
 
     /// Fills every tensor a whole model of this shape needs.
@@ -69,10 +70,10 @@ struct GraphFixtures {
     /// averaged zero would collapse the residual stream and every comparison
     /// downstream of it would be a comparison of noise.
     ///
-    /// - Parameter attentionBiases: whether the query, key and value
-    ///   projections ship a bias row beside their weights, which is the Qwen2
-    ///   shape and not the llama one. ``LayerTensorNames`` decides a bias exists
-    ///   by looking for the tensor, so writing it is the whole of the switch.
+    /// `attentionBiases`: whether the query, key and value
+    /// projections ship a bias row beside their weights, which is the Qwen2
+    /// shape and not the llama one. ``LayerTensorNames`` decides a bias exists
+    /// by looking for the tensor, so writing it is the whole of the switch.
     /// - Complexity: O(*weights*).
     mutating func fill(seed: UInt64 = 7, attentionBiases: Bool = false) {
         let width = architecture.embeddingDimension
@@ -92,7 +93,7 @@ struct GraphFixtures {
         set(
             "output.weight", shape: [width, architecture.vocabularySize],
             values: random(width * architecture.vocabularySize, 102))
-        for layer in 0..<architecture.layerCount {
+        for layer in 0 ..< architecture.layerCount {
             let base = UInt64(layer) &* 37
             set("blk.\(layer).attn_norm.weight", shape: [width], values: gains(width, base &+ 1))
             set(
@@ -118,11 +119,14 @@ struct GraphFixtures {
                 "blk.\(layer).ffn_down.weight", shape: [feedForward, width],
                 values: random(feedForward * width, base &+ 9))
             guard attentionBiases else { continue }
-            set("blk.\(layer).attn_q.bias", shape: [queryWidth],
+            set(
+                "blk.\(layer).attn_q.bias", shape: [queryWidth],
                 values: random(queryWidth, base &+ 10))
-            set("blk.\(layer).attn_k.bias", shape: [keyWidth],
+            set(
+                "blk.\(layer).attn_k.bias", shape: [keyWidth],
                 values: random(keyWidth, base &+ 11))
-            set("blk.\(layer).attn_v.bias", shape: [keyWidth],
+            set(
+                "blk.\(layer).attn_v.bias", shape: [keyWidth],
                 values: random(keyWidth, base &+ 12))
         }
     }
@@ -130,12 +134,12 @@ struct GraphFixtures {
     /// Writes the tensors to a temporary file and maps them.
     ///
     /// - Complexity: O(*weights*), one write and one map.
-    /// - Parameter storage: what the weights are written as.
-    ///   ``TensorDataType/float16`` is not decoration: it is the element type
-    ///   that decides whether a compiled region takes the mixed-precision GEMM
-    ///   family, and therefore whether ``MetalNarrowing`` may keep a
-    ///   normalisation in fp16 at all. A suite that only ever built fp32 weights
-    ///   could not reach either.
+    /// `storage`: what the weights are written as.
+    /// ``TensorDataType/float16`` is not decoration: it is the element type
+    /// that decides whether a compiled region takes the mixed-precision GEMM
+    /// family, and therefore whether ``MetalNarrowing`` may keep a
+    /// normalisation in fp16 at all. A suite that only ever built fp32 weights
+    /// could not reach either.
     func build(storage: TensorDataType = .float32) throws -> ModelWeights {
         var bytes = Data()
         var offsets: [(Tensor, Int)] = []
@@ -144,14 +148,14 @@ struct GraphFixtures {
             for value in tensor.values {
                 if storage == .float16 {
                     var pattern = Float16(value).bitPattern.littleEndian
-                    for _ in 0..<2 {
+                    for _ in 0 ..< 2 {
                         bytes.append(UInt8(truncatingIfNeeded: pattern))
                         pattern >>= 8
                     }
                     continue
                 }
                 var pattern = value.bitPattern.littleEndian
-                for _ in 0..<4 {
+                for _ in 0 ..< 4 {
                     bytes.append(UInt8(truncatingIfNeeded: pattern))
                     pattern >>= 8
                 }

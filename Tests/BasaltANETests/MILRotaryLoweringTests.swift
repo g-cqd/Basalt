@@ -1,8 +1,8 @@
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltANE
-import Foundation
 
 /// Golden-text tests for the rotary embedding: the exact MIL it lowers to, and
 /// the exact bytes of the rotation it generates.
@@ -47,7 +47,7 @@ struct MILRotaryLoweringTests {
                 "tensor<fp16, [1, 64, 1, 32]> y_turned = mul(x=y_rotated,y=rsin)"
                     + "[name=string(\"y_turned\")];",
                 "tensor<fp16, [1, 64, 1, 32]> y = add(x=y_direct,y=y_turned)"
-                    + "[name=string(\"y\")];",
+                    + "[name=string(\"y\")];"
             ])
     }
 
@@ -62,15 +62,16 @@ struct MILRotaryLoweringTests {
             headDimension: headDimension, heads: 2, pairing: pairing)
         #expect(kernel.count == 2 * headDimension * headDimension * 2)
         var values: [Float] = []
-        for element in 0..<(kernel.count / 2) {
+        for element in 0 ..< (kernel.count / 2) {
             let pattern = UInt16(kernel[element * 2]) | UInt16(kernel[element * 2 + 1]) << 8
             values.append(Float(Float16(bitPattern: pattern)))
         }
         #expect(values.allSatisfy { $0 == 0 || $0 == 1 || $0 == -1 })
         // Exactly two non-zero entries per rotated pair, per head.
         #expect(values.count { $0 != 0 } == 2 * headDimension)
-        #expect(values == RotaryFixture.rotation(headDimension: headDimension, pairing: pairing)
-            + RotaryFixture.rotation(headDimension: headDimension, pairing: pairing))
+        #expect(
+            values == RotaryFixture.rotation(headDimension: headDimension, pairing: pairing)
+                + RotaryFixture.rotation(headDimension: headDimension, pairing: pairing))
     }
 
     @Test func `two rope nodes of the same geometry share one packed rotation`() throws {
@@ -88,7 +89,7 @@ struct MILRotaryLoweringTests {
             name: "two",
             inputs: [
                 GraphFixtures.value("x", shape), GraphFixtures.value("rcos", shape),
-                GraphFixtures.value("rsin", shape),
+                GraphFixtures.value("rsin", shape)
             ],
             outputs: [GraphFixtures.value("y", shape)],
             nodes: [rope("x", "h"), rope("h", "y")])

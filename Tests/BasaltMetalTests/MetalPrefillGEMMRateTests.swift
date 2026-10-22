@@ -75,9 +75,9 @@ struct MetalPrefillGEMMRateTests {
             let compiled = region.compiled as? MetalCompiledGraph
         else { return "\(name) @ \(positions): no compiled region on Metal" }
 
-        let tokens = (0..<positions).map { $0 % architecture.vocabularySize }
+        let tokens = (0 ..< positions).map { $0 % architecture.vocabularySize }
         _ = try region.normalisedStates(
-            tokens: tokens, positions: Array(0..<positions), cache: cache)
+            tokens: tokens, positions: Array(0 ..< positions), cache: cache)
         cache.reset()
 
         let iterations = 12
@@ -89,7 +89,8 @@ struct MetalPrefillGEMMRateTests {
             omitting: [.gemm], cache: cache, iterations: iterations)
         let work = Self.flops(of: compiled.program)
         let count = compiled.program.steps.count { $0.category == .gemm }
-        var line = "  \(Self.pad("\(positions) rows", 10))\(Self.pad("\(count) gemms", 11))"
+        var line =
+            "  \(Self.pad("\(positions) rows", 10))\(Self.pad("\(count) gemms", 11))"
             + "alone \(Self.pad(Self.milliseconds(alone) + " ms", 11))"
             + "\(Self.pad(Self.rounded(work / alone / 1e9, places: 1) + " GFLOP/s", 17))"
             + "share \(Self.pad(Self.milliseconds(whole - without) + " ms", 11))"
@@ -100,11 +101,13 @@ struct MetalPrefillGEMMRateTests {
             guard compiled.program.steps.contains(where: { $0.category == category }) else {
                 continue
             }
-            guard let quiet = try? compiled.probeDeviceSeconds(
-                omitting: Self.everythingElse.subtracting([category]), cache: cache,
-                iterations: iterations)
+            guard
+                let quiet = try? compiled.probeDeviceSeconds(
+                    omitting: Self.everythingElse.subtracting([category]), cache: cache,
+                    iterations: iterations)
             else { continue }
-            line += "\n    " + Self.pad("+ " + category.rawValue, 18)
+            line +=
+                "\n    " + Self.pad("+ " + category.rawValue, 18)
                 + Self.pad(Self.milliseconds(quiet - alone) + " ms", 11) + "beside the gemms"
         }
         return line
@@ -126,7 +129,7 @@ struct MetalPrefillGEMMRateTests {
     /// - Complexity: O(1).
     private static func rounded(_ value: Double, places: Int) -> String {
         var scale = 1.0
-        for _ in 0..<places { scale *= 10 }
+        for _ in 0 ..< places { scale *= 10 }
         let ticks = Int((value * scale).rounded())
         let sign = ticks < 0 ? "-" : ""
         let magnitude = abs(ticks)

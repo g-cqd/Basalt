@@ -16,10 +16,10 @@ struct AccelerateBackendTests {
         // links and quietly stops working. So the probe multiplies 1x1 and
         // checks the answer.
         switch AccelerateBackend.probe(calibration: .appleM1) {
-        case .available(let backend):
-            #expect(backend.identifier == AccelerateBackend.backendIdentifier)
-        case .unavailable(let reason):
-            #expect(!reason.isEmpty, "an unavailable backend must say what it checked")
+            case .available(let backend):
+                #expect(backend.identifier == AccelerateBackend.backendIdentifier)
+            case .unavailable(let reason):
+                #expect(!reason.isEmpty, "an unavailable backend must say what it checked")
         }
         #expect(basalt_bnns_available())
     }
@@ -45,8 +45,9 @@ struct AccelerateBackendTests {
     func `every fp16 shape agrees with the oracle to within the stated tolerance`(
         shape: (rows: Int, columns: Int, inner: Int)
     ) throws {
-        guard let worst = try AccelerateFixtures.disagreement(
-            rows: shape.rows, columns: shape.columns, inner: shape.inner, type: .float16)
+        guard
+            let worst = try AccelerateFixtures.disagreement(
+                rows: shape.rows, columns: shape.columns, inner: shape.inner, type: .float16)
         else { return }
         #expect(
             worst < AccelerateFixtures.tolerance,
@@ -57,8 +58,9 @@ struct AccelerateBackendTests {
     func `every fp32 shape agrees with the oracle to within the stated tolerance`(
         shape: (rows: Int, columns: Int, inner: Int)
     ) throws {
-        guard let worst = try AccelerateFixtures.disagreement(
-            rows: shape.rows, columns: shape.columns, inner: shape.inner, type: .float32)
+        guard
+            let worst = try AccelerateFixtures.disagreement(
+                rows: shape.rows, columns: shape.columns, inner: shape.inner, type: .float32)
         else { return }
         #expect(
             worst < AccelerateFixtures.tolerance,
@@ -76,7 +78,7 @@ struct AccelerateBackendTests {
         guard let backend = AccelerateFixtures.backend() else { return }
         let inner = 4095
         var ones = Data(capacity: inner * 2)
-        for _ in 0..<inner {
+        for _ in 0 ..< inner {
             let pattern = Float16(1).bitPattern
             ones.append(UInt8(truncatingIfNeeded: pattern))
             ones.append(UInt8(truncatingIfNeeded: pattern >> 8))
@@ -94,8 +96,9 @@ struct AccelerateBackendTests {
     @Test func `the bias is added to every row and to no column twice`() throws {
         guard AccelerateFixtures.backend() != nil else { return }
         let bias = try AccelerateFixtures.tensor(rows: 1, columns: 53, seed: 77, name: "b")
-        guard let worst = try AccelerateFixtures.disagreement(
-            rows: 12, columns: 53, inner: 64, bias: bias)
+        guard
+            let worst = try AccelerateFixtures.disagreement(
+                rows: 12, columns: 53, inner: 64, bias: bias)
         else { return }
         #expect(worst < AccelerateFixtures.tolerance, "backward error \(worst)")
     }

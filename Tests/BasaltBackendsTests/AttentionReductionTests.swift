@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -123,11 +123,10 @@ struct AttentionReductionTests {
     /// same offset rule the engine documents, and every sum is written as a
     /// loop. Nothing here is shared with the code it judges.
     ///
-    /// - Parameters:
-    ///   - queries: `tokens` rows of `heads · headDimension`, already rotated.
-    ///   - keys: `length` rows of `keyValueHeads · headDimension`, oldest first.
-    ///   - values: the same shape as `keys`.
-    /// - Complexity: O(*tokens* · *heads* · *length* · *headDimension*).
+    /// `queries`: `tokens` rows of `heads · headDimension`, already rotated.
+    /// `keys`: `length` rows of `keyValueHeads · headDimension`, oldest first.
+    /// `values`: the same shape as `keys`.
+    /// `Complexity`: O(*tokens* · *heads* · *length* · *headDimension*).
     private func attend(
         queries: [Float], keys: [Float], values: [Float], tokens: Int, length: Int,
         heads: Int, keyValueHeads: Int, headDimension: Int
@@ -136,17 +135,18 @@ struct AttentionReductionTests {
         let causalOffset = length - tokens
         var output = [Float](repeating: 0, count: tokens * heads * headDimension)
         let group = heads / keyValueHeads
-        for token in 0..<tokens {
-            for head in 0..<heads {
+        for token in 0 ..< tokens {
+            for head in 0 ..< heads {
                 let keyValueHead = head / group
                 let queryBase = token * heads * headDimension + head * headDimension
 
                 var scores = [Float](repeating: 0, count: length)
-                for key in 0..<length {
-                    let keyBase = key * keyValueHeads * headDimension
+                for key in 0 ..< length {
+                    let keyBase =
+                        key * keyValueHeads * headDimension
                         + keyValueHead * headDimension
                     var total: Float = 0
-                    for element in 0..<headDimension {
+                    for element in 0 ..< headDimension {
                         total += queries[queryBase + element] * keys[keyBase + element]
                     }
                     scores[key] = total * scale
@@ -154,19 +154,20 @@ struct AttentionReductionTests {
 
                 let limit = min(length, token + causalOffset + 1)
                 var maximum = -Float.infinity
-                for key in 0..<limit { maximum = max(maximum, scores[key]) }
+                for key in 0 ..< limit { maximum = max(maximum, scores[key]) }
                 var total: Float = 0
-                for key in 0..<limit {
+                for key in 0 ..< limit {
                     scores[key] = expf(scores[key] - maximum)
                     total += scores[key]
                 }
-                for key in 0..<limit { scores[key] /= total }
-                for key in limit..<length { scores[key] = 0 }
+                for key in 0 ..< limit { scores[key] /= total }
+                for key in limit ..< length { scores[key] = 0 }
 
-                for element in 0..<headDimension {
+                for element in 0 ..< headDimension {
                     var sum: Float = 0
-                    for key in 0..<length {
-                        let valueBase = key * keyValueHeads * headDimension
+                    for key in 0 ..< length {
+                        let valueBase =
+                            key * keyValueHeads * headDimension
                             + keyValueHead * headDimension
                         sum += scores[key] * values[valueBase + element]
                     }
@@ -194,28 +195,30 @@ struct AttentionReductionTests {
         let hidden = TensorFixtures.values(count: width * tokens, seed: 99, scale: 0.7)
 
         let store = try cache(for: architecture, capacity: tokens + 4)
-        let produced = try layer.forward(
-            hidden: try TensorFixtures.float32(hidden, shape: [width, tokens]),
-            positions: Array(0..<tokens), cache: store
-        ).toFloat32Array()
+        let produced =
+            try layer.forward(
+                hidden: try TensorFixtures.float32(hidden, shape: [width, tokens]),
+                positions: Array(0 ..< tokens), cache: store
+            )
+            .toFloat32Array()
 
         // The same inputs, recomputed here.
         var normalised: [Float] = []
-        for token in 0..<tokens {
+        for token in 0 ..< tokens {
             normalised += rootMeanSquareNormalise(
-                Array(hidden[(token * width)..<((token + 1) * width)]))
+                Array(hidden[(token * width) ..< ((token + 1) * width)]))
         }
         let keyWidth = keyValueHeads * headDimension
         let queries = try rotate(
             try project(
                 normalised, by: try weights.view(of: "blk.0.attn_q.weight"), rows: width,
                 tokens: tokens, inner: width),
-            positions: Array(0..<tokens), heads: heads, headDimension: headDimension)
+            positions: Array(0 ..< tokens), heads: heads, headDimension: headDimension)
         let keys = try rotate(
             try project(
                 normalised, by: try weights.view(of: "blk.0.attn_k.weight"), rows: keyWidth,
                 tokens: tokens, inner: width),
-            positions: Array(0..<tokens), heads: keyValueHeads, headDimension: headDimension)
+            positions: Array(0 ..< tokens), heads: keyValueHeads, headDimension: headDimension)
         let values = try project(
             normalised, by: try weights.view(of: "blk.0.attn_v.weight"), rows: keyWidth,
             tokens: tokens, inner: width)
@@ -224,11 +227,12 @@ struct AttentionReductionTests {
             queries: queries, keys: keys, values: values, tokens: tokens, length: tokens,
             heads: heads, keyValueHeads: keyValueHeads, headDimension: headDimension)
 
-        for index in 0..<(width * tokens) {
+        for index in 0 ..< (width * tokens) {
             let attended = produced[index] - hidden[index]
             #expect(
                 abs(attended - expected[index]) <= 2e-5 * max(abs(expected[index]), 1),
-                "element \(index), headDimension \(headDimension), \(tokens) tokens: \(attended) against \(expected[index])")
+                "element \(index), headDimension \(headDimension), \(tokens) tokens: \(attended) against \(expected[index])"
+            )
         }
     }
 
@@ -254,34 +258,36 @@ struct AttentionReductionTests {
         var history = TensorFixtures.values(count: width * prefill, seed: 41, scale: 0.7)
         _ = try layer.forward(
             hidden: try TensorFixtures.float32(history, shape: [width, prefill]),
-            positions: Array(0..<prefill), cache: store)
+            positions: Array(0 ..< prefill), cache: store)
 
-        for step in 0..<3 {
+        for step in 0 ..< 3 {
             let position = prefill + step
             let row = TensorFixtures.values(
                 count: width, seed: UInt64(70 + step), scale: 0.7)
             history += row
-            let produced = try layer.forward(
-                hidden: try TensorFixtures.float32(row, shape: [width, 1]),
-                positions: [position], cache: store
-            ).toFloat32Array()
+            let produced =
+                try layer.forward(
+                    hidden: try TensorFixtures.float32(row, shape: [width, 1]),
+                    positions: [position], cache: store
+                )
+                .toFloat32Array()
 
             let length = position + 1
             var normalised: [Float] = []
-            for token in 0..<length {
+            for token in 0 ..< length {
                 normalised += rootMeanSquareNormalise(
-                    Array(history[(token * width)..<((token + 1) * width)]))
+                    Array(history[(token * width) ..< ((token + 1) * width)]))
             }
             let keys = try rotate(
                 try project(
                     normalised, by: try weights.view(of: "blk.0.attn_k.weight"), rows: keyWidth,
                     tokens: length, inner: width),
-                positions: Array(0..<length), heads: keyValueHeads,
+                positions: Array(0 ..< length), heads: keyValueHeads,
                 headDimension: headDimension)
             let values = try project(
                 normalised, by: try weights.view(of: "blk.0.attn_v.weight"), rows: keyWidth,
                 tokens: length, inner: width)
-            let lastRow = Array(normalised[((length - 1) * width)..<(length * width)])
+            let lastRow = Array(normalised[((length - 1) * width) ..< (length * width)])
             let queries = try rotate(
                 try project(
                     lastRow, by: try weights.view(of: "blk.0.attn_q.weight"), rows: width,
@@ -291,11 +297,12 @@ struct AttentionReductionTests {
             let expected = attend(
                 queries: queries, keys: keys, values: values, tokens: 1, length: length,
                 heads: heads, keyValueHeads: keyValueHeads, headDimension: headDimension)
-            for index in 0..<width {
+            for index in 0 ..< width {
                 let attended = produced[index] - row[index]
                 #expect(
                     abs(attended - expected[index]) <= 2e-5 * max(abs(expected[index]), 1),
-                    "element \(index), headDimension \(headDimension), length \(length): \(attended) against \(expected[index])")
+                    "element \(index), headDimension \(headDimension), length \(length): \(attended) against \(expected[index])"
+                )
             }
         }
     }

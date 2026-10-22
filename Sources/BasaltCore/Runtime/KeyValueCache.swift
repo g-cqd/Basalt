@@ -28,13 +28,13 @@ public protocol KeyValueCache: AnyObject, Sendable {
 extension KeyValueCache {
     /// Drops the newest positions of every layer, keeping the oldest `length` — all-or-nothing (every layer checked before any layer changes), since layers left at different lengths would attend over different position counts.
     public func truncate(toLength length: Int) throws(EngineError) {
-        for layer in 0..<shape.layerCount {
+        for layer in 0 ..< shape.layerCount {
             let resident = self.length(ofLayer: layer)
             guard length >= 0, length <= resident else {
                 throw EngineError.shapeMismatch(expected: [resident], actual: [length])
             }
         }
-        for layer in 0..<shape.layerCount {
+        for layer in 0 ..< shape.layerCount {
             try truncate(toLength: length, layer: layer)
         }
     }

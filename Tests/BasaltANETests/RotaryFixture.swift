@@ -1,5 +1,9 @@
 import BasaltCore
 
+import func Foundation.cosf
+import func Foundation.powf
+import func Foundation.sinf
+
 /// The pieces a rotary embedding needs, built independently of anything that
 /// lowers one.
 ///
@@ -27,16 +31,16 @@ enum RotaryFixture {
         var matrix = [Float](repeating: 0, count: headDimension * headDimension)
         let half = headDimension / 2
         switch pairing {
-        case .halved:
-            for index in 0..<half {
-                matrix[index * headDimension + index + half] = -1
-                matrix[(index + half) * headDimension + index] = 1
-            }
-        case .interleaved:
-            for pair in 0..<half {
-                matrix[2 * pair * headDimension + 2 * pair + 1] = -1
-                matrix[(2 * pair + 1) * headDimension + 2 * pair] = 1
-            }
+            case .halved:
+                for index in 0 ..< half {
+                    matrix[index * headDimension + index + half] = -1
+                    matrix[(index + half) * headDimension + index] = 1
+                }
+            case .interleaved:
+                for pair in 0 ..< half {
+                    matrix[2 * pair * headDimension + 2 * pair + 1] = -1
+                    matrix[(2 * pair + 1) * headDimension + 2 * pair] = 1
+                }
         }
         return matrix
     }
@@ -48,8 +52,8 @@ enum RotaryFixture {
         channel: Int, headDimension: Int, pairing: RotaryPairing
     ) -> Int {
         switch pairing {
-        case .halved: channel % (headDimension / 2)
-        case .interleaved: channel / 2
+            case .halved: channel % (headDimension / 2)
+            case .interleaved: channel / 2
         }
     }
 
@@ -64,7 +68,7 @@ enum RotaryFixture {
         var head = ([Float](), [Float]())
         head.0.reserveCapacity(headDimension * sequence)
         head.1.reserveCapacity(headDimension * sequence)
-        for channel in 0..<headDimension {
+        for channel in 0 ..< headDimension {
             let index = frequencyIndex(
                 channel: channel, headDimension: headDimension, pairing: pairing)
             let frequency = 1 / powf(theta, Float(2 * index) / Float(headDimension))
@@ -77,7 +81,7 @@ enum RotaryFixture {
         var sines: [Float] = []
         cosines.reserveCapacity(head.0.count * heads)
         sines.reserveCapacity(head.1.count * heads)
-        for _ in 0..<heads {
+        for _ in 0 ..< heads {
             cosines += head.0
             sines += head.1
         }
@@ -97,7 +101,7 @@ enum RotaryFixture {
             pairing: pairing)
         func transposed(_ values: [Float]) -> [[Double]] {
             positions.indices.map { slot in
-                (0..<channels).map { Double(values[$0 * positions.count + slot]) }
+                (0 ..< channels).map { Double(values[$0 * positions.count + slot]) }
             }
         }
         return (transposed(flat.cosines), transposed(flat.sines))
@@ -116,7 +120,7 @@ enum RotaryFixture {
             name: "rope",
             inputs: [
                 GraphFixtures.value("x", shape), GraphFixtures.value("rcos", shape),
-                GraphFixtures.value("rsin", shape),
+                GraphFixtures.value("rsin", shape)
             ],
             outputs: [GraphFixtures.value("y", shape)],
             nodes: [
@@ -142,16 +146,16 @@ enum RotaryFixture {
     ) -> [Float] {
         var result = values
         let half = headDimension / 2
-        for head in 0..<heads {
+        for head in 0 ..< heads {
             let base = head * headDimension
-            for pair in 0..<half {
+            for pair in 0 ..< half {
                 let frequency = 1 / powf(theta, Float(2 * pair) / Float(headDimension))
                 let (first, second) =
                     switch pairing {
-                    case .interleaved: (base + 2 * pair, base + 2 * pair + 1)
-                    case .halved: (base + pair, base + pair + half)
+                        case .interleaved: (base + 2 * pair, base + 2 * pair + 1)
+                        case .halved: (base + pair, base + pair + half)
                     }
-                for slot in 0..<sequence {
+                for slot in 0 ..< sequence {
                     let angle = Float(positions[slot]) * frequency
                     let (cosine, sine) = (cosf(angle), sinf(angle))
                     let a = values[first * sequence + slot]
@@ -164,7 +168,3 @@ enum RotaryFixture {
         return result
     }
 }
-
-import func Foundation.cosf
-import func Foundation.powf
-import func Foundation.sinf

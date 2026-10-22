@@ -1,5 +1,5 @@
-public import Foundation
 public import BasaltCore
+public import Foundation
 
 /// MLX packs quantised weights low-order-first into `uint32` words and keeps each tensor's scales/biases as separate sibling tensors rather than inside the block — opposite of GGUF on both counts.
 public enum MLXFormat: ModelFormat {
@@ -72,28 +72,28 @@ public enum MLXFormat: ModelFormat {
         name: String
     ) throws(EngineError) -> TensorPlacement.Planes? {
         switch (scales, biases) {
-        case (nil, nil): return nil
-        case (let scales?, let biases?):
-            guard scales.0.byteCount == biases.0.byteCount else {
-                throw EngineError.malformedField(
-                    "\(name): scales are \(scales.0.byteCount) bytes and biases "
-                        + "\(biases.0.byteCount)")
-            }
-            guard scales.1.dataOffset == biases.1.dataOffset else {
-                throw EngineError.malformedField("\(name): planes span two shards")
-            }
-            // Odd plane offset is refused: GPU kernels read planes as typed halves, and a misaligned typed load is undefined behaviour.
-            guard scales.0.byteOffset % 2 == 0, biases.0.byteOffset % 2 == 0 else {
-                throw EngineError.malformedField(
-                    "\(name): a quantisation plane sits at an odd byte offset "
-                        + "(\(scales.0.byteOffset)/\(biases.0.byteOffset)); the engine "
-                        + "reads the planes as typed halves")
-            }
-            return TensorPlacement.Planes(
-                scaleOffset: scales.0.byteOffset, biasOffset: biases.0.byteOffset,
-                byteCount: scales.0.byteCount)
-        default:
-            throw EngineError.malformedField("\(name) has one quantisation plane, not two")
+            case (nil, nil): return nil
+            case (let scales?, let biases?):
+                guard scales.0.byteCount == biases.0.byteCount else {
+                    throw EngineError.malformedField(
+                        "\(name): scales are \(scales.0.byteCount) bytes and biases "
+                            + "\(biases.0.byteCount)")
+                }
+                guard scales.1.dataOffset == biases.1.dataOffset else {
+                    throw EngineError.malformedField("\(name): planes span two shards")
+                }
+                // Odd plane offset is refused: GPU kernels read planes as typed halves, and a misaligned typed load is undefined behaviour.
+                guard scales.0.byteOffset % 2 == 0, biases.0.byteOffset % 2 == 0 else {
+                    throw EngineError.malformedField(
+                        "\(name): a quantisation plane sits at an odd byte offset "
+                            + "(\(scales.0.byteOffset)/\(biases.0.byteOffset)); the engine "
+                            + "reads the planes as typed halves")
+                }
+                return TensorPlacement.Planes(
+                    scaleOffset: scales.0.byteOffset, biasOffset: biases.0.byteOffset,
+                    byteCount: scales.0.byteCount)
+            default:
+                throw EngineError.malformedField("\(name) has one quantisation plane, not two")
         }
     }
 
@@ -144,9 +144,10 @@ public enum MLXFormat: ModelFormat {
         let contents =
             (try? FileManager.default.contentsOfDirectory(
                 at: directory, includingPropertiesForKeys: nil)) ?? []
-        return contents.filter { $0.pathExtension == "safetensors" }.sorted {
-            $0.lastPathComponent < $1.lastPathComponent
-        }
+        return contents.filter { $0.pathExtension == "safetensors" }
+            .sorted {
+                $0.lastPathComponent < $1.lastPathComponent
+            }
     }
 
     private static func tokenizer(in directory: URL) -> TokenizerReference {

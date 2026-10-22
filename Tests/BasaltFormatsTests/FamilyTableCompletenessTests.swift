@@ -49,13 +49,16 @@ struct FamilyTableCompletenessTests {
     /// feature it refused under.
     private func outcome(of family: String) -> String {
         do {
-            return try GGUFArchitecture.metadata(
-                from: ModelMetadata([
-                    ("general.architecture", .string(family)),
-                    ("\(family).block_count", .integer(2)),
-                    ("\(family).embedding_length", .integer(64)),
-                    ("\(family).attention.head_count", .integer(4)),
-                ])).ropePairing.rawValue
+            return
+                try GGUFArchitecture.metadata(
+                    from: ModelMetadata([
+                        ("general.architecture", .string(family)),
+                        ("\(family).block_count", .integer(2)),
+                        ("\(family).embedding_length", .integer(64)),
+                        ("\(family).attention.head_count", .integer(4))
+                    ])
+                )
+                .ropePairing.rawValue
         } catch {
             guard case .unsupportedArchitecture(let feature, _) = error else {
                 return "wrong error: \(error)"
@@ -74,7 +77,7 @@ struct FamilyTableCompletenessTests {
             ("unrotated", GGUFFamily.unrotatedFamilies.count, 21),
             ("m-RoPE branching", GGUFFamily.sectionBranchingFamilies.count, 3),
             ("tanh GELU", GGUFFamily.tanhGeluFamilies.count, 16),
-            ("unexpressible activation", GGUFFamily.unexpressibleActivations.count, 4),
+            ("unexpressible activation", GGUFFamily.unexpressibleActivations.count, 4)
         ])
     func `each table holds the number of names it held when it was transcribed`(
         table: String, actual: Int, expected: Int
@@ -132,7 +135,7 @@ struct FamilyTableCompletenessTests {
         let permitted: Set<String> = [
             RotaryPairing.interleaved.rawValue, RotaryPairing.halved.rawValue,
             "sectioned rotary positions", "an architecture that is not rotated",
-            "rotary pairing", "feed-forward activation",
+            "rotary pairing", "feed-forward activation"
         ]
         for family in Self.allNamedFamilies.sorted() {
             #expect(permitted.contains(outcome(of: family)), "\(family) → \(outcome(of: family))")
@@ -180,11 +183,11 @@ struct FamilyTableCompletenessTests {
         var refused = 0
         for family in Self.rotatableFamilies {
             switch GGUFFamily.activation(of: family) {
-            case .geluTanh: geluTanh += 1
-            case .silu: silu += 1
-            case nil: refused += 1
-            case .some(let other):
-                Issue.record("\(family) resolved to \(other), which no table states")
+                case .geluTanh: geluTanh += 1
+                case .silu: silu += 1
+                case nil: refused += 1
+                case .some(let other):
+                    Issue.record("\(family) resolved to \(other), which no table states")
             }
         }
         #expect(geluTanh == GGUFFamily.tanhGeluFamilies.count)

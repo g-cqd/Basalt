@@ -48,8 +48,9 @@ enum ModelFixtures {
             let snapshots = try? FileManager.default.contentsOfDirectory(
                 at: cache, includingPropertiesForKeys: nil)
         else { return nil }
-        return snapshots.first { FileManager.default.fileExists(
-            atPath: $0.appendingPathComponent("config.json").path)
+        return snapshots.first {
+            FileManager.default.fileExists(
+                atPath: $0.appendingPathComponent("config.json").path)
         }
     }
 

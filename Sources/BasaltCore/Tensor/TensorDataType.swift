@@ -9,16 +9,16 @@ public enum TensorDataType: String, Sendable, Hashable, Codable, CaseIterable {
 
     public var byteWidth: Int {
         switch self {
-        case .float32, .int32: 4
-        case .float16, .bfloat16: 2
-        case .int8, .uint8: 1
+            case .float32, .int32: 4
+            case .float16, .bfloat16: 2
+            case .int8, .uint8: 1
         }
     }
 
     public var isFloatingPoint: Bool {
         switch self {
-        case .float32, .float16, .bfloat16: true
-        case .int32, .int8, .uint8: false
+            case .float32, .float16, .bfloat16: true
+            case .int32, .int8, .uint8: false
         }
     }
 

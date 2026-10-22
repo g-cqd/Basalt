@@ -19,7 +19,7 @@ public struct ReferenceBackend: ComputeBackend, ProbeableBackend {
                 .mlxAffine(bits: 4, groupSize: 64),
                 .mlxAffine(bits: 4, groupSize: 32),
                 .mlxAffine(bits: 8, groupSize: 64),
-                .none(.bfloat16),
+                .none(.bfloat16)
             ]),
             maxWorkingSetBytes: HardwareProbe.physicalMemoryBytes,
             maxAllocationBytes: HardwareProbe.physicalMemoryBytes,
@@ -48,16 +48,17 @@ public struct ReferenceBackend: ComputeBackend, ProbeableBackend {
         var biasValues: [Float]?
         if let bias = request.bias { biasValues = try Self.materialise(bias) }
 
-        for column in 0..<columnCount {
-            let row = try request.weights.rows(column..<(column + 1))
+        for column in 0 ..< columnCount {
+            let row = try request.weights.rows(column ..< (column + 1))
             try BlockDequantiser.dequantise(row, into: &weightRow)
             weightRow.withSpan(of: Float.self) { weights in
                 output.withMutableSpan(of: Float.self) { destination in
                     inputValues.withUnsafeBufferPointer { inputs in
-                        for index in 0..<rowCount {
+                        for index in 0 ..< rowCount {
                             var total: Float = 0
-                            for element in 0..<inner {
-                                total += unsafe inputs[index * inner + element]
+                            for element in 0 ..< inner {
+                                total +=
+                                    unsafe inputs[index * inner + element]
                                     * weights[element]
                             }
                             destination[index * columnCount + column] =

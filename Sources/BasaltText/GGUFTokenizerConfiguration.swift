@@ -16,7 +16,7 @@ enum GGUFTokenizerConfiguration {
             "add_bos_token": Config(vocabulary.prependsBeginOfSequence),
             "add_eos_token": Config(vocabulary.appendsEndOfSequence),
             // llama.cpp's SentencePiece path uses `legacy: false`, which makes the metaspace prepend happen once at the front of the text rather than once per pre-token.
-            "legacy": Config(false),
+            "legacy": Config(false)
         ]
         func token(_ name: String, _ identifier: Int?) {
             guard let identifier, vocabulary.tokens.indices.contains(identifier) else { return }
@@ -34,8 +34,8 @@ enum GGUFTokenizerConfiguration {
 
     private static func tokenizerClass(for vocabulary: GGUFVocabulary) -> String {
         switch vocabulary.model {
-        case .byteLevelBPE: "GPT2Tokenizer"
-        case .sentencePiece: vocabulary.prefixesSpace ? "LlamaTokenizer" : "PreTrainedTokenizer"
+            case .byteLevelBPE: "GPT2Tokenizer"
+            case .sentencePiece: vocabulary.prefixesSpace ? "LlamaTokenizer" : "PreTrainedTokenizer"
         }
     }
 
@@ -56,7 +56,7 @@ enum GGUFTokenizerConfiguration {
                     "special": Config(type.isControl),
                     "lstrip": Config(false),
                     "rstrip": Config(false),
-                    "normalized": Config(false),
+                    "normalized": Config(false)
                 ]))
         }
 
@@ -66,7 +66,7 @@ enum GGUFTokenizerConfiguration {
             "vocab": Config(vocab),
             "byte_fallback": Config(vocabulary.model == .sentencePiece),
             "fuse_unk": Config(vocabulary.model == .sentencePiece),
-            "ignore_merges": Config(false),
+            "ignore_merges": Config(false)
         ]
         if let unknown = vocabulary.unknown, vocabulary.tokens.indices.contains(unknown) {
             model["unk_token"] = Config(vocabulary.tokens[unknown])
@@ -75,17 +75,17 @@ enum GGUFTokenizerConfiguration {
         var fields: [BinaryDistinctString: Config] = [
             "version": "1.0",
             "added_tokens": Config(addedTokens),
-            "model": Config(model),
+            "model": Config(model)
         ]
         switch vocabulary.model {
-        case .byteLevelBPE:
-            fields["pre_tokenizer"] = try GGUFPreTokenizer.configuration(
-                named: vocabulary.preTokenizerName)
-            fields["decoder"] = Config(["type": "ByteLevel"])
-        case .sentencePiece:
-            fields["normalizer"] = sentencePieceNormalizer(
-                prefixingSpace: vocabulary.prefixesSpace)
-            fields["decoder"] = sentencePieceDecoder(strippingPrefix: vocabulary.prefixesSpace)
+            case .byteLevelBPE:
+                fields["pre_tokenizer"] = try GGUFPreTokenizer.configuration(
+                    named: vocabulary.preTokenizerName)
+                fields["decoder"] = Config(["type": "ByteLevel"])
+            case .sentencePiece:
+                fields["normalizer"] = sentencePieceNormalizer(
+                    prefixingSpace: vocabulary.prefixesSpace)
+                fields["decoder"] = sentencePieceDecoder(strippingPrefix: vocabulary.prefixesSpace)
         }
         return Config(fields)
     }
@@ -121,7 +121,7 @@ enum GGUFTokenizerConfiguration {
             Config([
                 "type": "Replace",
                 "pattern": Config(["String": " "]),
-                "content": Config(String(metaspace)),
+                "content": Config(String(metaspace))
             ]))
         return Config(["type": "Sequence", "normalizers": Config(stages)])
     }
@@ -132,10 +132,10 @@ enum GGUFTokenizerConfiguration {
             Config([
                 "type": "Replace",
                 "pattern": Config(["String": Config(String(metaspace))]),
-                "content": " ",
+                "content": " "
             ]),
             Config(["type": "ByteFallback"]),
-            Config(["type": "Fuse"]),
+            Config(["type": "Fuse"])
         ]
         if strippingPrefix {
             stages.append(

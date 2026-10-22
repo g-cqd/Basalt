@@ -73,19 +73,19 @@ enum MetalDecodeSweep {
     /// fp32 first, because it is the baseline the inversion is stated against.
     static let schemes: [QuantisationScheme] = [
         .none(.float32), .none(.float16), .q8_0, .q4_0, .q6_K, .q4_K,
-        .mlxAffine(bits: 4, groupSize: 64),
+        .mlxAffine(bits: 4, groupSize: 64)
     ]
 
     static let denseShapes: [(rows: Int, columns: Int)] = [
-        (4096, 4096), (8192, 4096), (11008, 4096), (4096, 11008), (16384, 8192),
+        (4096, 4096), (8192, 4096), (11008, 4096), (4096, 11008), (16384, 8192)
     ]
 
     /// A short name for a benchmark title.
     static func label(_ scheme: QuantisationScheme) -> String {
         switch scheme {
-        case .none(let type): type.rawValue
-        case .mlxAffine(let bits, let group): "mlx\(bits)/\(group)"
-        default: "\(scheme)"
+            case .none(let type): type.rawValue
+            case .mlxAffine(let bits, let group): "mlx\(bits)/\(group)"
+            default: "\(scheme)"
         }
     }
 }
@@ -100,8 +100,9 @@ private func benchmarkMetalGEMV(
     _ backend: MetalBackend, name: String, columns: Int, inner: Int,
     scheme: QuantisationScheme
 ) {
-    guard let input = try? BenchmarkFixtures.tensor(
-        shape: [inner, 1], scheme: .none(.float32), seed: 1),
+    guard
+        let input = try? BenchmarkFixtures.tensor(
+            shape: [inner, 1], scheme: .none(.float32), seed: 1),
         let weights = try? BenchmarkFixtures.tensor(
             shape: [inner, columns], scheme: scheme, seed: 2),
         let request = try? MatrixMultiplyRequest(input: input, weights: weights)
@@ -115,7 +116,7 @@ private func benchmarkMetalGEMV(
                 .wallClock,
                 .custom("GB/s of weights", polarity: .prefersLarger, useScalingFactor: false),
                 .custom("µs per token", polarity: .prefersSmaller, useScalingFactor: false),
-                .custom("packed KiB", polarity: .prefersSmaller, useScalingFactor: false),
+                .custom("packed KiB", polarity: .prefersSmaller, useScalingFactor: false)
             ],
             warmupIterations: 0, scalingFactor: .one, maxDuration: .seconds(20),
             maxIterations: 1)
@@ -153,8 +154,9 @@ private func benchmarkMetalGEMM(
     _ backend: MetalBackend, name: String, rows: Int, columns: Int, inner: Int,
     scheme: QuantisationScheme
 ) {
-    guard let input = try? BenchmarkFixtures.tensor(
-        shape: [inner, rows], scheme: .none(.float32), seed: 3),
+    guard
+        let input = try? BenchmarkFixtures.tensor(
+            shape: [inner, rows], scheme: .none(.float32), seed: 3),
         let weights = try? BenchmarkFixtures.tensor(
             shape: [inner, columns], scheme: scheme, seed: 4),
         let request = try? MatrixMultiplyRequest(input: input, weights: weights)
@@ -167,7 +169,7 @@ private func benchmarkMetalGEMM(
             metrics: [
                 .wallClock,
                 .custom("GFLOP/s", polarity: .prefersLarger, useScalingFactor: false),
-                .custom("µs per call", polarity: .prefersSmaller, useScalingFactor: false),
+                .custom("µs per call", polarity: .prefersSmaller, useScalingFactor: false)
             ],
             warmupIterations: 0, scalingFactor: .one, maxDuration: .seconds(20),
             maxIterations: 1)
@@ -208,9 +210,9 @@ enum MetalTiming {
     ) -> Double {
         var samples: [Double] = []
         samples.reserveCapacity(windows)
-        for _ in 0..<windows {
+        for _ in 0 ..< windows {
             let started = ContinuousClock.now
-            for _ in 0..<iterations { body() }
+            for _ in 0 ..< iterations { body() }
             let elapsed = ContinuousClock.now - started
             let seconds =
                 Double(elapsed.components.seconds)

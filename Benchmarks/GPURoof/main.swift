@@ -156,7 +156,7 @@ let shipping: [String: Kernel] = [
     "Q4_K": Kernel(function: "gemv_q4_K", packing: q4_K, unitsPerBlock: 32, rows: 1),
     "Q5_K": Kernel(function: "gemv_q5_K", packing: q5_K, unitsPerBlock: 32, rows: 1),
     "Q6_K": Kernel(function: "gemv_q6_K", packing: q6_K, unitsPerBlock: 64, rows: 1),
-    "F16": Kernel(function: "gemv_f16", packing: f16, unitsPerBlock: 1, rows: 1),
+    "F16": Kernel(function: "gemv_f16", packing: f16, unitsPerBlock: 1, rows: 1)
 ]
 
 struct RoofParams {
@@ -183,7 +183,10 @@ struct GEMVParams {
     var epsilon: Float = 1e-5
 }
 
-func report(_ s: String) { print(s); fflush(stdout) }
+func report(_ s: String) {
+    print(s)
+    fflush(stdout)
+}
 
 func pad(_ s: String, _ n: Int) -> String {
     s.count >= n ? s : s + String(repeating: " ", count: n - s.count)
@@ -196,11 +199,13 @@ func run() {
     func wants(_ m: String) -> Bool { modes.isEmpty || modes.contains(m) }
 
     guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
-        report("no Metal device"); exit(1)
+        report("no Metal device")
+        exit(1)
     }
     report("device: \(device.name)")
-    report("counter sampling: stage=\(device.supportsCounterSampling(.atStageBoundary)) "
-        + "dispatch=\(device.supportsCounterSampling(.atDispatchBoundary))")
+    report(
+        "counter sampling: stage=\(device.supportsCounterSampling(.atStageBoundary)) "
+            + "dispatch=\(device.supportsCounterSampling(.atDispatchBoundary))")
 
     // ------------------------------------------------------------- library
     // Derived from this file's own path rather than hardcoded, because this
@@ -208,17 +213,19 @@ func run() {
     // literal absolute path is wrong the moment the tree is checked out
     // anywhere else — including in every agent worktree. `BASALT_ROOT` still
     // wins, so the probe can be pointed at another checkout on purpose.
-    let repoRoot = ProcessInfo.processInfo.environment["BASALT_ROOT"]
+    let repoRoot =
+        ProcessInfo.processInfo.environment["BASALT_ROOT"]
         ?? URL(fileURLWithPath: #filePath)  // Benchmarks/GPURoof/main.swift
-            .deletingLastPathComponent()  // Benchmarks/GPURoof
-            .deletingLastPathComponent()  // Benchmarks
-            .deletingLastPathComponent()  // the package root
-            .path
+        .deletingLastPathComponent()  // Benchmarks/GPURoof
+        .deletingLastPathComponent()  // Benchmarks
+        .deletingLastPathComponent()  // the package root
+        .path
     let metalDir = repoRoot + "/Sources/BasaltMetal"
 
     func slurp(_ path: String) -> String {
         guard let s = try? String(contentsOfFile: path, encoding: .utf8) else {
-            report("missing \(path)"); exit(1)
+            report("missing \(path)")
+            exit(1)
         }
         return s
     }
@@ -238,87 +245,88 @@ func run() {
     let dense = slurp(metalDir + "/Dense.metal")
     let f16Kernel: String
     if let start = dense.range(of: "kernel void gemv_f16("),
-        let end = dense.range(of: "kernel void gemv_f32(") {
-        f16Kernel = String(dense[start.lowerBound..<end.lowerBound])
+        let end = dense.range(of: "kernel void gemv_f32(")
+    {
+        f16Kernel = String(dense[start.lowerBound ..< end.lowerBound])
     } else {
         f16Kernel = ""
     }
 
     let roof = """
-    #include <metal_stdlib>
-    using namespace metal;
+        #include <metal_stdlib>
+        using namespace metal;
 
-    struct RoofParams { uint unitsPerRow; uint rowCount; uint rowStride; uint pad; };
+        struct RoofParams { uint unitsPerRow; uint rowCount; uint rowStride; uint pad; };
 
-    // The GEMV's own geometry: 8 rows per threadgroup, one simdgroup per row,
-    // lane l takes unit l and strides 32. Unit = 4 bytes.
-    kernel void roof_rows_u4(device const uchar *w [[buffer(0)]],
-                             device float *y [[buffer(1)]],
-                             constant RoofParams &p [[buffer(2)]],
-                             uint group [[threadgroup_position_in_grid]],
-                             uint sg [[simdgroup_index_in_threadgroup]],
-                             uint lane [[thread_index_in_simdgroup]]) {
-        const uint row = group * 8 + sg;
-        if (row >= p.rowCount) { return; }
-        device const uchar *r = w + (ulong)row * p.rowStride;
-        float4 acc = 0;
-        for (uint u = lane; u < p.unitsPerRow; u += 32) {
-            acc += float4(uchar4(*(device const packed_uchar4 *)(r + (ulong)u * 4)));
+        // The GEMV's own geometry: 8 rows per threadgroup, one simdgroup per row,
+        // lane l takes unit l and strides 32. Unit = 4 bytes.
+        kernel void roof_rows_u4(device const uchar *w [[buffer(0)]],
+                                 device float *y [[buffer(1)]],
+                                 constant RoofParams &p [[buffer(2)]],
+                                 uint group [[threadgroup_position_in_grid]],
+                                 uint sg [[simdgroup_index_in_threadgroup]],
+                                 uint lane [[thread_index_in_simdgroup]]) {
+            const uint row = group * 8 + sg;
+            if (row >= p.rowCount) { return; }
+            device const uchar *r = w + (ulong)row * p.rowStride;
+            float4 acc = 0;
+            for (uint u = lane; u < p.unitsPerRow; u += 32) {
+                acc += float4(uchar4(*(device const packed_uchar4 *)(r + (ulong)u * 4)));
+            }
+            const float t = simd_sum(acc.x + acc.y + acc.z + acc.w);
+            if (lane == 0) { y[row] = t; }
         }
-        const float t = simd_sum(acc.x + acc.y + acc.z + acc.w);
-        if (lane == 0) { y[row] = t; }
-    }
 
-    // Same geometry, 16-byte unit.
-    kernel void roof_rows_u16(device const uchar *w [[buffer(0)]],
-                              device float *y [[buffer(1)]],
-                              constant RoofParams &p [[buffer(2)]],
-                              uint group [[threadgroup_position_in_grid]],
-                              uint sg [[simdgroup_index_in_threadgroup]],
-                              uint lane [[thread_index_in_simdgroup]]) {
-        const uint row = group * 8 + sg;
-        if (row >= p.rowCount) { return; }
-        device const uchar *r = w + (ulong)row * p.rowStride;
-        uint4 acc = 0;
-        for (uint u = lane; u < p.unitsPerRow; u += 32) {
-            acc += *(device const packed_uint4 *)(r + (ulong)u * 16);
+        // Same geometry, 16-byte unit.
+        kernel void roof_rows_u16(device const uchar *w [[buffer(0)]],
+                                  device float *y [[buffer(1)]],
+                                  constant RoofParams &p [[buffer(2)]],
+                                  uint group [[threadgroup_position_in_grid]],
+                                  uint sg [[simdgroup_index_in_threadgroup]],
+                                  uint lane [[thread_index_in_simdgroup]]) {
+            const uint row = group * 8 + sg;
+            if (row >= p.rowCount) { return; }
+            device const uchar *r = w + (ulong)row * p.rowStride;
+            uint4 acc = 0;
+            for (uint u = lane; u < p.unitsPerRow; u += 32) {
+                acc += *(device const packed_uint4 *)(r + (ulong)u * 16);
+            }
+            const float t = simd_sum(float(acc.x ^ acc.y ^ acc.z ^ acc.w));
+            if (lane == 0) { y[row] = t; }
         }
-        const float t = simd_sum(float(acc.x ^ acc.y ^ acc.z ^ acc.w));
-        if (lane == 0) { y[row] = t; }
-    }
 
-    // Flat grid stride over the whole buffer — the least constrained read this
-    // GPU can be asked for, and therefore the honest upper bound.
-    kernel void roof_flat_u16(device const uint4 *w [[buffer(0)]],
-                              device float *y [[buffer(1)]],
-                              constant RoofParams &p [[buffer(2)]],
-                              uint gid [[thread_position_in_grid]],
-                              uint total [[threads_per_grid]],
-                              uint lane [[thread_index_in_simdgroup]]) {
-        uint4 acc = 0;
-        for (uint u = gid; u < p.unitsPerRow; u += total) { acc += w[u]; }
-        const float t = simd_sum(float(acc.x ^ acc.y ^ acc.z ^ acc.w));
-        if (lane == 0) { y[gid / 32] = t; }
-    }
+        // Flat grid stride over the whole buffer — the least constrained read this
+        // GPU can be asked for, and therefore the honest upper bound.
+        kernel void roof_flat_u16(device const uint4 *w [[buffer(0)]],
+                                  device float *y [[buffer(1)]],
+                                  constant RoofParams &p [[buffer(2)]],
+                                  uint gid [[thread_position_in_grid]],
+                                  uint total [[threads_per_grid]],
+                                  uint lane [[thread_index_in_simdgroup]]) {
+            uint4 acc = 0;
+            for (uint u = gid; u < p.unitsPerRow; u += total) { acc += w[u]; }
+            const float t = simd_sum(float(acc.x ^ acc.y ^ acc.z ^ acc.w));
+            if (lane == 0) { y[gid / 32] = t; }
+        }
 
-    kernel void roof_flat_u4(device const uint *w [[buffer(0)]],
-                             device float *y [[buffer(1)]],
-                             constant RoofParams &p [[buffer(2)]],
-                             uint gid [[thread_position_in_grid]],
-                             uint total [[threads_per_grid]],
-                             uint lane [[thread_index_in_simdgroup]]) {
-        uint acc = 0;
-        for (uint u = gid; u < p.unitsPerRow; u += total) { acc += w[u]; }
-        const float t = simd_sum(float(acc));
-        if (lane == 0) { y[gid / 32] = t; }
-    }
+        kernel void roof_flat_u4(device const uint *w [[buffer(0)]],
+                                 device float *y [[buffer(1)]],
+                                 constant RoofParams &p [[buffer(2)]],
+                                 uint gid [[thread_position_in_grid]],
+                                 uint total [[threads_per_grid]],
+                                 uint lane [[thread_index_in_simdgroup]]) {
+            uint acc = 0;
+            for (uint u = gid; u < p.unitsPerRow; u += total) { acc += w[u]; }
+            const float t = simd_sum(float(acc));
+            if (lane == 0) { y[gid / 32] = t; }
+        }
 
-    // A dispatch that touches nothing. Prices the launch alone.
-    kernel void roof_empty(device float *y [[buffer(1)]],
-                           uint gid [[thread_position_in_grid]]) {
-        if (gid == 0xFFFFFFFFu) { y[0] = 1; }
-    }
-    """
+        // A dispatch that touches nothing. Prices the launch alone.
+        kernel void roof_empty(device float *y [[buffer(1)]],
+                               uint gid [[thread_position_in_grid]]) {
+            if (gid == 0xFFFFFFFFu) { y[0] = 1; }
+        }
+        """
 
     let options = MTLCompileOptions()
     options.mathMode = .fast
@@ -330,15 +338,20 @@ func run() {
                 + Diagnosis.source + "\n" + roof,
             options: options)
     } catch {
-        report("shader compile failed: \(error)"); exit(1)
+        report("shader compile failed: \(error)")
+        exit(1)
     }
 
     var pipelineCache: [String: any MTLComputePipelineState] = [:]
     func pipeline(_ name: String) -> any MTLComputePipelineState {
         if let p = pipelineCache[name] { return p }
-        guard let f = library.makeFunction(name: name) else { report("no kernel \(name)"); exit(1) }
+        guard let f = library.makeFunction(name: name) else {
+            report("no kernel \(name)")
+            exit(1)
+        }
         guard let p = try? device.makeComputePipelineState(function: f) else {
-            report("pipeline failed for \(name)"); exit(1)
+            report("pipeline failed for \(name)")
+            exit(1)
         }
         pipelineCache[name] = p
         return p
@@ -357,16 +370,21 @@ func run() {
         let activation = device.makeBuffer(length: 64 * 1_048_576, options: .storageModeShared),
         let scalePlane = device.makeBuffer(length: planeBytes, options: .storageModeShared),
         let biasPlane = device.makeBuffer(length: planeBytes, options: .storageModeShared)
-    else { report("allocation failed"); exit(1) }
+    else {
+        report("allocation failed")
+        exit(1)
+    }
 
     let wp = weights.contents().bindMemory(to: UInt32.self, capacity: maxBytes / 4)
     var seed: UInt32 = 0x1234_5678
-    for i in 0..<(maxBytes / 4) {
-        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5
+    for i in 0 ..< (maxBytes / 4) {
+        seed ^= seed << 13
+        seed ^= seed >> 17
+        seed ^= seed << 5
         wp[i] = (seed & 0x0FFF_0FFF) | 0x3000_3000
     }
     let ap = activation.contents().bindMemory(to: Float.self, capacity: 16 * 1_048_576)
-    for i in 0..<(16 * 1_048_576) { ap[i] = Float(i % 17) * 0.031_25 - 0.25 }
+    for i in 0 ..< (16 * 1_048_576) { ap[i] = Float(i % 17) * 0.031_25 - 0.25 }
     // **The dyadic activation above cannot detect a reassociation, and a
     // correctness check that cannot fail is not one.** `i % 17 * 0.031_25 -
     // 0.25` is exactly representable, and so is its product with a 4-bit
@@ -377,8 +395,9 @@ func run() {
     // addition is visible in the last place.
     let roughAt = 8 * 1_048_576
     var roughSeed: UInt32 = 0x9E37_79B9
-    for i in 0..<(4 * 1_048_576) {
-        roughSeed ^= roughSeed << 13; roughSeed ^= roughSeed >> 17
+    for i in 0 ..< (4 * 1_048_576) {
+        roughSeed ^= roughSeed << 13
+        roughSeed ^= roughSeed >> 17
         roughSeed ^= roughSeed << 5
         ap[roughAt + i] = Float(bitPattern: (roughSeed & 0x007F_FFFF) | 0x3F80_0000) - 1.5
     }
@@ -389,7 +408,7 @@ func run() {
     // nothing to do with its geometry.
     let sp = scalePlane.contents().bindMemory(to: Float16.self, capacity: planeBytes / 2)
     let bp = biasPlane.contents().bindMemory(to: Float16.self, capacity: planeBytes / 2)
-    for i in 0..<(planeBytes / 2) {
+    for i in 0 ..< (planeBytes / 2) {
         sp[i] = Float16(0.002 + Double(i % 29) * 0.000_37)
         bp[i] = Float16(-0.11 + Double(i % 23) * 0.009)
     }
@@ -402,19 +421,27 @@ func run() {
     func submitOnce(_ body: (any MTLComputeCommandEncoder) -> Void) -> Double {
         guard let cb = queue.makeCommandBufferWithUnretainedReferences(),
             let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)
-        else { report("no encoder"); exit(1) }
+        else {
+            report("no encoder")
+            exit(1)
+        }
         body(e)
         e.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
-        if let err = cb.error { report("submission failed: \(err)"); exit(1) }
+        if let err = cb.error {
+            report("submission failed: \(err)")
+            exit(1)
+        }
         return cb.gpuEndTime - cb.gpuStartTime
     }
 
-    func timeGPU(runs: Int = 9, warm: Int = 3,
-                 _ body: (any MTLComputeCommandEncoder) -> Void) -> Double {
+    func timeGPU(
+        runs: Int = 9, warm: Int = 3,
+        _ body: (any MTLComputeCommandEncoder) -> Void
+    ) -> Double {
         var samples: [Double] = []
-        for i in 0..<(runs + warm) {
+        for i in 0 ..< (runs + warm) {
             let t = submitOnce(body)
             if i >= warm { samples.append(t) }
         }
@@ -443,7 +470,7 @@ func run() {
         passes: Int = 7, warm: Int = 2
     ) -> [Double] {
         var best = [Double](repeating: .infinity, count: arms.count)
-        for pass in 0..<(passes + warm) {
+        for pass in 0 ..< (passes + warm) {
             for (index, arm) in arms.enumerated() {
                 let t = submitOnce(arm.body)
                 if pass >= warm { best[index] = Swift.min(best[index], t) }
@@ -460,13 +487,19 @@ func run() {
 
     // =================================================== 1. roofs and launches
     if wants("roof") {
-        func roofRows(_ pipe: any MTLComputePipelineState, rowCount: Int, unitsPerRow: Int,
-                      unitBytes: Int, label: String, repeats: Int = 1) {
+        func roofRows(
+            _ pipe: any MTLComputePipelineState, rowCount: Int, unitsPerRow: Int,
+            unitBytes: Int, label: String, repeats: Int = 1
+        ) {
             let stride = unitsPerRow * unitBytes
             let bytes = rowCount * stride
-            guard bytes <= maxBytes else { report("\(label): too big"); return }
-            var p = RoofParams(unitsPerRow: UInt32(unitsPerRow), rowCount: UInt32(rowCount),
-                               rowStride: UInt32(stride))
+            guard bytes <= maxBytes else {
+                report("\(label): too big")
+                return
+            }
+            var p = RoofParams(
+                unitsPerRow: UInt32(unitsPerRow), rowCount: UInt32(rowCount),
+                rowStride: UInt32(stride))
             let groups = MTLSize(width: (rowCount + 7) / 8, height: 1, depth: 1)
             let tg = MTLSize(width: 256, height: 1, depth: 1)
             let t = timeGPU { e in
@@ -474,11 +507,12 @@ func run() {
                 e.setBuffer(weights, offset: 0, index: 0)
                 e.setBuffer(outputs, offset: 0, index: 1)
                 e.setBytes(&p, length: MemoryLayout<RoofParams>.stride, index: 2)
-                for _ in 0..<repeats { e.dispatchThreadgroups(groups, threadsPerThreadgroup: tg) }
+                for _ in 0 ..< repeats { e.dispatchThreadgroups(groups, threadsPerThreadgroup: tg) }
             }
-            report("  \(pad(label, 26)) \(pad(fmt(Double(bytes) / 1e6) + " MB", 11))"
-                + "tg=\(pad("\(groups.width)", 7))\(pad(fmt(t * 1e3 / Double(repeats), 4) + " ms", 12))"
-                + fmt(gbps(bytes * repeats, t)) + " GB/s")
+            report(
+                "  \(pad(label, 26)) \(pad(fmt(Double(bytes) / 1e6) + " MB", 11))"
+                    + "tg=\(pad("\(groups.width)", 7))\(pad(fmt(t * 1e3 / Double(repeats), 4) + " ms", 12))"
+                    + fmt(gbps(bytes * repeats, t)) + " GB/s")
         }
 
         func roofFlat(bytes: Int, unitBytes: Int, label: String, threads: Int) {
@@ -489,13 +523,15 @@ func run() {
                 e.setBuffer(weights, offset: 0, index: 0)
                 e.setBuffer(outputs, offset: 0, index: 1)
                 e.setBytes(&p, length: MemoryLayout<RoofParams>.stride, index: 2)
-                e.dispatchThreadgroups(MTLSize(width: threads / 256, height: 1, depth: 1),
-                                       threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                e.dispatchThreadgroups(
+                    MTLSize(width: threads / 256, height: 1, depth: 1),
+                    threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             }
-            report("  \(pad("\(label) threads=\(threads)", 26)) "
-                + "\(pad(fmt(Double(bytes) / 1e6) + " MB", 11))"
-                + "tg=\(pad("\(threads / 256)", 7))\(pad(fmt(t * 1e3, 4) + " ms", 12))"
-                + fmt(gbps(bytes, t)) + " GB/s")
+            report(
+                "  \(pad("\(label) threads=\(threads)", 26)) "
+                    + "\(pad(fmt(Double(bytes) / 1e6) + " MB", 11))"
+                    + "tg=\(pad("\(threads / 256)", 7))\(pad(fmt(t * 1e3, 4) + " ms", 12))"
+                    + fmt(gbps(bytes, t)) + " GB/s")
         }
 
         report("")
@@ -531,9 +567,10 @@ func run() {
             timeGPU { e in
                 e.setComputePipelineState(pEmpty)
                 e.setBuffer(outputs, offset: 0, index: 1)
-                for i in 0..<count {
-                    e.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
-                                           threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                for i in 0 ..< count {
+                    e.dispatchThreadgroups(
+                        MTLSize(width: 1, height: 1, depth: 1),
+                        threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
                     if barriers, i + 1 < count { e.memoryBarrier(scope: .buffers) }
                 }
             }
@@ -541,9 +578,10 @@ func run() {
         for n in [1, 64, 256, 422] {
             let plain = priceLaunches(n, barriers: false)
             let barred = priceLaunches(n, barriers: true)
-            report("  \(pad("\(n) dispatches", 26)) concurrent \(fmt(plain * 1e3, 4)) ms "
-                + "(\(fmt(plain * 1e6 / Double(n), 3)) us each)   barriered \(fmt(barred * 1e3, 4)) ms "
-                + "(\(fmt(barred * 1e6 / Double(n), 3)) us each)")
+            report(
+                "  \(pad("\(n) dispatches", 26)) concurrent \(fmt(plain * 1e3, 4)) ms "
+                    + "(\(fmt(plain * 1e6 / Double(n), 3)) us each)   barriered \(fmt(barred * 1e3, 4)) ms "
+                    + "(\(fmt(barred * 1e6 / Double(n), 3)) us each)")
         }
     }
 
@@ -593,8 +631,9 @@ func run() {
             for (index, plan) in plans.enumerated() {
                 let stride = plan.kernel.packing.rowStride(k: plan.columns)
                 if roofOnly {
-                    var rp = RoofParams(unitsPerRow: UInt32(stride / 4), rowCount: UInt32(plan.rows),
-                                        rowStride: UInt32(stride))
+                    var rp = RoofParams(
+                        unitsPerRow: UInt32(stride / 4), rowCount: UInt32(plan.rows),
+                        rowStride: UInt32(stride))
                     e.setComputePipelineState(pRowsU4)
                     e.setBuffer(weights, offset: plan.offset, index: 0)
                     e.setBuffer(outputs, offset: 0, index: 1)
@@ -627,8 +666,10 @@ func run() {
         }
     }
 
-    func decodeSweep(_ model: ModelShape, kernelFor: (Projection) -> Kernel,
-                     barrierEvery: Int, roofOnly: Bool) -> (seconds: Double, bytes: Int, launches: Int) {
+    func decodeSweep(
+        _ model: ModelShape, kernelFor: (Projection) -> Kernel,
+        barrierEvery: Int, roofOnly: Bool
+    ) -> (seconds: Double, bytes: Int, launches: Int) {
         let plans = decodePlans(model, kernelFor: kernelFor)
         let total = plans.reduce(0) { $0 + $1.bytes }
         let t = timeGPU(runs: 5, warm: 2, encodeDecode(plans, barrierEvery: barrierEvery, roofOnly: roofOnly))
@@ -642,7 +683,7 @@ func run() {
         smolLM2(q6_K, head: q8_0),
         smolLM2(q8_0, head: q8_0),
         smolLM2(f16, head: f16),
-        qwen25(q8_0),
+        qwen25(q8_0)
     ]
 
     if wants("decode") {
@@ -651,17 +692,24 @@ func run() {
         report("  model                     launches  MB     roof-noBar  roof-Bar  gemv-noBar  gemv-Bar")
         for model in models {
             let bytes = model.streamedBytes
-            guard bytes <= maxBytes else { report("  \(model.name): \(bytes / 1_048_576) MiB too big"); continue }
-            let roofFree = decodeSweep(model, kernelFor: { shipping[$0.packing.name]! }, barrierEvery: 0, roofOnly: true)
+            guard bytes <= maxBytes else {
+                report("  \(model.name): \(bytes / 1_048_576) MiB too big")
+                continue
+            }
+            let roofFree = decodeSweep(
+                model, kernelFor: { shipping[$0.packing.name]! }, barrierEvery: 0, roofOnly: true)
             let roofBar = decodeSweep(model, kernelFor: { shipping[$0.packing.name]! }, barrierEvery: 1, roofOnly: true)
-            let gemvFree = decodeSweep(model, kernelFor: { shipping[$0.packing.name]! }, barrierEvery: 0, roofOnly: false)
-            let gemvBar = decodeSweep(model, kernelFor: { shipping[$0.packing.name]! }, barrierEvery: 1, roofOnly: false)
-            report("  \(pad(model.name, 25)) \(pad("\(roofFree.launches)", 9))"
-                + "\(pad(fmt(Double(bytes) / 1e6, 0), 7))"
-                + "\(pad(fmt(gbps(bytes, roofFree.seconds)), 12))"
-                + "\(pad(fmt(gbps(bytes, roofBar.seconds)), 10))"
-                + "\(pad(fmt(gbps(bytes, gemvFree.seconds)), 12))"
-                + fmt(gbps(bytes, gemvBar.seconds)))
+            let gemvFree = decodeSweep(
+                model, kernelFor: { shipping[$0.packing.name]! }, barrierEvery: 0, roofOnly: false)
+            let gemvBar = decodeSweep(
+                model, kernelFor: { shipping[$0.packing.name]! }, barrierEvery: 1, roofOnly: false)
+            report(
+                "  \(pad(model.name, 25)) \(pad("\(roofFree.launches)", 9))"
+                    + "\(pad(fmt(Double(bytes) / 1e6, 0), 7))"
+                    + "\(pad(fmt(gbps(bytes, roofFree.seconds)), 12))"
+                    + "\(pad(fmt(gbps(bytes, roofBar.seconds)), 10))"
+                    + "\(pad(fmt(gbps(bytes, gemvFree.seconds)), 12))"
+                    + fmt(gbps(bytes, gemvBar.seconds)))
         }
     }
 
@@ -675,8 +723,9 @@ func run() {
         let ship = shipping[packing.name]!
         let effective = packing.name == "Q5_K" ? Swift.min(r, 2) : r
         guard effective > 1, packing.name != "F16" else { return ship }
-        return Kernel(function: "\(ship.function)_r\(effective)", packing: packing,
-                      unitsPerBlock: ship.unitsPerBlock, rows: effective)
+        return Kernel(
+            function: "\(ship.function)_r\(effective)", packing: packing,
+            unitsPerBlock: ship.unitsPerBlock, rows: effective)
     }
 
     // ================================ 4. the whole model under a wider geometry
@@ -695,8 +744,9 @@ func run() {
                 guard bytes <= maxBytes else { continue }
                 var cells: [String] = []
                 for r in [1, 2, 4] {
-                    let s = decodeSweep(model, kernelFor: { widen($0.packing, r) },
-                                        barrierEvery: barrierEvery, roofOnly: false)
+                    let s = decodeSweep(
+                        model, kernelFor: { widen($0.packing, r) },
+                        barrierEvery: barrierEvery, roofOnly: false)
                     cells.append(pad(fmt(gbps(bytes, s.seconds)), 11))
                 }
                 report("  \(pad(model.name, 25)) \(cells.joined())")
@@ -724,22 +774,27 @@ func run() {
         for barrierEvery in [0, 2, 1] {
             report("")
             report("  --- barrierEvery = \(barrierEvery) ---")
-            report("  model                     "
-                + rules.map { pad($0.0, 10) }.joined())
+            report(
+                "  model                     "
+                    + rules.map { pad($0.0, 10) }.joined())
             for model in models {
                 let bytes = model.streamedBytes
                 guard bytes <= maxBytes else { continue }
                 let arms = rules.map { rule in
-                    (name: rule.0,
-                     body: encodeDecode(
-                        decodePlans(model) { widen($0.packing, $0.rows >= rule.2 ? rule.1 : 1) },
-                        barrierEvery: barrierEvery, roofOnly: false))
+                    (
+                        name: rule.0,
+                        body: encodeDecode(
+                            decodePlans(model) { widen($0.packing, $0.rows >= rule.2 ? rule.1 : 1) },
+                            barrierEvery: barrierEvery, roofOnly: false)
+                    )
                 }
                 let best = raceArms(arms)
-                let cells = best.enumerated().map { index, seconds in
-                    pad(fmt(gbps(bytes, seconds)) + (index == 0 ? "" : " \(fmt(best[0] / seconds, 3))"),
-                        10)
-                }
+                let cells = best.enumerated()
+                    .map { index, seconds in
+                        pad(
+                            fmt(gbps(bytes, seconds)) + (index == 0 ? "" : " \(fmt(best[0] / seconds, 3))"),
+                            10)
+                    }
                 report("  \(pad(model.name, 25)) \(cells.joined())")
             }
         }
@@ -800,31 +855,38 @@ func run() {
         // this list.
         let shapes: [(rows: Int, columns: Int)] = [
             (49152, 576), (151936, 896), (49152, 1536), (24576, 2048),
-            (24576, 3072), (24576, 4096), (24576, 4864),
+            (24576, 3072), (24576, 4096), (24576, 4864)
         ]
         for family in ["Q4_0", "Q5_0", "Q8_0", "Q4_K", "Q5_K", "Q6_K"] {
             guard let ship = shipping[family] else { continue }
-            for shape in shapes {
-                guard shape.columns % ship.packing.blockElements == 0 else { continue }
+            for shape in shapes where shape.columns % ship.packing.blockElements == 0 {
                 let stride = ship.packing.rowStride(k: shape.columns)
                 let bytes = shape.rows * stride
                 guard bytes <= maxBytes else { continue }
                 // 32 KB is the M1's threadgroup allocation; past it the pipeline
                 // is refused outright rather than merely crowded.
                 guard shape.columns * 4 <= 32768 else { continue }
-                let arms = ["", "_norm", "_norm_staged"].map { suffix in
-                    (name: ship.function + suffix,
-                     body: gemvArm(ship.function + suffix, ship, rows: shape.rows,
-                                   columns: shape.columns))
-                }
+                let arms = ["", "_norm", "_norm_staged"]
+                    .map { suffix in
+                        (
+                            name: ship.function + suffix,
+                            body: gemvArm(
+                                ship.function + suffix, ship, rows: shape.rows,
+                                columns: shape.columns)
+                        )
+                    }
                 let best = raceArms(arms)
                 let groups = ship.threadgroups(rows: shape.rows)
-                report("  \(pad(family, 8)) \(pad("\(shape.rows) x \(shape.columns)", 18)) "
-                    + "\(pad("\(groups)", 8))\(pad(fmt(Double(shape.columns) * 4 / 1024), 12))"
-                    + best.enumerated().map { index, seconds in
-                        pad(fmt(gbps(bytes, seconds))
-                            + (index == 1 ? "" : " \(fmt(best[1] / seconds, 3))"), 11)
-                    }.joined())
+                report(
+                    "  \(pad(family, 8)) \(pad("\(shape.rows) x \(shape.columns)", 18)) "
+                        + "\(pad("\(groups)", 8))\(pad(fmt(Double(shape.columns) * 4 / 1024), 12))"
+                        + best.enumerated()
+                        .map { index, seconds in
+                            pad(
+                                fmt(gbps(bytes, seconds))
+                                    + (index == 1 ? "" : " \(fmt(best[1] / seconds, 3))"), 11)
+                        }
+                        .joined())
             }
         }
     }
@@ -862,26 +924,46 @@ func run() {
             (256, 1536, "256 x 1536 k/v"),
             (8960, 1536, "8960 x 1536 gate/up"),
             (1536, 8960, "1536 x 8960 down"),
-            (151936, 1536, "151936 x 1536 head"),
+            (151936, 1536, "151936 x 1536 head")
         ]
         let families: [(String, [String])] = [
             ("Q4_0", ["gemv_q4_0", "gemv_q4_0_r2", "gemv_q4_0_r4"]),
-            ("Q5_0", ["gemv_q5_0", "gemv_q5_0_r2", "gemv_q5_0_r4", "gemv_q5_0_wide",
-                      "gemv_q5_0_wide_r2", "gemv_q5_0_wide_r4"]),
+            (
+                "Q5_0",
+                [
+                    "gemv_q5_0", "gemv_q5_0_r2", "gemv_q5_0_r4", "gemv_q5_0_wide",
+                    "gemv_q5_0_wide_r2", "gemv_q5_0_wide_r4"
+                ]
+            ),
             ("Q5_1", ["gemv_q5_1", "gemv_q5_1_r2", "gemv_q5_1_r4"]),
-            ("Q8_0", ["gemv_q8_0", "gemv_q8_0_r2", "gemv_q8_0_r4", "gemv_q8_0_wide",
-                      "gemv_q8_0_wide_r2", "gemv_q8_0_wide_r4"]),
-            ("Q4_K", ["gemv_q4_K", "gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide",
-                      "gemv_q4_K_wide_r2", "gemv_q4_K_wide_r4",
-                      "gemv_q4_K_blk", "gemv_q4_K_pair", "gemv_q4_K_pair_r2"]),
+            (
+                "Q8_0",
+                [
+                    "gemv_q8_0", "gemv_q8_0_r2", "gemv_q8_0_r4", "gemv_q8_0_wide",
+                    "gemv_q8_0_wide_r2", "gemv_q8_0_wide_r4"
+                ]
+            ),
+            (
+                "Q4_K",
+                [
+                    "gemv_q4_K", "gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide",
+                    "gemv_q4_K_wide_r2", "gemv_q4_K_wide_r4",
+                    "gemv_q4_K_blk", "gemv_q4_K_pair", "gemv_q4_K_pair_r2"
+                ]
+            ),
             ("Q5_K", ["gemv_q5_K", "gemv_q5_K_r2"]),
-            ("Q6_K", ["gemv_q6_K", "gemv_q6_K_r2", "gemv_q6_K_r4",
-                      "gemv_q6_K_blk"]),
+            (
+                "Q6_K",
+                [
+                    "gemv_q6_K", "gemv_q6_K_r2", "gemv_q6_K_r4",
+                    "gemv_q6_K_blk"
+                ]
+            )
         ]
         let unitsFor: [String: Int] = [
             "gemv_q4_K_wide": 8, "gemv_q4_K_wide_r2": 8, "gemv_q4_K_wide_r4": 8,
             "gemv_q8_0_wide": 2, "gemv_q8_0_wide_r2": 2, "gemv_q8_0_wide_r4": 2,
-            "gemv_q5_0_wide": 1, "gemv_q5_0_wide_r2": 1, "gemv_q5_0_wide_r4": 1,
+            "gemv_q5_0_wide": 1, "gemv_q5_0_wide_r2": 1, "gemv_q5_0_wide_r4": 1
         ]
         // Rows a simdgroup, where the name does not say so. The suffix rule
         // priced a two-row kernel on a one-row grid once — half its simdgroups
@@ -920,19 +1002,23 @@ func run() {
                 let slots = copies
 
                 var arms: [VariantArm] = [
-                    VariantArm(function: "roof_rows_r1", unitsPerRow: stride / 4,
-                               grid: (rows + 7) / 8)
+                    VariantArm(
+                        function: "roof_rows_r1", unitsPerRow: stride / 4,
+                        grid: (rows + 7) / 8)
                 ]
                 for function in functions {
-                    let r = rowsFor[function]
-                        ?? ((function.hasSuffix("_r2") || function.hasSuffix("_s2")) ? 2
-                        : ((function.hasSuffix("_r4") || function.hasSuffix("_s4")) ? 4 : 1))
+                    let r =
+                        rowsFor[function]
+                        ?? ((function.hasSuffix("_r2") || function.hasSuffix("_s2"))
+                            ? 2
+                            : ((function.hasSuffix("_r4") || function.hasSuffix("_s4")) ? 4 : 1))
                     let kernel = Kernel(
                         function: function, packing: ship.packing,
                         unitsPerBlock: unitsFor[function] ?? ship.unitsPerBlock, rows: r)
                     arms.append(
-                        VariantArm(function: function, unitsPerRow: kernel.units(k: columns),
-                                   grid: kernel.threadgroups(rows: rows)))
+                        VariantArm(
+                            function: function, unitsPerRow: kernel.units(k: columns),
+                            grid: kernel.threadgroups(rows: rows)))
                 }
 
                 func body(_ arm: VariantArm, seat: Int, encoding: Int)
@@ -944,7 +1030,7 @@ func run() {
                         e.setBuffer(activation, offset: 0, index: 1)
                         e.setBuffer(outputs, offset: 0, index: 2)
                         e.setBuffer(activation, offset: 0, index: 6)
-                        for copy in 0..<encoding {
+                        for copy in 0 ..< encoding {
                             let slot = (seat + copy) % slots
                             var gp = GEMVParams(
                                 columns: UInt32(columns), rowCount: UInt32(rows),
@@ -965,14 +1051,17 @@ func run() {
                 }
 
                 let one = raceArms(
-                    arms.enumerated().map { index, arm in
-                        (arm.function, body(arm, seat: index, encoding: 1))
-                    }, passes: 5, warm: 2)
-                let many = copies > 1
+                    arms.enumerated()
+                        .map { index, arm in
+                            (arm.function, body(arm, seat: index, encoding: 1))
+                        }, passes: 5, warm: 2)
+                let many =
+                    copies > 1
                     ? raceArms(
-                        arms.enumerated().map { index, arm in
-                            (arm.function, body(arm, seat: index, encoding: copies))
-                        }, passes: 3, warm: 1)
+                        arms.enumerated()
+                            .map { index, arm in
+                                (arm.function, body(arm, seat: index, encoding: copies))
+                            }, passes: 3, warm: 1)
                     : one
                 let marginals = arms.indices.map { index in
                     copies > 1
@@ -982,13 +1071,15 @@ func run() {
                 let baseline = marginals[1]
                 for (index, arm) in arms.enumerated() {
                     let marginal = marginals[index]
-                    let ratio = index == 0
+                    let ratio =
+                        index == 0
                         ? "  ceiling"
                         : (index == 1 ? "" : " \(fmt(baseline / marginal, 3))x")
-                    report("  \(pad(arm.function, 22)) \(pad(label, 20)) "
-                        + "\(pad(fmt(Double(span) / 1e6), 7))\(pad("\(arm.grid)", 7))"
-                        + "\(pad("\(copies)", 7))\(pad(fmt(marginal * 1e3, 4), 10))"
-                        + "\(pad(fmt(gbps(span, marginal)), 7))\(ratio)")
+                    report(
+                        "  \(pad(arm.function, 22)) \(pad(label, 20)) "
+                            + "\(pad(fmt(Double(span) / 1e6), 7))\(pad("\(arm.grid)", 7))"
+                            + "\(pad("\(copies)", 7))\(pad(fmt(marginal * 1e3, 4), 10))"
+                            + "\(pad(fmt(gbps(span, marginal)), 7))\(ratio)")
                 }
             }
         }
@@ -1013,31 +1104,36 @@ func run() {
         for barrierEvery in [0, 2, 1] {
             report("")
             report("  --- barrierEvery = \(barrierEvery) ---")
-            report("  model                     "
-                + forms.map { pad($0.isEmpty ? "R=1" : String($0.dropFirst()), 11) }.joined())
+            report(
+                "  model                     "
+                    + forms.map { pad($0.isEmpty ? "R=1" : String($0.dropFirst()), 11) }.joined())
             for model in models {
                 let bytes = model.streamedBytes
                 guard bytes <= maxBytes else { continue }
                 // fp16 has no widened family at all, and Q5_K has no `_r4`.
                 guard model.block.allSatisfy({ $0.packing.name != "F16" }) else { continue }
                 let arms = forms.map { suffix in
-                    (name: suffix,
-                     body: encodeDecode(
-                        decodePlans(model) { projection in
-                            let ship = shipping[projection.packing.name]!
-                            let r = suffix.isEmpty ? 1 : Int(String(suffix.dropFirst(2)))!
-                            guard r > 1 else { return ship }
-                            return Kernel(
-                                function: ship.function + suffix, packing: projection.packing,
-                                unitsPerBlock: ship.unitsPerBlock, rows: r)
-                        },
-                        barrierEvery: barrierEvery, roofOnly: false))
+                    (
+                        name: suffix,
+                        body: encodeDecode(
+                            decodePlans(model) { projection in
+                                let ship = shipping[projection.packing.name]!
+                                let r = suffix.isEmpty ? 1 : Int(String(suffix.dropFirst(2)))!
+                                guard r > 1 else { return ship }
+                                return Kernel(
+                                    function: ship.function + suffix, packing: projection.packing,
+                                    unitsPerBlock: ship.unitsPerBlock, rows: r)
+                            },
+                            barrierEvery: barrierEvery, roofOnly: false)
+                    )
                 }
                 let best = raceArms(arms, passes: 5)
-                let cells = best.enumerated().map { index, seconds in
-                    pad(fmt(gbps(bytes, seconds))
-                        + (index == 0 ? "" : " \(fmt(best[0] / seconds, 3))"), 11)
-                }
+                let cells = best.enumerated()
+                    .map { index, seconds in
+                        pad(
+                            fmt(gbps(bytes, seconds))
+                                + (index == 0 ? "" : " \(fmt(best[0] / seconds, 3))"), 11)
+                    }
                 report("  \(pad(model.name, 25)) \(cells.joined())")
             }
         }
@@ -1074,7 +1170,8 @@ func run() {
 
         func mlxPlans(bits: Int) -> [MLXPlan] {
             var plans: [MLXPlan] = []
-            var weightAt = 0, planeAt = 0
+            var weightAt = 0
+            var planeAt = 0
             for projection in model.dispatches {
                 let w = projection.rows * mlxRowStride(projection.columns, bits: bits)
                 let g = projection.rows * projection.groups(model.groupSize) * 2
@@ -1120,7 +1217,8 @@ func run() {
         report("== MLX candidates against the shipping kernel ==")
         report("  Exact arms are held to zero differing bits; the rest to 1e-4 relative,")
         report("  because a wider unit and a factored bias are both reassociations.")
-        let checkRows = 512, checkColumns = 896
+        let checkRows = 512
+        let checkColumns = 896
         let checkPlan: MLXPlan = (checkRows, checkColumns, 0, 0, 0)
         let rough = roughAt * MemoryLayout<Float>.stride
         _ = timeGPU(runs: 1, warm: 0) { e in
@@ -1139,7 +1237,7 @@ func run() {
             let got = outputs.contents().bindMemory(to: Float.self, capacity: checkRows)
             var worst = 0.0
             var bits = 0
-            for i in 0..<checkRows {
+            for i in 0 ..< checkRows {
                 worst = Swift.max(
                     worst,
                     abs(Double(got[i] - want[i])) / Swift.max(abs(Double(want[i])), 1e-3))
@@ -1147,8 +1245,9 @@ func run() {
             }
             let ok = arm.exact ? bits == 0 : worst < 1e-4
             if !ok { rejected.insert(arm.function) }
-            report("  \(pad(arm.function, 24)) \(pad("\(bits)/\(checkRows) bits", 16))"
-                + "rel \(String(format: "%.3e", worst))  \(ok ? "ok" : "MISMATCH")")
+            report(
+                "  \(pad(arm.function, 24)) \(pad("\(bits)/\(checkRows) bits", 16))"
+                    + "rel \(String(format: "%.3e", worst))  \(ok ? "ok" : "MISMATCH")")
         }
 
         // ------------------------------------------------- one shape at a time
@@ -1178,7 +1277,7 @@ func run() {
         // used to carry was one of the large ones, which is how a kernel that
         // wins its own benchmark can lose the engine.
         let shapes: [(Int, Int)] = [
-            (151_936, 896), (4864, 896), (896, 4864), (49152, 896), (896, 896), (128, 896),
+            (151_936, 896), (4864, 896), (896, 4864), (49152, 896), (896, 896), (128, 896)
         ]
         for (rows, columns) in shapes {
             let weightSpan = rows * (columns / 2)
@@ -1192,62 +1291,72 @@ func run() {
                 Swift.min(32, maxBytes / weightSpan, planeBytes / planeSpan), 1)
             let live = MLXArms.all.filter { !rejected.contains($0.function) }
             let best = raceArms(
-                live.enumerated().map { seat, arm in
-                    (name: arm.function,
-                     body: { (e: any MTLComputeCommandEncoder) in
-                        for copy in 0..<copies {
-                            let slot = (seat + copy) % copies
-                            encodeMLX(
-                                arm, (rows, columns, slot * weightSpan, slot * planeSpan, 0),
-                                into: e, output: outputs)
-                        }
-                     })
-                })
+                live.enumerated()
+                    .map { seat, arm in
+                        (
+                            name: arm.function,
+                            body: { (e: any MTLComputeCommandEncoder) in
+                                for copy in 0 ..< copies {
+                                    let slot = (seat + copy) % copies
+                                    encodeMLX(
+                                        arm, (rows, columns, slot * weightSpan, slot * planeSpan, 0),
+                                        into: e, output: outputs)
+                                }
+                            }
+                        )
+                    })
             report("  --- \(rows) x \(columns), \(fmt(Double(bytes) / 1e6)) MB x\(copies) ---")
             for (index, arm) in live.enumerated() {
                 let each = best[index] / Double(copies)
-                report("    \(pad(arm.function, 24))\(pad(fmt(each * 1e6, 2) + " us", 12))"
-                    + "\(pad(fmt(gbps(bytes, each)) + " GB/s", 14))"
-                    + (index == 0 ? "" : fmt(best[0] / best[index], 3) + "x"))
+                report(
+                    "    \(pad(arm.function, 24))\(pad(fmt(each * 1e6, 2) + " us", 12))"
+                        + "\(pad(fmt(gbps(bytes, each)) + " GB/s", 14))"
+                        + (index == 0 ? "" : fmt(best[0] / best[index], 3) + "x"))
             }
         }
 
         // ------------------------------------------------ the whole decode step
         report("")
         report("== the MLX checkpoint's whole decode step ==")
-        report("  \(model.name): \(model.dispatches.count) projections, "
-            + "\(fmt(Double(model.weightBytes) / 1e6)) MB packed + "
-            + "\(fmt(Double(model.planeBytes) / 1e6)) MB of sibling planes.")
+        report(
+            "  \(model.name): \(model.dispatches.count) projections, "
+                + "\(fmt(Double(model.weightBytes) / 1e6)) MB packed + "
+                + "\(fmt(Double(model.planeBytes) / 1e6)) MB of sibling planes.")
         report("  barrierEvery=0 is every launch concurrent, =1 a barrier between every pair.")
         /// The whole decode step at `bits`, every arm interleaved pass by pass.
         func raceStep(_ arms: [MLXArm], bits: Int) {
             let plans = mlxPlans(bits: bits)
             let stepBytes = plans.reduce(0) { $0 + $1.bytes }
             report("")
-            report("  \(model.name) at \(bits) bits: \(plans.count) projections, "
-                + "\(fmt(Double(stepBytes) / 1e6)) MB with both sibling planes.")
+            report(
+                "  \(model.name) at \(bits) bits: \(plans.count) projections, "
+                    + "\(fmt(Double(stepBytes) / 1e6)) MB with both sibling planes.")
             for barrierEvery in [0, 2, 1] {
                 report("")
                 report("  --- barrierEvery = \(barrierEvery) ---")
                 let live = arms.filter { !rejected.contains($0.function) }
                 let best = raceArms(
                     live.map { arm in
-                        (name: arm.function,
-                         body: { (e: any MTLComputeCommandEncoder) in
-                            for (index, plan) in plans.enumerated() {
-                                encodeMLX(arm, plan, into: e, output: outputs, bits: bits)
-                                if barrierEvery > 0, (index + 1) % barrierEvery == 0,
-                                    index + 1 < plans.count {
-                                    e.memoryBarrier(scope: .buffers)
+                        (
+                            name: arm.function,
+                            body: { (e: any MTLComputeCommandEncoder) in
+                                for (index, plan) in plans.enumerated() {
+                                    encodeMLX(arm, plan, into: e, output: outputs, bits: bits)
+                                    if barrierEvery > 0, (index + 1) % barrierEvery == 0,
+                                        index + 1 < plans.count
+                                    {
+                                        e.memoryBarrier(scope: .buffers)
+                                    }
                                 }
                             }
-                         })
+                        )
                     }, passes: 5)
                 for (index, arm) in live.enumerated() {
-                    report("    \(pad(arm.function, 24))"
-                        + "\(pad(fmt(best[index] * 1e3, 3) + " ms", 12))"
-                        + "\(pad(fmt(gbps(stepBytes, best[index])) + " GB/s", 14))"
-                        + (index == 0 ? "" : fmt(best[0] / best[index], 3) + "x"))
+                    report(
+                        "    \(pad(arm.function, 24))"
+                            + "\(pad(fmt(best[index] * 1e3, 3) + " ms", 12))"
+                            + "\(pad(fmt(gbps(stepBytes, best[index])) + " GB/s", 14))"
+                            + (index == 0 ? "" : fmt(best[0] / best[index], 3) + "x"))
                 }
             }
         }
@@ -1273,10 +1382,11 @@ func run() {
                 encodeMLX(arm, eightCheck, into: e, output: outputs, activationAt: rough, bits: 8)
             }
             let got = outputs.contents().bindMemory(to: Float.self, capacity: checkRows)
-            let bits = (0..<checkRows).count { got[$0].bitPattern != want8[$0].bitPattern }
+            let bits = (0 ..< checkRows).count { got[$0].bitPattern != want8[$0].bitPattern }
             if bits > 0 { rejected.insert(arm.function) }
-            report("  \(pad(arm.function, 24)) \(bits)/\(checkRows) bits differ"
-                + (bits == 0 ? "  ok" : "  MISMATCH"))
+            report(
+                "  \(pad(arm.function, 24)) \(bits)/\(checkRows) bits differ"
+                    + (bits == 0 ? "  ok" : "  MISMATCH"))
         }
         raceStep(MLXArms.eightBit, bits: 8)
     }
@@ -1303,7 +1413,10 @@ func run() {
         // head at one copy and every other shape at the replication cap.
         let fusedBytes = 192 * 1_048_576
         guard let fused = device.makeBuffer(length: fusedBytes, options: .storageModeShared)
-        else { report("fused allocation failed"); exit(1) }
+        else {
+            report("fused allocation failed")
+            exit(1)
+        }
 
         /// Rewrites `count` copies of one shape's three planes into the fused
         /// buffer, group header first.
@@ -1317,19 +1430,19 @@ func run() {
             let scaleSource = scalePlane.contents().assumingMemoryBound(to: UInt8.self)
             let biasSource = biasPlane.contents().assumingMemoryBound(to: UInt8.self)
             let destination = fused.contents().assumingMemoryBound(to: UInt8.self)
-            for copy in 0..<copies {
+            for copy in 0 ..< copies {
                 let at = copy * rows * stride
-                for row in 0..<rows {
+                for row in 0 ..< rows {
                     let out = at + row * stride
                     let packedRow = row * (columns / 2)
                     let planeRow = row * groups * 2
-                    for g in 0..<groups {
+                    for g in 0 ..< groups {
                         let header = out + g * (packedPerGroup + 4)
                         unsafe destination[header] = scaleSource[planeRow + g * 2]
                         unsafe destination[header + 1] = scaleSource[planeRow + g * 2 + 1]
                         unsafe destination[header + 2] = biasSource[planeRow + g * 2]
                         unsafe destination[header + 3] = biasSource[planeRow + g * 2 + 1]
-                        for byte in 0..<packedPerGroup {
+                        for byte in 0 ..< packedPerGroup {
                             unsafe destination[header + 4 + byte] =
                                 source[packedRow + g * packedPerGroup + byte]
                         }
@@ -1351,7 +1464,8 @@ func run() {
             _ function: String, rows: Int, columns: Int, copies: Int, seat: Int, slots: Int,
             rowsPerSimdgroup: Int, simdgroups: Int, bits: Int, fusedRows: Bool
         ) -> (any MTLComputeCommandEncoder) -> Void {
-            let stride = fusedRows
+            let stride =
+                fusedRows
                 ? Diagnosis.fusedRowStride(columns: columns, groupSize: groupSize)
                 : columns * bits / 8
             let weightSpan = rows * stride
@@ -1373,7 +1487,7 @@ func run() {
                 e.setBuffer(outputs, offset: 0, index: 2)
                 e.setBytes(&gp, length: MemoryLayout<GEMVParams>.stride, index: 3)
                 e.setBuffer(activation, offset: 0, index: 6)
-                for copy in 0..<copies {
+                for copy in 0 ..< copies {
                     let slot = (seat + copy) % slots
                     e.setBuffer(buffer, offset: slot * weightSpan, index: 0)
                     e.setBuffer(scalePlane, offset: slot * planeSpan, index: 4)
@@ -1414,39 +1528,51 @@ func run() {
         report("  two passes of the same arm reaches 1.5x on this machine.")
 
         let arms: [Arm] = [
-            Arm(name: "roof_mlx_w", rows: 4, simdgroups: 8, planes: false, bits: 4,
+            Arm(
+                name: "roof_mlx_w", rows: 4, simdgroups: 8, planes: false, bits: 4,
                 fusedRows: false, note: "packed plane only, no arithmetic"),
-            Arm(name: "roof_mlx_wp", rows: 4, simdgroups: 8, planes: true, bits: 4,
+            Arm(
+                name: "roof_mlx_wp", rows: 4, simdgroups: 8, planes: true, bits: 4,
                 fusedRows: false, note: "+ both planes as uchar pairs"),
-            Arm(name: "roof_mlx_wpa", rows: 4, simdgroups: 8, planes: true, bits: 4,
+            Arm(
+                name: "roof_mlx_wpa", rows: 4, simdgroups: 8, planes: true, bits: 4,
                 fusedRows: false, note: "+ both planes as half"),
-            Arm(name: "roof_mlx_wpax", rows: 4, simdgroups: 8, planes: true, bits: 4,
+            Arm(
+                name: "roof_mlx_wpax", rows: 4, simdgroups: 8, planes: true, bits: 4,
                 fusedRows: false, note: "+ the activation"),
-            Arm(name: "roof_mlx_wpax3", rows: 4, simdgroups: 8, planes: true, bits: 4,
+            Arm(
+                name: "roof_mlx_wpax3", rows: 4, simdgroups: 8, planes: true, bits: 4,
                 fusedRows: false, note: "+ the divide replaced by a shift"),
-            Arm(name: "gemv_mlx4", rows: 4, simdgroups: 8, planes: true, bits: 4,
+            Arm(
+                name: "gemv_mlx4", rows: 4, simdgroups: 8, planes: true, bits: 4,
                 fusedRows: false, note: "the shipping kernel"),
-            Arm(name: "roof_mlx_fused_r4", rows: 4, simdgroups: 8, planes: false, bits: 4,
+            Arm(
+                name: "roof_mlx_fused_r4", rows: 4, simdgroups: 8, planes: false, bits: 4,
                 fusedRows: true, note: "one interleaved stream, no arithmetic"),
-            Arm(name: "mlx4_fused_r4", rows: 4, simdgroups: 8, planes: false, bits: 4,
+            Arm(
+                name: "mlx4_fused_r4", rows: 4, simdgroups: 8, planes: false, bits: 4,
                 fusedRows: true, note: "one interleaved stream, decoded"),
-            Arm(name: "mlx4_fused_r2", rows: 2, simdgroups: 8, planes: false, bits: 4,
+            Arm(
+                name: "mlx4_fused_r2", rows: 2, simdgroups: 8, planes: false, bits: 4,
                 fusedRows: true, note: "the same at two rows"),
-            Arm(name: "mlx4_fused_r1", rows: 1, simdgroups: 8, planes: false, bits: 4,
+            Arm(
+                name: "mlx4_fused_r1", rows: 1, simdgroups: 8, planes: false, bits: 4,
                 fusedRows: true, note: "the same at one row"),
-            Arm(name: "mlx4_fused_r8", rows: 8, simdgroups: 8, planes: false, bits: 4,
-                fusedRows: true, note: "the same at eight rows"),
+            Arm(
+                name: "mlx4_fused_r8", rows: 8, simdgroups: 8, planes: false, bits: 4,
+                fusedRows: true, note: "the same at eight rows")
         ]
 
         let shapes: [(rows: Int, columns: Int, label: String)] = [
             (896, 896, "q / o"), (128, 896, "k / v"), (4864, 896, "gate / up"),
-            (896, 4864, "down"), (151_936, 896, "head"),
+            (896, 4864, "down"), (151_936, 896, "head")
         ]
 
         for shape in shapes {
             let planeSpan = shape.rows * (shape.columns / groupSize) * 2
             let mlxSpan = shape.rows * shape.columns / 2
-            let fusedSpan = shape.rows
+            let fusedSpan =
+                shape.rows
                 * Diagnosis.fusedRowStride(columns: shape.columns, groupSize: groupSize)
             let streamed = mlxSpan + 2 * planeSpan
             var copies = 32
@@ -1487,8 +1613,9 @@ func run() {
                 }
                 let want = Array(
                     UnsafeBufferPointer(
-                        start: reference.contents().bindMemory(
-                            to: Float.self, capacity: shape.rows), count: shape.rows))
+                        start: reference.contents()
+                            .bindMemory(
+                                to: Float.self, capacity: shape.rows), count: shape.rows))
                 _ = timeGPU(runs: 1, warm: 0) { e in
                     var gp = GEMVParams(
                         columns: UInt32(shape.columns), rowCount: UInt32(shape.rows),
@@ -1509,32 +1636,37 @@ func run() {
                         threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
                 }
                 let got = outputs.contents().bindMemory(to: Float.self, capacity: shape.rows)
-                differing = (0..<shape.rows).count { got[$0].bitPattern != want[$0].bitPattern }
+                differing = (0 ..< shape.rows).count { got[$0].bitPattern != want[$0].bitPattern }
             }
 
             report("")
-            report("  --- \(shape.label): \(shape.rows) x \(shape.columns), "
-                + "\(fmt(Double(streamed) / 1e6, 3)) MB streamed, x\(copies)"
-                + (differing >= 0
-                    ? "  [mlx4_fused_r4: \(differing)/\(shape.rows) bits differ]" : "") + " ---")
-            report("    \(pad("arm", 22))\(pad("1x us", 9))\(pad("Nx us", 10))"
-                + "\(pad("marginal", 11))\(pad("floor", 9))\(pad("GB/s", 8))\(pad("tg", 7))note")
+            report(
+                "  --- \(shape.label): \(shape.rows) x \(shape.columns), "
+                    + "\(fmt(Double(streamed) / 1e6, 3)) MB streamed, x\(copies)"
+                    + (differing >= 0
+                        ? "  [mlx4_fused_r4: \(differing)/\(shape.rows) bits differ]" : "") + " ---")
+            report(
+                "    \(pad("arm", 22))\(pad("1x us", 9))\(pad("Nx us", 10))"
+                    + "\(pad("marginal", 11))\(pad("floor", 9))\(pad("GB/s", 8))\(pad("tg", 7))note")
 
             /// Minima across `windows` interleaved races, so that no arm is
             /// judged on the window it happened to land in.
             func race(copies: Int, passes: Int) -> [Double] {
                 var best = [Double](repeating: .infinity, count: arms.count)
-                for _ in 0..<windows {
+                for _ in 0 ..< windows {
                     let pass = raceArms(
-                        arms.enumerated().map { seat, arm in
-                            (name: arm.name,
-                             body: encode(
-                                arm.name, rows: shape.rows, columns: shape.columns,
-                                copies: copies, seat: seat, slots: slots,
-                                rowsPerSimdgroup: arm.rows, simdgroups: arm.simdgroups,
-                                bits: arm.bits, fusedRows: arm.fusedRows))
-                        }, passes: passes)
-                    for i in 0..<arms.count { best[i] = Swift.min(best[i], pass[i]) }
+                        arms.enumerated()
+                            .map { seat, arm in
+                                (
+                                    name: arm.name,
+                                    body: encode(
+                                        arm.name, rows: shape.rows, columns: shape.columns,
+                                        copies: copies, seat: seat, slots: slots,
+                                        rowsPerSimdgroup: arm.rows, simdgroups: arm.simdgroups,
+                                        bits: arm.bits, fusedRows: arm.fusedRows)
+                                )
+                            }, passes: passes)
+                    for i in 0 ..< arms.count { best[i] = Swift.min(best[i], pass[i]) }
                 }
                 return best
             }
@@ -1547,16 +1679,19 @@ func run() {
                 // `streamed`, and the fused ones `fusedSpan` — which is
                 // `streamed` to the byte.
                 let bytes = arm.fusedRows ? fusedSpan : (arm.planes ? streamed : mlxSpan)
-                let marginal = copies > 1
+                let marginal =
+                    copies > 1
                     ? (many[index] - one[index]) / Double(copies - 1)
                     : many[index]
-                let grid = (shape.rows + arm.rows * arm.simdgroups - 1)
+                let grid =
+                    (shape.rows + arm.rows * arm.simdgroups - 1)
                     / (arm.rows * arm.simdgroups)
-                report("    \(pad(arm.name, 22))\(pad(fmt(one[index] * 1e6, 2), 9))"
-                    + "\(pad(fmt(many[index] * 1e6, 1), 10))"
-                    + "\(pad(fmt(marginal * 1e6, 2), 11))"
-                    + "\(pad(fmt((one[index] - marginal) * 1e6, 2), 9))"
-                    + "\(pad(fmt(gbps(bytes, marginal)), 8))\(pad("\(grid)", 7))\(arm.note)")
+                report(
+                    "    \(pad(arm.name, 22))\(pad(fmt(one[index] * 1e6, 2), 9))"
+                        + "\(pad(fmt(many[index] * 1e6, 1), 10))"
+                        + "\(pad(fmt(marginal * 1e6, 2), 11))"
+                        + "\(pad(fmt((one[index] - marginal) * 1e6, 2), 9))"
+                        + "\(pad(fmt(gbps(bytes, marginal)), 8))\(pad("\(grid)", 7))\(arm.note)")
             }
 
             // The cross-packing control: `Q8_0` at the same logical shape, its own
@@ -1583,7 +1718,7 @@ func run() {
                     e.setBuffer(outputs, offset: 0, index: 2)
                     e.setBytes(&q8p, length: MemoryLayout<GEMVParams>.stride, index: 3)
                     e.setBuffer(activation, offset: 0, index: 6)
-                    for copy in 0..<copies {
+                    for copy in 0 ..< copies {
                         e.setBuffer(weights, offset: (seat + copy) % q8Slots * q8Span, index: 0)
                         e.dispatchThreadgroups(
                             grid,
@@ -1594,29 +1729,32 @@ func run() {
             let q8Names = ["roof_rows_r1", "gemv_q8_0"]
             func q8Race(copies: Int, passes: Int) -> [Double] {
                 var best = [Double](repeating: .infinity, count: q8Names.count)
-                for _ in 0..<windows {
+                for _ in 0 ..< windows {
                     let pass = raceArms(
-                        q8Names.enumerated().map { seat, name in
-                            (name, q8Arm(name, copies: copies, seat: seat))
-                        }, passes: passes)
-                    for i in 0..<q8Names.count { best[i] = Swift.min(best[i], pass[i]) }
+                        q8Names.enumerated()
+                            .map { seat, name in
+                                (name, q8Arm(name, copies: copies, seat: seat))
+                            }, passes: passes)
+                    for i in 0 ..< q8Names.count { best[i] = Swift.min(best[i], pass[i]) }
                 }
                 return best
             }
             let q8One = q8Race(copies: 1, passes: 7)
             let q8Many = q8Slots > 1 ? q8Race(copies: q8Slots, passes: 3) : q8One
             for (index, name) in q8Names.enumerated() {
-                let marginal = q8Slots > 1
+                let marginal =
+                    q8Slots > 1
                     ? (q8Many[index] - q8One[index]) / Double(q8Slots - 1)
                     : q8Many[index]
-                report("    \(pad(name + " [Q8_0]", 22))"
-                    + "\(pad(fmt(q8One[index] * 1e6, 2), 9))"
-                    + "\(pad(fmt(q8Many[index] * 1e6, 1), 10))"
-                    + "\(pad(fmt(marginal * 1e6, 2), 11))"
-                    + "\(pad(fmt((q8One[index] - marginal) * 1e6, 2), 9))"
-                    + "\(pad(fmt(gbps(q8Span, marginal)), 8))"
-                    + "\(pad("\((shape.rows + 7) / 8)", 7))"
-                    + "\(fmt(Double(q8Span) / 1e6, 3)) MB, one stream")
+                report(
+                    "    \(pad(name + " [Q8_0]", 22))"
+                        + "\(pad(fmt(q8One[index] * 1e6, 2), 9))"
+                        + "\(pad(fmt(q8Many[index] * 1e6, 1), 10))"
+                        + "\(pad(fmt(marginal * 1e6, 2), 11))"
+                        + "\(pad(fmt((q8One[index] - marginal) * 1e6, 2), 9))"
+                        + "\(pad(fmt(gbps(q8Span, marginal)), 8))"
+                        + "\(pad("\((shape.rows + 7) / 8)", 7))"
+                        + "\(fmt(Double(q8Span) / 1e6, 3)) MB, one stream")
             }
         }
 
@@ -1643,7 +1781,8 @@ func run() {
             var grids: [MTLSize] = []
             var weightAt: [Int] = []
             var planeAt: [Int] = []
-            var weightCursor = 0, planeCursor = 0
+            var weightCursor = 0
+            var planeCursor = 0
             for projection in step {
                 let stride = projection.columns / 2
                 let w = projection.rows * stride
@@ -1672,9 +1811,10 @@ func run() {
                 var index = 0
                 var epoch = 0
                 while index < params.count {
-                    let run = epochs.isEmpty
+                    let run =
+                        epochs.isEmpty
                         ? params.count : epochs[Swift.min(epoch, epochs.count - 1)]
-                    for _ in 0..<run where index < params.count {
+                    for _ in 0 ..< run where index < params.count {
                         e.setBuffer(weights, offset: weightAt[index], index: 0)
                         e.setBuffer(scalePlane, offset: planeAt[index], index: 4)
                         e.setBuffer(biasPlane, offset: planeAt[index], index: 5)
@@ -1694,21 +1834,23 @@ func run() {
         let stepArms: [(name: String, epochs: [Int])] = [
             ("all concurrent", []),
             ("region grouping", region),
-            ("a barrier each", Array(repeating: 1, count: step.count)),
+            ("a barrier each", Array(repeating: 1, count: step.count))
         ]
         var stepBest = [Double](repeating: .infinity, count: stepArms.count)
-        for _ in 0..<windows {
+        for _ in 0 ..< windows {
             let pass = raceArms(
                 stepArms.map { ($0.name, encodeStep($0.epochs)) }, passes: 3)
-            for i in 0..<stepArms.count { stepBest[i] = Swift.min(stepBest[i], pass[i]) }
+            for i in 0 ..< stepArms.count { stepBest[i] = Swift.min(stepBest[i], pass[i]) }
         }
         for (index, arm) in stepArms.enumerated() {
-            let barriers = arm.epochs.isEmpty
+            let barriers =
+                arm.epochs.isEmpty
                 ? 0 : Swift.max(arm.epochs.count - 1, 0)
-            report("  \(pad(arm.name, 20))\(pad(fmt(stepBest[index] * 1e3, 3) + " ms", 11))"
-                + "\(pad(fmt(gbps(stepBytes, stepBest[index])) + " GB/s", 14))"
-                + "\(pad("\(barriers) barriers", 15))"
-                + (index == 0 ? "" : "+\(fmt((stepBest[index] - stepBest[0]) * 1e3, 3)) ms"))
+            report(
+                "  \(pad(arm.name, 20))\(pad(fmt(stepBest[index] * 1e3, 3) + " ms", 11))"
+                    + "\(pad(fmt(gbps(stepBytes, stepBest[index])) + " GB/s", 14))"
+                    + "\(pad("\(barriers) barriers", 15))"
+                    + (index == 0 ? "" : "+\(fmt((stepBest[index] - stepBest[0]) * 1e3, 3)) ms"))
         }
     }
 
@@ -1738,16 +1880,19 @@ func run() {
             let bytes = model.streamedBytes
             guard bytes <= maxBytes else { continue }
             for (label, roofOnly) in [("bare read", true), ("real GEMV", false)] {
-                let free = decodeSweep(model, kernelFor: { shipping[$0.packing.name]! },
-                                       barrierEvery: 0, roofOnly: roofOnly)
-                let barred = decodeSweep(model, kernelFor: { shipping[$0.packing.name]! },
-                                         barrierEvery: 1, roofOnly: roofOnly)
+                let free = decodeSweep(
+                    model, kernelFor: { shipping[$0.packing.name]! },
+                    barrierEvery: 0, roofOnly: roofOnly)
+                let barred = decodeSweep(
+                    model, kernelFor: { shipping[$0.packing.name]! },
+                    barrierEvery: 1, roofOnly: roofOnly)
                 let barriers = Double(free.launches - 1)
-                report("  \(pad("\(model.name) \(label)", 25)) \(pad("\(free.launches - 1)", 10))"
-                    + "\(pad(fmt(free.seconds * 1e3, 3) + " ms", 12))"
-                    + "\(pad(fmt(barred.seconds * 1e3, 3) + " ms", 12))"
-                    + "\(pad(fmt((1 - free.seconds / barred.seconds) * 100) + "%", 9))"
-                    + fmt((barred.seconds - free.seconds) * 1e6 / barriers, 2))
+                report(
+                    "  \(pad("\(model.name) \(label)", 25)) \(pad("\(free.launches - 1)", 10))"
+                        + "\(pad(fmt(free.seconds * 1e3, 3) + " ms", 12))"
+                        + "\(pad(fmt(barred.seconds * 1e3, 3) + " ms", 12))"
+                        + "\(pad(fmt((1 - free.seconds / barred.seconds) * 100) + "%", 9))"
+                        + fmt((barred.seconds - free.seconds) * 1e6 / barriers, 2))
             }
         }
     }
@@ -1756,7 +1901,8 @@ func run() {
     if wants("check") {
         report("")
         report("== variant correctness against the shipping kernel ==")
-        let rows = 512, columns = 1536
+        let rows = 512
+        let columns = 1536
         func evaluate(_ function: String, _ kernel: Kernel, into buffer: any MTLBuffer) {
             let stride = kernel.packing.rowStride(k: columns)
             let staged = function.hasSuffix("_staged") ? columns * 4 : 0
@@ -1783,31 +1929,54 @@ func run() {
         let unitsFor: [String: Int] = [
             "gemv_q4_K_wide": 8, "gemv_q4_K_wide_r2": 8, "gemv_q4_K_wide_r4": 8,
             "gemv_q8_0_wide": 2, "gemv_q8_0_wide_r2": 2, "gemv_q8_0_wide_r4": 2,
-            "gemv_q5_0_wide": 1, "gemv_q5_0_wide_r2": 1, "gemv_q5_0_wide_r4": 1,
+            "gemv_q5_0_wide": 1, "gemv_q5_0_wide_r2": 1, "gemv_q5_0_wide_r4": 1
         ]
         for (family, functions) in [
             ("Q4_0", ["gemv_q4_0_r2", "gemv_q4_0_r4", "gemv_q4_0_s2", "gemv_q4_0_s4"]),
-            ("Q5_0", ["gemv_q5_0_r2", "gemv_q5_0_r4", "gemv_q5_0_wide", "gemv_q5_0_wide_r4",
-                      "gemv_q5_0_s2", "gemv_q5_0_s4"]),
+            (
+                "Q5_0",
+                [
+                    "gemv_q5_0_r2", "gemv_q5_0_r4", "gemv_q5_0_wide", "gemv_q5_0_wide_r4",
+                    "gemv_q5_0_s2", "gemv_q5_0_s4"
+                ]
+            ),
             ("Q5_1", ["gemv_q5_1_r2", "gemv_q5_1_r4", "gemv_q5_1_s2", "gemv_q5_1_s4"]),
-            ("Q8_0", ["gemv_q8_0_r2", "gemv_q8_0_r4", "gemv_q8_0_wide", "gemv_q8_0_wide_r4",
-                      "gemv_q8_0_s2", "gemv_q8_0_s4"]),
-            ("Q4_K", ["gemv_q4_K_blk", "gemv_q4_K_pair", "gemv_q4_K_pair_r2",
-                      "gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide", "gemv_q4_K_wide_r4",
-                      "gemv_q4_K_s2", "gemv_q4_K_s4"]),
+            (
+                "Q8_0",
+                [
+                    "gemv_q8_0_r2", "gemv_q8_0_r4", "gemv_q8_0_wide", "gemv_q8_0_wide_r4",
+                    "gemv_q8_0_s2", "gemv_q8_0_s4"
+                ]
+            ),
+            (
+                "Q4_K",
+                [
+                    "gemv_q4_K_blk", "gemv_q4_K_pair", "gemv_q4_K_pair_r2",
+                    "gemv_q4_K_r2", "gemv_q4_K_r4", "gemv_q4_K_wide", "gemv_q4_K_wide_r4",
+                    "gemv_q4_K_s2", "gemv_q4_K_s4"
+                ]
+            ),
             ("Q5_K", ["gemv_q5_K_r2", "gemv_q5_K_s2", "gemv_q5_K_s4"]),
-            ("Q6_K", [
-                      "gemv_q6_K_r2", "gemv_q6_K_r4", "gemv_q6_K_s2", "gemv_q6_K_s4"]),
+            (
+                "Q6_K",
+                [
+                    "gemv_q6_K_r2", "gemv_q6_K_r4", "gemv_q6_K_s2", "gemv_q6_K_s4"
+                ]
+            )
         ] {
             guard let ship = shipping[family] else { continue }
             evaluate(ship.function, ship, into: reference)
             let want = reference.contents().bindMemory(to: Float.self, capacity: rows)
             for function in functions {
-                let r = function == "gemv_q4_K_blk" ? 2
-                    : (function.hasSuffix("_r2") || function.hasSuffix("_s2")) ? 2
-                    : ((function.hasSuffix("_r4") || function.hasSuffix("_s4")) ? 4 : 1)
-                let kernel = Kernel(function: function, packing: ship.packing,
-                                    unitsPerBlock: unitsFor[function] ?? ship.unitsPerBlock, rows: r)
+                let r =
+                    function == "gemv_q4_K_blk"
+                    ? 2
+                    : (function.hasSuffix("_r2") || function.hasSuffix("_s2"))
+                        ? 2
+                        : ((function.hasSuffix("_r4") || function.hasSuffix("_s4")) ? 4 : 1)
+                let kernel = Kernel(
+                    function: function, packing: ship.packing,
+                    unitsPerBlock: unitsFor[function] ?? ship.unitsPerBlock, rows: r)
                 evaluate(function, kernel, into: outputs)
                 let got = outputs.contents().bindMemory(to: Float.self, capacity: rows)
                 // Reported against the row's own magnitude AND against the
@@ -1818,16 +1987,17 @@ func run() {
                 var worst = 0.0
                 var absolute = 0.0
                 var peak = 0.0
-                for i in 0..<rows {
+                for i in 0 ..< rows {
                     let scale = Swift.max(abs(Double(want[i])), 1e-3)
                     worst = Swift.max(worst, abs(Double(got[i] - want[i])) / scale)
                     absolute = Swift.max(absolute, abs(Double(got[i] - want[i])))
                     peak = Swift.max(peak, abs(Double(want[i])))
                 }
                 let scaled = absolute / Swift.max(peak, 1e-30)
-                report("  \(pad(function, 24)) relative error \(String(format: "%.3e", worst))"
-                    + "  vs peak \(String(format: "%.3e", scaled))"
-                    + (worst < 1e-4 || scaled < 1e-5 ? "  ok" : "  MISMATCH"))
+                report(
+                    "  \(pad(function, 24)) relative error \(String(format: "%.3e", worst))"
+                        + "  vs peak \(String(format: "%.3e", scaled))"
+                        + (worst < 1e-4 || scaled < 1e-5 ? "  ok" : "  MISMATCH"))
             }
         }
 
@@ -1850,10 +2020,11 @@ func run() {
             let expected = Array(UnsafeBufferPointer(start: want, count: rows))
             evaluate(ship.function + "_norm_staged", ship, into: outputs)
             let got = outputs.contents().bindMemory(to: Float.self, capacity: rows)
-            let differing = (0..<rows).filter { got[$0].bitPattern != expected[$0].bitPattern }
-            report("  \(pad(ship.function + "_norm_staged", 24)) "
-                + "\(differing.count) of \(rows) rows differ in any bit"
-                + (differing.isEmpty ? "  ok" : "  MISMATCH"))
+            let differing = (0 ..< rows).filter { got[$0].bitPattern != expected[$0].bitPattern }
+            report(
+                "  \(pad(ship.function + "_norm_staged", 24)) "
+                    + "\(differing.count) of \(rows) rows differ in any bit"
+                    + (differing.isEmpty ? "  ok" : "  MISMATCH"))
         }
     }
 }

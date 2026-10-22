@@ -62,13 +62,17 @@ struct Q2KAgreementTests {
     /// Pearson correlation in Double, which is what a permuted walk destroys.
     private func correlation(_ first: [Float], _ second: [Float]) -> Double {
         let count = Double(first.count)
-        var sumFirst = 0.0, sumSecond = 0.0
+        var sumFirst = 0.0
+        var sumSecond = 0.0
         for index in first.indices {
             sumFirst += Double(first[index])
             sumSecond += Double(second[index])
         }
-        let meanFirst = sumFirst / count, meanSecond = sumSecond / count
-        var covariance = 0.0, varianceFirst = 0.0, varianceSecond = 0.0
+        let meanFirst = sumFirst / count
+        let meanSecond = sumSecond / count
+        var covariance = 0.0
+        var varianceFirst = 0.0
+        var varianceSecond = 0.0
         for index in first.indices {
             let a = Double(first[index]) - meanFirst
             let b = Double(second[index]) - meanSecond
@@ -90,8 +94,7 @@ struct Q2KAgreementTests {
 
         var compared = 0
         var worst = 1.0
-        for name in lowBit.tensorNames {
-            guard try lowBit.view(of: name).quantisation == .q2_K else { continue }
+        for name in lowBit.tensorNames where try lowBit.view(of: name).quantisation == .q2_K {
             // A tensor the reference file does not carry, or carries at another
             // shape, is not a comparison — skipped rather than failed.
             guard let theirs = try? floats(reference, name) else { continue }

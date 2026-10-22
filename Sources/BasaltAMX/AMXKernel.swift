@@ -23,7 +23,8 @@ extension AMXThreadToken {
         }
         guard status == 0 else {
             // Only non-zero status the kernel returns: `aligned_alloc` refused the activation scratch (`rows` rounded to 32 by `inner` rounded to 8, fp16) — reported as the size requested since the remedy is to split by rows.
-            let scratch = Int((rows + 31) / 32 * 32) * Int((inner + 7) & ~7)
+            let scratch =
+                Int((rows + 31) / 32 * 32) * Int((inner + 7) & ~7)
                 * TensorDataType.float16.byteWidth
             throw EngineError.allocationTooLarge(requested: scratch, limit: 0)
         }

@@ -53,8 +53,8 @@ extension AMXBackend {
         let columns = request.descriptor.columns
         let rows = request.descriptor.rows
         output.withMutableSpan(of: Float.self) { destination in
-            for row in 0..<rows {
-                for column in 0..<columns {
+            for row in 0 ..< rows {
+                for column in 0 ..< columns {
                     destination[row * columns + column] += values[column]
                 }
             }
@@ -71,7 +71,7 @@ extension AMXBackend {
         unsafe bytes.withUnsafeMutableBytes { raw in
             let typed = unsafe raw.bindMemory(to: Float16.self)
             var span = unsafe typed.mutableSpan
-            for index in 0..<values.count { span[index] = Float16(values[index]) }
+            for index in 0 ..< values.count { span[index] = Float16(values[index]) }
         }
         return bytes
     }

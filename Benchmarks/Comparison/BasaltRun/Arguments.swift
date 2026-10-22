@@ -32,26 +32,26 @@ struct Arguments {
         }
         while index < argv.count {
             switch argv[index] {
-            case "--model", "-m": arguments.modelPath = try value("--model")
-            case "--prompt-file", "-f": arguments.promptPath = try value("--prompt-file")
-            case "--prompt", "-p": arguments.promptText = try value("--prompt")
-            case "--tokens", "-n": arguments.tokens = Int(try value("--tokens")) ?? 64
-            case "--ctx", "-c": arguments.contextLength = Int(try value("--ctx"))
-            case "--prefill-chunk": arguments.prefillChunk = Int(try value("--prefill-chunk"))
-            case "--json": arguments.jsonPath = try value("--json")
-            case "--bos": arguments.addBeginOfSequence = true
-            case "--no-bos": arguments.addBeginOfSequence = false
-            case "--ignore-eos": arguments.ignoreEndOfSequence = true
-            case "--measure-prefill": arguments.measurePrefill = true
-            case "--profile-host":
-                arguments.profileHost = Int(try value("--profile-host")) ?? 0
-            case "--decode-batch":
-                arguments.decodeBatch = Int(try value("--decode-batch")) ?? 8
-            case "--backends": arguments.backends = try value("--backends")
-            case "--cache-budget": arguments.cacheBudgetBytes = Int(try value("--cache-budget")) ?? (1 << 31)
-            case "--label": arguments.label = try value("--label")
-            case "--help", "-h": throw Failure(usage)
-            default: throw Failure("unknown argument \(argv[index])\n\n\(usage)")
+                case "--model", "-m": arguments.modelPath = try value("--model")
+                case "--prompt-file", "-f": arguments.promptPath = try value("--prompt-file")
+                case "--prompt", "-p": arguments.promptText = try value("--prompt")
+                case "--tokens", "-n": arguments.tokens = Int(try value("--tokens")) ?? 64
+                case "--ctx", "-c": arguments.contextLength = Int(try value("--ctx"))
+                case "--prefill-chunk": arguments.prefillChunk = Int(try value("--prefill-chunk"))
+                case "--json": arguments.jsonPath = try value("--json")
+                case "--bos": arguments.addBeginOfSequence = true
+                case "--no-bos": arguments.addBeginOfSequence = false
+                case "--ignore-eos": arguments.ignoreEndOfSequence = true
+                case "--measure-prefill": arguments.measurePrefill = true
+                case "--profile-host":
+                    arguments.profileHost = Int(try value("--profile-host")) ?? 0
+                case "--decode-batch":
+                    arguments.decodeBatch = Int(try value("--decode-batch")) ?? 8
+                case "--backends": arguments.backends = try value("--backends")
+                case "--cache-budget": arguments.cacheBudgetBytes = Int(try value("--cache-budget")) ?? (1 << 31)
+                case "--label": arguments.label = try value("--label")
+                case "--help", "-h": throw Failure(usage)
+                default: throw Failure("unknown argument \(argv[index])\n\n\(usage)")
             }
             index += 1
         }

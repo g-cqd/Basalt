@@ -51,7 +51,7 @@ enum GraphFixtures {
                 descriptor: descriptor, bytes: Data(count: descriptor.byteCount))
         }
         var bytes = Data(capacity: descriptor.byteCount)
-        for index in 0..<elementCount {
+        for index in 0 ..< elementCount {
             let value = Float16(Double((index &* 7 &+ seed &* 13) % 9 - 4) / 8)
             bytes.append(UInt8(truncatingIfNeeded: value.bitPattern))
             bytes.append(UInt8(truncatingIfNeeded: value.bitPattern >> 8))

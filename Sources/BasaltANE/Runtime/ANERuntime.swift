@@ -1,6 +1,8 @@
 import BasaltCore
 import CBasaltANE
 
+import func Darwin.sysctlbyname
+
 /// Every path into the private framework goes through this check first: an absent framework, a renamed class, or a fused-off engine reports itself as an unavailable backend instead of crashing on a message send to nil.
 public enum ANERuntime {
     public enum Availability: Sendable, Equatable {
@@ -15,10 +17,10 @@ public enum ANERuntime {
 
         public var reason: String? {
             switch self {
-            case .available: nil
-            case .frameworkUnavailable(let detail): "framework unavailable: \(detail)"
-            case .interfaceChanged(let detail): "interface changed: \(detail)"
-            case .deviceAbsent(let detail): "device absent: \(detail)"
+                case .available: nil
+                case .frameworkUnavailable(let detail): "framework unavailable: \(detail)"
+                case .interfaceChanged(let detail): "interface changed: \(detail)"
+                case .deviceAbsent(let detail): "device absent: \(detail)"
             }
         }
     }
@@ -29,9 +31,9 @@ public enum ANERuntime {
         guard code != 0 else { return .available }
         let detail = unsafe String(cString: basalt_ane_probe_detail())
         switch code {
-        case 1: return .frameworkUnavailable(detail)
-        case 2: return .interfaceChanged(detail)
-        default: return .deviceAbsent(detail)
+            case 1: return .frameworkUnavailable(detail)
+            case 2: return .interfaceChanged(detail)
+            default: return .deviceAbsent(detail)
         }
     }
 
@@ -55,5 +57,3 @@ private func sysctlString(_ name: String) -> String? {
     // `sysctl` counts the trailing NUL inside the size it reports.
     return String(decoding: buffer.prefix(while: { $0 != 0 }), as: UTF8.self)
 }
-
-import func Darwin.sysctlbyname

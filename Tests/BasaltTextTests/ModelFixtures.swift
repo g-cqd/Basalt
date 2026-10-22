@@ -131,6 +131,6 @@ enum ModelFixtures {
         "byte fallback <0x0A> <0xFF>",
         "code: for (int i = 0; i < n; i++) { total += a[i]; }",
         "json {\"key\": [1, 2, {\"nested\": null}]}",
-        "the quick brown fox jumps over the lazy dog " + String(repeating: "long ", count: 40),
+        "the quick brown fox jumps over the lazy dog " + String(repeating: "long ", count: 40)
     ]
 }

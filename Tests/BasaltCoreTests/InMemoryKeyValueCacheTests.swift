@@ -35,9 +35,9 @@ struct InMemoryKeyValueCacheTests {
         var tensor = MutableTensor(
             dataType: .float32, shape: try TensorShape([width, tokenCount]))
         tensor.withMutableSpan(of: Float.self) { destination in
-            for token in 0..<tokenCount {
-                for head in 0..<shape.keyValueHeadCount {
-                    for element in 0..<shape.headDimension {
+            for token in 0 ..< tokenCount {
+                for head in 0 ..< shape.keyValueHeadCount {
+                    for element in 0 ..< shape.headDimension {
                         destination[token * width + head * shape.headDimension + element] =
                             base + Float(token) * 100 + Float(head) * 10 + Float(element)
                     }
@@ -84,14 +84,14 @@ struct InMemoryKeyValueCacheTests {
         try sut.append(keys: keys, values: values, layer: 0, tokenCount: 2)
 
         #expect(sut.length(ofLayer: 0) == 2)
-        for head in 0..<keyValueHeads {
+        for head in 0 ..< keyValueHeads {
             // Keys come back position-major: position 0's row, then position 1's.
             #expect(
                 try readKeys(sut, layer: 0, head: head) == [
                     100 + Float(head) * 10 + 0, 100 + Float(head) * 10 + 1,
                     100 + Float(head) * 10 + 2,
                     200 + Float(head) * 10 + 0, 200 + Float(head) * 10 + 1,
-                    200 + Float(head) * 10 + 2,
+                    200 + Float(head) * 10 + 2
                 ])
             // Values come back dimension-major: element 0 across both
             // positions, then element 1. That is the layout the reduction
@@ -101,7 +101,7 @@ struct InMemoryKeyValueCacheTests {
                 try readValues(sut, layer: 0, head: head) == [
                     1000 + Float(head) * 10 + 0, 1100 + Float(head) * 10 + 0,
                     1000 + Float(head) * 10 + 1, 1100 + Float(head) * 10 + 1,
-                    1000 + Float(head) * 10 + 2, 1100 + Float(head) * 10 + 2,
+                    1000 + Float(head) * 10 + 2, 1100 + Float(head) * 10 + 2
                 ])
         }
     }
@@ -139,7 +139,7 @@ struct InMemoryKeyValueCacheTests {
         // `count - 1` rows.
         let shape = try shape(layers: 1, keyValueHeads: 1, headDimension: 1, capacity: 4)
         let sut = try InMemoryKeyValueCache(shape: shape)
-        for token in 0..<4 {
+        for token in 0 ..< 4 {
             try sut.append(
                 keys: try step(tokenCount: 1, shape: shape, base: Float(token)),
                 values: try step(tokenCount: 1, shape: shape, base: Float(token) + 50),
@@ -191,7 +191,7 @@ struct InMemoryKeyValueCacheTests {
         let shape = try shape(
             layers: 1, keyValueHeads: 1, headDimension: 1, capacity: 4, eviction: .slidingWindow)
         let sut = try InMemoryKeyValueCache(shape: shape)
-        for token in 0..<6 {
+        for token in 0 ..< 6 {
             try sut.append(
                 keys: try step(tokenCount: 1, shape: shape, base: Float(token)),
                 values: try step(tokenCount: 1, shape: shape, base: Float(token) + 50),
@@ -230,7 +230,7 @@ struct InMemoryKeyValueCacheTests {
         let shape = try shape(
             layers: 1, keyValueHeads: 1, headDimension: 1, capacity: 2, eviction: .slidingWindow)
         let sut = try InMemoryKeyValueCache(shape: shape)
-        for token in 0..<5 {
+        for token in 0 ..< 5 {
             try sut.append(
                 keys: try step(tokenCount: 1, shape: shape, base: Float(token)),
                 values: try step(tokenCount: 1, shape: shape, base: Float(token)),
@@ -270,7 +270,7 @@ struct InMemoryKeyValueCacheTests {
             values: try step(tokenCount: 5, shape: shape, base: 0), layer: 0, tokenCount: 5)
 
         var elementsRead = 0
-        for head in 0..<shape.keyValueHeadCount {
+        for head in 0 ..< shape.keyValueHeadCount {
             elementsRead += try readKeys(sut, layer: 0, head: head).count
             elementsRead += try readValues(sut, layer: 0, head: head).count
         }
@@ -288,14 +288,14 @@ struct InMemoryKeyValueCacheTests {
             layers: 2, keyValueHeads: 2, headDimension: 4, capacity: 5, eviction: .slidingWindow)
         func run() throws -> [Float] {
             let cache = try InMemoryKeyValueCache(shape: shape)
-            for token in 0..<7 {
+            for token in 0 ..< 7 {
                 try cache.append(
                     keys: try step(tokenCount: 1, shape: shape, base: Float(token) * 3),
                     values: try step(tokenCount: 1, shape: shape, base: Float(token) * 7),
                     layer: 1, tokenCount: 1)
             }
             var all: [Float] = []
-            for head in 0..<shape.keyValueHeadCount {
+            for head in 0 ..< shape.keyValueHeadCount {
                 all += try readKeys(cache, layer: 1, head: head)
                 all += try readValues(cache, layer: 1, head: head)
             }

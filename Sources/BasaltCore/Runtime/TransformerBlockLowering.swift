@@ -89,7 +89,7 @@ struct TransformerBlockLowering {
                 input,
                 try postNormalise(
                     &builder, projected, gain: names.attentionPostNorm, width: width,
-                    tokens: tokens, named: local("attn_post"), of: weights),
+                    tokens: tokens, named: local("attn_post"), of: weights)
             ],
             named: local("residual"), shape: [width, tokens])
 
@@ -122,7 +122,7 @@ struct TransformerBlockLowering {
                 afterAttention,
                 try postNormalise(
                     &builder, down, gain: names.feedForwardPostNorm, width: width, tokens: tokens,
-                    named: local("ffn_post"), of: weights),
+                    named: local("ffn_post"), of: weights)
             ],
             named: local("out"), shape: [width, tokens])
     }
@@ -130,15 +130,15 @@ struct TransformerBlockLowering {
     /// `geluTanh` has no `GraphOperation` case and differs from the exact form by up to 0.003 absolute — small until it's the difference between two token logits, so it's refused here rather than substituted; the per-operation path computes it exactly.
     static func activation(_ kind: ActivationFunction) throws(EngineError) -> GraphOperation {
         switch kind {
-        case .silu: .silu
-        case .gelu: .gelu
-        case .geluTanh:
-            throw EngineError.unsupportedArchitecture(
-                feature: "a tanh-approximated GeLU in a compiled region",
-                detail:
-                    "GraphOperation spells the exact error-function form only, and the two differ "
-                    + "by up to 0.003 absolute. This block runs through the per-operation path "
-                    + "instead, where the approximation is computed exactly as trained")
+            case .silu: .silu
+            case .gelu: .gelu
+            case .geluTanh:
+                throw EngineError.unsupportedArchitecture(
+                    feature: "a tanh-approximated GeLU in a compiled region",
+                    detail:
+                        "GraphOperation spells the exact error-function form only, and the two differ "
+                        + "by up to 0.003 absolute. This block runs through the per-operation path "
+                        + "instead, where the approximation is computed exactly as trained")
         }
     }
 
@@ -174,10 +174,10 @@ struct TransformerBlockLowering {
         let elements = gain.shape.elementCount
         let perRow: Int
         switch elements {
-        case headDimension: perRow = headDimension
-        case width: perRow = width
-        default:
-            throw EngineError.shapeMismatch(expected: [headDimension, width], actual: [elements])
+            case headDimension: perRow = headDimension
+            case width: perRow = width
+            default:
+                throw EngineError.shapeMismatch(expected: [headDimension, width], actual: [elements])
         }
         return try builder.emit(
             .rmsNorm, [input, builder.constant(gain)],

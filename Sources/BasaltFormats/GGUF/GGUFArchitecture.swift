@@ -19,7 +19,7 @@ enum GGUFArchitecture {
         let normEpsilon = metadata.float(
             [
                 key("attention.layer_norm_rms_epsilon"),
-                key("attention.layer_norm_epsilon"),
+                key("attention.layer_norm_epsilon")
             ], default: 1e-5)
         let ropeTheta = metadata.float([key("rope.freq_base")], default: 10000)
         let vocabulary =
@@ -80,30 +80,30 @@ enum GGUFArchitecture {
         for family: String, declaresRotarySections: Bool
     ) throws(EngineError) -> RotaryPairing {
         switch GGUFFamily.rotation(of: family, declaresRotarySections: declaresRotarySections) {
-        case .interleaved: return .interleaved
-        case .halved: return .halved
-        case .sectioned:
-            throw EngineError.unsupportedArchitecture(
-                feature: "sectioned rotary positions",
-                detail:
-                    "llama.cpp rotates \(family) with m-RoPE: the position is split into "
-                    + "sections and each turns a different slice of the head. This runtime "
-                    + "carries one position per token and one series per head")
-        case .absent:
-            throw EngineError.unsupportedArchitecture(
-                feature: "an architecture that is not rotated",
-                detail:
-                    "llama.cpp applies no rotation to \(family) — it carries position as a "
-                    + "learned embedding, as an attention bias, or in a recurrent state. "
-                    + "Rotating it at all is the error")
-        case .undecided:
-            throw EngineError.unsupportedArchitecture(
-                feature: "rotary pairing",
-                detail:
-                    "\(family) is in neither of llama.cpp's rotary lists, so which two elements "
-                    + "of a head its converter paired is not known. Both answers load, run and "
-                    + "produce fluent text, and only one of them is the checkpoint — so this "
-                    + "runtime declines to pick rather than shipping the wrong one quietly")
+            case .interleaved: return .interleaved
+            case .halved: return .halved
+            case .sectioned:
+                throw EngineError.unsupportedArchitecture(
+                    feature: "sectioned rotary positions",
+                    detail:
+                        "llama.cpp rotates \(family) with m-RoPE: the position is split into "
+                        + "sections and each turns a different slice of the head. This runtime "
+                        + "carries one position per token and one series per head")
+            case .absent:
+                throw EngineError.unsupportedArchitecture(
+                    feature: "an architecture that is not rotated",
+                    detail:
+                        "llama.cpp applies no rotation to \(family) — it carries position as a "
+                        + "learned embedding, as an attention bias, or in a recurrent state. "
+                        + "Rotating it at all is the error")
+            case .undecided:
+                throw EngineError.unsupportedArchitecture(
+                    feature: "rotary pairing",
+                    detail:
+                        "\(family) is in neither of llama.cpp's rotary lists, so which two elements "
+                        + "of a head its converter paired is not known. Both answers load, run and "
+                        + "produce fluent text, and only one of them is the checkpoint — so this "
+                        + "runtime declines to pick rather than shipping the wrong one quietly")
         }
     }
 }

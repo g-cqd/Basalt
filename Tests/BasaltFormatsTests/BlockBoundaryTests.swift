@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltFormats
@@ -37,7 +37,7 @@ struct BlockBoundaryTests {
         .none(.float32), .none(.float16), .none(.bfloat16),
         .q4_0, .q4_1, .q5_0, .q5_1, .q8_0,
         .q3_K, .q4_K, .q5_K, .q6_K,
-        .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS,
+        .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS
     ]
 
     /// A deterministic byte source.
@@ -55,7 +55,7 @@ struct BlockBoundaryTests {
         }
 
         mutating func take(_ count: Int) -> [UInt8] {
-            (0..<count).map { _ in next() }
+            (0 ..< count).map { _ in next() }
         }
     }
 
@@ -92,11 +92,11 @@ struct BlockBoundaryTests {
         let together = try decode(scheme, bytes, count: blockElements * blocks)
         #expect(together.count == blockElements * blocks)
 
-        for block in 0..<blocks {
-            let slice = Array(bytes[(block * blockBytes)..<((block + 1) * blockBytes)])
+        for block in 0 ..< blocks {
+            let slice = Array(bytes[(block * blockBytes) ..< ((block + 1) * blockBytes)])
             let alone = try decode(scheme, slice, count: blockElements)
             let expected = Array(
-                together[(block * blockElements)..<((block + 1) * blockElements)])
+                together[(block * blockElements) ..< ((block + 1) * blockElements)])
             // Compared by bit pattern, not by value: a `NaN` scale is a legal
             // thing for random bytes to encode, and `NaN != NaN` would make this
             // test pass for the wrong reason on exactly the blocks most likely
@@ -124,13 +124,13 @@ struct BlockBoundaryTests {
         var bytes = source.take(blockBytes * blocks)
         let before = try decode(scheme, bytes, count: blockElements * blocks)
 
-        for offset in (disturbed * blockBytes)..<((disturbed + 1) * blockBytes) {
+        for offset in (disturbed * blockBytes) ..< ((disturbed + 1) * blockBytes) {
             bytes[offset] = ~bytes[offset]
         }
         let after = try decode(scheme, bytes, count: blockElements * blocks)
 
-        for block in 0..<blocks where block != disturbed {
-            let range = (block * blockElements)..<((block + 1) * blockElements)
+        for block in 0 ..< blocks where block != disturbed {
+            let range = (block * blockElements) ..< ((block + 1) * blockElements)
             #expect(
                 before[range].map(\.bitPattern) == after[range].map(\.bitPattern),
                 "changing block \(disturbed) of \(scheme) changed block \(block)")
@@ -190,8 +190,9 @@ struct BlockBoundaryTests {
         let elements = scheme.blockElementCount
         guard elements > 1 else { return }
         for remainder in [1, elements - 1, elements / 2] {
-            #expect(throws: EngineError.misalignedTensor(
-                elements: elements + remainder, blockSize: elements)
+            #expect(
+                throws: EngineError.misalignedTensor(
+                    elements: elements + remainder, blockSize: elements)
             ) {
                 _ = try scheme.byteCount(forElements: elements + remainder)
             }

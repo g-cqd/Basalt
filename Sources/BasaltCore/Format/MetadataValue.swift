@@ -10,20 +10,20 @@ public enum MetadataValue: Sendable, Hashable {
     /// A `UInt64` too large for `Int` returns `nil` rather than wrapping — wrapping would silently turn corruption into a valid-looking layer count.
     public var intValue: Int? {
         switch self {
-        case .integer(let value): Int(exactly: value)
-        case .unsignedInteger(let value): Int(exactly: value)
-        case .float(let value): Int(exactly: value.rounded())
-        case .boolean(let value): value ? 1 : 0
-        case .string, .array: nil
+            case .integer(let value): Int(exactly: value)
+            case .unsignedInteger(let value): Int(exactly: value)
+            case .float(let value): Int(exactly: value.rounded())
+            case .boolean(let value): value ? 1 : 0
+            case .string, .array: nil
         }
     }
 
     public var doubleValue: Double? {
         switch self {
-        case .integer(let value): Double(value)
-        case .unsignedInteger(let value): Double(value)
-        case .float(let value): value
-        case .boolean, .string, .array: nil
+            case .integer(let value): Double(value)
+            case .unsignedInteger(let value): Double(value)
+            case .float(let value): value
+            case .boolean, .string, .array: nil
         }
     }
 
@@ -35,10 +35,10 @@ public enum MetadataValue: Sendable, Hashable {
 
     public var boolValue: Bool? {
         switch self {
-        case .boolean(let value): value
-        case .integer(let value): value != 0
-        case .unsignedInteger(let value): value != 0
-        case .float, .string, .array: nil
+            case .boolean(let value): value
+            case .integer(let value): value != 0
+            case .unsignedInteger(let value): value != 0
+            case .float, .string, .array: nil
         }
     }
 

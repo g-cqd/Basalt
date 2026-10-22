@@ -11,7 +11,7 @@ struct MILEmitter {
         "main", "const", "conv", "matmul", "identity", "add", "sub", "mul",
         "softmax", "layer_norm", "reduce_mean", "rsqrt", "exp", "abs", "relu",
         "sigmoid", "tanh", "gelu", "square", "program", "func", "tensor", "string",
-        "bool", "fp16", "fp32", "int32", "uint64", "true", "false", "BLOBFILE",
+        "bool", "fp16", "fp32", "int32", "uint64", "true", "false", "BLOBFILE"
     ]
 
     init() {

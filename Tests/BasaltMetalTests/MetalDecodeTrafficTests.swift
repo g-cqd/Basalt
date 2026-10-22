@@ -71,7 +71,10 @@ struct MetalDecodeTrafficTests {
     private static func metering<Result>(
         _ body: () throws -> Result
     ) rethrows -> (result: Result, read: Double, write: Double, seconds: Double)? {
-        guard let meter = unsafe basalt_meter_start() else { _ = try body(); return nil }
+        guard let meter = unsafe basalt_meter_start() else {
+            _ = try body()
+            return nil
+        }
         let result = try body()
         let sample = unsafe basalt_meter_stop(meter)
         guard sample.available != 0 else { return nil }
@@ -136,7 +139,7 @@ struct MetalDecodeTrafficTests {
             encoder.setBuffer(weights, offset: 0, index: 0)
             encoder.setBuffer(sink, offset: 0, index: 1)
             encoder.setBuffer(count, offset: 0, index: 2)
-            for _ in 0..<passes {
+            for _ in 0 ..< passes {
                 encoder.dispatchThreadgroups(
                     MTLSize(width: 4096, height: 1, depth: 1),
                     threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
@@ -213,7 +216,7 @@ struct MetalDecodeTrafficTests {
 
         // Real steps first, so the ring is a plausible length and every buffer
         // holds realistic magnitudes rather than a fresh allocation's zeroes.
-        for position in 0..<context {
+        for position in 0 ..< context {
             _ = try decoder.logits(
                 token: position % architecture.vocabularySize, position: position, cache: cache)
         }
@@ -260,9 +263,10 @@ struct MetalDecodeTrafficTests {
                     + Self.rounded((high - low) / low * 100, places: 1) + "%")
         }
         // The floor: submissions of the same shape holding no dispatches at all.
-        if let empty = Self.metering({ try? compiled.probeRepeatedSeconds(
-            omitting: Set(MetalGraphStep.Category.allCases), cache: cache,
-            repeats: 8, iterations: 4)
+        if let empty = Self.metering({
+            try? compiled.probeRepeatedSeconds(
+                omitting: Set(MetalGraphStep.Category.allCases), cache: cache,
+                repeats: 8, iterations: 4)
         }) {
             lines.append(
                 "    every category dropped: " + Self.megabytes(empty.read) + " MB over "
@@ -285,7 +289,7 @@ struct MetalDecodeTrafficTests {
         // arm equally.
         let passes = 8
         let repeats = 8
-        for _ in 0..<passes {
+        for _ in 0 ..< passes {
             for index in arms.indices {
                 guard
                     let measured = try Self.metering({
@@ -314,12 +318,12 @@ struct MetalDecodeTrafficTests {
                 + Self.milliseconds(wholeSeconds) + " ms device, "
                 + Self.rounded(whole / wholeSeconds / 1e9, places: 1) + " GB/s")
         var accounted = 0.0
-        for arm in arms.dropFirst() {
-            guard arm.regions > 0 else { continue }
+        for arm in arms.dropFirst() where arm.regions > 0 {
             let without = arm.read / Double(arm.regions)
             let share = whole - without
             accounted += share
-            let rate = arm.seconds < wholeSeconds && wholeSeconds - arm.seconds > 0
+            let rate =
+                arm.seconds < wholeSeconds && wholeSeconds - arm.seconds > 0
                 ? Self.rounded(share / (wholeSeconds - arm.seconds) / 1e9, places: 1) + " GB/s"
                 : "-"
             lines.append(
@@ -371,7 +375,7 @@ struct MetalDecodeTrafficTests {
     /// - Complexity: O(1).
     private static func rounded(_ value: Double, places: Int) -> String {
         var scale = 1.0
-        for _ in 0..<places { scale *= 10 }
+        for _ in 0 ..< places { scale *= 10 }
         let ticks = Int((value * scale).rounded())
         let sign = ticks < 0 ? "-" : ""
         let magnitude = abs(ticks)

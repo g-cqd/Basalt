@@ -21,32 +21,32 @@ extension MetalGraphFusion {
 
         var description: String {
             switch self {
-            case .wrongLength(let actions, let nodes):
-                "the plan has \(actions) actions for \(nodes) nodes"
-            case .hostIsElsewhere(let index, let host):
-                "the fold at node \(index) names node \(host) as its host"
-            case .absorbedOutOfRange(let host, let node):
-                "the fold at node \(host) absorbs node \(node), which the graph does not have"
-            case .absorbedItsHost(let host):
-                "the fold at node \(host) absorbs itself"
-            case .absorbedOutOfOrder(let host):
-                "the fold at node \(host) does not name what it absorbs in graph order"
-            case .absorbedTwice(let node, let first, let second):
-                "node \(node) is absorbed by both node \(first) and node \(second)"
-            case .replicatedButNotAbsorbed(let host, let node):
-                "the fold at node \(host) says it shares node \(node) with other launches, and "
-                    + "does not absorb it"
-            case .absorbedButNotFolded(let node, let host):
-                "node \(host) absorbs node \(node), which the plan still emits on its own"
-            case .foldedByNobody(let node):
-                "node \(node) is marked folded and no fold computes it"
-            case .operandNotYetWritten(let host, let node, let operand):
-                "node \(host) computes node \(node), which reads \(operand) — written after "
-                    + "node \(host), so the fused launch would read it before it exists"
-            case .droppedFromOutside(let host, let value):
-                "the fold at node \(host) drops \(value), which it does not write"
-            case .droppedButStillRead(let host, let value):
-                "the fold at node \(host) drops \(value), which is read outside the fold"
+                case .wrongLength(let actions, let nodes):
+                    "the plan has \(actions) actions for \(nodes) nodes"
+                case .hostIsElsewhere(let index, let host):
+                    "the fold at node \(index) names node \(host) as its host"
+                case .absorbedOutOfRange(let host, let node):
+                    "the fold at node \(host) absorbs node \(node), which the graph does not have"
+                case .absorbedItsHost(let host):
+                    "the fold at node \(host) absorbs itself"
+                case .absorbedOutOfOrder(let host):
+                    "the fold at node \(host) does not name what it absorbs in graph order"
+                case .absorbedTwice(let node, let first, let second):
+                    "node \(node) is absorbed by both node \(first) and node \(second)"
+                case .replicatedButNotAbsorbed(let host, let node):
+                    "the fold at node \(host) says it shares node \(node) with other launches, and "
+                        + "does not absorb it"
+                case .absorbedButNotFolded(let node, let host):
+                    "node \(host) absorbs node \(node), which the plan still emits on its own"
+                case .foldedByNobody(let node):
+                    "node \(node) is marked folded and no fold computes it"
+                case .operandNotYetWritten(let host, let node, let operand):
+                    "node \(host) computes node \(node), which reads \(operand) — written after "
+                        + "node \(host), so the fused launch would read it before it exists"
+                case .droppedFromOutside(let host, let value):
+                    "the fold at node \(host) drops \(value), which it does not write"
+                case .droppedButStillRead(let host, let value):
+                    "the fold at node \(host) drops \(value), which is read outside the fold"
             }
         }
     }
@@ -123,8 +123,7 @@ extension MetalGraphFusion {
     ) -> [Objection] {
         var found: [Objection] = []
         var written: Set<String> = []
-        for node in fold.covered {
-            guard graph.nodes.indices.contains(node) else { continue }
+        for node in fold.covered where graph.nodes.indices.contains(node) {
             for operand in graph.nodes[node].inputs {
                 // A constant or region input exists before any node runs — no producer to compare against.
                 guard let producer = readers.producer(of: operand) else { continue }

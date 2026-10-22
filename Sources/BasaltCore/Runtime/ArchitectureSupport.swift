@@ -33,7 +33,7 @@ public struct ArchitectureSupport: Sendable, Hashable {
             "layer normalisation with a bias",
             "a block that normalises neither before nor after its sub-blocks",
             "attention bias",
-            "feed-forward bias",
+            "feed-forward bias"
         ] + RotaryScaling.refusableFeatures
 
     /// Decides whether this runtime can run `weights`; `scaling`, if given, overrides the checkpoint's own declared scheme.
@@ -106,7 +106,7 @@ public struct ArchitectureSupport: Sendable, Hashable {
                 expected: [frequencies.count], actual: [multipliers.count])
         }
         // Divided, not multiplied — pinned against the closed form by RotaryScalingTests; a flipped reciprocal here is silent, not a crash.
-        for pair in 0..<frequencies.count where multipliers[pair] > 0 {
+        for pair in 0 ..< frequencies.count where multipliers[pair] > 0 {
             frequencies[pair] /= multipliers[pair]
         }
     }

@@ -13,33 +13,33 @@ extension MetalGraphBuilder {
         absorbing absorbed: [GraphNode] = []
     ) throws(EngineError) {
         switch node.operation {
-        case .matmul:
-            let epilogue = try projectionEpilogue(fold, absorbed, of: node)
-            try emitMatmul(
-                node, residual: epilogue.addend,
-                gatedBy: fold == .gatedProjection ? absorbed : [],
-                normalisedBy: epilogue.normalisation)
-        case .rmsNorm: try emitNorm(node)
-        case .rope: try emitRope(node)
-        case .attention:
-            try emitAttention(
-                node, rotatingKeysBy: fold == .rotatedAppend ? absorbed.first : nil)
-        case .add:
-            if fold == .residualNorm, let norm = absorbed.first {
-                try emitResidualNorm(node, normalisedBy: norm)
-            } else {
-                try emitElementwise(node, .add, operands: 2)
-            }
-        case .multiply: try emitElementwise(node, .multiply, operands: 2)
-        case .subtract: try emitElementwise(node, .subtract, operands: 2)
-        case .silu: try emitActivation(node, .silu, gated: fold == .gate ? absorbed.first : nil)
-        case .gelu: try emitActivation(node, .gelu, gated: fold == .gate ? absorbed.first : nil)
-        case .identity: try emitElementwise(node, .identity, operands: 1)
-        case .softmax, .layerNorm, .reduceMean, .exponential, .absolute, .relu, .sigmoid, .tanh:
-            throw refusal(
-                "\(node.operation.rawValue) \(node.output.name): this backend ships no kernel for "
-                    + "it, and claiming one it does not have would make the planner hand over a "
-                    + "region it then has to refuse")
+            case .matmul:
+                let epilogue = try projectionEpilogue(fold, absorbed, of: node)
+                try emitMatmul(
+                    node, residual: epilogue.addend,
+                    gatedBy: fold == .gatedProjection ? absorbed : [],
+                    normalisedBy: epilogue.normalisation)
+            case .rmsNorm: try emitNorm(node)
+            case .rope: try emitRope(node)
+            case .attention:
+                try emitAttention(
+                    node, rotatingKeysBy: fold == .rotatedAppend ? absorbed.first : nil)
+            case .add:
+                if fold == .residualNorm, let norm = absorbed.first {
+                    try emitResidualNorm(node, normalisedBy: norm)
+                } else {
+                    try emitElementwise(node, .add, operands: 2)
+                }
+            case .multiply: try emitElementwise(node, .multiply, operands: 2)
+            case .subtract: try emitElementwise(node, .subtract, operands: 2)
+            case .silu: try emitActivation(node, .silu, gated: fold == .gate ? absorbed.first : nil)
+            case .gelu: try emitActivation(node, .gelu, gated: fold == .gate ? absorbed.first : nil)
+            case .identity: try emitElementwise(node, .identity, operands: 1)
+            case .softmax, .layerNorm, .reduceMean, .exponential, .absolute, .relu, .sigmoid, .tanh:
+                throw refusal(
+                    "\(node.operation.rawValue) \(node.output.name): this backend ships no kernel for "
+                        + "it, and claiming one it does not have would make the planner hand over a "
+                        + "region it then has to refuse")
         }
     }
 
@@ -57,18 +57,18 @@ extension MetalGraphBuilder {
             }
         }
         switch kind {
-        case .residual, .biasedProjection:
-            try expect(1)
-            return (nil, absorbed[0])
-        case .normalisedProjection:
-            try expect(1)
-            return (absorbed[0], nil)
-        case .normalisedBiasedProjection:
-            // Absorption is ascending graph order — normalisation then bias, never swapped — so a mismatch here is silently wrong, not a crash.
-            try expect(2)
-            return (absorbed[0], absorbed[1])
-        default:
-            return (nil, nil)
+            case .residual, .biasedProjection:
+                try expect(1)
+                return (nil, absorbed[0])
+            case .normalisedProjection:
+                try expect(1)
+                return (absorbed[0], nil)
+            case .normalisedBiasedProjection:
+                // Absorption is ascending graph order — normalisation then bias, never swapped — so a mismatch here is silently wrong, not a crash.
+                try expect(2)
+                return (absorbed[0], absorbed[1])
+            default:
+                return (nil, nil)
         }
     }
 
@@ -151,7 +151,7 @@ extension MetalGraphBuilder {
                 kernel: .fixed(narrow ? .rmsNormResidualHalf : .rmsNormResidual),
                 bindings: [
                     left, gain, MetalGraphStep.Binding(.buffer(normalised), at: 2), right,
-                    MetalGraphStep.Binding(.buffer(sum), at: 5),
+                    MetalGraphStep.Binding(.buffer(sum), at: 5)
                 ],
                 payload: .norm(
                     NormParams(
@@ -287,7 +287,7 @@ extension MetalGraphBuilder {
         }
         let bindings = [
             try binding(of: node.inputs[0]).at(0), try binding(of: node.inputs[1]).at(1),
-            try binding(of: node.inputs[2]).at(2),
+            try binding(of: node.inputs[2]).at(2)
         ]
         let output = try activation(node.output)
         let pairs = tokens * heads * (headDimension / 2)

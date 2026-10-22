@@ -43,7 +43,7 @@ enum AccelerateFixtures {
         name: String = "fixture"
     ) throws -> TensorView {
         var bytes = Data(capacity: rows * columns * type.byteWidth)
-        for index in 0..<(rows * columns) {
+        for index in 0 ..< (rows * columns) {
             let value = Self.value(index: index, seed: seed)
             if type == .float16 {
                 let pattern = Float16(value).bitPattern
@@ -63,7 +63,7 @@ enum AccelerateFixtures {
     }
 
     static func values(rows: Int, columns: Int, seed: Int) -> [Float] {
-        (0..<(rows * columns)).map { Float(Self.value(index: $0, seed: seed)) }
+        (0 ..< (rows * columns)).map { Float(Self.value(index: $0, seed: seed)) }
     }
 
     private static func value(index: Int, seed: Int) -> Double {
@@ -100,10 +100,10 @@ enum AccelerateFixtures {
         left: [Float], right: [Float], rows: Int, columns: Int, inner: Int
     ) -> Double {
         var worst = 0.0
-        for row in 0..<rows {
-            for column in 0..<columns {
+        for row in 0 ..< rows {
+            for column in 0 ..< columns {
                 var magnitude = 0.0
-                for step in 0..<inner {
+                for step in 0 ..< inner {
                     magnitude += abs(
                         Double(left[row * inner + step]) * Double(right[column * inner + step]))
                 }
@@ -118,6 +118,6 @@ enum AccelerateFixtures {
     /// Shapes worth checking: a decode step, a square, a prime-ish oblong, and a
     /// shape wide enough that a wrong row stride cannot stay hidden.
     static let shapes: [(rows: Int, columns: Int, inner: Int)] = [
-        (1, 128, 256), (8, 8, 8), (37, 53, 100), (64, 192, 320),
+        (1, 128, 256), (8, 8, 8), (37, 53, 100), (64, 192, 320)
     ]
 }

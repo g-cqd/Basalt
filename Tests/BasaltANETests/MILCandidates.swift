@@ -56,27 +56,27 @@ extension MILCandidate {
                 signature: "log(epsilon=,x=)",
                 statements: [
                     RawMILProbe.scalar("fp32", "leps", "0.001"),
-                    RawMILProbe.statement(full, "y", "log(epsilon=leps,x=x)"),
+                    RawMILProbe.statement(full, "y", "log(epsilon=leps,x=x)")
                 ]),
             MILCandidate(
                 signature: "clip(alpha=,beta=,x=)",
                 statements: [
                     RawMILProbe.scalar("fp16", "clo", "-1.0"),
                     RawMILProbe.scalar("fp16", "chi", "1.0"),
-                    RawMILProbe.statement(full, "y", "clip(alpha=clo,beta=chi,x=x)"),
+                    RawMILProbe.statement(full, "y", "clip(alpha=clo,beta=chi,x=x)")
                 ]),
             MILCandidate(
                 signature: "clamped_relu(alpha=,beta=,x=)",
                 statements: [
                     RawMILProbe.scalar("fp16", "clo", "0.5"),
                     RawMILProbe.scalar("fp16", "chi", "1.0"),
-                    RawMILProbe.statement(full, "y", "clamped_relu(alpha=clo,beta=chi,x=x)"),
+                    RawMILProbe.statement(full, "y", "clamped_relu(alpha=clo,beta=chi,x=x)")
                 ]),
             MILCandidate(
                 signature: "threshold(alpha=,x=)",
                 statements: [
                     RawMILProbe.scalar("fp16", "clo", "0.5"),
-                    RawMILProbe.statement(full, "y", "threshold(alpha=clo,x=x)"),
+                    RawMILProbe.statement(full, "y", "threshold(alpha=clo,x=x)")
                 ]),
             MILCandidate(
                 signature: "relu6(x=)",
@@ -88,7 +88,7 @@ extension MILCandidate {
                 signature: "rsqrt(epsilon=,x=)",
                 statements: [
                     RawMILProbe.scalar("fp32", "reps", "0.00001"),
-                    RawMILProbe.statement(full, "y", "rsqrt(epsilon=reps,x=x)"),
+                    RawMILProbe.statement(full, "y", "rsqrt(epsilon=reps,x=x)")
                 ]),
             // The op the prior notes recorded as rejected, and as the reason
             // rope could not be lowered. It compiles in three arities.
@@ -97,7 +97,7 @@ extension MILCandidate {
                 statements: [
                     RawMILProbe.int32Vector("sbg", [0, 2, 0, 0]),
                     RawMILProbe.int32Vector("sen", [1, 6, 1, 32]),
-                    RawMILProbe.statement(half, "y", "slice_by_index(begin=sbg,end=sen,x=x)"),
+                    RawMILProbe.statement(half, "y", "slice_by_index(begin=sbg,end=sen,x=x)")
                 ],
                 output: RawMILProbe.Edge("y", half)),
             MILCandidate(
@@ -107,7 +107,7 @@ extension MILCandidate {
                     RawMILProbe.int32Vector("sen", [1, 8, 1, 32]),
                     RawMILProbe.int32Vector("sst", [1, 2, 1, 1]),
                     RawMILProbe.statement(
-                        half, "y", "slice_by_index(begin=sbg,end=sen,stride=sst,x=x)"),
+                        half, "y", "slice_by_index(begin=sbg,end=sen,stride=sst,x=x)")
                 ],
                 output: RawMILProbe.Edge("y", half)),
             MILCandidate(
@@ -123,7 +123,7 @@ extension MILCandidate {
                     RawMILProbe.statement(
                         half, "y",
                         "slice_by_index(begin=sbg,begin_mask=sbm,end=sen,end_mask=sem,"
-                            + "squeeze_mask=ssm,stride=sst,x=x)"),
+                            + "squeeze_mask=ssm,stride=sst,x=x)")
                 ],
                 output: RawMILProbe.Edge("y", half)),
             MILCandidate(
@@ -132,7 +132,7 @@ extension MILCandidate {
                     RawMILProbe.scalar("int32", "cax", "1"),
                     RawMILProbe.scalar("bool", "cil", "false"),
                     RawMILProbe.statement(
-                        [1, 16, 1, 32], "y", "concat(axis=cax,interleave=cil,values=(x, x))"),
+                        [1, 16, 1, 32], "y", "concat(axis=cax,interleave=cil,values=(x, x))")
                 ],
                 output: RawMILProbe.Edge("y", [1, 16, 1, 32])),
             MILCandidate(
@@ -142,21 +142,21 @@ extension MILCandidate {
                     RawMILProbe.scalar("int32", "pax", "1"),
                     RawMILProbe.scalar("int32", "pns", "2"),
                     "tensor<fp16, [1, 4, 1, 32]> y, tensor<fp16, [1, 4, 1, 32]> yb = "
-                        + "split(axis=pax,num_splits=pns,x=x)[name=string(\"sp\")];",
+                        + "split(axis=pax,num_splits=pns,x=x)[name=string(\"sp\")];"
                 ],
                 output: RawMILProbe.Edge("y", half)),
             MILCandidate(
                 signature: "reshape(shape=,x=)",
                 statements: [
                     RawMILProbe.int32Vector("rsh", [1, 4, 1, 64]),
-                    RawMILProbe.statement([1, 4, 1, 64], "y", "reshape(shape=rsh,x=x)"),
+                    RawMILProbe.statement([1, 4, 1, 64], "y", "reshape(shape=rsh,x=x)")
                 ],
                 output: RawMILProbe.Edge("y", [1, 4, 1, 64])),
             MILCandidate(
                 signature: "transpose(perm=,x=)",
                 statements: [
                     RawMILProbe.int32Vector("tpm", [0, 3, 2, 1]),
-                    RawMILProbe.statement([1, 32, 1, 8], "y", "transpose(perm=tpm,x=x)"),
+                    RawMILProbe.statement([1, 32, 1, 8], "y", "transpose(perm=tpm,x=x)")
                 ],
                 output: RawMILProbe.Edge("y", [1, 32, 1, 8])),
             MILCandidate(
@@ -164,20 +164,20 @@ extension MILCandidate {
                 inputs: [RawMILProbe.Edge("x", [1, 8, 32])],
                 statements: [
                     RawMILProbe.int32Vector("eax", [2]),
-                    RawMILProbe.statement(full, "y", "expand_dims(axes=eax,x=x)"),
+                    RawMILProbe.statement(full, "y", "expand_dims(axes=eax,x=x)")
                 ]),
             MILCandidate(
                 signature: "squeeze(axes=,x=)",
                 statements: [
                     RawMILProbe.int32Vector("qax", [2]),
-                    RawMILProbe.statement([1, 8, 32], "y", "squeeze(axes=qax,x=x)"),
+                    RawMILProbe.statement([1, 8, 32], "y", "squeeze(axes=qax,x=x)")
                 ],
                 output: RawMILProbe.Edge("y", [1, 8, 32])),
             MILCandidate(
                 signature: "tile(reps=,x=)",
                 statements: [
                     RawMILProbe.int32Vector("trp", [1, 2, 1, 1]),
-                    RawMILProbe.statement([1, 16, 1, 32], "y", "tile(reps=trp,x=x)"),
+                    RawMILProbe.statement([1, 16, 1, 32], "y", "tile(reps=trp,x=x)")
                 ],
                 output: RawMILProbe.Edge("y", [1, 16, 1, 32])),
             // Grouped and depthwise 1x1 convolution. The grouped form is what a
@@ -187,14 +187,14 @@ extension MILCandidate {
                 constraintKey: Self.convolutionKey,
                 constants: [
                     RawMILProbe.Constant(
-                        "kw", [8, 4, 1, 1], (0..<32).map { Float($0 % 5) / 4 - 0.5 })
+                        "kw", [8, 4, 1, 1], (0 ..< 32).map { Float($0 % 5) / 4 - 0.5 })
                 ],
                 statements: Self.convolution(groups: 2)),
             MILCandidate(
                 signature: "conv(groups=C) with a [Cout, 1, 1, 1] kernel (depthwise)",
                 constraintKey: Self.convolutionKey,
                 constants: [
-                    RawMILProbe.Constant("kw", [8, 1, 1, 1], (0..<8).map { Float($0 % 5) / 4 })
+                    RawMILProbe.Constant("kw", [8, 1, 1, 1], (0 ..< 8).map { Float($0 % 5) / 4 })
                 ],
                 statements: Self.convolution(groups: 8)),
             // Argument order is not what the arities are about: this reverses it
@@ -207,7 +207,7 @@ extension MILCandidate {
                 signature: "a per-channel constant declared [1, C, 1, 1]",
                 constraintKey: "a constant declared [1, C, 1, 1] or [C, 1, 1]",
                 constants: [
-                    RawMILProbe.Constant("gm", [1, 8, 1, 1], (0..<8).map { Float($0) / 8 + 0.5 })
+                    RawMILProbe.Constant("gm", [1, 8, 1, 1], (0 ..< 8).map { Float($0) / 8 + 0.5 })
                 ],
                 statements: [RawMILProbe.statement(full, "y", "mul(x=x,y=gm)")]),
             // A whole cos/sin table can be compiled in, for a region whose
@@ -217,9 +217,9 @@ extension MILCandidate {
                 signature: "a compiled-in constant declared [1, C, 1, S]",
                 constraintKey: "a constant declared [1, C, 1, S]",
                 constants: [
-                    RawMILProbe.Constant("tb", full, (0..<256).map { Float($0 % 5) / 4 })
+                    RawMILProbe.Constant("tb", full, (0 ..< 256).map { Float($0 % 5) / 4 })
                 ],
-                statements: [RawMILProbe.statement(full, "y", "mul(x=x,y=tb)")]),
+                statements: [RawMILProbe.statement(full, "y", "mul(x=x,y=tb)")])
         ]
     }
 
@@ -239,7 +239,7 @@ extension MILCandidate {
                 signature: "sqrt(epsilon=,x=)",
                 statements: [
                     RawMILProbe.scalar("fp32", "seps", "0.00001"),
-                    RawMILProbe.statement(full, "y", "sqrt(epsilon=seps,x=x)"),
+                    RawMILProbe.statement(full, "y", "sqrt(epsilon=seps,x=x)")
                 ]),
             MILCandidate(
                 signature: "sin(x=)",
@@ -252,7 +252,7 @@ extension MILCandidate {
                 statements: [
                     RawMILProbe.scalar("int32", "gax", "1"),
                     RawMILProbe.int32Vector("gix", [4, 5, 6, 7, 0, 1, 2, 3]),
-                    RawMILProbe.statement(full, "y", "gather(axis=gax,indices=gix,x=x)"),
+                    RawMILProbe.statement(full, "y", "gather(axis=gax,indices=gix,x=x)")
                 ]),
             MILCandidate(
                 signature: "gather(axis=,batch_dims=,indices=,validate_indices=,x=)",
@@ -263,7 +263,7 @@ extension MILCandidate {
                     RawMILProbe.int32Vector("gix", [4, 5, 6, 7, 0, 1, 2, 3]),
                     RawMILProbe.statement(
                         full, "y",
-                        "gather(axis=gax,batch_dims=gbd,indices=gix,validate_indices=gvi,x=x)"),
+                        "gather(axis=gax,batch_dims=gbd,indices=gix,validate_indices=gvi,x=x)")
                 ]),
             MILCandidate(
                 signature: "gather_along_axis(axis=,indices=,x=)",
@@ -271,66 +271,66 @@ extension MILCandidate {
                     RawMILProbe.scalar("int32", "gax", "1"),
                     RawMILProbe.int32Vector("gix", [4, 5, 6, 7, 0, 1, 2, 3]),
                     RawMILProbe.statement(
-                        full, "y", "gather_along_axis(axis=gax,indices=gix,x=x)"),
+                        full, "y", "gather_along_axis(axis=gax,indices=gix,x=x)")
                 ]),
             MILCandidate(
                 signature: "band_part(lower=,upper=,x=)",
                 statements: [
                     RawMILProbe.scalar("int32", "blo", "-1"),
                     RawMILProbe.scalar("int32", "bup", "0"),
-                    RawMILProbe.statement(full, "y", "band_part(lower=blo,upper=bup,x=x)"),
+                    RawMILProbe.statement(full, "y", "band_part(lower=blo,upper=bup,x=x)")
                 ]),
             MILCandidate(
                 signature: "concat(axis=,values=) — without interleave",
                 constraintKey: "concat(axis=,values=)",
                 statements: [
                     RawMILProbe.scalar("int32", "cax", "1"),
-                    RawMILProbe.statement([1, 16, 1, 32], "y", "concat(axis=cax,values=(x, x))"),
+                    RawMILProbe.statement([1, 16, 1, 32], "y", "concat(axis=cax,values=(x, x))")
                 ],
                 output: RawMILProbe.Edge("y", [1, 16, 1, 32])),
             MILCandidate(
                 signature: "layer_norm(axes=,epsilon=,gamma=,x=) with gamma [1, C, 1, 1]",
                 constraintKey: "layer_norm(gamma=)",
                 constants: [
-                    RawMILProbe.Constant("gm", [1, 8, 1, 1], (0..<8).map { Float($0) / 8 + 0.5 })
+                    RawMILProbe.Constant("gm", [1, 8, 1, 1], (0 ..< 8).map { Float($0) / 8 + 0.5 })
                 ],
                 statements: [
                     RawMILProbe.int32Vector("nax", [1]),
                     RawMILProbe.scalar("fp32", "neps", "0.00001"),
                     RawMILProbe.statement(
-                        full, "y", "layer_norm(axes=nax,epsilon=neps,gamma=gm,x=x)"),
+                        full, "y", "layer_norm(axes=nax,epsilon=neps,gamma=gm,x=x)")
                 ]),
             MILCandidate(
                 signature: "layer_norm(axes=,epsilon=,gamma=,x=) with gamma [C]",
                 constraintKey: "layer_norm(gamma=)",
                 constants: [
-                    RawMILProbe.Constant("gm", [8], (0..<8).map { Float($0) / 8 + 0.5 })
+                    RawMILProbe.Constant("gm", [8], (0 ..< 8).map { Float($0) / 8 + 0.5 })
                 ],
                 statements: [
                     RawMILProbe.int32Vector("nax", [1]),
                     RawMILProbe.scalar("fp32", "neps", "0.00001"),
                     RawMILProbe.statement(
-                        full, "y", "layer_norm(axes=nax,epsilon=neps,gamma=gm,x=x)"),
+                        full, "y", "layer_norm(axes=nax,epsilon=neps,gamma=gm,x=x)")
                 ]),
             MILCandidate(
                 signature: "matmul(transpose_x=,transpose_y=,x=,y=) with a rank-4 operand",
                 constraintKey: "matmul with a rank-4 operand",
                 constants: [
-                    RawMILProbe.Constant("wm", [1, 8, 1, 8], (0..<64).map { Float($0 % 3) - 1 })
+                    RawMILProbe.Constant("wm", [1, 8, 1, 8], (0 ..< 64).map { Float($0 % 3) - 1 })
                 ],
                 statements: [
                     RawMILProbe.scalar("bool", "mtx", "false"),
                     RawMILProbe.scalar("bool", "mty", "true"),
                     RawMILProbe.statement(
-                        full, "y", "matmul(transpose_x=mtx,transpose_y=mty,x=x,y=wm)"),
+                        full, "y", "matmul(transpose_x=mtx,transpose_y=mty,x=x,y=wm)")
                 ]),
             MILCandidate(
                 signature: "a per-channel constant declared [1, C]",
                 constraintKey: "a constant declared [C] or [1, C]",
                 constants: [
-                    RawMILProbe.Constant("gm", [1, 8], (0..<8).map { Float($0) / 8 + 0.5 })
+                    RawMILProbe.Constant("gm", [1, 8], (0 ..< 8).map { Float($0) / 8 + 0.5 })
                 ],
-                statements: [RawMILProbe.statement(full, "y", "mul(x=x,y=gm)")]),
+                statements: [RawMILProbe.statement(full, "y", "mul(x=x,y=gm)")])
         ]
     }
 
@@ -344,7 +344,7 @@ extension MILCandidate {
             RawMILProbe.scalar("int32", "cgp", "\(groups)"),
             RawMILProbe.statement(
                 full, "y",
-                "conv(dilations=cdl,groups=cgp,pad=cpd,pad_type=cpt,strides=csd,weight=kw,x=x)"),
+                "conv(dilations=cdl,groups=cgp,pad=cpd,pad_type=cpt,strides=csd,weight=kw,x=x)")
         ]
     }
 }

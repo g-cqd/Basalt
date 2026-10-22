@@ -7,7 +7,7 @@ extension MetalGraphBuilder {
     // A folded node's operands must be charged to its host's position — a backward fold (rotatedAppend) would otherwise free a buffer still in use, with no crash to catch it.
     // Takes the maximum host, not the last one seen, since a replicated normalisation is read by the last projection sharing it.
     private static func emissionIndices(of fusion: MetalGraphFusion, count: Int) -> [Int] {
-        var emitter = Array(0..<count)
+        var emitter = Array(0 ..< count)
         var claimed = [Bool](repeating: false, count: count)
         for (index, action) in fusion.actions.enumerated() {
             guard case .fused(let fold) = action else { continue }
@@ -31,11 +31,11 @@ extension MetalGraphBuilder {
             let covered: [Int]
             var hidden: Set<String> = []
             switch fusion.actions[index] {
-            case .folded: continue
-            case .emit: covered = [index]
-            case .fused(let fold):
-                covered = fold.covered
-                hidden = Set(fold.dropped)
+                case .folded: continue
+                case .emit: covered = [index]
+                case .fused(let fold):
+                    covered = fold.covered
+                    hidden = Set(fold.dropped)
             }
             let members = covered.filter { graph.nodes.indices.contains($0) }
             var at = 0
@@ -91,13 +91,13 @@ extension MetalGraphBuilder {
         for (index, node) in graph.nodes.enumerated() {
             let folded = fusion.actions[index] == .folded
             if !folded, index > start, node.inputs.contains(where: written.contains) {
-                for earlier in start..<index { ends[earlier] = index - 1 }
+                for earlier in start ..< index { ends[earlier] = index - 1 }
                 start = index
                 written = []
             }
             written.insert(node.output.name)
         }
-        for earlier in start..<graph.nodes.count { ends[earlier] = graph.nodes.count - 1 }
+        for earlier in start ..< graph.nodes.count { ends[earlier] = graph.nodes.count - 1 }
         return ends
     }
 
@@ -105,9 +105,7 @@ extension MetalGraphBuilder {
     mutating func take(byteCount: Int) throws(EngineError) -> Int {
         let bytes = Swift.max(byteCount, 1)
         var best: (position: Int, slot: Int, length: Int)?
-        for (position, entry) in free.enumerated() {
-            // entry.level < level is the only guard between a reused buffer and a barrier the graph didn't need.
-            guard entry.level < level else { continue }
+        for (position, entry) in free.enumerated() where entry.level < level {
             let length = buffers[entry.slot].buffer.length
             guard length >= bytes else { continue }
             if best == nil || length < (best?.length ?? .max) {

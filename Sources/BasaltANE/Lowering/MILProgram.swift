@@ -47,11 +47,11 @@ public struct MILBinding: Sendable, Equatable {
         var right = second.milIdentifier.utf8.makeIterator()
         while true {
             switch (left.next(), right.next()) {
-            case (nil, nil): return false
-            case (nil, _): return true
-            case (_, nil): return false
-            case (let leftByte?, let rightByte?):
-                if leftByte != rightByte { return leftByte < rightByte }
+                case (nil, nil): return false
+                case (nil, _): return true
+                case (_, nil): return false
+                case (let leftByte?, let rightByte?):
+                    if leftByte != rightByte { return leftByte < rightByte }
             }
         }
     }

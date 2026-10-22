@@ -1,9 +1,9 @@
 import BasaltBackends
 import BasaltCore
 
-@testable import BasaltANE
-
 import struct Foundation.Data
+
+@testable import BasaltANE
 
 /// The acceptance gate every compiled region is judged by, and the metric it is
 /// judged with.
@@ -43,8 +43,9 @@ enum NumericalGate {
     static let tolerance = 3e-2
 
     static func backend() throws -> ANEGraphBackend {
-        guard let backend = ANEGraphBackend.probe(calibration: .appleM1).backend
-            as? ANEGraphBackend
+        guard
+            let backend = ANEGraphBackend.probe(calibration: .appleM1).backend
+                as? ANEGraphBackend
         else { throw EngineError.noBackendAvailable(operation: "ane.compiled") }
         return backend
     }
@@ -55,9 +56,9 @@ enum NumericalGate {
     /// Inputs are given `[token][channel]`, the engine's convention, and
     /// transposed into the accelerator's `[1, C, 1, S]` on the way in.
     ///
-    /// - Parameter positions: absolute position of each token, for a graph
-    ///   holding a ``GraphOperation/rope``. The oracle rebuilds the rotation
-    ///   from these rather than reading the tables the graph carries.
+    /// `positions`: absolute position of each token, for a graph
+    /// holding a ``GraphOperation/rope``. The oracle rebuilds the rotation
+    /// from these rather than reading the tables the graph carries.
     /// - Complexity: one compile and one dispatch, against an oracle that is
     ///   O(*nodes* · *tokens* · *channels*²).
     static func worstError(
@@ -97,7 +98,7 @@ enum NumericalGate {
         var largestReference = 0.0
         var largestError = 0.0
         for token in want.indices {
-            for channel in 0..<channels {
+            for channel in 0 ..< channels {
                 // The accelerator writes channel-major: [c][s]. Reading this as
                 // [s][c] is the transposition mistake the whole harness exists
                 // to make impossible to ship.
@@ -116,8 +117,8 @@ enum NumericalGate {
         let sequence = matrix.count
         let channels = matrix.first?.count ?? 0
         var data = Data(capacity: channels * sequence * 2)
-        for channel in 0..<channels {
-            for token in 0..<sequence {
+        for channel in 0 ..< channels {
+            for token in 0 ..< sequence {
                 let pattern = Float16(matrix[token][channel]).bitPattern
                 data.append(UInt8(truncatingIfNeeded: pattern))
                 data.append(UInt8(truncatingIfNeeded: pattern >> 8))
@@ -133,23 +134,25 @@ enum NumericalGate {
     /// Deterministic, well-conditioned activations: bounded, mixed sign, and
     /// exactly representable in fp16 so the input itself contributes no error.
     static func activations(sequence: Int, channels: Int) -> [[Double]] {
-        (0..<sequence).map { token in
-            (0..<channels).map { channel in
-                Double((token &* 7 &+ channel &* 3) % 17 - 8) / 4
+        (0 ..< sequence)
+            .map { token in
+                (0 ..< channels)
+                    .map { channel in
+                        Double((token &* 7 &+ channel &* 3) % 17 - 8) / 4
+                    }
             }
-        }
     }
 
     /// A per-channel gain, exactly representable in fp16.
     static func gain(count: Int) throws -> TensorView {
-        try constant(name: "g", values: (0..<count).map { 0.5 + Double($0 % 5) / 4 })
+        try constant(name: "g", values: (0 ..< count).map { 0.5 + Double($0 % 5) / 4 })
     }
 
     /// `outputs` rows of `inputs`, the engine's weight layout.
     static func weights(outputs: Int, inputs: Int) throws -> TensorView {
         try constant(
             name: "w",
-            values: (0..<(outputs * inputs)).map { Double(($0 &* 2_654_435_761) % 9) / 16 - 0.25 })
+            values: (0 ..< (outputs * inputs)).map { Double(($0 &* 2_654_435_761) % 9) / 16 - 0.25 })
     }
 
     static func constant(name: String, values: [Double]) throws -> TensorView {

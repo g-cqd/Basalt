@@ -59,7 +59,7 @@ public struct TransformerLayer: Sendable {
                 expected: [architecture.layerCount, keyValueHeads, headDimension],
                 actual: [
                     cache.shape.layerCount, cache.shape.keyValueHeadCount,
-                    cache.shape.headDimension,
+                    cache.shape.headDimension
                 ])
         }
 
@@ -131,7 +131,8 @@ public struct TransformerLayer: Sendable {
 
         let activationRequest = try ActivationRequest(
             input: try up.view(), gate: try gate.view(), kind: architecture.activation)
-        var activated = scratch?.take(dataType: .float32, shape: up.shape)
+        var activated =
+            scratch?.take(dataType: .float32, shape: up.shape)
             ?? MutableTensor(dataType: .float32, shape: up.shape)
         try dispatcher.backend(for: activationRequest.descriptor)
             .activation(activationRequest, into: &activated)
@@ -154,7 +155,8 @@ public struct TransformerLayer: Sendable {
     ) throws(EngineError) -> MutableTensor {
         let request = try NormalisationRequest(
             input: input, gain: try weights.view(of: name), epsilon: architecture.normEpsilon)
-        var output = scratch?.take(dataType: .float32, shape: input.shape)
+        var output =
+            scratch?.take(dataType: .float32, shape: input.shape)
             ?? MutableTensor(dataType: .float32, shape: input.shape)
         try dispatcher.backend(for: request.descriptor).rmsNorm(request, into: &output)
         return output
@@ -180,10 +182,10 @@ public struct TransformerLayer: Sendable {
         let elements = try weights.view(of: name).shape.elementCount
         let perRow: Int
         switch elements {
-        case headDimension: perRow = headDimension
-        case width: perRow = width
-        default:
-            throw EngineError.shapeMismatch(expected: [headDimension, width], actual: [elements])
+            case headDimension: perRow = headDimension
+            case width: perRow = width
+            default:
+                throw EngineError.shapeMismatch(expected: [headDimension, width], actual: [elements])
         }
         let shape = input.shape
         let perHead = try TensorShape([perRow, (width / perRow) * tokens])
@@ -192,7 +194,8 @@ public struct TransformerLayer: Sendable {
         let request = try NormalisationRequest(
             input: try reinterpreted.view(named: name), gain: try weights.view(of: name),
             epsilon: architecture.normEpsilon)
-        var output = scratch?.take(dataType: .float32, shape: perHead)
+        var output =
+            scratch?.take(dataType: .float32, shape: perHead)
             ?? MutableTensor(dataType: .float32, shape: perHead)
         try dispatcher.backend(for: request.descriptor).rmsNorm(request, into: &output)
         scratch?.give(input)
@@ -219,7 +222,8 @@ public struct TransformerLayer: Sendable {
         if let biasName { bias = try weights.view(of: biasName) }
         let request = try MatrixMultiplyRequest(
             input: input, weights: try weights.view(of: name), bias: bias)
-        var output = scratch?.take(dataType: .float32, shape: request.outputShape)
+        var output =
+            scratch?.take(dataType: .float32, shape: request.outputShape)
             ?? MutableTensor(dataType: .float32, shape: request.outputShape)
         try dispatcher.backend(for: request.descriptor).matrixMultiply(request, into: &output)
         return output
@@ -234,7 +238,8 @@ public struct TransformerLayer: Sendable {
             input: try input.view(), headDimension: dim, headCount: heads,
             positions: positions, theta: ropeTheta,
             pairing: architecture.ropePairing, inverseFrequencies: inverseFrequencies)
-        var output = scratch?.take(dataType: .float32, shape: shape)
+        var output =
+            scratch?.take(dataType: .float32, shape: shape)
             ?? MutableTensor(dataType: .float32, shape: shape)
         try dispatcher.backend(for: request.descriptor).rotaryEmbedding(request, into: &output)
         scratch?.give(input)
@@ -247,7 +252,7 @@ public struct TransformerLayer: Sendable {
         let left = try lhs.materialisedFloat32()
         var output = rhs
         output.withMutableSpan(of: Float.self) { destination in
-            for index in 0..<destination.count { destination[index] += left[index] }
+            for index in 0 ..< destination.count { destination[index] += left[index] }
         }
         return output
     }

@@ -26,10 +26,10 @@ public struct ChatTemplate: Sendable {
                 messages.map { message in
                     .object([
                         "role": .string(message.role.rawValue),
-                        "content": .string(message.content),
+                        "content": .string(message.content)
                     ])
                 }),
-            "add_generation_prompt": .boolean(addingGenerationPrompt),
+            "add_generation_prompt": .boolean(addingGenerationPrompt)
         ]
         for (name, text) in tokenStrings { context[name] = .string(text) }
         do {

@@ -8,8 +8,8 @@ import Metal
 /// between them is the cache, which is state rather than a value an SSA list
 /// could carry.
 extension MetalGraphBuilder {
-    /// - Parameter rotatingKeysBy: the `rope` node folded into the append,
-    ///   whose rotation the append evaluates as it stores.
+    /// `rotatingKeysBy`: the `rope` node folded into the append,
+    /// whose rotation the append evaluates as it stores.
     mutating func emitAttention(
         _ node: GraphNode, rotatingKeysBy rotation: GraphNode? = nil
     ) throws(EngineError) {
@@ -127,7 +127,7 @@ extension MetalGraphBuilder {
                     try binding(of: node.inputs[2]).at(1),
                     MetalGraphStep.Binding(.cacheKeys, at: 2),
                     MetalGraphStep.Binding(.cacheValues, at: 3),
-                    cosineBinding, sineBinding,
+                    cosineBinding, sineBinding
                 ],
                 payload: .append(
                     CacheParams(
@@ -176,7 +176,7 @@ extension MetalGraphBuilder {
                 bindings: [
                     queries, MetalGraphStep.Binding(.cacheKeys, at: 1),
                     MetalGraphStep.Binding(.cacheValues, at: 2),
-                    MetalGraphStep.Binding(.buffer(output), at: 3),
+                    MetalGraphStep.Binding(.buffer(output), at: 3)
                 ],
                 payload: .attention(parameters), payloadIndex: 4,
                 threadgroups: MTLSize(width: heads, height: tokens, depth: 1),

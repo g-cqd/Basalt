@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -42,17 +42,19 @@ struct AttentionTemperatureTests {
                 budgetBytes: 1 << 20))
         let output = try TransformerLayer(
             layer: 0, of: weights, dispatcher: dispatcher(), support: support
-        ).forward(
+        )
+        .forward(
             hidden: try TensorFixtures.float32(hidden, shape: [8, 2]),
             positions: [0, 0], cache: store
-        ).toFloat32Array()
+        )
+        .toFloat32Array()
 
         var values = MutableTensor(dataType: .float32, shape: try TensorShape([2, 8]))
         try store.read(.values, layer: 0, head: 0, into: &values)
         let plane = try values.toFloat32Array()
         var numerator: Float = 0
         var denominator: Float = 0
-        for element in 0..<8 {
+        for element in 0 ..< 8 {
             let first = plane[element * 2]
             let second = plane[element * 2 + 1]
             let contributed = output[8 + element] - hidden[8 + element]
@@ -110,7 +112,7 @@ struct AttentionTemperatureTests {
         let weights = try sut.build(metadata: [
             ("rope_scaling.rope_type", .string("yarn")),
             ("rope_scaling.factor", .float(4)),
-            ("rope_scaling.original_max_position_embeddings", .integer(32768)),
+            ("rope_scaling.original_max_position_embeddings", .integer(32768))
         ])
         let support = try ArchitectureSupport(of: weights)
         let declared = RotaryScaling.yarn(
@@ -134,7 +136,8 @@ struct AttentionTemperatureTests {
                 hidden: try TensorFixtures.float32(
                     TensorFixtures.values(count: 16, seed: 42, scale: 0.5), shape: [8, 2]),
                 positions: [0, 1], cache: store
-            ).toFloat32Array()
+            )
+            .toFloat32Array()
         #expect(output.allSatisfy { $0.isFinite })
     }
 }

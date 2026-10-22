@@ -27,7 +27,7 @@ public struct LanguageModel: Sendable {
 
     private static let conventions: [(embedding: String, norm: String, head: String)] = [
         ("token_embd.weight", "output_norm.weight", "output.weight"),
-        ("model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"),
+        ("model.embed_tokens.weight", "model.norm.weight", "lm_head.weight")
     ]
 
     /// `layerCount` under the checkpoint's own count only makes sense for a speculative draft model: every proposal is reverified by the full model, so a truncated stack is a legitimate proposer but never a legitimate answer.
@@ -60,7 +60,7 @@ public struct LanguageModel: Sendable {
 
         var layers: [TransformerLayer] = []
         layers.reserveCapacity(depth)
-        for index in 0..<depth {
+        for index in 0 ..< depth {
             layers.append(
                 try TransformerLayer(
                     layer: index, of: weights, dispatcher: dispatcher, support: support))
@@ -136,7 +136,8 @@ public struct LanguageModel: Sendable {
         let width = architecture.embeddingDimension
         let table = try weights.view(of: embeddingName)
         let shape = try TensorShape([width, tokens.count])
-        var hidden = scratch?.take(dataType: .float32, shape: shape)
+        var hidden =
+            scratch?.take(dataType: .float32, shape: shape)
             ?? MutableTensor(dataType: .float32, shape: shape)
         var row = MutableTensor(dataType: .float32, shape: try TensorShape([width]))
         for (index, token) in tokens.enumerated() {
@@ -157,7 +158,8 @@ public struct LanguageModel: Sendable {
         let request = try NormalisationRequest(
             input: input, gain: try weights.view(of: outputNormName),
             epsilon: architecture.normEpsilon)
-        var output = scratch?.take(dataType: .float32, shape: input.shape)
+        var output =
+            scratch?.take(dataType: .float32, shape: input.shape)
             ?? MutableTensor(dataType: .float32, shape: input.shape)
         try dispatcher.backend(for: request.descriptor).rmsNorm(request, into: &output)
         return output
@@ -168,7 +170,8 @@ public struct LanguageModel: Sendable {
     ) throws(EngineError) -> MutableTensor {
         let request = try MatrixMultiplyRequest(
             input: input, weights: try weights.view(of: outputName))
-        var output = scratch?.take(dataType: .float32, shape: request.outputShape)
+        var output =
+            scratch?.take(dataType: .float32, shape: request.outputShape)
             ?? MutableTensor(dataType: .float32, shape: request.outputShape)
         try dispatcher.backend(for: request.descriptor).matrixMultiply(request, into: &output)
         softcap(&output)
@@ -180,7 +183,7 @@ public struct LanguageModel: Sendable {
         guard let cap = support.finalLogitSoftcap, cap != 0 else { return }
         let reciprocal = 1 / cap
         logits.withMutableSpan(of: Float.self) { values in
-            for index in 0..<values.count {
+            for index in 0 ..< values.count {
                 values[index] = cap * tanhf(values[index] * reciprocal)
             }
         }

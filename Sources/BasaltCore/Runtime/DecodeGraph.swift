@@ -25,7 +25,7 @@ public enum DecodeGraph {
             tokenCount: tokenCount, inputs: inputs.map(\.name))
 
         var stream = Self.hiddenName
-        for index in 0..<layerCount {
+        for index in 0 ..< layerCount {
             let lowering = TransformerBlockLowering(
                 index: index, names: try LayerTensorNames(layer: index, in: weights),
                 architecture: architecture, attentionScale: support.attentionScale,
@@ -86,7 +86,7 @@ public enum DecodeGraph {
             try value(tables.queryCosine, queryWidth),
             try value(tables.querySine, queryWidth),
             try value(tables.keyCosine, keyWidth),
-            try value(tables.keySine, keyWidth),
+            try value(tables.keySine, keyWidth)
         ]
     }
 }

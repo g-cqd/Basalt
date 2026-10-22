@@ -27,7 +27,7 @@ struct ModelShape {
 
     var dispatches: [Projection] {
         var all: [Projection] = []
-        for _ in 0..<layers { all.append(contentsOf: block) }
+        for _ in 0 ..< layers { all.append(contentsOf: block) }
         all.append(head)
         return all
     }
@@ -41,13 +41,13 @@ func smolLM2(_ p: Packing, head: Packing) -> ModelShape {
     ModelShape(
         name: "SmolLM2-135M \(p.name)",
         block: [
-            Projection(rows: 576, columns: 576, packing: p),   // q
-            Projection(rows: 192, columns: 576, packing: p),   // k
-            Projection(rows: 192, columns: 576, packing: p),   // v
-            Projection(rows: 576, columns: 576, packing: p),   // o
+            Projection(rows: 576, columns: 576, packing: p),  // q
+            Projection(rows: 192, columns: 576, packing: p),  // k
+            Projection(rows: 192, columns: 576, packing: p),  // v
+            Projection(rows: 576, columns: 576, packing: p),  // o
             Projection(rows: 1536, columns: 576, packing: p),  // gate
             Projection(rows: 1536, columns: 576, packing: p),  // up
-            Projection(rows: 576, columns: 1536, packing: p),  // down
+            Projection(rows: 576, columns: 1536, packing: p)  // down
         ],
         layers: 30,
         head: Projection(rows: 49152, columns: 576, packing: head))
@@ -63,7 +63,7 @@ func qwen25(_ p: Packing) -> ModelShape {
             Projection(rows: 896, columns: 896, packing: p),
             Projection(rows: 4864, columns: 896, packing: p),
             Projection(rows: 4864, columns: 896, packing: p),
-            Projection(rows: 896, columns: 4864, packing: p),
+            Projection(rows: 896, columns: 4864, packing: p)
         ],
         layers: 24,
         head: Projection(rows: 151936, columns: 896, packing: p))

@@ -30,7 +30,7 @@ struct SamplingTests {
         let cold = SamplingPolicy.temperature(0.5).distribution(from: logits)
         let warm = SamplingPolicy.temperature(2.0).distribution(from: logits)
         // Order is a property of the logits and temperature cannot change it.
-        for index in 1..<logits.count {
+        for index in 1 ..< logits.count {
             #expect(cold[index] < cold[index - 1])
             #expect(warm[index] < warm[index - 1])
         }
@@ -89,9 +89,11 @@ struct SamplingTests {
         for k in [0, 1] {
             for p in [Float(0), 0.0001, 1] {
                 for m in [Float(0.9999), 1, 2] {
-                    let sut = SamplingPolicy.configured(
-                        SamplingConfiguration(topK: k, topP: p, minP: m)
-                    ).distribution(from: logits)
+                    let sut =
+                        SamplingPolicy.configured(
+                            SamplingConfiguration(topK: k, topP: p, minP: m)
+                        )
+                        .distribution(from: logits)
                     #expect(!support(sut).isEmpty, "k \(k), p \(p), m \(m) left nothing")
                     #expect(abs(sut.reduce(0, +) - 1) < 1e-4)
                 }
@@ -103,9 +105,11 @@ struct SamplingTests {
         // Top-k first, then top-p over what survived. If the order were reversed
         // the p-truncation would run over the whole distribution and could keep
         // a token that k had already removed.
-        let sut = SamplingPolicy.configured(
-            SamplingConfiguration(topK: 2, topP: 0.99)
-        ).distribution(from: logits)
+        let sut =
+            SamplingPolicy.configured(
+                SamplingConfiguration(topK: 2, topP: 0.99)
+            )
+            .distribution(from: logits)
         #expect(support(sut) == [0, 1])
     }
 
@@ -113,9 +117,10 @@ struct SamplingTests {
         let distribution = SamplingPolicy.temperature(1.5).distribution(from: logits)
         func run(seed: UInt64) -> [Int] {
             var generator = SeededGenerator(seed: seed)
-            return (0..<64).map { _ in
-                SamplingPolicy.draw(from: distribution, using: &generator)
-            }
+            return (0 ..< 64)
+                .map { _ in
+                    SamplingPolicy.draw(from: distribution, using: &generator)
+                }
         }
         #expect(run(seed: 7) == run(seed: 7))
         #expect(run(seed: 7) != run(seed: 8))
@@ -179,9 +184,10 @@ struct SamplingTests {
         // ties common, which is the case the lane reduction has to get right and
         // which uniform floats would almost never produce.
         for coarseness in [1, 4, 4096] {
-            let row = (0..<width).map { _ in
-                Float((generator.next() % UInt64(coarseness)).magnitude) - Float(coarseness / 2)
-            }
+            let row = (0 ..< width)
+                .map { _ in
+                    Float((generator.next() % UInt64(coarseness)).magnitude) - Float(coarseness / 2)
+                }
             #expect(
                 SamplingPolicy.argmax(row) == SamplingPolicy.scalarArgmax(row),
                 "width \(width), \(coarseness) distinct values")
@@ -234,7 +240,7 @@ struct SamplingTests {
         var viaToken = SeededGenerator(seed: 11)
         var viaDraw = SeededGenerator(seed: 11)
         let policy = SamplingPolicy.temperature(temperature)
-        for _ in 0..<32 {
+        for _ in 0 ..< 32 {
             #expect(
                 policy.token(from: logits, using: &viaToken)
                     == SamplingPolicy.draw(

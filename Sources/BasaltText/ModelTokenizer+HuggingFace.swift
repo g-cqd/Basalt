@@ -22,7 +22,7 @@ extension ModelTokenizer {
         let vocabularySize = Self.vocabularySize(model: data["model"], addedTokens: addedTokens)
         var tokens: [String] = []
         tokens.reserveCapacity(vocabularySize)
-        for identifier in 0..<vocabularySize {
+        for identifier in 0 ..< vocabularySize {
             tokens.append(encoder.convertIdToToken(identifier) ?? "")
         }
 
@@ -40,8 +40,9 @@ extension ModelTokenizer {
             endOfSequence: declared.endOfSequence,
             padding: declared.padding,
             unknown: declared.unknown,
-            terminators: Self.terminators(in: directory).union(
-                Self.endOfGenerationIdentifiers(in: tokens)),
+            terminators: Self.terminators(in: directory)
+                .union(
+                    Self.endOfGenerationIdentifiers(in: tokens)),
             control: control,
             prependsBeginOfSequence: settings["addBosToken"].boolean(or: declared.beginOfSequence != nil),
             appendsEndOfSequence: settings["addEosToken"].boolean(or: false))
@@ -70,10 +71,10 @@ extension ModelTokenizer {
             guard let name = stage["type"].string() else { continue }
             names.append(name)
             switch name {
-            case "ByteLevel": sawByteLevel = true
-            case "ByteFallback": sawByteFallback = true
-            case "Sequence": stages.append(contentsOf: stage["decoders"].array(or: []))
-            default: break
+                case "ByteLevel": sawByteLevel = true
+                case "ByteFallback": sawByteFallback = true
+                case "Sequence": stages.append(contentsOf: stage["decoders"].array(or: []))
+                default: break
             }
         }
         if sawByteLevel { return .byteLevel }
@@ -90,11 +91,11 @@ extension ModelTokenizer {
             let stage = stages[index]
             index += 1
             switch stage["type"].string() {
-            case "Prepend":
-                if stage["prepend"].string() == String(PieceEncoding.metaspace) { return true }
-            case "Sequence":
-                stages.append(contentsOf: stage["normalizers"].array(or: []))
-            default: break
+                case "Prepend":
+                    if stage["prepend"].string() == String(PieceEncoding.metaspace) { return true }
+                case "Sequence":
+                    stages.append(contentsOf: stage["normalizers"].array(or: []))
+                default: break
             }
         }
         return false

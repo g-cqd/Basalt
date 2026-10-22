@@ -38,7 +38,7 @@ struct WeightBufferCacheTests {
         guard let buffer = context.emptyBuffer(byteCount: 4096) else { return }
 
         var calls = 0
-        for _ in 0..<5 {
+        for _ in 0 ..< 5 {
             _ = makeCounted(
                 cache, base: 0x1_0000, length: 8192, backing: backing, buffer: buffer,
                 calls: &calls)
@@ -75,7 +75,7 @@ struct WeightBufferCacheTests {
         guard let buffer = context.emptyBuffer(byteCount: 4096) else { return }
 
         var calls = 0
-        for index in 0..<10 {
+        for index in 0 ..< 10 {
             _ = makeCounted(
                 cache, base: UInt(index + 1) << 16, length: 8192, backing: backing,
                 buffer: buffer, calls: &calls)

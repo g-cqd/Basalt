@@ -109,12 +109,12 @@ struct MetalStepEncoding: @unchecked Sendable {
         _ binding: MetalGraphStep.Binding, buffers: [MetalBufferBox]
     ) -> Binding {
         switch binding.source {
-        case .buffer(let index):
-            return Binding(buffer: buffers[index].buffer, plane: .none, index: binding.index)
-        case .cacheKeys:
-            return Binding(buffer: nil, plane: .keys, index: binding.index)
-        case .cacheValues:
-            return Binding(buffer: nil, plane: .values, index: binding.index)
+            case .buffer(let index):
+                return Binding(buffer: buffers[index].buffer, plane: .none, index: binding.index)
+            case .cacheKeys:
+                return Binding(buffer: nil, plane: .keys, index: binding.index)
+            case .cacheValues:
+                return Binding(buffer: nil, plane: .values, index: binding.index)
         }
     }
 
@@ -147,11 +147,11 @@ struct MetalStepEncoding: @unchecked Sendable {
         of kernel: MetalGraphStep.Kernel
     ) -> (float32: MetalKernel, float16: MetalKernel) {
         switch kernel {
-        case .fixed(let named): (named, named)
-        case .cacheAppend: (.appendCacheFloat32, .appendCacheFloat16)
-        // Names only, for threadgroup width — the actual pipeline for `.attentionSplit` resolves through the specialised cache above, not this pair.
-        case .attentionSplit: (.attentionSplitFloat32, .attentionSplitFloat16)
-        case .attentionFlash: (.attentionFlashFloat32, .attentionFlashFloat16)
+            case .fixed(let named): (named, named)
+            case .cacheAppend: (.appendCacheFloat32, .appendCacheFloat16)
+            // Names only, for threadgroup width — the actual pipeline for `.attentionSplit` resolves through the specialised cache above, not this pair.
+            case .attentionSplit: (.attentionSplitFloat32, .attentionSplitFloat16)
+            case .attentionFlash: (.attentionFlashFloat32, .attentionFlashFloat16)
         }
     }
 
@@ -168,11 +168,11 @@ struct MetalStepEncoding: @unchecked Sendable {
 
     static func scratchLength(of scratch: MetalGraphStep.Scratch, elementBytes: Int) -> Int {
         switch scratch {
-        case .none: 0
-        case .fixed(let bytes): bytes
-        case .flash(let headDimension):
-            FlashAttentionLayout(headDimension: headDimension, elementBytes: elementBytes)
-                .byteCount
+            case .none: 0
+            case .fixed(let bytes): bytes
+            case .flash(let headDimension):
+                FlashAttentionLayout(headDimension: headDimension, elementBytes: elementBytes)
+                    .byteCount
         }
     }
 }

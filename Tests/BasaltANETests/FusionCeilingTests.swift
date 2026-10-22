@@ -32,7 +32,7 @@ struct FusionCeilingTests {
         var constants: [String: TensorView] = [:]
         var nodes: [GraphNode] = []
         var previous = "x"
-        for block in 0..<blocks {
+        for block in 0 ..< blocks {
             let template = try TransformerBlockFixture.wholeBlock(
                 channels: channels, hidden: hidden, sequence: sequence)
             for (name, view) in template.constants { constants["b\(block).\(name)"] = view }
@@ -56,7 +56,7 @@ struct FusionCeilingTests {
             name: "stack",
             inputs: [
                 GraphFixtures.value("x", wide), GraphFixtures.value("rcos", wide),
-                GraphFixtures.value("rsin", wide),
+                GraphFixtures.value("rsin", wide)
             ],
             outputs: [GraphFixtures.value(previous, wide)],
             constants: constants, nodes: nodes)
@@ -72,7 +72,7 @@ struct FusionCeilingTests {
         let graph = try Self.stacked(blocks: 8, channels: 512, hidden: 1376, sequence: 8)
         #expect(graph.nodes.count == 144)
         let compiled = try await sut.compile(graph)
-        #expect(compiled.coveredNodes == 0..<144)
+        #expect(compiled.coveredNodes == 0 ..< 144)
         #expect(compiled.dispatchOverheadSeconds == ANEGraphConstraints.dispatchOverheadSeconds)
     }
 

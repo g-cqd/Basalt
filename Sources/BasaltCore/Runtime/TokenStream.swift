@@ -108,8 +108,8 @@ public struct TokenStream: AsyncSequence, Sendable {
                 if Task.isCancelled { return conclude(.cancelled) }
                 let end = Swift.min(covered + options.prefillChunk, tokens.count)
                 logits = try model.logitsOfLastPosition(
-                    tokens: Array(tokens[covered..<end]),
-                    positions: Array(covered..<end), cache: cache, scratch: arena)
+                    tokens: Array(tokens[covered ..< end]),
+                    positions: Array(covered ..< end), cache: cache, scratch: arena)
                 covered = end
                 if covered < tokens.count { await Task.yield() }
             }
@@ -142,7 +142,7 @@ public struct TokenStream: AsyncSequence, Sendable {
         private func matchedStopSequence(within count: Int, emitted: Int) -> [Int]? {
             for sequence in options.stopSequences
             where !sequence.isEmpty && sequence.count <= emitted && sequence.count <= count {
-                if Array(tokens[(count - sequence.count)..<count]) == sequence { return sequence }
+                if Array(tokens[(count - sequence.count) ..< count]) == sequence { return sequence }
             }
             return nil
         }
@@ -200,7 +200,7 @@ public struct TokenStream: AsyncSequence, Sendable {
             let first = tokens.count - steps
             var kept = steps
             var reason: FinishReason?
-            for offset in 0..<steps {
+            for offset in 0 ..< steps {
                 let token = tokens[first + offset]
                 let count = emitted + offset + 1
                 if options.stopTokens.contains(token) {

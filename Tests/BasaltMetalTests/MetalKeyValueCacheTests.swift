@@ -39,7 +39,7 @@ struct MetalKeyValueCacheTests {
         var tensor = MutableTensor(
             dataType: .float32, shape: try TensorShape([heads * headDimension, tokens]))
         tensor.withMutableSpan(of: Float.self) { destination in
-            for index in 0..<values.count { destination[index] = values[index] }
+            for index in 0 ..< values.count { destination[index] = values[index] }
         }
         return try tensor.view(named: "step")
     }
@@ -70,7 +70,7 @@ struct MetalKeyValueCacheTests {
         // none of them multiples of four.
         var seed: UInt64 = 3
         for tokens in [4, 1, 1, 1] {
-            for layer in 0..<geometry.layerCount {
+            for layer in 0 ..< geometry.layerCount {
                 let keys = try step(
                     tokens: tokens, heads: geometry.keyValueHeadCount,
                     headDimension: geometry.headDimension, seed: seed)
@@ -83,9 +83,9 @@ struct MetalKeyValueCacheTests {
             }
         }
 
-        for layer in 0..<geometry.layerCount {
+        for layer in 0 ..< geometry.layerCount {
             #expect(device.length(ofLayer: layer) == host.length(ofLayer: layer))
-            for head in 0..<geometry.keyValueHeadCount {
+            for head in 0 ..< geometry.keyValueHeadCount {
                 let expected = try planes(of: host, layer: layer, head: head)
                 let produced = try planes(of: device, layer: layer, head: head)
                 #expect(
@@ -108,7 +108,7 @@ struct MetalKeyValueCacheTests {
         let host = try InMemoryKeyValueCache(shape: geometry)
         let device = try MetalKeyValueCache(shape: geometry, on: backend)
 
-        for round in 0..<4 {
+        for round in 0 ..< 4 {
             let keys = try step(
                 tokens: 3, heads: geometry.keyValueHeadCount,
                 headDimension: geometry.headDimension, seed: UInt64(round) &+ 20)
@@ -120,7 +120,7 @@ struct MetalKeyValueCacheTests {
 
             #expect(device.length(ofLayer: 0) == host.length(ofLayer: 0))
             #expect(device.evictedCount(ofLayer: 0) == host.evictedCount(ofLayer: 0))
-            for head in 0..<geometry.keyValueHeadCount {
+            for head in 0 ..< geometry.keyValueHeadCount {
                 let expected = try planes(of: host, layer: 0, head: head)
                 let produced = try planes(of: device, layer: 0, head: head)
                 #expect(produced.keys == expected.keys, "round \(round), head \(head)")
@@ -135,7 +135,7 @@ struct MetalKeyValueCacheTests {
         let geometry = try shape(capacity: 9, storage: .none(.float32), layers: 1)
         let host = try InMemoryKeyValueCache(shape: geometry)
         let device = try MetalKeyValueCache(shape: geometry, on: backend)
-        for round in 0..<2 {
+        for round in 0 ..< 2 {
             let keys = try step(
                 tokens: 3, heads: geometry.keyValueHeadCount,
                 headDimension: geometry.headDimension, seed: UInt64(round) &+ 5)
@@ -149,7 +149,7 @@ struct MetalKeyValueCacheTests {
         try device.truncate(toLength: 4, layer: 0)
 
         #expect(device.length(ofLayer: 0) == 4)
-        for head in 0..<geometry.keyValueHeadCount {
+        for head in 0 ..< geometry.keyValueHeadCount {
             let expected = try planes(of: host, layer: 0, head: head)
             let produced = try planes(of: device, layer: 0, head: head)
             #expect(produced.keys == expected.keys)
@@ -179,7 +179,7 @@ struct MetalKeyValueCacheTests {
         let geometry = try shape(capacity: 8, storage: .none(.float16), layers: 1)
         let device = try MetalKeyValueCache(shape: geometry, on: backend)
         let before = device.residentByteCount
-        for _ in 0..<3 {
+        for _ in 0 ..< 3 {
             let keys = try step(
                 tokens: 2, heads: geometry.keyValueHeadCount,
                 headDimension: geometry.headDimension, seed: 11)

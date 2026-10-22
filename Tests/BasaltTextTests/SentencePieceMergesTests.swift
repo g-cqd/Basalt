@@ -21,15 +21,16 @@ struct SentencePieceMergesTests {
         // This checkpoint's converter flattened every score to zero, so the
         // ordering the pieces themselves carry stands in: a SentencePiece
         // vocabulary is written best-piece-first, which makes the id the rank.
-        let scores = (0..<vocabulary.tokens.count).map { -Float($0) }
+        let scores = (0 ..< vocabulary.tokens.count).map { -Float($0) }
         let recovered = SentencePieceMerges.derive(
             tokens: vocabulary.tokens, scores: scores,
             excluding: vocabulary.literalIdentifiers.union(
                 Self.byteIdentifiers(of: vocabulary)))
 
         #expect(recovered.count == vocabulary.merges.count)
-        #expect(Set(recovered.map { "\($0.0)\u{0}\($0.1)" })
-            == Set(vocabulary.merges.map { "\($0.0)\u{0}\($0.1)" }))
+        #expect(
+            Set(recovered.map { "\($0.0)\u{0}\($0.1)" })
+                == Set(vocabulary.merges.map { "\($0.0)\u{0}\($0.1)" }))
     }
 
     @Test func `a piece that cannot be split from two other pieces contributes nothing`() {

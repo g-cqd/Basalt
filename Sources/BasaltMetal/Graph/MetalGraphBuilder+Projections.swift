@@ -95,7 +95,7 @@ extension MetalGraphBuilder {
         let activationBinding = try binding(of: source).at(1)
         let weightBinding = try wrap(weights)
         var bindings = [
-            MetalGraphStep.Binding(.buffer(weightBinding.buffer), at: 0), activationBinding,
+            MetalGraphStep.Binding(.buffer(weightBinding.buffer), at: 0), activationBinding
         ]
         if packing?.hasSiblingPlanes == true {
             guard let scales = weights.scales, let biases = weights.biases else {
@@ -187,7 +187,6 @@ extension MetalGraphBuilder {
         return addend
     }
 
-
     static func gemvKernel(for scheme: QuantisationScheme) -> MetalKernel? {
         if let packing = MetalPacking.of(scheme) {
             if packing.gemv == .gemvMLX4,
@@ -198,9 +197,9 @@ extension MetalGraphBuilder {
             return packing.gemv
         }
         switch scheme {
-        case .none(.float16): return .gemvFloat16
-        case .none(.float32): return .gemvFloat32
-        default: return nil
+            case .none(.float16): return .gemvFloat16
+            case .none(.float32): return .gemvFloat32
+            default: return nil
         }
     }
 

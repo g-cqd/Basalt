@@ -22,8 +22,8 @@ public struct BackendDispatcher: Sendable {
         var rejected: [BackendIdentifier: String] = [:]
         for candidate in candidates {
             switch candidate.probe(calibration: calibration) {
-            case .available(let backend): available.append(backend)
-            case .unavailable(let reason): rejected[candidate.backendIdentifier] = reason
+                case .available(let backend): available.append(backend)
+                case .unavailable(let reason): rejected[candidate.backendIdentifier] = reason
             }
         }
         return (BackendDispatcher(backends: available, overrides: overrides), rejected)
@@ -31,20 +31,21 @@ public struct BackendDispatcher: Sendable {
 
     /// Every quote for `operation`, cheapest first.
     public func quotes(for operation: OperationDescriptor) -> [OperationCost] {
-        backends.compactMap { $0.estimatedCost(of: operation) }.sorted { lhs, rhs in
-            if lhs.estimatedSeconds != rhs.estimatedSeconds {
-                return lhs.estimatedSeconds < rhs.estimatedSeconds
+        backends.compactMap { $0.estimatedCost(of: operation) }
+            .sorted { lhs, rhs in
+                if lhs.estimatedSeconds != rhs.estimatedSeconds {
+                    return lhs.estimatedSeconds < rhs.estimatedSeconds
+                }
+                // Equal predictions: prefer the backend built for this regime (decode is bandwidth-bound at arithmetic intensity ~0.5).
+                let preferred: WorkloadAffinity =
+                    operation.isDecodeShaped ? .bandwidthBound : .computeBound
+                let lhsMatches = lhs.affinity == preferred
+                let rhsMatches = rhs.affinity == preferred
+                if lhsMatches != rhsMatches { return lhsMatches }
+                if lhs.isMeasured != rhs.isMeasured { return lhs.isMeasured }
+                // Last resort: stable, so a dispatch decision is reproducible.
+                return lhs.backend.rawValue < rhs.backend.rawValue
             }
-            // Equal predictions: prefer the backend built for this regime (decode is bandwidth-bound at arithmetic intensity ~0.5).
-            let preferred: WorkloadAffinity =
-                operation.isDecodeShaped ? .bandwidthBound : .computeBound
-            let lhsMatches = lhs.affinity == preferred
-            let rhsMatches = rhs.affinity == preferred
-            if lhsMatches != rhsMatches { return lhsMatches }
-            if lhs.isMeasured != rhs.isMeasured { return lhs.isMeasured }
-            // Last resort: stable, so a dispatch decision is reproducible.
-            return lhs.backend.rawValue < rhs.backend.rawValue
-        }
     }
 
     public func backend(

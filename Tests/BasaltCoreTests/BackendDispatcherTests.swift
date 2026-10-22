@@ -26,7 +26,7 @@ struct BackendDispatcherTests {
             StubBackend(
                 identifier: "gpu.metal.simdgroup", execution: .perDevice,
                 preferredThreadCount: 1, affinity: .bandwidthBound,
-                performance: calibration["gpu.metal.simdgroup"] ?? .unmeasured(provenance: "")),
+                performance: calibration["gpu.metal.simdgroup"] ?? .unmeasured(provenance: ""))
         ]
     }
 
@@ -61,7 +61,8 @@ struct BackendDispatcherTests {
                 for: OperationDescriptor(
                     kind: .gemm, rows: n, columns: n, inner: n,
                     activationType: .float16, weightQuantisation: .none(.float16))
-            ).identifier
+            )
+            .identifier
         }
         #expect(try winner(n: 256) == "cpu.amx")
         #expect(try winner(n: 1024) == "ane.mpsgraph")

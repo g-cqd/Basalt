@@ -2,11 +2,11 @@ import BasaltBackends
 import BasaltFormats
 import Foundation
 import Metal
+import Synchronization
 import Testing
 
 @testable import BasaltCore
 @testable import BasaltMetal
-import Synchronization
 
 /// `attention_split2_*` against a host oracle in Double, and the shares of a
 /// shipping decode region's device time. The oracle computes plain two-pass
@@ -102,8 +102,9 @@ struct MetalAttentionSplitTests {
         commands.commit()
         commands.waitUntilCompleted()
         guard commands.error == nil else { return nil }
-        let raw = unsafe operands.output.contents().bindMemory(
-            to: Float.self, capacity: shape.queryElements)
+        let raw = unsafe operands.output.contents()
+            .bindMemory(
+                to: Float.self, capacity: shape.queryElements)
         return unsafe Array(UnsafeBufferPointer(start: raw, count: shape.queryElements))
     }
 
@@ -113,14 +114,14 @@ struct MetalAttentionSplitTests {
         let group = shape.heads / shape.keyValueHeads
         let scale = Double(1.0 / Float(hd).squareRoot())
         var out = [Float](repeating: 0, count: shape.queryElements)
-        for head in 0..<shape.heads {
+        for head in 0 ..< shape.heads {
             let kvHead = head / group
             var scores = [Double](repeating: 0, count: shape.length)
-            for at in 0..<shape.length {
+            for at in 0 ..< shape.length {
                 let slot = (shape.start + at) % shape.capacity
                 let base = (kvHead * shape.capacity + slot) * hd
                 var dot = 0.0
-                for i in 0..<hd {
+                for i in 0 ..< hd {
                     dot +=
                         Double(operands.query[head * hd + i])
                         * Double(Float(operands.keyPlane[base + i]))
@@ -130,16 +131,16 @@ struct MetalAttentionSplitTests {
             let peak = scores.max() ?? 0
             var denominator = 0.0
             var accumulator = [Double](repeating: 0, count: hd)
-            for at in 0..<shape.length {
+            for at in 0 ..< shape.length {
                 let weight = exp(scores[at] - peak)
                 denominator += weight
                 let slot = (shape.start + at) % shape.capacity
                 let base = (kvHead * shape.capacity + slot) * hd
-                for i in 0..<hd {
+                for i in 0 ..< hd {
                     accumulator[i] += weight * Double(Float(operands.valuePlane[base + i]))
                 }
             }
-            for i in 0..<hd { out[head * hd + i] = Float(accumulator[i] / denominator) }
+            for i in 0 ..< hd { out[head * hd + i] = Float(accumulator[i] / denominator) }
         }
         return out
     }
@@ -147,14 +148,16 @@ struct MetalAttentionSplitTests {
     private static let cases: [(name: String, shape: Shape)] = [
         ("Qwen2 at 800", Shape(heads: 14, keyValueHeads: 2, length: 800, start: 0)),
         ("SmolLM2 at 800", Shape(heads: 9, keyValueHeads: 3, length: 800, start: 0)),
-        ("Qwen3 at 800, head 128",
-            Shape(heads: 16, keyValueHeads: 8, headDimension: 128, length: 800, start: 0)),
+        (
+            "Qwen3 at 800, head 128",
+            Shape(heads: 16, keyValueHeads: 8, headDimension: 128, length: 800, start: 0)
+        ),
         ("one position", Shape(heads: 9, keyValueHeads: 3, length: 1, start: 0)),
         ("a partial block", Shape(heads: 9, keyValueHeads: 3, length: 7, start: 0)),
         ("an odd length", Shape(heads: 14, keyValueHeads: 2, length: 813, start: 0)),
         ("a wrapped ring", Shape(heads: 14, keyValueHeads: 2, length: 800, start: 900)),
         ("a wrap inside a block", Shape(heads: 9, keyValueHeads: 3, length: 5, start: 222)),
-        ("a mid-size ring", Shape(heads: 9, keyValueHeads: 3, length: 300, start: 0)),
+        ("a mid-size ring", Shape(heads: 9, keyValueHeads: 3, length: 300, start: 0))
     ]
 
     @Test("it answers what the host oracle answers")
@@ -164,7 +167,8 @@ struct MetalAttentionSplitTests {
         for (name, shape) in Self.cases {
             guard
                 let pipeline = context.flashPipelines.splitPair(
-                    headDimension: shape.headDimension)?.float16
+                    headDimension: shape.headDimension)?
+                    .float16
             else {
                 Issue.record("\(name): this device declined attention_split2_f16")
                 return
@@ -218,7 +222,7 @@ struct MetalAttentionSplitTests {
         guard let decoder = prepared.model.compiledDecoder,
             let compiled = decoder.compiled as? MetalCompiledGraph
         else { return nil }
-        for position in 0..<context {
+        for position in 0 ..< context {
             _ = try decoder.logits(
                 token: position % architecture.vocabularySize, position: position, cache: cache)
         }
@@ -234,7 +238,7 @@ struct MetalAttentionSplitTests {
     func regionBubble() async throws {
         for name in [
             "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
-            "SmolLM2-135M-Instruct-Q4_K_M.gguf",
+            "SmolLM2-135M-Instruct-Q4_K_M.gguf"
         ] {
             guard let built = try await compile(model: name, context: 800) else { continue }
             let region = built.region
@@ -243,7 +247,7 @@ struct MetalAttentionSplitTests {
             var gemvOnly = Double.infinity
             var gemvOnlyFree = Double.infinity
             let others = Set(MetalGraphStep.Category.allCases).subtracting([.gemv])
-            for pass in 0..<11 {
+            for pass in 0 ..< 11 {
                 let on = try region.probeDeviceSeconds(
                     omitting: [], cache: built.cache, iterations: 1)
                 let off = try region.probeDeviceSeconds(
@@ -308,8 +312,9 @@ struct MetalAttentionSplitTests {
         var totalBytes = 0
         var totalSeconds = 0.0
         for (label, entry) in classes.sorted(by: { $0.value.bytes > $1.value.bytes }) {
-            let seconds = try region.probeStepsSeconds(
-                entry.indices, cache: built.cache, iterations: 9) - empty
+            let seconds =
+                try region.probeStepsSeconds(
+                    entry.indices, cache: built.cache, iterations: 9) - empty
             let rate = Double(entry.bytes) / seconds / 1e9
             totalBytes += entry.bytes
             totalSeconds += seconds
@@ -321,9 +326,10 @@ struct MetalAttentionSplitTests {
         lines.append(
             "  sum of classes \(totalSeconds * 1000) ms over "
                 + "\(Double(totalBytes) / 1e6) MB")
-        let together = try region.probeStepsSeconds(
-            steps.indices.filter { steps[$0].category == .gemv }, cache: built.cache,
-            iterations: 9) - empty
+        let together =
+            try region.probeStepsSeconds(
+                steps.indices.filter { steps[$0].category == .gemv }, cache: built.cache,
+                iterations: 9) - empty
         lines.append(
             "  all gemv steps in one run \(together * 1000) ms = "
                 + "\(Double(totalBytes) / 1e9 / together) GB/s")
@@ -374,7 +380,7 @@ struct MetalAttentionSplitTests {
     func whoChains() async throws {
         for name in [
             "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
-            "SmolLM2-135M-Instruct-Q4_K_M.gguf", "qwen2.5-0.5b-instruct-q8_0.gguf",
+            "SmolLM2-135M-Instruct-Q4_K_M.gguf", "qwen2.5-0.5b-instruct-q8_0.gguf"
         ] {
             let url = Self.models.appendingPathComponent(name)
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
@@ -402,18 +408,19 @@ struct MetalAttentionSplitTests {
     @Test("host time beside device time, per submission")
     func hostGap() async throws {
         for name in [
-            "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "SmolLM2-135M-Instruct-Q4_K_M.gguf",
+            "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "SmolLM2-135M-Instruct-Q4_K_M.gguf"
         ] {
             guard let built = try await compile(model: name, context: 800) else { continue }
             let passes = 16
             var device = 0.0
             let start = ContinuousClock.now
-            for _ in 0..<passes {
+            for _ in 0 ..< passes {
                 device += try built.region.probeDeviceSeconds(
                     omitting: [], cache: built.cache, iterations: 1)
             }
-            let wall = Double(
-                (ContinuousClock.now - start).components.attoseconds) / 1e18
+            let wall =
+                Double(
+                    (ContinuousClock.now - start).components.attoseconds) / 1e18
                 + Double((ContinuousClock.now - start).components.seconds) * 0
             let seconds = (ContinuousClock.now - start)
             _ = seconds
@@ -438,7 +445,7 @@ struct MetalAttentionSplitTests {
     func q4KFold() async throws {
         for name in [
             "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
-            "SmolLM2-135M-Instruct-Q4_K_M.gguf",
+            "SmolLM2-135M-Instruct-Q4_K_M.gguf"
         ] {
             MetalKernel.q4KBlockFoldPays.withLock { $0 = true }
             guard let folded = try await compile(model: name, context: 800) else {
@@ -450,7 +457,7 @@ struct MetalAttentionSplitTests {
             guard let unfolded = try await compile(model: name, context: 800) else { continue }
             let raced = try MetalCompiledGraph.race(
                 [
-                    (folded.region, folded.cache), (unfolded.region, unfolded.cache),
+                    (folded.region, folded.cache), (unfolded.region, unfolded.cache)
                 ], passes: 21)
             print(
                 "[q4K fold] \(name) @ 800: "
@@ -478,9 +485,11 @@ struct MetalAttentionSplitTests {
         _ = orderings
         print(
             "[orderings] Qwen2.5-1.5B @ 800: "
-                + zip(orderings, raced).map {
+                + zip(orderings, raced)
+                .map {
                     "\($0): \($1.seconds * 1000) ms in \($1.groups) groups"
-                }.joined(separator: " | "))
+                }
+                .joined(separator: " | "))
         #expect(!raced.isEmpty)
     }
 
@@ -495,7 +504,7 @@ struct MetalAttentionSplitTests {
     func regionShares() async throws {
         for name in [
             "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
-            "mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf", "SmolLM2-135M-Instruct-Q8_0.gguf",
+            "mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf", "SmolLM2-135M-Instruct-Q8_0.gguf"
         ] {
             guard let built = try await compile(model: name, context: 800) else { continue }
             let region = built.region
@@ -506,7 +515,7 @@ struct MetalAttentionSplitTests {
             var whole = Double.infinity
             var without = [MetalGraphStep.Category: Double](
                 uniqueKeysWithValues: present.map { ($0, Double.infinity) })
-            for pass in 0..<9 {
+            for pass in 0 ..< 9 {
                 let all = try region.probeDeviceSeconds(
                     omitting: [], cache: built.cache, iterations: 1)
                 if pass >= 2 { whole = Swift.min(whole, all) }
@@ -529,5 +538,4 @@ struct MetalAttentionSplitTests {
             print(lines.joined(separator: "\n"))
         }
     }
-
 }

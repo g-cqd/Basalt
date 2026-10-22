@@ -32,26 +32,26 @@ extension MILLowering {
         let output = try layout(of: node.output.name)
         let result = emitter.symbols.identifier(for: node.output.name)
         switch node.operation {
-        case .identity: try unary("identity", node, result, output)
-        case .relu: try unary("relu", node, result, output)
-        case .sigmoid: try unary("sigmoid", node, result, output)
-        case .tanh: try unary("tanh", node, result, output)
-        case .exponential: try unary("exp", node, result, output)
-        case .absolute: try unary("abs", node, result, output)
-        case .add: try binary("add", node, result, output)
-        case .subtract: try binary("sub", node, result, output)
-        case .multiply: try binary("mul", node, result, output)
-        case .gelu: try emitGelu(node, result, output)
-        case .silu: try emitSilu(node, result, output)
-        case .matmul: try emitMatmul(node, result, output)
-        case .softmax: try emitSoftmax(node, result, output)
-        case .reduceMean: try emitReduceMean(node, result, output)
-        case .layerNorm: try emitLayerNorm(node, result, output)
-        case .rmsNorm: try emitRMSNorm(node, result, output)
-        case .rope: try emitRope(node, result, output)
-        // Refused for residency, not arithmetic: attention holds a key/value cache and this backend streams every boundary value per evaluate.
-        case .attention:
-            throw refusal(ANEGraphConstraints.unsupportedReason(for: .attention))
+            case .identity: try unary("identity", node, result, output)
+            case .relu: try unary("relu", node, result, output)
+            case .sigmoid: try unary("sigmoid", node, result, output)
+            case .tanh: try unary("tanh", node, result, output)
+            case .exponential: try unary("exp", node, result, output)
+            case .absolute: try unary("abs", node, result, output)
+            case .add: try binary("add", node, result, output)
+            case .subtract: try binary("sub", node, result, output)
+            case .multiply: try binary("mul", node, result, output)
+            case .gelu: try emitGelu(node, result, output)
+            case .silu: try emitSilu(node, result, output)
+            case .matmul: try emitMatmul(node, result, output)
+            case .softmax: try emitSoftmax(node, result, output)
+            case .reduceMean: try emitReduceMean(node, result, output)
+            case .layerNorm: try emitLayerNorm(node, result, output)
+            case .rmsNorm: try emitRMSNorm(node, result, output)
+            case .rope: try emitRope(node, result, output)
+            // Refused for residency, not arithmetic: attention holds a key/value cache and this backend streams every boundary value per evaluate.
+            case .attention:
+                throw refusal(ANEGraphConstraints.unsupportedReason(for: .attention))
         }
     }
 
@@ -128,41 +128,43 @@ extension MILLowering {
         let right = valueLayout(of: node.inputs[1])
         let transposeRight = node.attributes.transposeRight ?? true
         switch (input, output, right) {
-        case (.channelSequence(let inputChannels, let inputSequence),
-              .channelSequence(let outputChannels, let outputSequence), nil):
-            guard inputSequence == outputSequence else {
+            case (
+                .channelSequence(let inputChannels, let inputSequence),
+                .channelSequence(let outputChannels, let outputSequence), nil
+            ):
+                guard inputSequence == outputSequence else {
+                    throw refusal(
+                        "matmul \(node.output.name): a 1x1 convolution keeps the sequence length, "
+                            + "but \(inputSequence) becomes \(outputSequence)")
+                }
+                guard transposeRight else {
+                    throw refusal(
+                        "matmul \(node.output.name): a convolution kernel is [Cout, Cin, 1, 1], so "
+                            + "the weight is always read transposed; transposeRight false would need "
+                            + "a transpose this lowering does not emit")
+                }
+                return MatmulPlan(
+                    form: .convolution, weight: [outputChannels, inputChannels, 1, 1],
+                    transposeRight: true)
+            case (.matrix(let rows, let inner), .matrix(let outputRows, let columns), _):
+                guard rows == outputRows else {
+                    throw refusal(
+                        "matmul \(node.output.name): row count \(rows) becomes \(outputRows)")
+                }
+                return MatmulPlan(
+                    form: .matrix, weight: transposeRight ? [columns, inner] : [inner, columns],
+                    transposeRight: transposeRight)
+            case (.channelSequence, .matrix, .channelSequence),
+                (.matrix, .channelSequence, .channelSequence):
+                return try attentionPlan(node, input: input, output: output, right: right)
+            default:
                 throw refusal(
-                    "matmul \(node.output.name): a 1x1 convolution keeps the sequence length, "
-                        + "but \(inputSequence) becomes \(outputSequence)")
-            }
-            guard transposeRight else {
-                throw refusal(
-                    "matmul \(node.output.name): a convolution kernel is [Cout, Cin, 1, 1], so "
-                        + "the weight is always read transposed; transposeRight false would need "
-                        + "a transpose this lowering does not emit")
-            }
-            return MatmulPlan(
-                form: .convolution, weight: [outputChannels, inputChannels, 1, 1],
-                transposeRight: true)
-        case (.matrix(let rows, let inner), .matrix(let outputRows, let columns), _):
-            guard rows == outputRows else {
-                throw refusal(
-                    "matmul \(node.output.name): row count \(rows) becomes \(outputRows)")
-            }
-            return MatmulPlan(
-                form: .matrix, weight: transposeRight ? [columns, inner] : [inner, columns],
-                transposeRight: transposeRight)
-        case (.channelSequence, .matrix, .channelSequence),
-             (.matrix, .channelSequence, .channelSequence):
-            return try attentionPlan(node, input: input, output: output, right: right)
-        default:
-            throw refusal(
-                "matmul \(node.output.name): "
-                    + "\(ANETensorLayout.milShape(input.milDimensions)) to "
-                    + "\(ANETensorLayout.milShape(output.milDimensions)) is neither a 1x1 "
-                    + "convolution over [1, C, 1, S], nor a two-dimensional matmul, nor one of "
-                    + "attention's two contractions; rank-3 matmul is unverified on build "
-                    + "\(ANEGraphConstraints.verifiedBuild)")
+                    "matmul \(node.output.name): "
+                        + "\(ANETensorLayout.milShape(input.milDimensions)) to "
+                        + "\(ANETensorLayout.milShape(output.milDimensions)) is neither a 1x1 "
+                        + "convolution over [1, C, 1, S], nor a two-dimensional matmul, nor one of "
+                        + "attention's two contractions; rank-3 matmul is unverified on build "
+                        + "\(ANEGraphConstraints.verifiedBuild)")
         }
     }
 
@@ -176,29 +178,29 @@ extension MILLowering {
         let x = try operand(node.inputs[0])
         let weight = try operand(node.inputs[1])
         switch plan.form {
-        case .convolution:
-            let padType = emitter.stringConstant("valid", stem: "conv_pad_type")
-            let strides = emitter.int32VectorConstant([1, 1], stem: "conv_strides")
-            let padding = emitter.int32VectorConstant([0, 0, 0, 0], stem: "conv_pad")
-            let dilations = emitter.int32VectorConstant([1, 1], stem: "conv_dilations")
-            let groups = emitter.int32Constant(1, stem: "conv_groups")
-            emitter.operation(
-                "conv", result: result, dimensions: output.milDimensions,
-                arguments: [
-                    ("dilations", dilations), ("groups", groups), ("pad", padding),
-                    ("pad_type", padType), ("strides", strides), ("weight", weight), ("x", x),
-                ])
-        case .matrix:
-            let transposeX = emitter.boolConstant(false, stem: "matmul_transpose_x")
-            let transposeY = emitter.boolConstant(plan.transposeRight, stem: "matmul_transpose_y")
-            emitter.operation(
-                "matmul", result: result, dimensions: output.milDimensions,
-                arguments: [
-                    ("transpose_x", transposeX), ("transpose_y", transposeY), ("x", x),
-                    ("y", weight),
-                ])
-        case .scores, .context:
-            try emitAttention(node, result, output, form: plan.form)
+            case .convolution:
+                let padType = emitter.stringConstant("valid", stem: "conv_pad_type")
+                let strides = emitter.int32VectorConstant([1, 1], stem: "conv_strides")
+                let padding = emitter.int32VectorConstant([0, 0, 0, 0], stem: "conv_pad")
+                let dilations = emitter.int32VectorConstant([1, 1], stem: "conv_dilations")
+                let groups = emitter.int32Constant(1, stem: "conv_groups")
+                emitter.operation(
+                    "conv", result: result, dimensions: output.milDimensions,
+                    arguments: [
+                        ("dilations", dilations), ("groups", groups), ("pad", padding),
+                        ("pad_type", padType), ("strides", strides), ("weight", weight), ("x", x)
+                    ])
+            case .matrix:
+                let transposeX = emitter.boolConstant(false, stem: "matmul_transpose_x")
+                let transposeY = emitter.boolConstant(plan.transposeRight, stem: "matmul_transpose_y")
+                emitter.operation(
+                    "matmul", result: result, dimensions: output.milDimensions,
+                    arguments: [
+                        ("transpose_x", transposeX), ("transpose_y", transposeY), ("x", x),
+                        ("y", weight)
+                    ])
+            case .scores, .context:
+                try emitAttention(node, result, output, form: plan.form)
         }
     }
 
@@ -249,7 +251,7 @@ extension MILLowering {
             "reduce_mean", result: result, dimensions: output.milDimensions,
             arguments: [
                 ("axes", emitter.int32VectorConstant([axis], stem: "reduce_axes")),
-                ("keep_dims", emitter.boolConstant(true, stem: "keep_dims")), ("x", x),
+                ("keep_dims", emitter.boolConstant(true, stem: "keep_dims")), ("x", x)
             ])
     }
 
@@ -257,7 +259,7 @@ extension MILLowering {
     private mutating func emitLayerNorm(
         _ node: GraphNode, _ result: String, _ output: ANETensorLayout
     ) throws(EngineError) {
-        guard (1...3).contains(node.inputs.count) else {
+        guard (1 ... 3).contains(node.inputs.count) else {
             throw refusal("layerNorm \(node.output.name) takes x, and optionally a gain and bias")
         }
         let x = try operand(node.inputs[0])
@@ -271,7 +273,7 @@ extension MILLowering {
             "layer_norm", result: normalised, dimensions: output.milDimensions,
             arguments: [
                 ("axes", emitter.int32VectorConstant([axis], stem: "norm_axes")),
-                ("epsilon", epsilon), ("x", x),
+                ("epsilon", epsilon), ("x", x)
             ])
         guard hasAffine else { return }
         let gain = try operand(node.inputs[1])
@@ -290,7 +292,7 @@ extension MILLowering {
     private mutating func emitRMSNorm(
         _ node: GraphNode, _ result: String, _ output: ANETensorLayout
     ) throws(EngineError) {
-        guard (1...2).contains(node.inputs.count) else {
+        guard (1 ... 2).contains(node.inputs.count) else {
             throw refusal("rmsNorm \(node.output.name) takes x and optionally a gain")
         }
         let x = try operand(node.inputs[0])
@@ -307,7 +309,7 @@ extension MILLowering {
             "reduce_mean", result: mean, dimensions: reduced,
             arguments: [
                 ("axes", emitter.int32VectorConstant([axis], stem: "norm_axes")),
-                ("keep_dims", emitter.boolConstant(true, stem: "keep_dims")), ("x", squared),
+                ("keep_dims", emitter.boolConstant(true, stem: "keep_dims")), ("x", squared)
             ])
         let inverse = emitter.symbols.temporary("\(node.output.name)_inverseRoot")
         let epsilon = try emitter.floatConstant(

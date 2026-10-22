@@ -1,6 +1,8 @@
 import BasaltCore
 import Testing
 
+import struct Foundation.Data
+
 @testable import BasaltFormats
 
 /// The `ggml_type` table, checked entry by entry against the sizes `ggml.h`
@@ -43,7 +45,7 @@ struct GGMLTypeTableTests {
             (21, .iq3_S, 256, 110),
             (22, .iq2_S, 256, 82),
             (23, .iq4_XS, 256, 136),
-            (30, .none(.bfloat16), 1, 2),
+            (30, .none(.bfloat16), 1, 2)
         ]
 
     /// `(tag, elements, bytes)` for every type this build can *measure* but not
@@ -60,7 +62,7 @@ struct GGMLTypeTableTests {
         (26, 1, 4),  // I32
         (27, 1, 8),  // I64
         (28, 1, 8),  // F64
-        (29, 256, 56),  // IQ1_M
+        (29, 256, 56)  // IQ1_M
     ]
 
     // MARK: - The decodable half
@@ -86,8 +88,9 @@ struct GGMLTypeTableTests {
         // multiplier is caught.
         #expect(try scheme.byteCount(forElements: elements * 3) == bytes * 3)
         guard elements > 1 else { return }
-        #expect(throws: EngineError.misalignedTensor(
-            elements: elements * 3 + 1, blockSize: elements)
+        #expect(
+            throws: EngineError.misalignedTensor(
+                elements: elements * 3 + 1, blockSize: elements)
         ) {
             _ = try scheme.byteCount(forElements: elements * 3 + 1)
         }
@@ -165,7 +168,7 @@ struct GGMLTypeTableTests {
         // the file's own offsets cannot be checked and nothing after that tensor
         // can be trusted.
         let known = Set(Self.decodable.map(\.tag)).union(Self.sizedOnly.map(\.tag))
-        for tag in UInt32(0)...64 {
+        for tag in UInt32(0) ... 64 {
             let type = GGMLType(raw: tag)
             #expect(type.rawTag == tag, "tag \(tag) does not report itself")
             if known.contains(tag) {
@@ -177,8 +180,9 @@ struct GGMLTypeTableTests {
                 continue
             }
             #expect(raw == tag)
-            #expect(throws: EngineError.unsupportedQuantisation(
-                "ggml_type \(tag) has no known block size")
+            #expect(
+                throws: EngineError.unsupportedQuantisation(
+                    "ggml_type \(tag) has no known block size")
             ) {
                 _ = try type.quantisation()
             }
@@ -237,5 +241,3 @@ struct GGMLTypeTableTests {
         #expect(descriptor.byteCount == 132)
     }
 }
-
-import struct Foundation.Data

@@ -26,7 +26,7 @@ struct IQuantCodebookTests {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for entry in table {
             let value = entry.littleEndian
-            for lane in 0..<(Element.bitWidth / 8) {
+            for lane in 0 ..< (Element.bitWidth / 8) {
                 hash ^= UInt64(UInt8(truncatingIfNeeded: value >> (lane * 8)))
                 hash &*= 0x0000_0100_0000_01b3
             }
@@ -61,7 +61,7 @@ struct IQuantCodebookTests {
     /// negative lanes even". Asserting the identity says the decoder's
     /// assumption and the data agree, which a digest alone does not.
     @Test func `the sign expansion is the low seven bits plus a parity bit`() {
-        for code in 0..<128 {
+        for code in 0 ..< 128 {
             let parity = UInt8(code.nonzeroBitCount % 2)
             #expect(IQuantCodebook.signExpansion[code] == UInt8(code) | (parity << 7))
         }
@@ -73,7 +73,7 @@ struct IQuantCodebookTests {
     /// other test in this file would still pass.
     @Test func `the non-linear levels rise and are not evenly spaced`() {
         let levels = IQuantCodebook.nonLinearLevels
-        for index in 1..<levels.count {
+        for index in 1 ..< levels.count {
             #expect(levels[index] > levels[index - 1])
         }
         #expect(Int(levels[1]) - Int(levels[0]) != Int(levels[15]) - Int(levels[14]))
@@ -93,7 +93,7 @@ struct IQuantCodebookTests {
         func alphabet<Element: FixedWidthInteger>(_ table: [Element]) -> Set<UInt8> {
             var seen: Set<UInt8> = []
             for entry in table {
-                for lane in 0..<(Element.bitWidth / 8) {
+                for lane in 0 ..< (Element.bitWidth / 8) {
                     seen.insert(UInt8(truncatingIfNeeded: entry.littleEndian >> (lane * 8)))
                 }
             }

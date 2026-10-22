@@ -16,19 +16,19 @@ extension MetalGraphBuilder {
         let weightBuffer: Int
         var weightOffset: UInt32 = 0
         switch scheme {
-        case .none(.float16):
-            let wrapped = try wrap(weights)
-            family = narrow ? .float16Activation : .float16Weights
-            weightBuffer = wrapped.buffer
-            weightOffset = UInt32(wrapped.offset)
-        case .none(.float32):
-            let wrapped = try wrap(weights)
-            family = .float32
-            weightBuffer = wrapped.buffer
-            weightOffset = UInt32(wrapped.offset)
-        default:
-            family = narrow ? .float16Activation : .float16Weights
-            weightBuffer = try unpackedHalf(weights)
+            case .none(.float16):
+                let wrapped = try wrap(weights)
+                family = narrow ? .float16Activation : .float16Weights
+                weightBuffer = wrapped.buffer
+                weightOffset = UInt32(wrapped.offset)
+            case .none(.float32):
+                let wrapped = try wrap(weights)
+                family = .float32
+                weightBuffer = wrapped.buffer
+                weightOffset = UInt32(wrapped.offset)
+            default:
+                family = narrow ? .float16Activation : .float16Weights
+                weightBuffer = try unpackedHalf(weights)
         }
         guard narrow == family.readsHalfActivation else {
             throw refusal(
@@ -70,7 +70,7 @@ extension MetalGraphBuilder {
                 kernel: .fixed(kernel),
                 bindings: [
                     source, MetalGraphStep.Binding(.buffer(weightBuffer), at: 1),
-                    MetalGraphStep.Binding(.buffer(output), at: 2),
+                    MetalGraphStep.Binding(.buffer(output), at: 2)
                 ] + extra,
                 payload: .gemm(
                     GEMMParams(

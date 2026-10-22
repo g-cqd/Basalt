@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltFormats
@@ -49,14 +49,14 @@ struct IQuantCheckpointSweepTests {
         mutating func absorb(_ floats: [Float]) {
             for element in floats {
                 let bits = element.bitPattern
-                for lane in 0..<4 { absorb(UInt8(truncatingIfNeeded: bits >> (lane * 8))) }
+                for lane in 0 ..< 4 { absorb(UInt8(truncatingIfNeeded: bits >> (lane * 8))) }
             }
         }
 
         /// Folds another digest in, most significant byte first — the order
         /// `%016llx` prints and therefore the order the reference was built in.
         mutating func absorb(digest other: UInt64) {
-            for lane in (0..<8).reversed() {
+            for lane in (0 ..< 8).reversed() {
                 absorb(UInt8(truncatingIfNeeded: other >> (lane * 8)))
             }
         }
@@ -76,7 +76,7 @@ struct IQuantCheckpointSweepTests {
         var start = 0
         while start < rowCount {
             let end = min(start + Self.rowsPerChunk, rowCount)
-            let slice = try view.rows(start..<end)
+            let slice = try view.rows(start ..< end)
             var output = MutableTensor(dataType: .float32, shape: slice.shape)
             try BlockDequantiser.dequantise(slice, into: &output)
             digest.absorb(try output.toFloat32Array())
@@ -99,7 +99,7 @@ struct IQuantCheckpointSweepTests {
         (.iq3_S, 49, 0x12ab_e1bd_7ec0_4245),
         (.iq2_S, 143, 0x7e77_2d5a_f118_7be9),
         (.iq4_XS, 3, 0x17a1_812a_8ffd_2824),
-        (.none(.bfloat16), 1, 0x3606_9713_3517_6555),
+        (.none(.bfloat16), 1, 0x3606_9713_3517_6555)
     ]
 
     @Test func `every quantised tensor decodes exactly as llama_cpp decodes it`() throws {

@@ -1,9 +1,9 @@
 import BasaltCore
 import Testing
 
-@testable import BasaltANE
-
 import struct Foundation.Data
+
+@testable import BasaltANE
 
 /// The bridge to the private framework, and the gate in front of it.
 ///
@@ -19,12 +19,12 @@ struct ANERuntimeTests {
         // was found; on hardware that does not, it asserts the refusal carries
         // a reason someone can act on.
         switch ANERuntime.availability {
-        case .available:
-            #expect(ANERuntime.isAvailable)
-        case .frameworkUnavailable(let detail), .interfaceChanged(let detail),
-            .deviceAbsent(let detail):
-            #expect(!detail.isEmpty, "an unavailable backend must say what it checked")
-            #expect(!ANERuntime.isAvailable)
+            case .available:
+                #expect(ANERuntime.isAvailable)
+            case .frameworkUnavailable(let detail), .interfaceChanged(let detail),
+                .deviceAbsent(let detail):
+                #expect(!detail.isEmpty, "an unavailable backend must say what it checked")
+                #expect(!ANERuntime.isAvailable)
         }
     }
 
@@ -57,7 +57,7 @@ struct ANERuntimeTests {
         let program = try MILLowering.lower(
             try GraphFixtures.singleNode(.identity, channels: 64, sequence: 32))
         let model = try ANEModel(program: program)
-        let values = (0..<(64 * 32)).map { Float16($0 % 23) / 4 - 2 }
+        let values = (0 ..< (64 * 32)).map { Float16($0 % 23) / 4 - 2 }
         try model.write(Self.bytes(of: values), toInput: 0)
         try model.evaluate()
         var output = MutableTensor(
@@ -79,7 +79,7 @@ struct ANERuntimeTests {
         let program = try MILLowering.lower(
             try GraphFixtures.singleNode(.relu, channels: 16, sequence: sequence))
         let model = try ANEModel(program: program)
-        let values = (0..<(16 * sequence)).map { Float16($0 % 11) - 5 }
+        let values = (0 ..< (16 * sequence)).map { Float16($0 % 11) - 5 }
         try model.write(Self.bytes(of: values), toInput: 0)
         try model.evaluate()
         var output = MutableTensor(
@@ -111,7 +111,7 @@ struct ANERuntimeTests {
         let program = try MILLowering.lower(
             try GraphFixtures.singleNode(.relu, channels: 16, sequence: 8))
         let model = try ANEModel(program: program)
-        let values = (0..<(16 * 8)).map { Float16($0 % 7) - 3 }
+        let values = (0 ..< (16 * 8)).map { Float16($0 % 7) - 3 }
         try model.write(Self.bytes(of: values), toInput: 0)
         try model.evaluate()
         var output = MutableTensor(
@@ -152,7 +152,7 @@ struct ANERuntimeTests {
                     output: GraphFixtures.value("sum", shape)),
                 GraphNode(
                     operation: .subtract, inputs: ["a", "b"],
-                    output: GraphFixtures.value("difference", shape)),
+                    output: GraphFixtures.value("difference", shape))
             ])
         let program = try MILLowering.lower(graph)
         // Declared `(sum, difference)`, bound `difference` first.

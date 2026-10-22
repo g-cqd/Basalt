@@ -17,19 +17,19 @@ public enum BlockDequantiser {
         let count = view.elementCount
         // Every refusal is settled before a pointer exists, so the unsafe region below cannot throw — typed throws do not survive `withUnsafeBytes`, which is `rethrows` over `any Error`.
         switch scheme {
-        case .none(.float32), .none(.float16), .none(.bfloat16),
-            .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q2_K, .q3_K, .q4_K, .q5_K, .q6_K,
-            .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS:
-            break
-        case .none(let type):
-            throw EngineError.unsupportedQuantisation(
-                "dequantise \(type.rawValue) is not implemented")
-        case .mlxAffine(let bits, _):
-            guard bits > 0, bits <= 8, 32 % bits == 0 else {
-                throw EngineError.unsupportedQuantisation("MLX affine at \(bits) bits")
-            }
-        case .opaque(let name, _, _):
-            throw EngineError.unsupportedQuantisation(name)
+            case .none(.float32), .none(.float16), .none(.bfloat16),
+                .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q2_K, .q3_K, .q4_K, .q5_K, .q6_K,
+                .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS:
+                break
+            case .none(let type):
+                throw EngineError.unsupportedQuantisation(
+                    "dequantise \(type.rawValue) is not implemented")
+            case .mlxAffine(let bits, _):
+                guard bits > 0, bits <= 8, 32 % bits == 0 else {
+                    throw EngineError.unsupportedQuantisation("MLX affine at \(bits) bits")
+                }
+            case .opaque(let name, _, _):
+                throw EngineError.unsupportedQuantisation(name)
         }
 
         // MLX keeps scales/biases in sibling tensors and needs three spans; handled separately so the common path below stays a single walk of one mapping.
@@ -54,38 +54,38 @@ public enum BlockDequantiser {
         view.withRawSpan { source in
             output.withMutableSpan(of: Float.self) { destination in
                 switch scheme {
-                case .none(.float16):
-                    for index in 0..<count {
-                        destination[index] = Float(
-                            unsafe source.unsafeLoadUnaligned(
-                                fromByteOffset: index * 2, as: Float16.self))
-                    }
-                case .none(.bfloat16):
-                    // bf16 is fp32 with the low mantissa dropped, so widening is a shift (no exponent rebiasing) and every value round-trips exactly.
-                    for index in 0..<count {
-                        let bits = unsafe source.unsafeLoadUnaligned(
-                            fromByteOffset: index * 2, as: UInt16.self)
-                        destination[index] = Float(bitPattern: UInt32(UInt16(littleEndian: bits)) << 16)
-                    }
-                case .q4_0: dequantiseQ4_0(source, into: &destination, blocks: count / 32)
-                case .q4_1: dequantiseQ4_1(source, into: &destination, blocks: count / 32)
-                case .q5_0: dequantiseQ5_0(source, into: &destination, blocks: count / 32)
-                case .q5_1: dequantiseQ5_1(source, into: &destination, blocks: count / 32)
-                case .q8_0: dequantiseQ8_0(source, into: &destination, blocks: count / 32)
-                case .q2_K: dequantiseQ2_K(source, into: &destination, blocks: count / 256)
-                case .q3_K: dequantiseQ3_K(source, into: &destination, blocks: count / 256)
-                case .q4_K: dequantiseQ4_K(source, into: &destination, blocks: count / 256)
-                case .q5_K: dequantiseQ5_K(source, into: &destination, blocks: count / 256)
-                case .q6_K: dequantiseQ6_K(source, into: &destination, blocks: count / 256)
-                case .iq2_S: dequantiseIQ2_S(source, into: &destination, blocks: count / 256)
-                case .iq3_XXS: dequantiseIQ3_XXS(source, into: &destination, blocks: count / 256)
-                case .iq3_S: dequantiseIQ3_S(source, into: &destination, blocks: count / 256)
-                case .iq4_XS: dequantiseIQ4_XS(source, into: &destination, blocks: count / 256)
-                default:
-                    for index in 0..<count {
-                        destination[index] = unsafe source.unsafeLoadUnaligned(
-                            fromByteOffset: index * 4, as: Float.self)
-                    }
+                    case .none(.float16):
+                        for index in 0 ..< count {
+                            destination[index] = Float(
+                                unsafe source.unsafeLoadUnaligned(
+                                    fromByteOffset: index * 2, as: Float16.self))
+                        }
+                    case .none(.bfloat16):
+                        // bf16 is fp32 with the low mantissa dropped, so widening is a shift (no exponent rebiasing) and every value round-trips exactly.
+                        for index in 0 ..< count {
+                            let bits = unsafe source.unsafeLoadUnaligned(
+                                fromByteOffset: index * 2, as: UInt16.self)
+                            destination[index] = Float(bitPattern: UInt32(UInt16(littleEndian: bits)) << 16)
+                        }
+                    case .q4_0: dequantiseQ4_0(source, into: &destination, blocks: count / 32)
+                    case .q4_1: dequantiseQ4_1(source, into: &destination, blocks: count / 32)
+                    case .q5_0: dequantiseQ5_0(source, into: &destination, blocks: count / 32)
+                    case .q5_1: dequantiseQ5_1(source, into: &destination, blocks: count / 32)
+                    case .q8_0: dequantiseQ8_0(source, into: &destination, blocks: count / 32)
+                    case .q2_K: dequantiseQ2_K(source, into: &destination, blocks: count / 256)
+                    case .q3_K: dequantiseQ3_K(source, into: &destination, blocks: count / 256)
+                    case .q4_K: dequantiseQ4_K(source, into: &destination, blocks: count / 256)
+                    case .q5_K: dequantiseQ5_K(source, into: &destination, blocks: count / 256)
+                    case .q6_K: dequantiseQ6_K(source, into: &destination, blocks: count / 256)
+                    case .iq2_S: dequantiseIQ2_S(source, into: &destination, blocks: count / 256)
+                    case .iq3_XXS: dequantiseIQ3_XXS(source, into: &destination, blocks: count / 256)
+                    case .iq3_S: dequantiseIQ3_S(source, into: &destination, blocks: count / 256)
+                    case .iq4_XS: dequantiseIQ4_XS(source, into: &destination, blocks: count / 256)
+                    default:
+                        for index in 0 ..< count {
+                            destination[index] = unsafe source.unsafeLoadUnaligned(
+                                fromByteOffset: index * 4, as: Float.self)
+                        }
                 }
             }
         }
@@ -107,11 +107,11 @@ public enum BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
-        for block in 0..<blocks {
+        for block in 0 ..< blocks {
             let base = block * 18
             let scale = half(source, base)
             let out = block * 32
-            for index in 0..<16 {
+            for index in 0 ..< 16 {
                 let packed = byte(source, base + 2 + index)
                 destination[out + index] = Float(Int(packed & 0x0F) - 8) * scale
                 destination[out + 16 + index] = Float(Int(packed >> 4) - 8) * scale
@@ -124,12 +124,12 @@ public enum BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
-        for block in 0..<blocks {
+        for block in 0 ..< blocks {
             let base = block * 20
             let scale = half(source, base)
             let offset = half(source, base + 2)
             let out = block * 32
-            for index in 0..<16 {
+            for index in 0 ..< 16 {
                 let packed = byte(source, base + 4 + index)
                 destination[out + index] = Float(packed & 0x0F) * scale + offset
                 destination[out + 16 + index] = Float(packed >> 4) * scale + offset
@@ -142,12 +142,12 @@ public enum BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
-        for block in 0..<blocks {
+        for block in 0 ..< blocks {
             let base = block * 22
             let scale = half(source, base)
             let plane = unsafe source.unsafeLoadUnaligned(fromByteOffset: base + 2, as: UInt32.self)
             let out = block * 32
-            for index in 0..<16 {
+            for index in 0 ..< 16 {
                 let packed = byte(source, base + 6 + index)
                 let lowBit = Int((plane >> UInt32(index)) & 1) << 4
                 let highBit = Int((plane >> UInt32(index + 16)) & 1) << 4
@@ -164,13 +164,13 @@ public enum BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
-        for block in 0..<blocks {
+        for block in 0 ..< blocks {
             let base = block * 24
             let scale = half(source, base)
             let offset = half(source, base + 2)
             let plane = unsafe source.unsafeLoadUnaligned(fromByteOffset: base + 4, as: UInt32.self)
             let out = block * 32
-            for index in 0..<16 {
+            for index in 0 ..< 16 {
                 let packed = byte(source, base + 8 + index)
                 let lowBit = Int((plane >> UInt32(index)) & 1) << 4
                 let highBit = Int((plane >> UInt32(index + 16)) & 1) << 4
@@ -187,11 +187,11 @@ public enum BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
-        for block in 0..<blocks {
+        for block in 0 ..< blocks {
             let base = block * 34
             let scale = half(source, base)
             let out = block * 32
-            for index in 0..<32 {
+            for index in 0 ..< 32 {
                 let quant = Int8(bitPattern: byte(source, base + 2 + index))
                 destination[out + index] = Float(quant) * scale
             }

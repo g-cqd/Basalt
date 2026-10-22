@@ -21,7 +21,7 @@ extension MetalCompiledGraph {
 
     /// Encodes one step from state already resolved at compile time; the ring state a token decides must already be written into the constant table by `patch(plans:capacity:)` before this runs, or it reads stale state.
     ///
-    /// - Parameter constants: nil for the region's own table, or a chained submission's table holding N sets of every constant that differs per chained step.
+    /// `constants`: nil for the region's own table, or a chained submission's table holding N sets of every constant that differs per chained step.
     func encode(
         _ index: Int, on encoder: any MTLComputeCommandEncoder, residency: Residency,
         using plan: [MetalStepEncoding]? = nil, constants table: (any MTLBuffer)? = nil
@@ -34,9 +34,9 @@ extension MetalCompiledGraph {
         for binding in encoding.bindings {
             let buffer: (any MTLBuffer)?
             switch binding.plane {
-            case .none: buffer = binding.buffer
-            case .keys: buffer = residency.keys
-            case .values: buffer = residency.values
+                case .none: buffer = binding.buffer
+                case .keys: buffer = residency.keys
+                case .values: buffer = residency.values
             }
             guard let buffer else { continue }
             encoder.setBuffer(buffer, offset: 0, index: binding.index)

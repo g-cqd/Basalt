@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 
 /// Builders for tensors in tests, and the tolerances every comparison uses.
 enum TensorFixtures {
@@ -8,7 +8,7 @@ enum TensorFixtures {
         var bytes = Data(capacity: values.count * 4)
         for value in values {
             var pattern = value.bitPattern.littleEndian
-            for _ in 0..<4 {
+            for _ in 0 ..< 4 {
                 bytes.append(UInt8(truncatingIfNeeded: pattern))
                 pattern >>= 8
             }
@@ -24,7 +24,7 @@ enum TensorFixtures {
         var bytes = Data(capacity: values.count * 2)
         for value in values {
             var pattern = Float16(value).bitPattern.littleEndian
-            for _ in 0..<2 {
+            for _ in 0 ..< 2 {
                 bytes.append(UInt8(truncatingIfNeeded: pattern))
                 pattern >>= 8
             }
@@ -42,9 +42,9 @@ enum TensorFixtures {
     /// is simpler than a recorded fixture on disk.
     static func values(count: Int, seed: UInt64, scale: Float = 1) -> [Float] {
         var state = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-        var output = [Float]()
+        var output: [Float] = []
         output.reserveCapacity(count)
-        for _ in 0..<count {
+        for _ in 0 ..< count {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             let unit = Float(state >> 40) / Float(1 << 24)
             output.append((unit * 2 - 1) * scale)

@@ -72,7 +72,7 @@ public struct ANEWeightsBlob: Sendable {
     private static func append<T: FixedWidthInteger & UnsignedInteger>(
         _ value: T, to data: inout Data
     ) {
-        for byte in 0..<MemoryLayout<T>.size {
+        for byte in 0 ..< MemoryLayout<T>.size {
             data.append(UInt8(truncatingIfNeeded: value >> (8 * byte)))
         }
     }

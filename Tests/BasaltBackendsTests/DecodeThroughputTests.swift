@@ -1,6 +1,6 @@
-import Foundation
 import BasaltCore
 import BasaltFormats
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -42,7 +42,7 @@ struct DecodeThroughputTests {
     private static let prompts: [(name: String, tokens: [Int])] = [
         ("repetitive", [284, 284, 284, 284, 284, 284]),
         ("prose", [504, 314, 1401, 322, 260, 1234]),
-        ("mixed", [51, 8421, 279, 1002, 45, 3011]),
+        ("mixed", [51, 8421, 279, 1002, 45, 3011])
     ]
 
     private static let generatedTokens = 24
@@ -65,7 +65,7 @@ struct DecodeThroughputTests {
             store.reset()
             let started = ContinuousClock.now
             _ = try model.forward(
-                tokens: Array(repeating: 5, count: count), positions: Array(0..<count),
+                tokens: Array(repeating: 5, count: count), positions: Array(0 ..< count),
                 cache: store)
             let elapsed = ContinuousClock.now - started
             return Double(elapsed.components.seconds)
@@ -215,11 +215,10 @@ struct DecodeThroughputTests {
         // is the finding, not a formality: a truncated stack is a hopeless
         // proposer and the same weights at a lower bit rate are a good one, and
         // the numbers are two orders of magnitude apart.
-        let pairings:
-            [(name: String, draft: LanguageModel, floor: Double, ceiling: Double)] = [
-                ("first 4 of 30 blocks", prefix, 0, 0.2),
-                ("Q4_0 of the same weights", lowerBitRate, 0.5, 1),
-            ]
+        let pairings: [(name: String, draft: LanguageModel, floor: Double, ceiling: Double)] = [
+            ("first 4 of 30 blocks", prefix, 0, 0.2),
+            ("Q4_0 of the same weights", lowerBitRate, 0.5, 1)
+        ]
 
         print("\n=== Acceptance rate by draft pairing (greedy, k = 4 forced) ===")
         for (name, draft, floor, ceiling) in pairings {
@@ -384,9 +383,9 @@ struct DecodeThroughputTests {
         var totalVariation = 0.0
         var argmaxAgreements = 0
         var compared = 0
-        for index in prompt.count..<sequence.count {
-            let fed = index == prompt.count ? Array(sequence[0..<index]) : [sequence[index - 1]]
-            let positions = index == prompt.count ? Array(0..<index) : [index - 1]
+        for index in prompt.count ..< sequence.count {
+            let fed = index == prompt.count ? Array(sequence[0 ..< index]) : [sequence[index - 1]]
+            let positions = index == prompt.count ? Array(0 ..< index) : [index - 1]
             let exactLogits = try model.logitsOfLastPosition(
                 tokens: fed, positions: positions, cache: reference)
             let approximateLogits = try model.logitsOfLastPosition(
@@ -394,7 +393,7 @@ struct DecodeThroughputTests {
             let left = SamplingPolicy.temperature(1).distribution(from: exactLogits)
             let right = SamplingPolicy.temperature(1).distribution(from: approximateLogits)
             var distance = 0.0
-            for token in 0..<left.count {
+            for token in 0 ..< left.count {
                 distance += Swift.abs(Double(left[token]) - Double(right[token]))
             }
             totalVariation += distance / 2

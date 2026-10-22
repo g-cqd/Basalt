@@ -1,4 +1,5 @@
 import Synchronization
+
 extension MetalKernel {
     /// Buffer index a normalising GEMV's gain row is bound at; plain twins don't declare it.
     static let gemvGainBufferIndex = 7
@@ -13,37 +14,37 @@ extension MetalKernel {
     /// Twin lookup table — a wrong entry decodes correctly into the wrong output rather than failing.
     var normalising: MetalKernel? {
         switch self {
-        case .gemvQ4_0: .gemvQ4_0Normalising
-        case .gemvQ4_1: .gemvQ4_1Normalising
-        case .gemvQ5_0: .gemvQ5_0Normalising
-        case .gemvQ5_1: .gemvQ5_1Normalising
-        case .gemvQ8_0: .gemvQ8_0Normalising
-        case .gemvQ2_K: .gemvQ2_KNormalising
-        case .gemvQ3_K: .gemvQ3_KNormalising
-        case .gemvQ4_K: .gemvQ4_KNormalising
-        case .gemvQ4_KBlock: .gemvQ4_KBlockNormalising
-        case .gemvQ5_K: .gemvQ5_KNormalising
-        case .gemvQ6_K: .gemvQ6_KNormalising
-        case .gemvQ6_KBlock: .gemvQ6_KBlockNormalising
-        case .gemvMLX4: .gemvMLX4Normalising
-        case .gemvMLX4OneRow: .gemvMLX4OneRowNormalising
-        case .gemvMLX8: .gemvMLX8Normalising
-        case .gemvFloat16: .gemvFloat16Normalising
-        case .gemvFloat32: .gemvFloat32Normalising
-        default: nil
+            case .gemvQ4_0: .gemvQ4_0Normalising
+            case .gemvQ4_1: .gemvQ4_1Normalising
+            case .gemvQ5_0: .gemvQ5_0Normalising
+            case .gemvQ5_1: .gemvQ5_1Normalising
+            case .gemvQ8_0: .gemvQ8_0Normalising
+            case .gemvQ2_K: .gemvQ2_KNormalising
+            case .gemvQ3_K: .gemvQ3_KNormalising
+            case .gemvQ4_K: .gemvQ4_KNormalising
+            case .gemvQ4_KBlock: .gemvQ4_KBlockNormalising
+            case .gemvQ5_K: .gemvQ5_KNormalising
+            case .gemvQ6_K: .gemvQ6_KNormalising
+            case .gemvQ6_KBlock: .gemvQ6_KBlockNormalising
+            case .gemvMLX4: .gemvMLX4Normalising
+            case .gemvMLX4OneRow: .gemvMLX4OneRowNormalising
+            case .gemvMLX8: .gemvMLX8Normalising
+            case .gemvFloat16: .gemvFloat16Normalising
+            case .gemvFloat32: .gemvFloat32Normalising
+            default: nil
         }
     }
 
     var normalisingFoldPays: Bool {
         switch self {
-        case .gemvQ4_0, .gemvQ4_1, .gemvQ5_0, .gemvQ5_1, .gemvQ4_K,
-            .gemvQ5_K, .gemvMLX4, .gemvMLX4OneRow:
-            false
-        // The refusal was priced against the per-unit kernel; the super-block
-        // form changed the trade, so the question is put to a compiled region
-        // through this knob rather than settled by the old number.
-        case .gemvQ4_KBlock: Self.q4KBlockFoldPays.withLock { $0 }
-        default: true
+            case .gemvQ4_0, .gemvQ4_1, .gemvQ5_0, .gemvQ5_1, .gemvQ4_K,
+                .gemvQ5_K, .gemvMLX4, .gemvMLX4OneRow:
+                false
+            // The refusal was priced against the per-unit kernel; the super-block
+            // form changed the trade, so the question is put to a compiled region
+            // through this knob rather than settled by the old number.
+            case .gemvQ4_KBlock: Self.q4KBlockFoldPays.withLock { $0 }
+            default: true
         }
     }
 
@@ -63,14 +64,14 @@ extension MetalKernel {
     /// Staged twin lookup table — a wrong entry decodes into the wrong output rather than failing.
     var stagedNormalising: MetalKernel? {
         switch self {
-        case .gemvQ4_0Normalising: .gemvQ4_0Staged
-        case .gemvQ4_1Normalising: .gemvQ4_1Staged
-        case .gemvQ5_0Normalising: .gemvQ5_0Staged
-        case .gemvQ5_1Normalising: .gemvQ5_1Staged
-        case .gemvQ4_KNormalising: .gemvQ4_KStaged
-        case .gemvQ5_KNormalising: .gemvQ5_KStaged
-        case .gemvQ6_KNormalising: .gemvQ6_KStaged
-        default: nil
+            case .gemvQ4_0Normalising: .gemvQ4_0Staged
+            case .gemvQ4_1Normalising: .gemvQ4_1Staged
+            case .gemvQ5_0Normalising: .gemvQ5_0Staged
+            case .gemvQ5_1Normalising: .gemvQ5_1Staged
+            case .gemvQ4_KNormalising: .gemvQ4_KStaged
+            case .gemvQ5_KNormalising: .gemvQ5_KStaged
+            case .gemvQ6_KNormalising: .gemvQ6_KStaged
+            default: nil
         }
     }
 

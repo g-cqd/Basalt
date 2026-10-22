@@ -68,7 +68,7 @@ struct HuggingFaceTokenizerTests {
 
         for (tonos, oxia) in [
             ("\u{03AF}", "\u{1F77}"), ("\u{03AC}", "\u{1F71}"), ("\u{03CC}", "\u{1F79}"),
-            ("\u{03AD}", "\u{1F73}"), ("\u{03AE}", "\u{1F75}"), ("\u{03CD}", "\u{1F7B}"),
+            ("\u{03AD}", "\u{1F73}"), ("\u{03AE}", "\u{1F75}"), ("\u{03CD}", "\u{1F7B}")
         ] {
             let first = try #require(tokenizer.identifier(for: tonos))
             let second = try #require(tokenizer.identifier(for: oxia))
@@ -83,7 +83,7 @@ struct HuggingFaceTokenizerTests {
 
     @Test(arguments: [
         (sidecar: String?(nil), expected: "from-json"),
-        (sidecar: "from-sidecar", expected: "from-sidecar"),
+        (sidecar: "from-sidecar", expected: "from-sidecar")
     ])
     func `a sidecar jinja file wins over the template embedded in JSON`(
         sidecar: String?, expected: String
@@ -167,7 +167,7 @@ struct HuggingFaceTokenizerTests {
 
     @Test(arguments: [
         (decoder: #"{"type": "WordPiece"}"#, reported: "WordPiece"),
-        (decoder: #"{"type": "Sequence", "decoders": [{"type": "Fuse"}]}"#, reported: "Sequence+Fuse"),
+        (decoder: #"{"type": "Sequence", "decoders": [{"type": "Fuse"}]}"#, reported: "Sequence+Fuse")
     ])
     func `a decoder naming neither byte scheme is refused rather than guessed`(
         decoder: String, reported: String
@@ -185,8 +185,9 @@ struct HuggingFaceTokenizerTests {
                 {"type": "Replace", "pattern": {"String": "▁"}, "content": " "},
                 {"type": "ByteFallback"}, {"type": "Fuse"}]}
             """#
-        #expect(try ModelTokenizer.pieceEncoding(ofDecoder: try Self.configuration(decoder))
-            == .sentencePiece)
+        #expect(
+            try ModelTokenizer.pieceEncoding(ofDecoder: try Self.configuration(decoder))
+                == .sentencePiece)
     }
 
     // MARK: - Helpers

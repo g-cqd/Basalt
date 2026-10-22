@@ -1,10 +1,10 @@
 import BasaltBackends
 import BasaltCore
 import Foundation
+import Metal
 import Testing
 
 @testable import BasaltMetal
-import Metal
 
 /// The one-dispatch attention a prompt chunk runs, against the same chunk run
 /// one operation at a time through ``ReferenceBackend``.
@@ -50,9 +50,9 @@ struct MetalFlashAttentionTests {
         let vocabulary: Int
     }
 
-    /// - Parameter widths: every chunk width a region is compiled for. A width
-    ///   with no region falls back to the per-operation path and would test
-    ///   nothing, so the caller feeds exactly these.
+    /// `widths`: every chunk width a region is compiled for. A width
+    /// with no region falls back to the per-operation path and would test
+    /// nothing, so the caller feeds exactly these.
     private func pair(
         backend: MetalBackend, heads: Int, keyValueHeads: Int, headDimension: Int,
         layers: Int = 2, feedForward: Int = 14, capacity: Int,
@@ -109,11 +109,12 @@ struct MetalFlashAttentionTests {
         var worst: Float = 0
         var position = 0
         for width in chunks {
-            let tokens = (0..<width).map { _ -> Int in
-                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-                return Int(state >> 40) % pair.vocabulary
-            }
-            let positions = Array(position..<(position + width))
+            let tokens = (0 ..< width)
+                .map { _ -> Int in
+                    state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                    return Int(state >> 40) % pair.vocabulary
+                }
+            let positions = Array(position ..< (position + width))
             position += width
             let expected = try pair.reference.logitsOfLastPosition(
                 tokens: tokens, positions: positions, cache: pair.hostCache)
@@ -273,7 +274,8 @@ struct MetalFlashAttentionTests {
         #expect(
             !FlashAttentionLayout(
                 headDimension: 136, elementBytes: TensorDataType.float32.byteWidth
-            ).accumulatesInRegisters)
+            )
+            .accumulatesInRegisters)
         guard
             let pair = try await pair(
                 backend: backend, heads: 2, keyValueHeads: 1, headDimension: 136, capacity: 48,
@@ -352,7 +354,8 @@ struct MetalFlashAttentionTests {
             FlashAttentionLayout(
                 headDimension: headDimension,
                 elementBytes: TensorDataType.float32.byteWidth
-            ).fits(within: limit)
+            )
+            .fits(within: limit)
         }
         #expect(admitted.contains(64), "the measured model's head is refused")
         #expect(admitted.contains(128), "the commonest head is refused")
@@ -455,7 +458,8 @@ struct MetalFlashAttentionTests {
             architecture: fixture.architecture, capacity: 16, storage: .none(.float16),
             budgetBytes: 1 << 24)
         let cache = try MetalKeyValueCache(shape: shape, on: backend)
-        let addressed = shape.layerCount * shape.keyValueHeadCount * shape.capacity
+        let addressed =
+            shape.layerCount * shape.keyValueHeadCount * shape.capacity
             * shape.headDimension
         let element = TensorDataType.float16.byteWidth
         // A whole block's width past the last slot a block may start at, less

@@ -44,7 +44,7 @@ public struct ByteReader: Sendable {
         }
         let start = base + offset
         offset += count
-        return start..<(start + count)
+        return start ..< (start + count)
     }
 
     /// Reads one byte.
@@ -59,7 +59,7 @@ public struct ByteReader: Sendable {
         let width = MemoryLayout<T>.size
         let range = try take(width)
         var value: T = 0
-        for index in 0..<width {
+        for index in 0 ..< width {
             value |= T(truncatingIfNeeded: UInt64(bytes[range.lowerBound + index])) &<< (8 * index)
         }
         return value

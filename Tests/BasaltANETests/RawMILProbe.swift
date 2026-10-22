@@ -1,8 +1,8 @@
 import BasaltCore
 
-@testable import BasaltANE
-
 import struct Foundation.Data
+
+@testable import BasaltANE
 
 /// Compiles raw MIL text on the accelerator, so that a spelling can be
 /// established before anything is written to emit it.
@@ -156,7 +156,7 @@ struct RawMILProbe {
 
     /// Deterministic, bounded, exactly fp16-representable activations.
     static func ramp(_ count: Int) -> [Float] {
-        (0..<count).map { Float(($0 &* 7 &+ 3) % 17 - 8) / 4 }
+        (0 ..< count).map { Float(($0 &* 7 &+ 3) % 17 - 8) / 4 }
     }
 
     /// fp16 bytes, little-endian, without reinterpreting any storage.

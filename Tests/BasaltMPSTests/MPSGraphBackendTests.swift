@@ -18,10 +18,10 @@ import Testing
 struct MPSGraphBackendTests {
     @Test func `probing answers rather than trapping, whatever this machine has`() {
         switch MPSGraphBackend.probe(calibration: .appleM1) {
-        case .available(let backend):
-            #expect(backend.identifier == MPSGraphBackend.backendIdentifier)
-        case .unavailable(let reason):
-            #expect(!reason.isEmpty, "an unavailable backend must say what it checked")
+            case .available(let backend):
+                #expect(backend.identifier == MPSGraphBackend.backendIdentifier)
+            case .unavailable(let reason):
+                #expect(!reason.isEmpty, "an unavailable backend must say what it checked")
         }
     }
 
@@ -38,8 +38,9 @@ struct MPSGraphBackendTests {
         // with a reason instead.
         let supported = MPSGraphPlacement.isSupported
         if !supported {
-            guard case .unavailable(let reason) = MPSGraphBackend.probe(
-                placement: .gpu, calibration: .appleM1)
+            guard
+                case .unavailable(let reason) = MPSGraphBackend.probe(
+                    placement: .gpu, calibration: .appleM1)
             else {
                 Issue.record("a placement was accepted with no property to write it to")
                 return
@@ -138,7 +139,7 @@ struct MPSGraphBackendTests {
         guard let backend = MPSFixtures.graphBackend() else { return }
         let inner = 4095
         var ones = Data(capacity: inner * 2)
-        for _ in 0..<inner {
+        for _ in 0 ..< inner {
             let pattern = Float16(1).bitPattern
             ones.append(UInt8(truncatingIfNeeded: pattern))
             ones.append(UInt8(truncatingIfNeeded: pattern >> 8))
@@ -190,7 +191,7 @@ struct MPSGraphBackendTests {
             // one nobody can pass a mixed list to.
             OperationDescriptor(
                 kind: .gemm, rows: 4, columns: 32, inner: 64, activationType: .float16,
-                weightQuantisation: .q4_K),
+                weightQuantisation: .q4_K)
         ]
         try await backend.prewarm(shapes)
         #expect(backend.executables.count == 2)

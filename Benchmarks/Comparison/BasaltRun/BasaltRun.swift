@@ -95,10 +95,10 @@ struct BasaltRun {
         var candidates: [any ProbeableBackend.Type] = []
         for name in arguments.backends.split(separator: ",") {
             switch name.trimmingCharacters(in: .whitespaces).lowercased() {
-            case "metal": candidates.append(MetalBackend.self)
-            case "reference", "cpu": candidates.append(ReferenceBackend.self)
-            case "sme": candidates.append(SMEBackend.self)
-            default: throw Failure("unknown backend \(name)")
+                case "metal": candidates.append(MetalBackend.self)
+                case "reference", "cpu": candidates.append(ReferenceBackend.self)
+                case "sme": candidates.append(SMEBackend.self)
+                default: throw Failure("unknown backend \(name)")
             }
         }
         // `ReferenceBackend` is the only backend that implements all seven
@@ -208,8 +208,8 @@ struct BasaltRun {
             let warmCache = try makeCache()
             let width = min(prefillChunk, promptTokens.count)
             _ = try? prepared.logitsOfLastPosition(
-                tokens: Array(promptTokens[0..<width]),
-                positions: Array(0..<width), cache: warmCache)
+                tokens: Array(promptTokens[0 ..< width]),
+                positions: Array(0 ..< width), cache: warmCache)
             _ = try? prepared.logitsOfLastPosition(
                 tokens: [promptTokens[0]], positions: [width], cache: warmCache)
         }
@@ -235,8 +235,8 @@ struct BasaltRun {
             var headSeconds = 0.0
             while covered < promptTokens.count {
                 let end = min(covered + prefillChunk, promptTokens.count)
-                let tokens = Array(promptTokens[covered..<end])
-                let positions = Array(covered..<end)
+                let tokens = Array(promptTokens[covered ..< end])
+                let positions = Array(covered ..< end)
                 if end == promptTokens.count, tokens.count > 1,
                     let prefill = prepared.compiledPrefills[tokens.count],
                     prefill.accepts(scratchCache)
@@ -247,7 +247,7 @@ struct BasaltRun {
                     statesSeconds += seconds(ContinuousClock.now - statesStart)
                     let headStart = ContinuousClock.now
                     let last = try normalised.view(named: "normalised")
-                        .rows((tokens.count - 1)..<tokens.count)
+                        .rows((tokens.count - 1) ..< tokens.count)
                     _ = try prepared.project(last, scratch: nil)
                     headSeconds += seconds(ContinuousClock.now - headStart)
                 } else {
@@ -328,12 +328,12 @@ struct BasaltRun {
         // that looks complete has to be asked whether it was.
         let finish: String
         switch stream.outcome.reason {
-        case .stopToken(let token): finish = "stop_token:\(token)"
-        case .stopSequence: finish = "stop_sequence"
-        case .budgetReached: finish = "budget_reached"
-        case .constraintSatisfied: finish = "constraint_satisfied"
-        case .cancelled: finish = "cancelled"
-        case nil: finish = "unterminated"
+            case .stopToken(let token): finish = "stop_token:\(token)"
+            case .stopSequence: finish = "stop_sequence"
+            case .budgetReached: finish = "budget_reached"
+            case .constraintSatisfied: finish = "constraint_satisfied"
+            case .cancelled: finish = "cancelled"
+            case nil: finish = "unterminated"
         }
 
         // MARK: Host profile
@@ -352,7 +352,8 @@ struct BasaltRun {
                     generation: SubmissionCost(of: decoder).since(costBefore), token: last,
                     firstPosition: firstPosition, iterations: arguments.profileHost)
             } else {
-                let note = "host profile skipped: \(room) spare positions, "
+                let note =
+                    "host profile skipped: \(room) spare positions, "
                     + "needs \(arguments.profileHost)\n"
                 FileHandle.standardError.write(Data(note.utf8))
             }
@@ -386,7 +387,8 @@ struct BasaltRun {
         let prefillDeviceSeconds = prepared.compiledPrefills.values
             .reduce(0.0) { $0 + $1.averageDeviceSeconds }
         let promptBytes = Array(promptText.utf8).count
-        let rejectedPairs = rejected
+        let rejectedPairs =
+            rejected
             .map { "\(JSON.escape($0.key.description)):\(JSON.escape($0.value))" }
             .sorted()
             .joined(separator: ",")

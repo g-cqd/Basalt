@@ -18,9 +18,9 @@ public enum ExecutionDomain: Sendable, Hashable, Codable {
 
     public var maximumUsefulConcurrency: Int {
         switch self {
-        case .perCore(let coreCount): coreCount
-        case .perCluster(let clusterCount, let unitsPerCluster): clusterCount * unitsPerCluster
-        case .perDevice: 1
+            case .perCore(let coreCount): coreCount
+            case .perCluster(let clusterCount, let unitsPerCluster): clusterCount * unitsPerCluster
+            case .perDevice: 1
         }
     }
 }

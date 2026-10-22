@@ -32,7 +32,7 @@ enum FusedBlock {
         }
         func weight(_ name: String, _ count: Int, seed: Int) throws -> TensorView {
             var bytes = Data(capacity: count * 2)
-            for index in 0..<count {
+            for index in 0 ..< count {
                 let value = Float16(Double((index &* 7 &+ seed &* 13) % 9 - 4) / 8)
                 bytes.append(UInt8(truncatingIfNeeded: value.bitPattern))
                 bytes.append(UInt8(truncatingIfNeeded: value.bitPattern >> 8))
@@ -48,7 +48,7 @@ enum FusedBlock {
                 "ffn_norm.weight": try weight("ffn_norm.weight", channels, seed: 1),
                 "ffn_gate.weight": try weight("ffn_gate.weight", hidden * channels, seed: 2),
                 "ffn_up.weight": try weight("ffn_up.weight", hidden * channels, seed: 3),
-                "ffn_down.weight": try weight("ffn_down.weight", channels * hidden, seed: 4),
+                "ffn_down.weight": try weight("ffn_down.weight", channels * hidden, seed: 4)
             ],
             nodes: [
                 GraphNode(
@@ -68,7 +68,7 @@ enum FusedBlock {
                     operation: .matmul, inputs: ["gated", "ffn_down.weight"],
                     output: value("down", wide)),
                 GraphNode(
-                    operation: .add, inputs: ["x", "down"], output: value("block_out", wide)),
+                    operation: .add, inputs: ["x", "down"], output: value("block_out", wide))
             ])
     }
 }
@@ -124,26 +124,27 @@ private func benchmarkFusedBlock(
                 .wallClock,
                 .custom("GFLOP/s", polarity: .prefersLarger, useScalingFactor: false),
                 .custom("GFLOP/J", polarity: .prefersLarger, useScalingFactor: false),
-                .custom("resident weight MiB", polarity: .prefersSmaller, useScalingFactor: false),
+                .custom("resident weight MiB", polarity: .prefersSmaller, useScalingFactor: false)
             ],
             warmupIterations: 0, scalingFactor: .one, maxDuration: .seconds(20),
             maxIterations: 1)
     ) { benchmark in
         benchmark.stopMeasurement()
-        guard let graph = try? FusedBlock.graph(
-            channels: channels, hidden: hidden, sequence: sequence),
+        guard
+            let graph = try? FusedBlock.graph(
+                channels: channels, hidden: hidden, sequence: sequence),
             let compiled = try? await backend.compile(graph),
             let shape = try? TensorShape([sequence, 1, channels, 1])
         else { return }
         var input = MutableTensor(dataType: .float16, shape: shape)
         input.withMutableSpan(of: Float16.self) { values in
-            for index in 0..<values.count { values[index] = Float16(index % 9) / 4 - 1 }
+            for index in 0 ..< values.count { values[index] = Float16(index % 9) / 4 - 1 }
         }
         guard let view = try? input.view() else { return }
         var outputs = ["block_out": MutableTensor(dataType: .float16, shape: shape)]
         // Warm up outside the window: the first evaluate faults in the resident
         // weights and would be reported as the steady-state rate.
-        for _ in 0..<20 { try? compiled.execute(inputs: ["x": view], outputs: &outputs) }
+        for _ in 0 ..< 20 { try? compiled.execute(inputs: ["x": view], outputs: &outputs) }
 
         benchmark.startMeasurement()
         var iterations = 0
@@ -184,15 +185,16 @@ private func benchmarkReferenceBlock(
             metrics: [
                 .wallClock,
                 .custom("GFLOP/s", polarity: .prefersLarger, useScalingFactor: false),
-                .custom("GFLOP/J", polarity: .prefersLarger, useScalingFactor: false),
+                .custom("GFLOP/J", polarity: .prefersLarger, useScalingFactor: false)
             ],
             warmupIterations: 0, scalingFactor: .one, maxDuration: .seconds(120),
             maxIterations: 1)
     ) { benchmark in
         benchmark.stopMeasurement()
         let sut = ReferenceBackend()
-        guard let activations = try? BenchmarkFixtures.tensor(
-            shape: [channels, sequence], scheme: .none(.float32), seed: 1),
+        guard
+            let activations = try? BenchmarkFixtures.tensor(
+                shape: [channels, sequence], scheme: .none(.float32), seed: 1),
             let gate = try? BenchmarkFixtures.tensor(
                 shape: [channels, hidden], scheme: .none(.float16), seed: 2),
             let down = try? BenchmarkFixtures.tensor(
@@ -213,7 +215,8 @@ private func benchmarkReferenceBlock(
             try? sut.matrixMultiply(gateRequest, into: &innerBuffer)
             try? sut.matrixMultiply(gateRequest, into: &innerBuffer)
             if let gated = try? innerBuffer.view(),
-                let downRequest = try? MatrixMultiplyRequest(input: gated, weights: down) {
+                let downRequest = try? MatrixMultiplyRequest(input: gated, weights: down)
+            {
                 try? sut.matrixMultiply(downRequest, into: &wideBuffer)
             }
             iterations = 1
@@ -264,7 +267,7 @@ extension Double {
     /// Rounds for display, so a pasted calibration entry is not fifteen digits.
     func rounded(to places: Int) -> Double {
         var scale = 1.0
-        for _ in 0..<places { scale *= 10 }
+        for _ in 0 ..< places { scale *= 10 }
         return (self * scale).rounded() / scale
     }
 }

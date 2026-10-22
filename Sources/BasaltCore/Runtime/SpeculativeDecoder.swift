@@ -58,11 +58,11 @@ public struct SpeculativeDecoder: Sendable {
             var draftDistributions: [[Float]] = []
             if length > 0 {
                 let drafting = ContinuousClock.now
-                for _ in 0..<length {
+                for _ in 0 ..< length {
                     let fed = tokens.count + proposals.count
-                    let pending = Array((tokens + proposals)[draftCovered..<fed])
+                    let pending = Array((tokens + proposals)[draftCovered ..< fed])
                     let logits = try draft.logitsOfLastPosition(
-                        tokens: pending, positions: Array(draftCovered..<fed), cache: draftCache)
+                        tokens: pending, positions: Array(draftCovered ..< fed), cache: draftCache)
                     draftCovered = fed
                     let distribution = policy.distribution(from: logits)
                     proposals.append(SamplingPolicy.draw(from: distribution, using: &generator))
@@ -75,10 +75,12 @@ public struct SpeculativeDecoder: Sendable {
             let verifying = ContinuousClock.now
             let candidates = tokens + proposals
             let scored = Array(candidates[targetCovered...])
-            let rows = try target.forward(
-                tokens: scored, positions: Array(targetCovered..<candidates.count),
-                cache: targetCache
-            ).toFloat32Array()
+            let rows =
+                try target.forward(
+                    tokens: scored, positions: Array(targetCovered ..< candidates.count),
+                    cache: targetCache
+                )
+                .toFloat32Array()
             statistics.targetSeconds += (ContinuousClock.now - verifying).seconds
             statistics.targetForwardCount += 1
             statistics.verifiedPositionCount += scored.count
@@ -90,20 +92,20 @@ public struct SpeculativeDecoder: Sendable {
             func distribution(judging index: Int) -> [Float] {
                 let row = firstJudged + index
                 return policy.distribution(
-                    from: Array(rows[(row * vocabulary)..<((row + 1) * vocabulary)]))
+                    from: Array(rows[(row * vocabulary) ..< ((row + 1) * vocabulary)]))
             }
 
             var accepted = 0
             var replacement: Int?
-            for index in 0..<proposals.count {
+            for index in 0 ..< proposals.count {
                 let verdict = verifySpeculativeProposal(
                     proposals[index], draft: draftDistributions[index],
                     target: distribution(judging: index), using: &generator)
                 switch verdict {
-                case .accepted:
-                    accepted += 1
-                case .rejected(let token):
-                    replacement = token
+                    case .accepted:
+                        accepted += 1
+                    case .rejected(let token):
+                        replacement = token
                 }
                 if replacement != nil { break }
             }
@@ -113,7 +115,8 @@ public struct SpeculativeDecoder: Sendable {
 
             // The bonus token: when every proposal survives, the verify pass already scored the position after it, so a token arrives free — a round never emits fewer tokens than plain decode.
             let extra =
-                replacement ?? SamplingPolicy.draw(
+                replacement
+                ?? SamplingPolicy.draw(
                     from: distribution(judging: proposals.count), using: &generator)
             let round = Array(proposals.prefix(accepted)) + [extra]
 
@@ -150,7 +153,7 @@ public struct SpeculativeDecoder: Sendable {
     ) throws(EngineError) {
         let evicted = cache.evictedCount(ofLayer: 0)
         let resident = Swift.max(absolute - evicted, 0)
-        for layer in 0..<layers where resident < cache.length(ofLayer: layer) {
+        for layer in 0 ..< layers where resident < cache.length(ofLayer: layer) {
             try cache.truncate(toLength: resident, layer: layer)
         }
     }

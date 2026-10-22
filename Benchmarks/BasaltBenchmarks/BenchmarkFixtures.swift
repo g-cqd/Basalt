@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 
 /// Operands for the kernel benchmarks.
 ///
@@ -42,7 +42,7 @@ enum BenchmarkFixtures {
     private static func pattern(count: Int, seed: UInt64) -> Data {
         var state = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
         var bytes = Data(count: count)
-        for index in 0..<count {
+        for index in 0 ..< count {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             bytes[index] = UInt8(truncatingIfNeeded: state >> 33) & 0x3F
         }

@@ -47,16 +47,16 @@ struct MetalSamplingTests {
         var generator = SeededGenerator(seed: seed)
         var values = MutableTensor(
             dataType: type, shape: try TensorShape(shape))
-        let numbers = (0..<count).map { _ in Float(generator.uniform() * 4 - 2) }
+        let numbers = (0 ..< count).map { _ in Float(generator.uniform() * 4 - 2) }
         switch type {
-        case .float16:
-            values.withMutableSpan(of: Float16.self) { span in
-                for index in 0..<count { span[index] = Float16(numbers[index]) }
-            }
-        default:
-            values.withMutableSpan(of: Float.self) { span in
-                for index in 0..<count { span[index] = numbers[index] }
-            }
+            case .float16:
+                values.withMutableSpan(of: Float16.self) { span in
+                    for index in 0 ..< count { span[index] = Float16(numbers[index]) }
+                }
+            default:
+                values.withMutableSpan(of: Float.self) { span in
+                    for index in 0 ..< count { span[index] = numbers[index] }
+                }
         }
         let descriptor = try TensorDescriptor(
             name: "token_embd.weight", shape: try TensorShape(shape), quantisation: scheme,
@@ -69,9 +69,10 @@ struct MetalSamplingTests {
     /// - Complexity: O(`count`).
     private func row(count: Int, seed: UInt64, magnitude: Float = 40) -> [Float] {
         var generator = SeededGenerator(seed: seed)
-        return (0..<count).map { _ in
-            Float(generator.uniform() * 2 - 1) * magnitude
-        }
+        return (0 ..< count)
+            .map { _ in
+                Float(generator.uniform() * 2 - 1) * magnitude
+            }
     }
 
     @Test(
@@ -79,7 +80,7 @@ struct MetalSamplingTests {
         arguments: [1, 2, 3, 4, 5, 7, 31, 32, 33, 255, 256, 257, 1024, 49152])
     func matchesHost(count: Int) throws {
         guard let backend = MetalFixtures.backend() else { return }
-        for seed in UInt64(0)..<4 {
+        for seed in UInt64(0) ..< 4 {
             let values = row(count: count, seed: seed &* 977 &+ UInt64(count))
             #expect(try backend.argmax(of: values) == SamplingPolicy.argmax(values))
         }
@@ -179,7 +180,7 @@ struct MetalSamplingTests {
             QuantisationScheme.q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q4_K, .q5_K, .q6_K,
             .mlxAffine(bits: 4, groupSize: 32), .mlxAffine(bits: 4, groupSize: 64),
             .mlxAffine(bits: 8, groupSize: 32), .mlxAffine(bits: 8, groupSize: 64),
-            .none(.float16), .none(.float32),
+            .none(.float16), .none(.float32)
         ])
     func gathersLikeTheHost(scheme: QuantisationScheme) throws {
         guard let backend = MetalFixtures.backend() else { return }
@@ -212,7 +213,7 @@ struct MetalSamplingTests {
         let rows = 9
         let table = try MetalFixtures.misalignedTensor(
             shape: [width, rows], scheme: .q8_0, seed: 99)
-        for token in 0..<rows {
+        for token in 0 ..< rows {
             var hidden = MutableTensor(dataType: .float32, shape: try TensorShape([width, 1]))
             var scratch = MutableTensor(dataType: .float32, shape: try TensorShape([width]))
             try LanguageModel.gather(

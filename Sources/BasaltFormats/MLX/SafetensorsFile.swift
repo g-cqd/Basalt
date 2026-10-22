@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 
 /// Header: little-endian UInt64 length, then that many bytes of JSON (each tensor mapped to a dtype/shape/`[start,end)` byte range relative to the data section), then data; the format states no alignment rule. Shapes are outermost-first, reversed here to the engine's innermost-first convention.
 struct SafetensorsFile: Sendable {
@@ -96,7 +96,7 @@ struct SafetensorsFile: Sendable {
         defer { try? handle.close() }
         guard let head = try? handle.read(upToCount: 9), head.count == 9 else { return false }
         var length: UInt64 = 0
-        for index in 0..<8 {
+        for index in 0 ..< 8 {
             length |= UInt64(head[head.startIndex + index]) &<< (8 * index)
         }
         guard length > 0, length <= UInt64(maximumHeaderBytes) else { return false }
@@ -105,13 +105,13 @@ struct SafetensorsFile: Sendable {
 
     static func dataType(for dtype: String) -> TensorDataType? {
         switch dtype {
-        case "F32": .float32
-        case "F16": .float16
-        case "BF16": .bfloat16
-        case "I32": .int32
-        case "I8": .int8
-        case "U8", "BOOL": .uint8
-        default: nil
+            case "F32": .float32
+            case "F16": .float16
+            case "BF16": .bfloat16
+            case "I32": .int32
+            case "I8": .int8
+            case "U8", "BOOL": .uint8
+            default: nil
         }
     }
 }

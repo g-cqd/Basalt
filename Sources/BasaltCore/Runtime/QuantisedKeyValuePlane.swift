@@ -25,8 +25,8 @@ struct QuantisedKeyValuePlane: Sendable {
     func scaleShape(_ plane: KeyValuePlane) throws(EngineError) -> TensorShape {
         let outer = [shape.keyValueHeadCount, shape.layerCount]
         return switch plane {
-        case .keys: try TensorShape([groupsPerHead, shape.capacity] + outer)
-        case .values: try TensorShape([shape.capacity, groupsPerHead] + outer)
+            case .keys: try TensorShape([groupsPerHead, shape.capacity] + outer)
+            case .values: try TensorShape([shape.capacity, groupsPerHead] + outer)
         }
     }
 
@@ -35,8 +35,8 @@ struct QuantisedKeyValuePlane: Sendable {
         _ plane: KeyValuePlane, base: Int, slot: Int, element: Int
     ) -> Int {
         switch plane {
-        case .keys: (base * shape.capacity + slot) * shape.headDimension + element
-        case .values: (base * shape.headDimension + element) * shape.capacity + slot
+            case .keys: (base * shape.capacity + slot) * shape.headDimension + element
+            case .values: (base * shape.headDimension + element) * shape.capacity + slot
         }
     }
 
@@ -44,8 +44,8 @@ struct QuantisedKeyValuePlane: Sendable {
         _ plane: KeyValuePlane, base: Int, slot: Int, group: Int
     ) -> Int {
         switch plane {
-        case .keys: (base * shape.capacity + slot) * groupsPerHead + group
-        case .values: (base * groupsPerHead + group) * shape.capacity + slot
+            case .keys: (base * shape.capacity + slot) * groupsPerHead + group
+            case .values: (base * groupsPerHead + group) * shape.capacity + slot
         }
     }
 
@@ -60,15 +60,15 @@ struct QuantisedKeyValuePlane: Sendable {
         let width = heads * dimension
         data.withMutableSpan(of: Int8.self) { destination in
             scales.withMutableSpan(of: Float16.self) { scaleOut in
-                for token in 0..<tokenCount {
+                for token in 0 ..< tokenCount {
                     let slot = (startSlot + token) % capacity
-                    for head in 0..<heads {
+                    for head in 0 ..< heads {
                         let base = layer * heads + head
                         let row = token * width + head * dimension
-                        for group in 0..<groupsPerHead {
+                        for group in 0 ..< groupsPerHead {
                             let first = group * groupSize
                             var magnitude: Float = 0
-                            for offset in 0..<groupSize {
+                            for offset in 0 ..< groupSize {
                                 magnitude = Swift.max(
                                     magnitude, Swift.abs(source[row + first + offset]))
                             }
@@ -79,7 +79,7 @@ struct QuantisedKeyValuePlane: Sendable {
                             let reciprocal = scale > 0 ? 1 / scale : 0
                             scaleOut[scaleIndex(plane, base: base, slot: slot, group: group)] =
                                 stored
-                            for offset in 0..<groupSize {
+                            for offset in 0 ..< groupSize {
                                 let element = first + offset
                                 let code = (source[row + element] * reciprocal)
                                     .rounded(.toNearestOrAwayFromZero)
@@ -107,9 +107,9 @@ struct QuantisedKeyValuePlane: Sendable {
         data.withSpan(of: Int8.self) { source in
             scales.withSpan(of: Float16.self) { scaleIn in
                 destination.withMutableSpan(of: Float.self) { out in
-                    for position in 0..<length {
+                    for position in 0 ..< length {
                         let slot = (start + position) % capacity
-                        for element in 0..<dimension {
+                        for element in 0 ..< dimension {
                             let scale = Float(
                                 scaleIn[
                                     scaleIndex(
@@ -119,8 +119,8 @@ struct QuantisedKeyValuePlane: Sendable {
                                 source[dataIndex(plane, base: base, slot: slot, element: element)])
                             let to =
                                 switch plane {
-                                case .keys: position * dimension + element
-                                case .values: element * length + position
+                                    case .keys: position * dimension + element
+                                    case .values: element * length + position
                                 }
                             out[to] = code * scale
                         }

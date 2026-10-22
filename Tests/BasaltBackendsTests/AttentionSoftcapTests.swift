@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -63,7 +63,7 @@ struct AttentionSoftcapTests {
         let misordered = scores.map { squash($0, cap: cap) * scale }
         let wrongTotal = misordered.reduce(0) { $0 + Foundation.expf($1) }
 
-        for index in 0..<4 {
+        for index in 0 ..< 4 {
             #expect(
                 Tolerance.agree(
                     observed[index], Foundation.expf(capped[index]) / total, relative: 1e-5),
@@ -85,16 +85,18 @@ struct AttentionSoftcapTests {
         let scores: [Float] = [2, 1, -1, -2]
         let cap: Float = 8
         var output = MutableTensor(dataType: .float32, shape: try TensorShape([4, 1]))
-        try ReferenceBackend().softmax(
-            try SoftmaxRequest(
-                input: try TensorFixtures.float32(scores, shape: [4, 1]), softcap: cap),
-            into: &output)
+        try ReferenceBackend()
+            .softmax(
+                try SoftmaxRequest(
+                    input: try TensorFixtures.float32(scores, shape: [4, 1]), softcap: cap),
+                into: &output)
         let observed = try output.toFloat32Array()
 
         var uncapped = MutableTensor(dataType: .float32, shape: try TensorShape([4, 1]))
-        try ReferenceBackend().softmax(
-            try SoftmaxRequest(input: try TensorFixtures.float32(scores, shape: [4, 1])),
-            into: &uncapped)
+        try ReferenceBackend()
+            .softmax(
+                try SoftmaxRequest(input: try TensorFixtures.float32(scores, shape: [4, 1])),
+                into: &uncapped)
         let plain = try uncapped.toFloat32Array()
 
         // Flatter, everywhere: the largest weight falls and the smallest rises,
@@ -134,8 +136,8 @@ struct AttentionSoftcapTests {
         let observed = try output.toFloat32Array()
         #expect(observed[1] == 0 && observed[2] == 0, "row 0 saw a position after it")
         #expect(observed[5] == 0, "row 1 saw a position after it")
-        for row in 0..<3 {
-            let total = (0...row).reduce(Float(0)) { $0 + observed[row * 3 + $1] }
+        for row in 0 ..< 3 {
+            let total = (0 ... row).reduce(Float(0)) { $0 + observed[row * 3 + $1] }
             #expect(Tolerance.agree(total, 1, relative: 1e-5), "row \(row) sums to \(total)")
         }
     }
@@ -182,12 +184,12 @@ struct AttentionSoftcapTests {
         let after = try run(capped, hidden: hidden)
 
         let scale = 1 / Float(headDimension).squareRoot()
-        for head in 0..<heads {
+        for head in 0 ..< heads {
             let raw = try keys(of: after.cache, head: head)
             let plane = try values(of: after.cache, head: head)
             var first: Float = 0
             var second: Float = 0
-            for element in 0..<headDimension {
+            for element in 0 ..< headDimension {
                 first += raw[headDimension + element] * raw[element]
                 second += raw[headDimension + element] * raw[headDimension + element]
             }
@@ -206,7 +208,7 @@ struct AttentionSoftcapTests {
                 abs(weight - uncapped) > 0.01,
                 "head \(head): the fixture's scores were too close for the cap to matter")
 
-            for element in 0..<headDimension {
+            for element in 0 ..< headDimension {
                 let index = width + head * headDimension + element
                 let expected =
                     hidden[index] + weight * plane[element * 2]
@@ -230,18 +232,19 @@ struct AttentionSoftcapTests {
         var sut = HandBuiltModel(
             width: width, heads: heads, keyValueHeads: heads, headDimension: headDimension,
             feedForward: width, layers: 3)
-        for index in 0..<3 { sut.addBlock(index, seed: 600 &+ UInt64(index)) }
+        for index in 0 ..< 3 { sut.addBlock(index, seed: 600 &+ UInt64(index)) }
         let plain = try sut.build()
         let capped = try sut.build(metadata: [("attn_logit_softcapping", .float(1))])
 
         let hidden = TensorFixtures.values(count: width * 3, seed: 61, scale: 0.9)
-        for index in 0..<3 {
+        for index in 0 ..< 3 {
             let before = try run(plain, hidden: hidden, layer: index, tokens: 3)
             let after = try run(capped, hidden: hidden, layer: index, tokens: 3)
             #expect(
-                zip(before.output, after.output).contains {
-                    !Tolerance.agree($0, $1, relative: 1e-5)
-                },
+                zip(before.output, after.output)
+                    .contains {
+                        !Tolerance.agree($0, $1, relative: 1e-5)
+                    },
                 "block \(index) produced the same output capped and uncapped")
         }
     }
@@ -299,8 +302,9 @@ struct AttentionSoftcapTests {
         let output = try TransformerLayer(layer: layer, of: weights, dispatcher: dispatcher())
             .forward(
                 hidden: try TensorFixtures.float32(hidden, shape: [width, tokens]),
-                positions: tokens == 2 ? [0, 0] : Array(0..<tokens), cache: store
-            ).toFloat32Array()
+                positions: tokens == 2 ? [0, 0] : Array(0 ..< tokens), cache: store
+            )
+            .toFloat32Array()
         return (output, store)
     }
 

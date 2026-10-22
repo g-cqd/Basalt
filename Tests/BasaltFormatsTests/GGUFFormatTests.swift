@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltFormats
@@ -31,7 +31,7 @@ struct GGUFFormatTests {
         try bytes.write(to: url)
 
         #expect(GGUFFormat.canLoad(at: url))
-        #expect(throws: EngineError.unsupportedVersion(found: 1, supported: 2...3)) {
+        #expect(throws: EngineError.unsupportedVersion(found: 1, supported: 2 ... 3)) {
             try GGUFFormat.load(at: url)
         }
     }
@@ -208,7 +208,7 @@ struct GGUFFormatTests {
 func littleEndianBytes<T: FixedWidthInteger>(_ value: T) -> Data {
     var remaining = value.littleEndian
     var bytes = Data(capacity: MemoryLayout<T>.size)
-    for _ in 0..<MemoryLayout<T>.size {
+    for _ in 0 ..< MemoryLayout<T>.size {
         bytes.append(UInt8(truncatingIfNeeded: remaining))
         remaining >>= 8
     }

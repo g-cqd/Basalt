@@ -18,10 +18,10 @@ struct MetalAvailabilityTests {
         // returns at all, and that an absent device is reported with a reason
         // somebody could act on rather than as silence.
         switch MetalBackend.probe(calibration: .appleM1) {
-        case .available(let backend):
-            #expect(backend.identifier == MetalBackend.backendIdentifier)
-        case .unavailable(let reason):
-            #expect(!reason.isEmpty, "an unavailable backend must say what it checked")
+            case .available(let backend):
+                #expect(backend.identifier == MetalBackend.backendIdentifier)
+            case .unavailable(let reason):
+                #expect(!reason.isEmpty, "an unavailable backend must say what it checked")
         }
     }
 

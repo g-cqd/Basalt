@@ -88,7 +88,7 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
         let encodeStart = ContinuousClock.now
         let capacity = UInt32(cache?.shape.capacity ?? 0)
         // Safe to patch here: nothing is in flight (previous submission was already waited on) and nothing of this one is submitted until the patch is done — including a stashed encode, whose ring state is written here too.
-        for step in 0..<steps {
+        for step in 0 ..< steps {
             patch(
                 chain.dynamicPayloads[step], into: chain.constants.buffer,
                 plans: plans[step], capacity: capacity)
@@ -145,7 +145,7 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
         let residency = Residency(cache)
         let perStep = program.groups.count + 2
         let groups = steps * perStep
-        for position in 0..<groups {
+        for position in 0 ..< groups {
             for index in chain.groups[position] {
                 encode(
                     index, on: encoder, residency: residency, using: chain.encodings,
@@ -167,7 +167,7 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
         }
         var all: [[MetalKeyValueCache.AppendPlan?]] = []
         all.reserveCapacity(steps)
-        for step in 0..<steps {
+        for step in 0 ..< steps {
             var plans = [MetalKeyValueCache.AppendPlan?](
                 repeating: nil, count: requirement.layerCount)
             for block in program.attentionLayers where plans[block.layer] == nil {
@@ -208,7 +208,7 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
     /// Writes what this generation suppresses, and restates how many. Both halves must stay in sync — a stale count with a fresh buffer would silently suppress the wrong set, with nothing downstream to catch it.
     private func suppress(_ forbidden: [Int], in chain: MetalDecodeChain, steps: Int) {
         let table = unsafe chain.constants.buffer.contents()
-        for step in 0..<steps where step < chain.argmaxPayloads.count {
+        for step in 0 ..< steps where step < chain.argmaxPayloads.count {
             unsafe write(
                 ArgmaxParams(
                     count: UInt32(chain.vocabulary), slot: UInt32(step),
@@ -226,8 +226,9 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
 
     /// The identifiers the argmax wrote, oldest first.
     private static func identifiers(in buffer: any MTLBuffer, count: Int) -> [Int] {
-        unsafe buffer.contents().withMemoryRebound(to: UInt32.self, capacity: count) { raw in
-            (0..<count).map { Int(unsafe raw[$0]) }
-        }
+        unsafe buffer.contents()
+            .withMemoryRebound(to: UInt32.self, capacity: count) { raw in
+                (0 ..< count).map { Int(unsafe raw[$0]) }
+            }
     }
 }

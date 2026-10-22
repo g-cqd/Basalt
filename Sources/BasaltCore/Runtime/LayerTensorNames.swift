@@ -69,7 +69,7 @@ public struct LayerTensorNames: Sendable, Hashable {
             attentionPostNorm: ["blk.\(index).post_attention_norm.weight"],
             // `post_ffw_norm` (llama.cpp's own Gemma2/3 converter) and `ffn_post_norm` (other converters) name the same tensor; knowing only one runs the other checkpoint a normalisation short.
             feedForwardPostNorm: [
-                "blk.\(index).post_ffw_norm.weight", "blk.\(index).ffn_post_norm.weight",
+                "blk.\(index).post_ffw_norm.weight", "blk.\(index).ffn_post_norm.weight"
             ],
             queryNorm: "blk.\(index).attn_q_norm.weight",
             keyNorm: "blk.\(index).attn_k_norm.weight")
@@ -85,7 +85,7 @@ public struct LayerTensorNames: Sendable, Hashable {
             // The one genuinely ambiguous spelling: llama's `post_attention_layernorm` sits before its feed-forward, but Gemma reuses that name for the gain after attention and uses `pre_feedforward_layernorm` before the feed-forward. Reading a Gemma with llama's table resolves every tensor but normalises the wrong things.
             feedForwardNorm: [
                 "model.layers.\(index).pre_feedforward_layernorm.weight",
-                "model.layers.\(index).post_attention_layernorm.weight",
+                "model.layers.\(index).post_attention_layernorm.weight"
             ],
             gate: "model.layers.\(index).mlp.gate_proj.weight",
             up: "model.layers.\(index).mlp.up_proj.weight",
@@ -103,8 +103,7 @@ public struct LayerTensorNames: Sendable, Hashable {
     }
 
     public init(layer index: Int, in weights: ModelWeights) throws(EngineError) {
-        for convention in [Self.gguf(index), Self.huggingFace(index)] {
-            guard weights.contains(convention.query) else { continue }
+        for convention in [Self.gguf(index), Self.huggingFace(index)] where weights.contains(convention.query) {
             // The last candidate is the fallback rather than `nil`, so a missing feed-forward gain fails later by name instead of by empty string.
             let feedForwardNorm =
                 convention.feedForwardNorm.first(where: weights.contains)
@@ -148,7 +147,7 @@ public struct LayerTensorNames: Sendable, Hashable {
     /// Resolved by convention (only ``query`` is checked for presence before a convention is chosen), so a name here isn't necessarily one the file contains — ``ArchitectureSupport`` closes that gap at the gate, before a checkpoint dies on its first forward pass naming a tensor it never had.
     public var required: [String] {
         [
-            query, key, value, attentionOutput, gate, up, down,
+            query, key, value, attentionOutput, gate, up, down
         ] + [attentionNorm, feedForwardNorm].compactMap(\.self)
     }
 
@@ -156,7 +155,8 @@ public struct LayerTensorNames: Sendable, Hashable {
         required
             + [
                 attentionPostNorm, feedForwardPostNorm, queryNorm, keyNorm, queryBias, keyBias,
-                valueBias, attentionOutputBias, gateBias, upBias, downBias,
-            ].compactMap(\.self)
+                valueBias, attentionOutputBias, gateBias, upBias, downBias
+            ]
+            .compactMap(\.self)
     }
 }

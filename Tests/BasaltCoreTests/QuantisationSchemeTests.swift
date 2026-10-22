@@ -1,5 +1,9 @@
 import Testing
 
+import struct Foundation.Data
+import class Foundation.JSONDecoder
+import class Foundation.JSONEncoder
+
 @testable import BasaltCore
 
 @Suite("QuantisationScheme")
@@ -11,7 +15,7 @@ struct QuantisationSchemeTests {
             (.q8_0, 32, 34),
             (.q4_K, 256, 144),
             (.q5_K, 256, 176),
-            (.q6_K, 256, 210),
+            (.q6_K, 256, 210)
         ])
     func ggufBlockLayouts(scheme: QuantisationScheme, elements: Int, bytes: Int) {
         #expect(scheme.blockElementCount == elements)
@@ -66,13 +70,9 @@ struct QuantisationSchemeTests {
 
     @Test func `schemes are Codable so a calibration file can name them`() throws {
         let schemes: [QuantisationScheme] = [
-            .none(.float16), .q4_0, .q4_K, .q5_K, .q6_K, .q8_0, .mlxAffine(bits: 4, groupSize: 64),
+            .none(.float16), .q4_0, .q4_K, .q5_K, .q6_K, .q8_0, .mlxAffine(bits: 4, groupSize: 64)
         ]
         let data = try JSONEncoder().encode(schemes)
         #expect(try JSONDecoder().decode([QuantisationScheme].self, from: data) == schemes)
     }
 }
-
-import struct Foundation.Data
-import class Foundation.JSONDecoder
-import class Foundation.JSONEncoder

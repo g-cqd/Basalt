@@ -115,7 +115,7 @@ struct ChatTemplateTests {
         metadata[GGUFVocabulary.Key.model] = .string("gpt2")
         metadata[GGUFVocabulary.Key.pre] = .string("gpt-2")
         metadata[GGUFVocabulary.Key.tokens] = .array(
-            (0..<128).map { .string(String(PieceEncoding.byteLevelAlphabet.scalars[$0])) })
+            (0 ..< 128).map { .string(String(PieceEncoding.byteLevelAlphabet.scalars[$0])) })
         metadata[GGUFVocabulary.Key.merges] = .array([.string("a b")])
         metadata[GGUFVocabulary.Key.chatTemplate] = .string("{{ 'x' }}")
         return metadata

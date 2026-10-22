@@ -41,7 +41,7 @@ enum TransformerBlockFixture {
                 "ffn_up.weight": try GraphFixtures.constant(
                     "ffn_up.weight", elementCount: hidden * channels, seed: 3),
                 "ffn_down.weight": try GraphFixtures.constant(
-                    "ffn_down.weight", elementCount: channels * hidden, seed: 4),
+                    "ffn_down.weight", elementCount: channels * hidden, seed: 4)
             ],
             nodes: [
                 GraphNode(
@@ -61,7 +61,7 @@ enum TransformerBlockFixture {
                     operation: .matmul, inputs: ["gated", "ffn_down.weight"],
                     output: value("down", wide)),
                 GraphNode(
-                    operation: .add, inputs: ["x", "down"], output: value("block_out", wide)),
+                    operation: .add, inputs: ["x", "down"], output: value("block_out", wide))
             ])
     }
 
@@ -104,7 +104,7 @@ enum TransformerBlockFixture {
             "ffn_up.weight": try GraphFixtures.constant(
                 "ffn_up.weight", elementCount: hidden * channels, seed: 3),
             "ffn_down.weight": try GraphFixtures.constant(
-                "ffn_down.weight", elementCount: channels * hidden, seed: 4),
+                "ffn_down.weight", elementCount: channels * hidden, seed: 4)
         ]
         for (offset, projection) in ["q", "k", "v", "output"].enumerated() {
             constants["attn_\(projection).weight"] = try GraphFixtures.constant(
@@ -114,7 +114,7 @@ enum TransformerBlockFixture {
         return ComputeGraph(
             name: "block",
             inputs: [
-                value("x", wide), value("rcos", wide), value("rsin", wide),
+                value("x", wide), value("rcos", wide), value("rsin", wide)
             ],
             outputs: [value("block_out", wide)],
             constants: constants,
@@ -166,7 +166,7 @@ enum TransformerBlockFixture {
                     operation: .matmul, inputs: ["gated", "ffn_down.weight"],
                     output: value("down", wide)),
                 GraphNode(
-                    operation: .add, inputs: ["h", "down"], output: value("block_out", wide)),
+                    operation: .add, inputs: ["h", "down"], output: value("block_out", wide))
             ])
     }
 

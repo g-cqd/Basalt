@@ -22,26 +22,26 @@ public final class InMemoryKeyValueCache: KeyValueCache {
     public init(shape: KeyValueCacheShape) throws(EngineError) {
         let element: TensorDataType
         switch shape.storage {
-        case .none(let type) where type == .float16 || type == .float32:
-            element = type
-            self.quantised = nil
-        case .q8_0:
-            element = .int8
-            self.quantised = QuantisedKeyValuePlane(shape: shape)
-        default:
-            throw EngineError.unsupportedQuantisation(
-                "key/value cache storage \(shape.storage)")
+            case .none(let type) where type == .float16 || type == .float32:
+                element = type
+                self.quantised = nil
+            case .q8_0:
+                element = .int8
+                self.quantised = QuantisedKeyValuePlane(shape: shape)
+            default:
+                throw EngineError.unsupportedQuantisation(
+                    "key/value cache storage \(shape.storage)")
         }
         self.shape = shape
         let keys = MutableTensor(
             dataType: element,
             shape: try TensorShape([
-                shape.headDimension, shape.capacity, shape.keyValueHeadCount, shape.layerCount,
+                shape.headDimension, shape.capacity, shape.keyValueHeadCount, shape.layerCount
             ]))
         let values = MutableTensor(
             dataType: element,
             shape: try TensorShape([
-                shape.capacity, shape.headDimension, shape.keyValueHeadCount, shape.layerCount,
+                shape.capacity, shape.headDimension, shape.keyValueHeadCount, shape.layerCount
             ]))
         // Empty (not absent) when unquantised, so `residentByteCount` stays accurate and every read path can treat the planes uniformly without a nil check.
         let empty = try TensorShape([0])
@@ -94,7 +94,7 @@ public final class InMemoryKeyValueCache: KeyValueCache {
 
     public func reset() {
         state.withLock { storage in
-            for layer in 0..<shape.layerCount {
+            for layer in 0 ..< shape.layerCount {
                 storage.nextSlot[layer] = 0
                 storage.length[layer] = 0
                 storage.evicted[layer] = 0
@@ -132,23 +132,29 @@ public final class InMemoryKeyValueCache: KeyValueCache {
             }
             let startSlot = storage.nextSlot[layer]
             switch (storage.keys.dataType, quantised) {
-            case (.int8, .some(let codec)):
-                codec.scatter(keyValues, plane: .keys, into: &storage.keys,
-                    scales: &storage.keyScales, layer: layer, tokenCount: tokenCount,
-                    startSlot: startSlot)
-                codec.scatter(valueValues, plane: .values, into: &storage.values,
-                    scales: &storage.valueScales, layer: layer, tokenCount: tokenCount,
-                    startSlot: startSlot)
-            case (.float32, _):
-                scatter(keyValues, as: Float.self, plane: .keys, into: &storage.keys,
-                    layer: layer, tokenCount: tokenCount, startSlot: startSlot)
-                scatter(valueValues, as: Float.self, plane: .values, into: &storage.values,
-                    layer: layer, tokenCount: tokenCount, startSlot: startSlot)
-            default:
-                scatter(keyValues, as: Float16.self, plane: .keys, into: &storage.keys,
-                    layer: layer, tokenCount: tokenCount, startSlot: startSlot)
-                scatter(valueValues, as: Float16.self, plane: .values, into: &storage.values,
-                    layer: layer, tokenCount: tokenCount, startSlot: startSlot)
+                case (.int8, .some(let codec)):
+                    codec.scatter(
+                        keyValues, plane: .keys, into: &storage.keys,
+                        scales: &storage.keyScales, layer: layer, tokenCount: tokenCount,
+                        startSlot: startSlot)
+                    codec.scatter(
+                        valueValues, plane: .values, into: &storage.values,
+                        scales: &storage.valueScales, layer: layer, tokenCount: tokenCount,
+                        startSlot: startSlot)
+                case (.float32, _):
+                    scatter(
+                        keyValues, as: Float.self, plane: .keys, into: &storage.keys,
+                        layer: layer, tokenCount: tokenCount, startSlot: startSlot)
+                    scatter(
+                        valueValues, as: Float.self, plane: .values, into: &storage.values,
+                        layer: layer, tokenCount: tokenCount, startSlot: startSlot)
+                default:
+                    scatter(
+                        keyValues, as: Float16.self, plane: .keys, into: &storage.keys,
+                        layer: layer, tokenCount: tokenCount, startSlot: startSlot)
+                    scatter(
+                        valueValues, as: Float16.self, plane: .values, into: &storage.values,
+                        layer: layer, tokenCount: tokenCount, startSlot: startSlot)
             }
             storage.nextSlot[layer] = (startSlot + tokenCount) % shape.capacity
             let total = resident + tokenCount
@@ -168,15 +174,15 @@ public final class InMemoryKeyValueCache: KeyValueCache {
         let capacity = shape.capacity
         let width = heads * dimension
         tensor.withMutableSpan(of: Element.self) { destination in
-            for token in 0..<tokenCount {
+            for token in 0 ..< tokenCount {
                 let slot = (startSlot + token) % capacity
-                for head in 0..<heads {
+                for head in 0 ..< heads {
                     let base = (layer * heads + head)
-                    for element in 0..<dimension {
+                    for element in 0 ..< dimension {
                         let offset =
                             switch plane {
-                            case .keys: (base * capacity + slot) * dimension + element
-                            case .values: (base * dimension + element) * capacity + slot
+                                case .keys: (base * capacity + slot) * dimension + element
+                                case .values: (base * dimension + element) * capacity + slot
                             }
                         destination[offset] = Element(
                             source[token * width + head * dimension + element])
@@ -205,17 +211,20 @@ public final class InMemoryKeyValueCache: KeyValueCache {
             let start = (storage.nextSlot[layer] + shape.capacity - resident) % shape.capacity
             let source = plane == .keys ? storage.keys : storage.values
             switch (source.dataType, quantised) {
-            case (.int8, .some(let codec)):
-                codec.gather(source,
-                    scales: plane == .keys ? storage.keyScales : storage.valueScales,
-                    plane: plane, layer: layer, head: head, start: start, length: resident,
-                    into: &destination)
-            case (.float32, _):
-                gather(source, as: Float.self, plane: plane, layer: layer, head: head,
-                    start: start, length: resident, into: &destination)
-            default:
-                gather(source, as: Float16.self, plane: plane, layer: layer, head: head,
-                    start: start, length: resident, into: &destination)
+                case (.int8, .some(let codec)):
+                    codec.gather(
+                        source,
+                        scales: plane == .keys ? storage.keyScales : storage.valueScales,
+                        plane: plane, layer: layer, head: head, start: start, length: resident,
+                        into: &destination)
+                case (.float32, _):
+                    gather(
+                        source, as: Float.self, plane: plane, layer: layer, head: head,
+                        start: start, length: resident, into: &destination)
+                default:
+                    gather(
+                        source, as: Float16.self, plane: plane, layer: layer, head: head,
+                        start: start, length: resident, into: &destination)
             }
         }
     }
@@ -235,27 +244,27 @@ public final class InMemoryKeyValueCache: KeyValueCache {
         tensor.withSpan(of: Element.self) { source in
             destination.withMutableSpan(of: Float.self) { out in
                 switch plane {
-                case .keys:
-                    let oldest = (base * capacity + start) * dimension
-                    for index in 0..<(leading * dimension) {
-                        out[index] = Float(source[oldest + index])
-                    }
-                    let wrapped = base * capacity * dimension
-                    let seam = leading * dimension
-                    for index in 0..<(trailing * dimension) {
-                        out[seam + index] = Float(source[wrapped + index])
-                    }
-                case .values:
-                    for element in 0..<dimension {
-                        let row = (base * dimension + element) * capacity
-                        let column = element * length
-                        for index in 0..<leading {
-                            out[column + index] = Float(source[row + start + index])
+                    case .keys:
+                        let oldest = (base * capacity + start) * dimension
+                        for index in 0 ..< (leading * dimension) {
+                            out[index] = Float(source[oldest + index])
                         }
-                        for index in 0..<trailing {
-                            out[column + leading + index] = Float(source[row + index])
+                        let wrapped = base * capacity * dimension
+                        let seam = leading * dimension
+                        for index in 0 ..< (trailing * dimension) {
+                            out[seam + index] = Float(source[wrapped + index])
                         }
-                    }
+                    case .values:
+                        for element in 0 ..< dimension {
+                            let row = (base * dimension + element) * capacity
+                            let column = element * length
+                            for index in 0 ..< leading {
+                                out[column + index] = Float(source[row + start + index])
+                            }
+                            for index in 0 ..< trailing {
+                                out[column + leading + index] = Float(source[row + index])
+                            }
+                        }
                 }
             }
         }

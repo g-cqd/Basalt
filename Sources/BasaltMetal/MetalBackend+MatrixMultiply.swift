@@ -33,8 +33,8 @@ extension MetalBackend {
         let columns = request.descriptor.columns
         let rows = request.descriptor.rows
         output.withMutableSpan(of: Float.self) { destination in
-            for row in 0..<rows {
-                for column in 0..<columns {
+            for row in 0 ..< rows {
+                for column in 0 ..< columns {
                     destination[row * columns + column] += values[column]
                 }
             }
@@ -110,10 +110,10 @@ extension MetalBackend {
     private func gemvKernel(for scheme: QuantisationScheme) throws(EngineError) -> MetalKernel {
         if let packing = MetalPacking.of(scheme) { return packing.gemv }
         switch scheme {
-        case .none(.float16): return .gemvFloat16
-        case .none(.float32): return .gemvFloat32
-        default:
-            throw EngineError.unsupportedQuantisation("no Metal GEMV reads \(scheme)")
+            case .none(.float16): return .gemvFloat16
+            case .none(.float32): return .gemvFloat32
+            default:
+                throw EngineError.unsupportedQuantisation("no Metal GEMV reads \(scheme)")
         }
     }
 }
@@ -201,7 +201,7 @@ extension MetalBackend {
         unsafe bytes.withUnsafeMutableBytes { raw in
             let typed = unsafe raw.bindMemory(to: Float16.self)
             var span = unsafe typed.mutableSpan
-            for index in 0..<values.count { span[index] = Float16(values[index]) }
+            for index in 0 ..< values.count { span[index] = Float16(values[index]) }
         }
         return bytes
     }

@@ -75,11 +75,11 @@ struct ArchitectureCheckpointTests {
 
         var tokens = checkpoint.prompt
         var produced: [Int] = []
-        for _ in 0..<checkpoint.expected.count {
+        for _ in 0 ..< checkpoint.expected.count {
             let logits = try model.logitsOfLastPosition(
                 tokens: produced.isEmpty ? checkpoint.prompt : [tokens[tokens.count - 1]],
                 positions: produced.isEmpty
-                    ? Array(0..<checkpoint.prompt.count) : [tokens.count - 1],
+                    ? Array(0 ..< checkpoint.prompt.count) : [tokens.count - 1],
                 cache: cache)
             let next = SamplingPolicy.argmax(logits)
             produced.append(next)

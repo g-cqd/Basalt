@@ -1,4 +1,5 @@
 public import BasaltCore
+
 import func Foundation.cosf
 import func Foundation.erff
 import func Foundation.expf
@@ -22,14 +23,14 @@ extension ReferenceBackend {
         let epsilon = request.epsilon
 
         output.withMutableSpan(of: Float.self) { destination in
-            for row in 0..<(values.count / rowLength) {
+            for row in 0 ..< (values.count / rowLength) {
                 let base = row * rowLength
                 var sumOfSquares: Float = 0
-                for index in 0..<rowLength {
+                for index in 0 ..< rowLength {
                     sumOfSquares += values[base + index] * values[base + index]
                 }
                 let scale = 1 / (sumOfSquares / Float(rowLength) + epsilon).squareRoot()
-                for index in 0..<rowLength {
+                for index in 0 ..< rowLength {
                     destination[base + index] =
                         values[base + index] * scale * (gain?[index] ?? 1)
                 }
@@ -60,24 +61,24 @@ extension ReferenceBackend {
         }
 
         output.withMutableSpan(of: Float.self) { destination in
-            for row in 0..<(values.count / rowLength) {
+            for row in 0 ..< (values.count / rowLength) {
                 let base = row * rowLength
                 let limit = causalOffset.map { min(rowLength, row + $0 + 1) } ?? rowLength
                 var maximum = -Float.infinity
-                for index in 0..<limit {
+                for index in 0 ..< limit {
                     maximum = max(maximum, score(values[base + index]))
                 }
                 var total: Float = 0
-                for index in 0..<limit {
+                for index in 0 ..< limit {
                     let weight = expf(score(values[base + index]) - maximum)
                     destination[base + index] = weight
                     total += weight
                 }
                 let normaliser = total > 0 ? 1 / total : 0
-                for index in 0..<limit {
+                for index in 0 ..< limit {
                     destination[base + index] *= normaliser
                 }
-                for index in limit..<rowLength {
+                for index in limit ..< rowLength {
                     destination[base + index] = 0
                 }
             }
@@ -100,20 +101,20 @@ extension ReferenceBackend {
         let headCount = request.headCount
         let frequencies =
             request.inverseFrequencies
-            ?? (0..<half).map { 1 / powf(theta, Float(2 * $0) / Float(headDimension)) }
+            ?? (0 ..< half).map { 1 / powf(theta, Float(2 * $0) / Float(headDimension)) }
 
         output.withMutableSpan(of: Float.self) { destination in
             for (positionIndex, position) in positions.enumerated() {
-                for head in 0..<headCount {
+                for head in 0 ..< headCount {
                     let base = (positionIndex * headCount + head) * headDimension
-                    for pair in 0..<half {
+                    for pair in 0 ..< half {
                         let angle = Float(position) * frequencies[pair]
                         let cosine = cosf(angle)
                         let sine = sinf(angle)
                         let (first, second) =
                             switch pairing {
-                            case .interleaved: (base + 2 * pair, base + 2 * pair + 1)
-                            case .halved: (base + pair, base + pair + half)
+                                case .interleaved: (base + 2 * pair, base + 2 * pair + 1)
+                                case .halved: (base + pair, base + pair + half)
                             }
                         let x = values[first]
                         let y = values[second]
@@ -138,7 +139,7 @@ extension ReferenceBackend {
         let kind = request.kind
 
         output.withMutableSpan(of: Float.self) { destination in
-            for index in 0..<values.count {
+            for index in 0 ..< values.count {
                 let argument = gate?[index] ?? values[index]
                 let activated = Self.apply(kind, argument)
                 destination[index] = gate == nil ? activated : activated * values[index]
@@ -148,10 +149,10 @@ extension ReferenceBackend {
 
     static func apply(_ kind: ActivationFunction, _ x: Float) -> Float {
         switch kind {
-        case .silu: x / (1 + expf(-x))
-        case .gelu: 0.5 * x * (1 + erff(x * 0.707_106_78))
-        case .geluTanh:
-            0.5 * x * (1 + tanhf(0.797_884_56 * (x + 0.044_715 * x * x * x)))
+            case .silu: x / (1 + expf(-x))
+            case .gelu: 0.5 * x * (1 + erff(x * 0.707_106_78))
+            case .geluTanh:
+                0.5 * x * (1 + tanhf(0.797_884_56 * (x + 0.044_715 * x * x * x)))
         }
     }
 }

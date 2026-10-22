@@ -118,7 +118,7 @@ public final class CompiledDecoder: Sendable {
                     tables.queryCosine: try state.queryCosine.view(named: tables.queryCosine),
                     tables.querySine: try state.querySine.view(named: tables.querySine),
                     tables.keyCosine: try state.keyCosine.view(named: tables.keyCosine),
-                    tables.keySine: try state.keySine.view(named: tables.keySine),
+                    tables.keySine: try state.keySine.view(named: tables.keySine)
                 ]
                 try compiled.execute(inputs: inputs, outputs: &state.outputs, cache: cache)
                 guard let produced = state.outputs[DecodeGraph.logitsName] else {

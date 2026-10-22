@@ -30,7 +30,7 @@ struct QuantisedKeyValueCacheTests {
         var state = seed &* 6_364_136_223_846_793_005 &+ 1
         var values: [Float] = []
         values.reserveCapacity(width * tokenCount)
-        for _ in 0..<(width * tokenCount) {
+        for _ in 0 ..< (width * tokenCount) {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             let unit = Float(state >> 40) / Float(1 << 24) * 2 - 1
             values.append(unit * scale)
@@ -38,7 +38,7 @@ struct QuantisedKeyValueCacheTests {
         var tensor = MutableTensor(
             dataType: .float32, shape: try TensorShape([width, tokenCount]))
         tensor.withMutableSpan(of: Float.self) { destination in
-            for index in 0..<destination.count { destination[index] = values[index] }
+            for index in 0 ..< destination.count { destination[index] = values[index] }
         }
         return (try tensor.view(), values)
     }
@@ -135,11 +135,11 @@ struct QuantisedKeyValueCacheTests {
         try sut.append(keys: keys.view, values: values.view, layer: 0, tokenCount: 3)
 
         let width = quantised.keyValueHeadCount * quantised.headDimension
-        for head in 0..<quantised.keyValueHeadCount {
+        for head in 0 ..< quantised.keyValueHeadCount {
             let readKeys = try read(.keys, sut, head: head)
             let readValues = try read(.values, sut, head: head)
-            for position in 0..<3 {
-                for element in 0..<quantised.headDimension {
+            for position in 0 ..< 3 {
+                for element in 0 ..< quantised.headDimension {
                     let source = position * width + head * quantised.headDimension + element
                     // Keys come back position-major, values dimension-major.
                     let key = readKeys[position * quantised.headDimension + element]
@@ -174,7 +174,7 @@ struct QuantisedKeyValueCacheTests {
         tensor.withMutableSpan(of: Float.self) { $0[5] = 3 }
         try sut.append(
             keys: try tensor.view(), values: try tensor.view(), layer: 0, tokenCount: 1)
-        let second = Array(try read(.keys, sut)[32..<64])
+        let second = Array(try read(.keys, sut)[32 ..< 64])
         #expect(second.enumerated().allSatisfy { $0.offset == 5 || $0.element == 0 })
         // The peak itself does *not* come back exactly, and that is the fp16
         // scale rather than the int8 code: the code is 127 by construction, and
@@ -196,7 +196,7 @@ struct QuantisedKeyValueCacheTests {
             eviction: .slidingWindow)
         let sut = try InMemoryKeyValueCache(shape: quantised)
         var sources: [[Float]] = []
-        for token in 0..<7 {
+        for token in 0 ..< 7 {
             let value = try step(tokenCount: 1, shape: quantised, seed: UInt64(token) + 1)
             sources.append(value.values)
             try sut.append(keys: value.view, values: value.view, layer: 0, tokenCount: 1)
@@ -207,7 +207,7 @@ struct QuantisedKeyValueCacheTests {
         // Resident is absolute 3, 4, 5, 6 — check position 0 of the read is
         // token 3's data and not token 0's.
         let keys = try read(.keys, sut)
-        for element in 0..<32 {
+        for element in 0 ..< 32 {
             #expect(Swift.abs(keys[element] - sources[3][element]) < 0.01)
         }
         // Rolling back over the seam leaves the oldest two, unchanged.
@@ -242,7 +242,7 @@ struct QuantisedKeyValueCacheTests {
         let baseline = try InMemoryKeyValueCache(shape: exact)
         let sut = try InMemoryKeyValueCache(shape: quantised)
 
-        for token in 0..<geometry.capacity {
+        for token in 0 ..< geometry.capacity {
             let value = try step(
                 tokenCount: 1, shape: quantised, seed: UInt64(token) + 100, scale: 6)
             try baseline.append(keys: value.view, values: value.view, layer: 0, tokenCount: 1)
@@ -252,12 +252,12 @@ struct QuantisedKeyValueCacheTests {
         var squaredError: Double = 0
         var squaredSignal: Double = 0
         var worst: Float = 0
-        for head in 0..<geometry.heads {
+        for head in 0 ..< geometry.heads {
             for plane in KeyValuePlane.allCases {
                 let reference = try read(plane, baseline, head: head)
                 let measured = try read(plane, sut, head: head)
                 #expect(reference.count == measured.count)
-                for index in 0..<reference.count {
+                for index in 0 ..< reference.count {
                     let error = measured[index] - reference[index]
                     squaredError += Double(error) * Double(error)
                     squaredSignal += Double(reference[index]) * Double(reference[index])

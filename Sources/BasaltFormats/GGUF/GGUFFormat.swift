@@ -1,12 +1,12 @@
-public import Foundation
 public import BasaltCore
+public import Foundation
 
 /// Layout in order: 4-byte magic `GGUF`, version, tensor count, metadata-pair count, the pairs, one descriptor per tensor, padding to `general.alignment`, then the data.
 /// v2 and v3 differ only in the signedness of a few metadata tags — the binary layout is identical, so both are accepted and anything else is refused by version rather than misparsed.
 public enum GGUFFormat: ModelFormat {
     public static let formatIdentifier = "gguf"
 
-    public static let supportedVersions: ClosedRange<UInt64> = 2...3
+    public static let supportedVersions: ClosedRange<UInt64> = 2 ... 3
 
     /// `GGUF` in ASCII, little-endian as a `UInt32`.
     static let magic: UInt32 = 0x4655_4747
@@ -44,7 +44,7 @@ public enum GGUFFormat: ModelFormat {
         }
 
         var metadata = ModelMetadata()
-        for _ in 0..<metadataCount {
+        for _ in 0 ..< metadataCount {
             let key = try reader.readLengthPrefixedString()
             let rawType = try reader.readInteger(UInt32.self)
             guard let type = GGUFValueType(rawValue: rawType) else {
@@ -55,7 +55,7 @@ public enum GGUFFormat: ModelFormat {
 
         var descriptors: [TensorDescriptor] = []
         descriptors.reserveCapacity(Int(tensorCount))
-        for _ in 0..<tensorCount {
+        for _ in 0 ..< tensorCount {
             descriptors.append(try readTensorDescriptor(from: &reader))
         }
 
@@ -98,7 +98,7 @@ public enum GGUFFormat: ModelFormat {
         }
         var dimensions: [Int] = []
         dimensions.reserveCapacity(Int(rank))
-        for _ in 0..<rank {
+        for _ in 0 ..< rank {
             let extent = try reader.readInteger(UInt64.self)
             guard let value = Int(exactly: extent) else {
                 throw EngineError.malformedField("tensor \(name) extent \(extent)")

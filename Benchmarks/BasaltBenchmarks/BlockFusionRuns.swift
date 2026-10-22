@@ -61,7 +61,7 @@ func registerBlockFusionBenchmarks() {
 private func activations(_ shape: TensorShape) -> MutableTensor {
     var tensor = MutableTensor(dataType: .float16, shape: shape)
     tensor.withMutableSpan(of: Float16.self) { values in
-        for index in 0..<values.count { values[index] = Float16(index % 9) / 4 - 1 }
+        for index in 0 ..< values.count { values[index] = Float16(index % 9) / 4 - 1 }
     }
     return tensor
 }
@@ -76,9 +76,9 @@ private func rotaryTables(
     let half = channels / 2
     func fill(_ tensor: inout MutableTensor, _ transform: (Float) -> Float) {
         tensor.withMutableSpan(of: Float16.self) { values in
-            for channel in 0..<channels {
+            for channel in 0 ..< channels {
                 let frequency = 1 / powf(10000, Float(2 * (channel % half)) / Float(channels))
-                for slot in 0..<sequence {
+                for slot in 0 ..< sequence {
                     values[channel * sequence + slot] = Float16(
                         transform(Float(slot) * frequency))
                 }
@@ -96,7 +96,7 @@ private func fusionConfiguration(_ extra: [BenchmarkMetric] = []) -> Benchmark.C
             .wallClock,
             .custom("GFLOP/s", polarity: .prefersLarger, useScalingFactor: false),
             .custom("GFLOP/J", polarity: .prefersLarger, useScalingFactor: false),
-            .custom("µs per block", polarity: .prefersSmaller, useScalingFactor: false),
+            .custom("µs per block", polarity: .prefersSmaller, useScalingFactor: false)
         ] + extra,
         warmupIterations: 0, scalingFactor: .one, maxDuration: .seconds(120), maxIterations: 1)
 }
@@ -110,8 +110,9 @@ private func benchmarkFusedBlock(
         channels: channels, hidden: hidden, sequence: sequence)
     Benchmark(name, configuration: fusionConfiguration()) { benchmark in
         benchmark.stopMeasurement()
-        guard let graph = try? WholeTransformerBlock.graph(
-            channels: channels, hidden: hidden, sequence: sequence),
+        guard
+            let graph = try? WholeTransformerBlock.graph(
+                channels: channels, hidden: hidden, sequence: sequence),
             let compiled = try? await backend.compile(graph),
             let shape = try? TensorShape([sequence, 1, channels, 1]),
             let tables = rotaryTables(channels: channels, sequence: sequence)
@@ -122,7 +123,7 @@ private func benchmarkFusedBlock(
         else { return }
         var outputs = ["block_out": MutableTensor(dataType: .float16, shape: shape)]
         let feeds = ["x": x, "rcos": rcos, "rsin": rsin]
-        for _ in 0..<20 { try? compiled.execute(inputs: feeds, outputs: &outputs) }
+        for _ in 0 ..< 20 { try? compiled.execute(inputs: feeds, outputs: &outputs) }
 
         benchmark.startMeasurement()
         var iterations = 0
@@ -155,8 +156,9 @@ private func benchmarkSplitBlock(
     Benchmark(name, configuration: fusionConfiguration()) { benchmark in
         benchmark.stopMeasurement()
         let reference = ReferenceBackend()
-        guard let before = try? WholeTransformerBlock.beforeRotary(
-            channels: channels, sequence: sequence),
+        guard
+            let before = try? WholeTransformerBlock.beforeRotary(
+                channels: channels, sequence: sequence),
             let after = try? WholeTransformerBlock.afterRotary(
                 channels: channels, hidden: hidden, sequence: sequence),
             let head = try? await backend.compile(before),
@@ -168,14 +170,14 @@ private func benchmarkSplitBlock(
         var projected = [
             "q": MutableTensor(dataType: .float16, shape: shape),
             "k": MutableTensor(dataType: .float16, shape: shape),
-            "v": MutableTensor(dataType: .float16, shape: shape),
+            "v": MutableTensor(dataType: .float16, shape: shape)
         ]
         var rotated = [
             "q": MutableTensor(dataType: .float32, shape: shape),
-            "k": MutableTensor(dataType: .float32, shape: shape),
+            "k": MutableTensor(dataType: .float32, shape: shape)
         ]
         var outputs = ["block_out": MutableTensor(dataType: .float16, shape: shape)]
-        let positions = Array(0..<sequence)
+        let positions = Array(0 ..< sequence)
 
         /// One block: two dispatches with two per-operation ropes between them.
         func step() {
@@ -198,7 +200,7 @@ private func benchmarkSplitBlock(
                 inputs: ["x": x, "qr": rotatedQuery, "kr": rotatedKey, "v": values],
                 outputs: &outputs)
         }
-        for _ in 0..<5 { step() }
+        for _ in 0 ..< 5 { step() }
 
         benchmark.startMeasurement()
         var iterations = 0
@@ -239,7 +241,7 @@ private func benchmarkStackedBlocks(_ backend: ANEGraphBackend) {
                 .wallClock,
                 .custom("blocks fused", polarity: .prefersLarger, useScalingFactor: false),
                 .custom("resident MiB", polarity: .prefersLarger, useScalingFactor: false),
-                .custom("nodes", polarity: .prefersLarger, useScalingFactor: false),
+                .custom("nodes", polarity: .prefersLarger, useScalingFactor: false)
             ],
             warmupIterations: 0, scalingFactor: .one, maxDuration: .seconds(600),
             maxIterations: 1)
@@ -252,8 +254,9 @@ private func benchmarkStackedBlocks(_ backend: ANEGraphBackend) {
         // daemon with it.
         for blocks in [1, 8, 16, 32, 48, 64, 80] {
             guard blocks * perBlock <= backend.maximumCompiledConstantBytes else { break }
-            guard let graph = try? stackedBlocks(
-                blocks, channels: channels, hidden: hidden, sequence: sequence)
+            guard
+                let graph = try? stackedBlocks(
+                    blocks, channels: channels, hidden: hidden, sequence: sequence)
             else { break }
             let started = Date()
             guard (try? await backend.compile(graph)) != nil else {
@@ -285,7 +288,7 @@ private func stackedBlocks(
     var constants: [String: TensorView] = [:]
     var nodes: [GraphNode] = []
     var previous = "x"
-    for block in 0..<blocks {
+    for block in 0 ..< blocks {
         let template = try WholeTransformerBlock.graph(
             channels: channels, hidden: hidden, sequence: sequence)
         for (name, view) in template.constants { constants["b\(block).\(name)"] = view }
@@ -312,7 +315,7 @@ private func stackedBlocks(
         inputs: [
             WholeTransformerBlock.value("x", wide),
             WholeTransformerBlock.value("rcos", wide),
-            WholeTransformerBlock.value("rsin", wide),
+            WholeTransformerBlock.value("rsin", wide)
         ],
         outputs: [WholeTransformerBlock.value(previous, wide)],
         constants: constants, nodes: nodes)

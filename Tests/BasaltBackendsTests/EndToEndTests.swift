@@ -1,6 +1,6 @@
-import Foundation
 import BasaltCore
 import BasaltFormats
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -41,7 +41,7 @@ struct EndToEndTests {
 
     @Test func `discovery keeps the oracle and drops the absent matrix unit`() {
         let (sut, rejected) = BackendDispatcher.discovering([
-            ReferenceBackend.self, SMEBackend.self,
+            ReferenceBackend.self, SMEBackend.self
         ])
         #expect(sut.backends.map(\.identifier) == ["cpu.neon.reference"])
         #expect(rejected[SMEBackend.backendIdentifier] != nil)
@@ -65,7 +65,7 @@ struct EndToEndTests {
         let store = try cache(for: weights.architecture)
         let output = try sut.forward(
             hidden: try hidden(width: width, tokens: tokens, seed: 5),
-            positions: Array(0..<tokens), cache: store)
+            positions: Array(0 ..< tokens), cache: store)
 
         #expect(output.elementCount == width * tokens)
         // The block appended what it computed: three positions in, three
@@ -107,31 +107,35 @@ struct EndToEndTests {
         // by more would mean the block reads a tensor differently depending on
         // its packing, which is exactly the bug a format-blind runtime is
         // supposed to make impossible.
-        let reference = try loader().load(
-            at: try ModelFixtures.require(ModelFixtures.gguf("f16"), "download"))
-        let quantised = try loader().load(
-            at: try ModelFixtures.require(ModelFixtures.gguf("Q8_0"), "download"))
+        let reference = try loader()
+            .load(
+                at: try ModelFixtures.require(ModelFixtures.gguf("f16"), "download"))
+        let quantised = try loader()
+            .load(
+                at: try ModelFixtures.require(ModelFixtures.gguf("Q8_0"), "download"))
 
         let width = reference.architecture.embeddingDimension
         let tokens = 2
         let input = try hidden(width: width, tokens: tokens, seed: 7)
-        let positions = Array(0..<tokens)
+        let positions = Array(0 ..< tokens)
 
         let exact = try TransformerLayer(layer: 0, of: reference, dispatcher: dispatcher())
             .forward(
                 hidden: input, positions: positions,
                 cache: try cache(for: reference.architecture)
-            ).toFloat32Array()
+            )
+            .toFloat32Array()
         let approximate = try TransformerLayer(layer: 0, of: quantised, dispatcher: dispatcher())
             .forward(
                 hidden: input, positions: positions,
                 cache: try cache(for: quantised.architecture)
-            ).toFloat32Array()
+            )
+            .toFloat32Array()
 
         #expect(exact.count == approximate.count)
         var squaredError: Double = 0
         var squaredSignal: Double = 0
-        for index in 0..<exact.count {
+        for index in 0 ..< exact.count {
             let difference = Double(exact[index] - approximate[index])
             squaredError += difference * difference
             squaredSignal += Double(exact[index]) * Double(exact[index])
@@ -149,8 +153,9 @@ struct EndToEndTests {
         // finds a block's nine tensors in a file that spells them
         // `blk.0.attn_q.weight` and in one that spells them
         // `model.layers.0.self_attn.q_proj.weight`, with no branch on format.
-        let gguf = try loader().load(
-            at: try ModelFixtures.require(ModelFixtures.gguf("Q4_K_M"), "download"))
+        let gguf = try loader()
+            .load(
+                at: try ModelFixtures.require(ModelFixtures.gguf("Q4_K_M"), "download"))
         let ggufNames = try LayerTensorNames(layer: 0, in: gguf)
         #expect(ggufNames.query == "blk.0.attn_q.weight")
         #expect(ggufNames.all.allSatisfy { gguf.contains($0) })
@@ -163,8 +168,9 @@ struct EndToEndTests {
     }
 
     @Test func `a model without a recognisable block is refused, naming what was sought`() throws {
-        let weights = try loader().load(
-            at: try ModelFixtures.require(ModelFixtures.gguf("Q4_0"), "download"))
+        let weights = try loader()
+            .load(
+                at: try ModelFixtures.require(ModelFixtures.gguf("Q4_0"), "download"))
         #expect(throws: EngineError.missingTensor(name: "blk.999.attn_q.weight")) {
             try LayerTensorNames(layer: 999, in: weights)
         }
@@ -174,8 +180,9 @@ struct EndToEndTests {
         // The dispatcher must have an answer for each primitive at the shapes a
         // real model produces, or the block fails partway through with a model
         // already loaded.
-        let weights = try loader().load(
-            at: try ModelFixtures.require(ModelFixtures.gguf("Q6_K"), "download"))
+        let weights = try loader()
+            .load(
+                at: try ModelFixtures.require(ModelFixtures.gguf("Q6_K"), "download"))
         let sut = dispatcher()
         let architecture = weights.architecture
         let descriptors = [
@@ -199,7 +206,7 @@ struct EndToEndTests {
                 kind: .gemv, rows: 1, columns: 2048, inner: architecture.headDimension,
                 batchCount: architecture.headCount, weightQuantisation: .none(.float16),
                 keyValueCacheByteCount: architecture.keyValueCacheBytesPerToken(
-                    dataType: .float16) * 2048),
+                    dataType: .float16) * 2048)
         ]
         for descriptor in descriptors {
             #expect(throws: Never.self, "no backend for \(descriptor)") {

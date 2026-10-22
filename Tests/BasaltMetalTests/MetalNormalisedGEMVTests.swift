@@ -45,7 +45,7 @@ struct MetalNormalisedGEMVTests {
         var data = Data(capacity: values.count * 4)
         for value in values {
             var bits = value.bitPattern.littleEndian
-            for _ in 0..<4 {
+            for _ in 0 ..< 4 {
                 data.append(UInt8(truncatingIfNeeded: bits))
                 bits >>= 8
             }
@@ -57,10 +57,11 @@ struct MetalNormalisedGEMVTests {
     /// sum of squares is not dominated by one term.
     private static func activations(count: Int, seed: UInt64) -> [Float] {
         var state = seed | 1
-        return (0..<count).map { _ in
-            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            return Float(Int32(truncatingIfNeeded: state >> 32)) / Float(1 << 26)
-        }
+        return (0 ..< count)
+            .map { _ in
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                return Float(Int32(truncatingIfNeeded: state >> 32)) / Float(1 << 26)
+            }
     }
 
     /// What one dispatch needs to reach the device.
@@ -109,9 +110,9 @@ struct MetalNormalisedGEMVTests {
 
     /// Dispatches one GEMV, plain or normalising, and returns its `rows` floats.
     ///
-    /// - Parameter gain: bound at buffer 7 when the kernel normalises. `nil`
-    ///   binds the activation there instead, which is the placeholder a
-    ///   normalisation with no gain uses.
+    /// `gain`: bound at buffer 7 when the kernel normalises. `nil`
+    /// binds the activation there instead, which is the placeholder a
+    /// normalisation with no gain uses.
     /// - Complexity: O(*rows* · *inner*) on the device.
     private func runGEMV(
         _ kernel: MetalKernel, operands: Operands, activation: any MTLBuffer,
@@ -229,7 +230,7 @@ struct MetalNormalisedGEMVTests {
                 staged, operands: operands, activation: activation, gain: gain,
                 epsilon: epsilon, rows: rows, context: context)
             var stagedDiffering: [Int] = []
-            for row in 0..<Swift.min(reference.count, held.count)
+            for row in 0 ..< Swift.min(reference.count, held.count)
             where reference[row].bitPattern != held[row].bitPattern {
                 stagedDiffering.append(row)
             }
@@ -246,7 +247,7 @@ struct MetalNormalisedGEMVTests {
         #expect(reference.count == rows)
         #expect(fused.count == rows)
         var differing: [Int] = []
-        for row in 0..<Swift.min(reference.count, fused.count)
+        for row in 0 ..< Swift.min(reference.count, fused.count)
         where reference[row].bitPattern != fused[row].bitPattern {
             differing.append(row)
         }

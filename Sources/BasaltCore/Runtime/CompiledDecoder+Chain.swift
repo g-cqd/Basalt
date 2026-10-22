@@ -1,6 +1,7 @@
+import Synchronization
+
 import func Foundation.cosf
 import func Foundation.sinf
-import Synchronization
 
 /// Running several decode steps per submission. Chaining is only valid when no sampler/penalty/mask can change the answer — the caller must establish that; this type does not check it.
 extension CompiledDecoder {
@@ -77,7 +78,7 @@ extension CompiledDecoder {
         }
         let table = try weights.view(of: embeddingName)
         let names = DecodeGraphBuilder.RotaryTables.standard
-        let positions = Array(firstPosition..<(firstPosition + steps))
+        let positions = Array(firstPosition ..< (firstPosition + steps))
         let outcome: Result<[Int], EngineError> = state.withLock { state in
             do throws(EngineError) {
                 guard state.chainSteps >= steps else {
@@ -107,7 +108,7 @@ extension CompiledDecoder {
                         named: names.queryCosine),
                     names.querySine: try state.chainQuerySine.view(named: names.querySine),
                     names.keyCosine: try state.chainKeyCosine.view(named: names.keyCosine),
-                    names.keySine: try state.chainKeySine.view(named: names.keySine),
+                    names.keySine: try state.chainKeySine.view(named: names.keySine)
                 ]
                 return .success(
                     try chainable.executeChain(

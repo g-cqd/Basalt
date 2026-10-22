@@ -67,11 +67,11 @@ public struct TokenStreamDecoder: Sendable {
     /// Ranges exclude UTF-8's overlong/out-of-range leaders (0xC0, 0xC1, 0xF5+), so a corrupt buffer is recognized as corrupt rather than held pending bytes that would complete a sequence no encoder produces.
     private static func scalarLength(leadingBy byte: UInt8) -> Int? {
         switch byte {
-        case 0x00...0x7F: 1
-        case 0xC2...0xDF: 2
-        case 0xE0...0xEF: 3
-        case 0xF0...0xF4: 4
-        default: nil
+            case 0x00 ... 0x7F: 1
+            case 0xC2 ... 0xDF: 2
+            case 0xE0 ... 0xEF: 3
+            case 0xF0 ... 0xF4: 4
+            default: nil
         }
     }
 }

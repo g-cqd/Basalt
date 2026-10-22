@@ -14,7 +14,7 @@ struct TokenStreamDecoderTests {
         var decoder = tokenizer.streamDecoder()
 
         var emitted: [String] = []
-        for identifier in 0..<tokenizer.vocabularySize {
+        for identifier in 0 ..< tokenizer.vocabularySize {
             emitted.append(decoder.consume(identifier))
         }
         emitted.append(decoder.finish())
@@ -26,13 +26,13 @@ struct TokenStreamDecoderTests {
         #expect(emitted.contains(""))
     }
 
-    @Test(arguments: 1...5)
+    @Test(arguments: 1 ... 5)
     func `every split of a multi-byte text reassembles it exactly`(size: Int) {
         let text = "aé日😀🇫🇷x👩‍👩‍👧‍👦z"
         let tokenizer = VocabularyStub(splitting: text, every: size)
         var decoder = tokenizer.streamDecoder()
         var output = ""
-        for identifier in 0..<tokenizer.vocabularySize { output += decoder.consume(identifier) }
+        for identifier in 0 ..< tokenizer.vocabularySize { output += decoder.consume(identifier) }
         output += decoder.finish()
         #expect(output == text)
     }
@@ -164,10 +164,10 @@ struct TokenStreamDecoderTests {
         let tokenizer = VocabularyStub(
             pieces: [
                 Array("<s>".utf8), Array(" Mixed ".utf8), [0xE6, 0x97], [0xA5],
-                Array(" tail".utf8),
+                Array(" tail".utf8)
             ],
             control: [0], prefixesSpace: true)
-        let identifiers = Array(0..<tokenizer.vocabularySize)
+        let identifiers = Array(0 ..< tokenizer.vocabularySize)
         var decoder = tokenizer.streamDecoder(skippingControlTokens: skipping, from: position)
         let streamed = decoder.consume(contentsOf: identifiers) + decoder.finish()
         #expect(
@@ -176,12 +176,11 @@ struct TokenStreamDecoderTests {
                     identifiers, skippingControlTokens: skipping, from: position))
     }
 
-
     @Test func `streaming and decoding the whole sequence agree`() {
         let text = "Mixed 日本語 and 😀 and plain ASCII, twice: 日本語 😀"
-        for size in 1...7 {
+        for size in 1 ... 7 {
             let tokenizer = VocabularyStub(splitting: text, every: size)
-            let identifiers = Array(0..<tokenizer.vocabularySize)
+            let identifiers = Array(0 ..< tokenizer.vocabularySize)
             var decoder = tokenizer.streamDecoder()
             let streamed = decoder.consume(contentsOf: identifiers) + decoder.finish()
             #expect(streamed == tokenizer.decode(identifiers))
@@ -206,7 +205,7 @@ struct TokenStreamDecoderTests {
         (bytes: [0x61, 0xE6, 0x97], complete: 1),
         (bytes: [0x61, 0xE6, 0x97, 0xA5], complete: 4),
         (bytes: [0xF0, 0x9F, 0x98], complete: 0),
-        (bytes: [0xC0, 0x80], complete: 2),
+        (bytes: [0xC0, 0x80], complete: 2)
     ])
     func `the boundary scan holds exactly the unfinished tail`(
         bytes: [UInt8], complete: Int

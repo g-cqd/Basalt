@@ -24,35 +24,35 @@ enum GGUFValueType: UInt32, Sendable {
             throw EngineError.malformedField("metadata array nested deeper than 8")
         }
         switch type {
-        case .uint8: return .unsignedInteger(UInt64(try reader.readInteger(UInt8.self)))
-        case .uint16: return .unsignedInteger(UInt64(try reader.readInteger(UInt16.self)))
-        case .uint32: return .unsignedInteger(UInt64(try reader.readInteger(UInt32.self)))
-        case .uint64: return .unsignedInteger(try reader.readInteger(UInt64.self))
-        case .int8: return .integer(Int64(try reader.readInteger(Int8.self)))
-        case .int16: return .integer(Int64(try reader.readInteger(Int16.self)))
-        case .int32: return .integer(Int64(try reader.readInteger(Int32.self)))
-        case .int64: return .integer(try reader.readInteger(Int64.self))
-        case .float32: return .float(Double(try reader.readFloat32()))
-        case .float64: return .float(try reader.readFloat64())
-        case .bool: return .boolean(try reader.readUInt8() != 0)
-        case .string: return .string(try reader.readLengthPrefixedString())
-        case .array:
-            let rawElement = try reader.readInteger(UInt32.self)
-            guard let element = GGUFValueType(rawValue: rawElement) else {
-                throw EngineError.malformedField("array element type \(rawElement)")
-            }
-            let count = try reader.readInteger(UInt64.self)
-            // Checked here (not at the first short read) so a corrupt count can't demand a 10^18-element array before failing.
-            guard count <= UInt64(reader.remaining) else {
-                throw EngineError.truncatedFile(
-                    path: reader.path, needed: Int(clamping: count), available: reader.remaining)
-            }
-            var values: [MetadataValue] = []
-            values.reserveCapacity(Int(count))
-            for _ in 0..<count {
-                values.append(try readValue(type: element, from: &reader, depth: depth + 1))
-            }
-            return .array(values)
+            case .uint8: return .unsignedInteger(UInt64(try reader.readInteger(UInt8.self)))
+            case .uint16: return .unsignedInteger(UInt64(try reader.readInteger(UInt16.self)))
+            case .uint32: return .unsignedInteger(UInt64(try reader.readInteger(UInt32.self)))
+            case .uint64: return .unsignedInteger(try reader.readInteger(UInt64.self))
+            case .int8: return .integer(Int64(try reader.readInteger(Int8.self)))
+            case .int16: return .integer(Int64(try reader.readInteger(Int16.self)))
+            case .int32: return .integer(Int64(try reader.readInteger(Int32.self)))
+            case .int64: return .integer(try reader.readInteger(Int64.self))
+            case .float32: return .float(Double(try reader.readFloat32()))
+            case .float64: return .float(try reader.readFloat64())
+            case .bool: return .boolean(try reader.readUInt8() != 0)
+            case .string: return .string(try reader.readLengthPrefixedString())
+            case .array:
+                let rawElement = try reader.readInteger(UInt32.self)
+                guard let element = GGUFValueType(rawValue: rawElement) else {
+                    throw EngineError.malformedField("array element type \(rawElement)")
+                }
+                let count = try reader.readInteger(UInt64.self)
+                // Checked here (not at the first short read) so a corrupt count can't demand a 10^18-element array before failing.
+                guard count <= UInt64(reader.remaining) else {
+                    throw EngineError.truncatedFile(
+                        path: reader.path, needed: Int(clamping: count), available: reader.remaining)
+                }
+                var values: [MetadataValue] = []
+                values.reserveCapacity(Int(count))
+                for _ in 0 ..< count {
+                    values.append(try readValue(type: element, from: &reader, depth: depth + 1))
+                }
+                return .array(values)
         }
     }
 }

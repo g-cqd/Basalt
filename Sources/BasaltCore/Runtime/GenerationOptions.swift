@@ -54,8 +54,8 @@ public enum FinishReason: Sendable, Hashable {
 
     public var isComplete: Bool {
         switch self {
-        case .stopToken, .stopSequence, .constraintSatisfied: true
-        case .budgetReached, .cancelled: false
+            case .stopToken, .stopSequence, .constraintSatisfied: true
+            case .budgetReached, .cancelled: false
         }
     }
 }

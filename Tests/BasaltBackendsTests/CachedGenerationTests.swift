@@ -1,6 +1,6 @@
-import Foundation
 import BasaltCore
 import BasaltFormats
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -46,38 +46,43 @@ struct CachedGenerationTests {
         let tokens = 4
         let values = TensorFixtures.values(count: width * tokens, seed: 11, scale: 0.5)
 
-        let batched = try sut.forward(
-            hidden: try TensorFixtures.float32(values, shape: [width, tokens]),
-            positions: Array(0..<tokens),
-            cache: try cache(for: architecture, capacity: tokens)
-        ).toFloat32Array()
+        let batched =
+            try sut.forward(
+                hidden: try TensorFixtures.float32(values, shape: [width, tokens]),
+                positions: Array(0 ..< tokens),
+                cache: try cache(for: architecture, capacity: tokens)
+            )
+            .toFloat32Array()
 
         // The same tokens, one at a time, through a cache that starts empty.
         let incremental = try cache(for: architecture, capacity: tokens)
         var last: [Float] = []
-        for token in 0..<tokens {
-            let row = Array(values[(token * width)..<((token + 1) * width)])
-            last = try sut.forward(
-                hidden: try TensorFixtures.float32(row, shape: [width, 1]),
-                positions: [token], cache: incremental
-            ).toFloat32Array()
+        for token in 0 ..< tokens {
+            let row = Array(values[(token * width) ..< ((token + 1) * width)])
+            last =
+                try sut.forward(
+                    hidden: try TensorFixtures.float32(row, shape: [width, 1]),
+                    positions: [token], cache: incremental
+                )
+                .toFloat32Array()
             #expect(incremental.length(ofLayer: 0) == token + 1)
         }
 
-        let expected = Array(batched[((tokens - 1) * width)..<(tokens * width)])
+        let expected = Array(batched[((tokens - 1) * width) ..< (tokens * width)])
         #expect(last.count == expected.count)
         // Non-vacuity: the rows of a batched forward differ from each other, so
         // agreeing with the right one is a claim and not an accident.
-        let firstRow = Array(batched[0..<width])
+        let firstRow = Array(batched[0 ..< width])
         #expect(
-            zip(firstRow, expected).contains {
-                !Tolerance.agree($0, $1, relative: 1e-3)
-            }, "the batched rows are indistinguishable, so the comparison proves nothing")
+            zip(firstRow, expected)
+                .contains {
+                    !Tolerance.agree($0, $1, relative: 1e-3)
+                }, "the batched rows are indistinguishable, so the comparison proves nothing")
         // Both paths read the same fp16 cache and accumulate in the same order,
         // so the only permitted difference is fp32 rounding across a reduction
         // of `width` terms.
         let tolerance = Tolerance.float32DotProduct(terms: width)
-        for index in 0..<expected.count {
+        for index in 0 ..< expected.count {
             #expect(
                 Tolerance.agree(last[index], expected[index], relative: tolerance),
                 "position \(index): incremental \(last[index]) against batched \(expected[index])")
@@ -102,18 +107,22 @@ struct CachedGenerationTests {
         let tokens = 4
         let values = TensorFixtures.values(count: width * tokens, seed: 12, scale: 0.5)
 
-        let batched = try sut.forward(
-            hidden: try TensorFixtures.float32(values, shape: [width, tokens]),
-            positions: Array(0..<tokens),
-            cache: try cache(for: architecture, capacity: tokens)
-        ).toFloat32Array()
-        let alone = try sut.forward(
-            hidden: try TensorFixtures.float32(Array(values[0..<width]), shape: [width, 1]),
-            positions: [0], cache: try cache(for: architecture, capacity: 1)
-        ).toFloat32Array()
+        let batched =
+            try sut.forward(
+                hidden: try TensorFixtures.float32(values, shape: [width, tokens]),
+                positions: Array(0 ..< tokens),
+                cache: try cache(for: architecture, capacity: tokens)
+            )
+            .toFloat32Array()
+        let alone =
+            try sut.forward(
+                hidden: try TensorFixtures.float32(Array(values[0 ..< width]), shape: [width, 1]),
+                positions: [0], cache: try cache(for: architecture, capacity: 1)
+            )
+            .toFloat32Array()
 
         let tolerance = Tolerance.float32DotProduct(terms: width)
-        for index in 0..<width {
+        for index in 0 ..< width {
             #expect(
                 Tolerance.agree(alone[index], batched[index], relative: tolerance),
                 "position \(index): alone \(alone[index]) against prefill row 0 \(batched[index])")
@@ -131,7 +140,7 @@ struct CachedGenerationTests {
         let width = architecture.embeddingDimension
         let store = try cache(for: architecture, capacity: 3, eviction: .slidingWindow)
 
-        for token in 0..<7 {
+        for token in 0 ..< 7 {
             let row = TensorFixtures.values(count: width, seed: UInt64(token) + 20, scale: 0.5)
             let output = try sut.forward(
                 hidden: try TensorFixtures.float32(row, shape: [width, 1]),
@@ -181,11 +190,11 @@ struct CachedGenerationTests {
             throws: EngineError.shapeMismatch(
                 expected: [
                     architecture.layerCount, architecture.keyValueHeadCount,
-                    architecture.headDimension,
+                    architecture.headDimension
                 ],
                 actual: [
                     architecture.layerCount, architecture.keyValueHeadCount + 1,
-                    architecture.headDimension,
+                    architecture.headDimension
                 ])
         ) {
             try sut.forward(

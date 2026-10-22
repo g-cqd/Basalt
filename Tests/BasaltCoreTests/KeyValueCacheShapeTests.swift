@@ -137,7 +137,7 @@ struct KeyValueCacheShapeTests {
             let architecture = ArchitectureFixtures.metadata(
                 layerCount: 1, headCount: heads, keyValueHeadCount: keyValueHeads,
                 headDimension: 8)
-            return (0..<heads).map(architecture.keyValueHead(forQueryHead:))
+            return (0 ..< heads).map(architecture.keyValueHead(forQueryHead:))
         }
         // Multi-query: every query head reads the one key/value head.
         #expect(mapping(heads: 4, keyValueHeads: 1) == [0, 0, 0, 0])
@@ -148,7 +148,7 @@ struct KeyValueCacheShapeTests {
         // A ratio that does not divide still lands inside the cache. Real
         // checkpoints divide, but a mapping that indexes out of range on one
         // that does not is a crash rather than a refusal.
-        #expect(mapping(heads: 6, keyValueHeads: 4).allSatisfy { (0..<4).contains($0) })
+        #expect(mapping(heads: 6, keyValueHeads: 4).allSatisfy { (0 ..< 4).contains($0) })
         #expect(mapping(heads: 6, keyValueHeads: 4) == [0, 0, 1, 2, 2, 3])
     }
 }

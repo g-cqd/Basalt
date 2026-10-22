@@ -54,7 +54,7 @@ public struct ANEGraphBackend: GraphBackend, ProbeableBackend {
                 "region \(graph.name) compiles in \(program.constantByteCount) bytes of "
                     + "constants, over the \(maximumCompiledConstantBytes) this backend accepts")
         }
-        let coveredNodes = 0..<graph.nodes.count
+        let coveredNodes = 0 ..< graph.nodes.count
         let overhead = ANEGraphConstraints.dispatchOverheadSeconds
         let outcome: Result<ANECompiledGraph, EngineError> = await withCheckedContinuation {
             continuation in

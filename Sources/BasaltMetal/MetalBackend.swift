@@ -29,10 +29,10 @@ public struct MetalBackend: ComputeBackend, ProbeableBackend {
 
     public static func probe(calibration: CalibrationProfile) -> BackendAvailability {
         switch MetalContext.make() {
-        case .success(let context):
-            .available(MetalBackend(context: context, calibration: calibration))
-        case .failure(let reason):
-            .unavailable(reason: reason)
+            case .success(let context):
+                .available(MetalBackend(context: context, calibration: calibration))
+            case .failure(let reason):
+                .unavailable(reason: reason)
         }
     }
 

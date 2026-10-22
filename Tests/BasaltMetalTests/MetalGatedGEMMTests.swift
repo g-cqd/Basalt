@@ -25,8 +25,8 @@ import Testing
 struct MetalGatedGEMMTests {
     /// One dispatch of a mixed-precision GEMM, gated or not.
     ///
-    /// - Parameter gate: the values the epilogue scales the accumulator by, or
-    ///   `nil` to dispatch the ungated twin and bind no buffer 5.
+    /// `gate`: the values the epilogue scales the accumulator by, or
+    /// `nil` to dispatch the ungated twin and bind no buffer 5.
     /// - Complexity: O(*m* · *n* · *k*) on the device.
     private func run(
         _ kernel: MetalKernel, backend: MetalBackend, a: [Float], w: [Float16],
@@ -36,7 +36,7 @@ struct MetalGatedGEMMTests {
         var weightBytes = Data(capacity: w.count * 2)
         for value in w {
             var bits = value.bitPattern.littleEndian
-            for _ in 0..<2 {
+            for _ in 0 ..< 2 {
                 weightBytes.append(UInt8(truncatingIfNeeded: bits))
                 bits >>= 8
             }
@@ -85,7 +85,7 @@ struct MetalGatedGEMMTests {
         var data = Data(capacity: values.count * 2)
         for value in values {
             var bits = Float16(value).bitPattern.littleEndian
-            for _ in 0..<2 {
+            for _ in 0 ..< 2 {
                 data.append(UInt8(truncatingIfNeeded: bits))
                 bits >>= 8
             }
@@ -98,7 +98,7 @@ struct MetalGatedGEMMTests {
         var data = Data(capacity: values.count * 4)
         for value in values {
             var bits = value.bitPattern.littleEndian
-            for _ in 0..<4 {
+            for _ in 0 ..< 4 {
                 data.append(UInt8(truncatingIfNeeded: bits))
                 bits >>= 8
             }
@@ -157,9 +157,9 @@ struct MetalGatedGEMMTests {
         rows: Int, columns: Int, inner: Int
     ) -> (a: [Float], w: [Float16], gate: [Float]) {
         (
-            (0..<(rows * inner)).map { Float($0 % 17) * 0.03125 - 0.25 },
-            (0..<(columns * inner)).map { Float16(Float($0 % 13) * 0.03125 - 0.1875) },
-            (0..<(rows * columns)).map { Float($0 % 23) * 0.125 - 1.375 }
+            (0 ..< (rows * inner)).map { Float($0 % 17) * 0.03125 - 0.25 },
+            (0 ..< (columns * inner)).map { Float16(Float($0 % 13) * 0.03125 - 0.1875) },
+            (0 ..< (rows * columns)).map { Float($0 % 23) * 0.125 - 1.375 }
         )
     }
 
@@ -182,7 +182,7 @@ struct MetalGatedGEMMTests {
             (.gemmFloat16Activation, .gemmFloat16ActivationGated, 128, 128, 64),
             (.gemmFloat16ActivationExact, .gemmFloat16ActivationExactGated, 128, 128, 64),
             (.gemmFloat16Activation, .gemmFloat16ActivationGated, 70, 100, 64),
-            (.gemmFloat16ActivationNarrow, .gemmFloat16ActivationNarrowGated, 70, 100, 66),
+            (.gemmFloat16ActivationNarrow, .gemmFloat16ActivationNarrowGated, 70, 100, 66)
         ] as [(MetalKernel, MetalKernel, Int, Int, Int)])
     func `a gated epilogue writes exactly what the launch it replaces wrote`(
         plain: MetalKernel, gated: MetalKernel, rows: Int, columns: Int, inner: Int

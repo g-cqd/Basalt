@@ -13,10 +13,10 @@ public enum ANETensorLayout: Sendable, Hashable {
 
     public var milDimensions: [Int] {
         switch self {
-        case .channelSequence(let channels, let sequence): [1, channels, 1, sequence]
-        case .batchedMatrix(let rows, let columns): [1, rows, columns]
-        case .matrix(let rows, let columns): [rows, columns]
-        case .vector(let count): [count]
+            case .channelSequence(let channels, let sequence): [1, channels, 1, sequence]
+            case .batchedMatrix(let rows, let columns): [1, rows, columns]
+            case .matrix(let rows, let columns): [rows, columns]
+            case .vector(let count): [count]
         }
     }
 
@@ -67,33 +67,33 @@ public enum ANETensorLayout: Sendable, Hashable {
             throw refusal("\(value): shape \(milShape(dimensions)) has a zero or negative extent")
         }
         switch dimensions.count {
-        case 1:
-            return .vector(count: dimensions[0])
-        case 2:
-            return .matrix(rows: dimensions[0], columns: dimensions[1])
-        case 3:
-            guard dimensions[0] == 1 else {
+            case 1:
+                return .vector(count: dimensions[0])
+            case 2:
+                return .matrix(rows: dimensions[0], columns: dimensions[1])
+            case 3:
+                guard dimensions[0] == 1 else {
+                    throw refusal(
+                        "\(value): rank-3 shape \(milShape(dimensions)) needs a leading 1; "
+                            + "only [1, H, W] is accepted on build \(ANEGraphConstraints.verifiedBuild)")
+                }
+                return .batchedMatrix(rows: dimensions[1], columns: dimensions[2])
+            case 4:
+                guard dimensions[0] == 1 else {
+                    throw refusal(
+                        "\(value): rank-4 shape \(milShape(dimensions)) needs a leading 1")
+                }
+                guard dimensions[2] == 1 else {
+                    throw refusal(
+                        "\(value): rank-4 shape \(milShape(dimensions)) puts the extent on axis 2. "
+                            + "[1, C, S, 1] compiles and then fails at evaluate on build "
+                            + "\(ANEGraphConstraints.verifiedBuild); use [1, C, 1, S]")
+                }
+                return .channelSequence(channels: dimensions[1], sequence: dimensions[3])
+            default:
                 throw refusal(
-                    "\(value): rank-3 shape \(milShape(dimensions)) needs a leading 1; "
-                        + "only [1, H, W] is accepted on build \(ANEGraphConstraints.verifiedBuild)")
-            }
-            return .batchedMatrix(rows: dimensions[1], columns: dimensions[2])
-        case 4:
-            guard dimensions[0] == 1 else {
-                throw refusal(
-                    "\(value): rank-4 shape \(milShape(dimensions)) needs a leading 1")
-            }
-            guard dimensions[2] == 1 else {
-                throw refusal(
-                    "\(value): rank-4 shape \(milShape(dimensions)) puts the extent on axis 2. "
-                        + "[1, C, S, 1] compiles and then fails at evaluate on build "
-                        + "\(ANEGraphConstraints.verifiedBuild); use [1, C, 1, S]")
-            }
-            return .channelSequence(channels: dimensions[1], sequence: dimensions[3])
-        default:
-            throw refusal(
-                "\(value): rank \(dimensions.count) is outside the accepted set "
-                    + "[1, C, 1, S] / [1, H, W] / [M, N] / [N]")
+                    "\(value): rank \(dimensions.count) is outside the accepted set "
+                        + "[1, C, 1, S] / [1, H, W] / [M, N] / [N]")
         }
     }
 
@@ -101,14 +101,14 @@ public enum ANETensorLayout: Sendable, Hashable {
         if elementCount == self.elementCount { return milDimensions }
         if elementCount == 1 { return milDimensions.map { _ in 1 } }
         switch self {
-        case .channelSequence(let channels, _) where elementCount == channels:
-            return [1, channels, 1, 1]
-        case .batchedMatrix(let rows, _) where elementCount == rows:
-            return [1, rows, 1]
-        case .matrix(_, let columns) where elementCount == columns:
-            return [1, columns]
-        case .vector, .matrix, .batchedMatrix, .channelSequence:
-            return nil
+            case .channelSequence(let channels, _) where elementCount == channels:
+                return [1, channels, 1, 1]
+            case .batchedMatrix(let rows, _) where elementCount == rows:
+                return [1, rows, 1]
+            case .matrix(_, let columns) where elementCount == columns:
+                return [1, columns]
+            case .vector, .matrix, .batchedMatrix, .channelSequence:
+                return nil
         }
     }
 }

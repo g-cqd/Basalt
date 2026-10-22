@@ -47,7 +47,7 @@ extension LanguageModel {
         while emitted.count < maximumTokens {
             let logits = try logitsOfLastPosition(
                 tokens: Array(tokens[covered...]),
-                positions: Array(covered..<tokens.count), cache: cache)
+                positions: Array(covered ..< tokens.count), cache: cache)
             covered = tokens.count
             forwards += 1
             let token = policy.token(from: logits, using: &generator)

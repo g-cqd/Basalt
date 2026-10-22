@@ -49,19 +49,19 @@ public struct MPSGraphBackend: ComputeBackend, ProbeableBackend {
         placement: MPSGraphPlacement, calibration: CalibrationProfile
     ) -> BackendAvailability {
         switch MPSContext.make() {
-        case .failure(let reason):
-            return .unavailable(reason: reason)
-        case .success(let context):
-            guard placement == .automatic || MPSGraphPlacement.isSupported else {
-                return .unavailable(
-                    reason: "MPSGraphCompilationDescriptor on this build has no "
-                        + "\(MPSGraphPlacement.key) property, so a graph cannot be pinned "
-                        + "to \(placement); only .automatic placement is available, and it "
-                        + "routes fp16 matrix multiplication to the neural engine")
-            }
-            return .available(
-                MPSGraphBackend(
-                    context: context, placement: placement, calibration: calibration))
+            case .failure(let reason):
+                return .unavailable(reason: reason)
+            case .success(let context):
+                guard placement == .automatic || MPSGraphPlacement.isSupported else {
+                    return .unavailable(
+                        reason: "MPSGraphCompilationDescriptor on this build has no "
+                            + "\(MPSGraphPlacement.key) property, so a graph cannot be pinned "
+                            + "to \(placement); only .automatic placement is available, and it "
+                            + "routes fp16 matrix multiplication to the neural engine")
+                }
+                return .available(
+                    MPSGraphBackend(
+                        context: context, placement: placement, calibration: calibration))
         }
     }
 

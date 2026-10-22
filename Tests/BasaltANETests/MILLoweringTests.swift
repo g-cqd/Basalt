@@ -35,7 +35,7 @@ struct MILLoweringTests {
         (.sigmoid, "sigmoid(x=x)"),
         (.tanh, "tanh(x=x)"),
         (.exponential, "exp(x=x)"),
-        (.absolute, "abs(x=x)"),
+        (.absolute, "abs(x=x)")
     ])
     func `each unary lowers to its one accepted spelling`(
         operation: GraphOperation, call: String
@@ -52,7 +52,7 @@ struct MILLoweringTests {
         #expect(
             GraphFixtures.body(of: program.text) == [
                 "tensor<fp16, [1, 64, 1, 32]> y_gate = sigmoid(x=x)[name=string(\"y_gate\")];",
-                "tensor<fp16, [1, 64, 1, 32]> y = mul(x=x,y=y_gate)[name=string(\"y\")];",
+                "tensor<fp16, [1, 64, 1, 32]> y = mul(x=x,y=y_gate)[name=string(\"y\")];"
             ])
     }
 
@@ -62,12 +62,12 @@ struct MILLoweringTests {
             GraphFixtures.body(of: program.text) == [
                 "string gelu_mode = const()[name=string(\"gelu_mode\"), "
                     + "val=string(\"TANH_APPROXIMATION\")];",
-                "tensor<fp16, [1, 64, 1, 32]> y = gelu(mode=gelu_mode,x=x)[name=string(\"y\")];",
+                "tensor<fp16, [1, 64, 1, 32]> y = gelu(mode=gelu_mode,x=x)[name=string(\"y\")];"
             ])
     }
 
     @Test(arguments: [
-        (GraphOperation.add, "add"), (.subtract, "sub"), (.multiply, "mul"),
+        (GraphOperation.add, "add"), (.subtract, "sub"), (.multiply, "mul")
     ])
     func `each binary lowers to its MIL name`(operation: GraphOperation, name: String) throws {
         let shape = try GraphFixtures.channelSequence(channels: 64, sequence: 32)
@@ -118,7 +118,7 @@ struct MILLoweringTests {
                 // lines instead of a hundred and sixty.
                 "tensor<fp16, [1, 128, 1, 32]> y = conv(dilations=conv_strides,"
                     + "groups=conv_groups,pad=conv_pad,pad_type=conv_pad_type,"
-                    + "strides=conv_strides,weight=w,x=x)[name=string(\"y\")];",
+                    + "strides=conv_strides,weight=w,x=x)[name=string(\"y\")];"
             ])
     }
 
@@ -147,13 +147,17 @@ struct MILLoweringTests {
                     output: GraphFixtures.value("y", output))
             ])
         let body = GraphFixtures.body(of: try MILLowering.lower(graph).text)
-        #expect(body.first == "tensor<fp16, [128, 64]> w = const()[name=string(\"w\"), "
-            + "val=tensor<fp16, [128, 64]>(BLOBFILE("
-            + "path=string(\"@model_path/weights/weight.bin\"), offset=uint64(64)))];")
-        #expect(body.last == "tensor<fp16, [32, 128]> y = matmul(transpose_x=matmul_transpose_x,"
-            + "transpose_y=matmul_transpose_y,x=x,y=w)[name=string(\"y\")];")
-        #expect(body.contains("bool matmul_transpose_y = const()"
-            + "[name=string(\"matmul_transpose_y\"), val=bool(true)];"))
+        #expect(
+            body.first == "tensor<fp16, [128, 64]> w = const()[name=string(\"w\"), "
+                + "val=tensor<fp16, [128, 64]>(BLOBFILE("
+                + "path=string(\"@model_path/weights/weight.bin\"), offset=uint64(64)))];")
+        #expect(
+            body.last == "tensor<fp16, [32, 128]> y = matmul(transpose_x=matmul_transpose_x,"
+                + "transpose_y=matmul_transpose_y,x=x,y=w)[name=string(\"y\")];")
+        #expect(
+            body.contains(
+                "bool matmul_transpose_y = const()"
+                    + "[name=string(\"matmul_transpose_y\"), val=bool(true)];"))
     }
 
     @Test func `an untransposed weight is declared the other way round`() throws {
@@ -202,7 +206,7 @@ struct MILLoweringTests {
                     + "x=y_meanSquare)[name=string(\"y_inverseRoot\")];",
                 "tensor<fp16, [1, 64, 1, 32]> y_norm = mul(x=x,y=y_inverseRoot)"
                     + "[name=string(\"y_norm\")];",
-                "tensor<fp16, [1, 64, 1, 32]> y = mul(x=y_norm,y=g)[name=string(\"y\")];",
+                "tensor<fp16, [1, 64, 1, 32]> y = mul(x=y_norm,y=g)[name=string(\"y\")];"
             ])
     }
 
@@ -211,8 +215,9 @@ struct MILLoweringTests {
         let body = GraphFixtures.body(of: try MILLowering.lower(graph).text)
         // square, axes, keep_dims, mean, epsilon, rsqrt, multiply.
         #expect(body.count == 7)
-        #expect(body.last == "tensor<fp16, [1, 64, 1, 32]> y = mul(x=x,y=y_inverseRoot)"
-            + "[name=string(\"y\")];")
+        #expect(
+            body.last == "tensor<fp16, [1, 64, 1, 32]> y = mul(x=x,y=y_inverseRoot)"
+                + "[name=string(\"y\")];")
     }
 
     @Test func `layerNorm applies its gain as a separate multiply`() throws {
@@ -222,15 +227,20 @@ struct MILLoweringTests {
             .layerNorm, inputs: ["x", "g", "b"],
             constants: [
                 "g": try GraphFixtures.constant("g", elementCount: 64),
-                "b": try GraphFixtures.constant("b", elementCount: 64),
+                "b": try GraphFixtures.constant("b", elementCount: 64)
             ])
         let body = GraphFixtures.body(of: try MILLowering.lower(graph).text)
-        #expect(body.contains("tensor<fp16, [1, 64, 1, 32]> y_norm = layer_norm(axes=norm_axes,"
-            + "epsilon=y_epsilon,x=x)[name=string(\"y_norm\")];"))
-        #expect(body.contains("tensor<fp16, [1, 64, 1, 32]> y_scaled = mul(x=y_norm,y=g)"
-            + "[name=string(\"y_scaled\")];"))
-        #expect(body.last == "tensor<fp16, [1, 64, 1, 32]> y = add(x=y_scaled,y=b)"
-            + "[name=string(\"y\")];")
+        #expect(
+            body.contains(
+                "tensor<fp16, [1, 64, 1, 32]> y_norm = layer_norm(axes=norm_axes,"
+                    + "epsilon=y_epsilon,x=x)[name=string(\"y_norm\")];"))
+        #expect(
+            body.contains(
+                "tensor<fp16, [1, 64, 1, 32]> y_scaled = mul(x=y_norm,y=g)"
+                    + "[name=string(\"y_scaled\")];"))
+        #expect(
+            body.last == "tensor<fp16, [1, 64, 1, 32]> y = add(x=y_scaled,y=b)"
+                + "[name=string(\"y\")];")
     }
 
     @Test func `a normalisation with no axis stated normalises the channels`() throws {
@@ -238,8 +248,10 @@ struct MILLoweringTests {
         // axis and the token index is innermost, so defaulting to the innermost
         // would normalise across tokens and produce fluent nonsense.
         let graph = try GraphFixtures.singleNode(.rmsNorm)
-        #expect(try MILLowering.lower(graph).text.contains(
-            "val=tensor<int32, [1]>([1])"))
+        #expect(
+            try MILLowering.lower(graph).text
+                .contains(
+                    "val=tensor<int32, [1]>([1])"))
     }
 
     @Test func `axis zero and axis minus one both name the innermost axis`() throws {
@@ -266,14 +278,15 @@ struct MILLoweringTests {
         let graph = try GraphFixtures.singleNode(
             .softmax, attributes: GraphAttributes(scale: 0.125))
         let body = GraphFixtures.body(of: try MILLowering.lower(graph).text)
-        #expect(body == [
-            "fp16 y_scale = const()[name=string(\"y_scale\"), val=fp16(0.125)];",
-            "tensor<fp16, [1, 64, 1, 32]> y_scaled = mul(x=x,y=y_scale)"
-                + "[name=string(\"y_scaled\")];",
-            "int32 softmax_axis = const()[name=string(\"softmax_axis\"), val=int32(1)];",
-            "tensor<fp16, [1, 64, 1, 32]> y = softmax(axis=softmax_axis,x=y_scaled)"
-                + "[name=string(\"y\")];",
-        ])
+        #expect(
+            body == [
+                "fp16 y_scale = const()[name=string(\"y_scale\"), val=fp16(0.125)];",
+                "tensor<fp16, [1, 64, 1, 32]> y_scaled = mul(x=x,y=y_scale)"
+                    + "[name=string(\"y_scaled\")];",
+                "int32 softmax_axis = const()[name=string(\"softmax_axis\"), val=int32(1)];",
+                "tensor<fp16, [1, 64, 1, 32]> y = softmax(axis=softmax_axis,x=y_scaled)"
+                    + "[name=string(\"y\")];"
+            ])
     }
 
     @Test func `reduceMean always keeps its dimensions`() throws {
@@ -288,8 +301,9 @@ struct MILLoweringTests {
                     output: GraphFixtures.value("y", output))
             ])
         let body = GraphFixtures.body(of: try MILLowering.lower(graph).text)
-        #expect(body.last == "tensor<fp16, [1, 1, 1, 32]> y = reduce_mean(axes=reduce_axes,"
-            + "keep_dims=keep_dims,x=x)[name=string(\"y\")];")
+        #expect(
+            body.last == "tensor<fp16, [1, 1, 1, 32]> y = reduce_mean(axes=reduce_axes,"
+                + "keep_dims=keep_dims,x=x)[name=string(\"y\")];")
     }
 
     // MARK: - Whole regions

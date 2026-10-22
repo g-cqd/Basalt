@@ -2,11 +2,11 @@ import BasaltBackends
 import BasaltFormats
 import Foundation
 import Metal
+import Synchronization
 import Testing
 
 @testable import BasaltCore
 @testable import BasaltMetal
-import Synchronization
 
 /// What a decode step's *schedule* costs, as distinct from what its kernels do.
 ///
@@ -80,7 +80,7 @@ struct MetalDecodeScheduleTests {
         guard let decoder = prepared.model.compiledDecoder,
             let compiled = decoder.compiled as? MetalCompiledGraph
         else { return nil }
-        for position in 0..<context {
+        for position in 0 ..< context {
             _ = try decoder.logits(
                 token: position % architecture.vocabularySize, position: position, cache: cache)
         }
@@ -109,7 +109,7 @@ struct MetalDecodeScheduleTests {
 
         var lines = [
             "\(name) @ \(context): \(program.steps.count) launches in \(groups.count) groups, "
-                + "L/G \(Self.rounded(Double(program.steps.count) / Double(groups.count), 3))",
+                + "L/G \(Self.rounded(Double(program.steps.count) / Double(groups.count), 3))"
         ]
         for (index, ordering) in MetalCompiledGraph.Ordering.allCases.enumerated() {
             lines.append(
@@ -127,7 +127,7 @@ struct MetalDecodeScheduleTests {
                 + "us each",
             "  every group alone, summed    \(Self.ms(sumAlone)) ms "
                 + "(\(Self.rounded(sumAlone / whole * 100, 1))% of the region)",
-            "  empty submission             \(Self.ms(empty)) ms, subtracted from each group",
+            "  empty submission             \(Self.ms(empty)) ms, subtracted from each group"
         ])
 
         // **The ramp, read off the region rather than off a benchmark.** Every
@@ -160,7 +160,8 @@ struct MetalDecodeScheduleTests {
             let step = program.steps[group.lowerBound]
             guard case .gemv(let params) = step.payload else { continue }
             let planes = Double(params.rowCount) * Double(params.groupsPerRow) * 4
-            let bytes = Double(params.rowCount) * Double(params.rowStride)
+            let bytes =
+                Double(params.rowCount) * Double(params.rowStride)
                 + (params.groupSize == 64 ? planes : 0)
             let key = "\(params.rowCount)x\(params.columns)"
             var entry = byShape[key] ?? (0, 0, 0, step.threadgroups.width)
@@ -186,8 +187,10 @@ struct MetalDecodeScheduleTests {
         var byWidth: [Int: (count: Int, seconds: Double, threadgroups: Int)] = [:]
         for (index, group) in groups.enumerated() {
             let width = group.count
-            let tgs = group.reduce(0) { $0 + program.steps[$1].threadgroups.width
-                * program.steps[$1].threadgroups.height }
+            let tgs = group.reduce(0) {
+                $0 + program.steps[$1].threadgroups.width
+                    * program.steps[$1].threadgroups.height
+            }
             var entry = byWidth[width] ?? (0, 0, 0)
             entry.count += 1
             entry.seconds += alone[index]
@@ -212,7 +215,7 @@ struct MetalDecodeScheduleTests {
         // not say which buffer it was.
         let start = groups.count / 3
         lines.append("  eleven consecutive groups from the middle of the region:")
-        for index in start..<Swift.min(start + 11, groups.count) {
+        for index in start ..< Swift.min(start + 11, groups.count) {
             let group = groups[index]
             lines.append("    g\(Self.pad("\(index)", 5))\(Self.ms(alone[index])) ms")
             for step in group {
@@ -231,11 +234,12 @@ struct MetalDecodeScheduleTests {
     private static func slots(_ sources: [MetalGraphStep.Source]) -> String {
         sources.map {
             switch $0 {
-            case .buffer(let slot): "\(slot)"
-            case .cacheKeys: "K"
-            case .cacheValues: "V"
+                case .buffer(let slot): "\(slot)"
+                case .cacheKeys: "K"
+                case .cacheValues: "V"
             }
-        }.joined(separator: ",")
+        }
+        .joined(separator: ",")
     }
 
     /// Least squares through `samples`, or `nil` for fewer than two distinct x.
@@ -267,7 +271,7 @@ struct MetalDecodeScheduleTests {
     /// - Complexity: O(1).
     private static func rounded(_ value: Double, _ places: Int) -> String {
         var scale = 1.0
-        for _ in 0..<places { scale *= 10 }
+        for _ in 0 ..< places { scale *= 10 }
         let ticks = Int((value * scale).rounded())
         let sign = ticks < 0 ? "-" : ""
         let magnitude = abs(ticks)
@@ -289,7 +293,7 @@ struct MetalDecodeScheduleTests {
         defer { MetalGraphFusion.replicatesNormalisation.withLock { $0 = true } }
         guard let apart = try await compile(model: name, context: context) else { return nil }
         let raced = try MetalCompiledGraph.race([
-            (folded.compiled, folded.cache), (apart.compiled, apart.cache),
+            (folded.compiled, folded.cache), (apart.compiled, apart.cache)
         ])
         return "\(name) @ \(context): the normalisation folded into its readers, or not\n"
             + "  folded     \(Self.pad("\(folded.compiled.stepCount) launches", 15))"
@@ -307,7 +311,7 @@ struct MetalDecodeScheduleTests {
             "SmolLM2-135M-Instruct-Q4_0.gguf", "SmolLM2-135M-Instruct-Q4_K_M.gguf",
             "SmolLM2-135M-Instruct-Q5_K_M.gguf", "SmolLM2-135M-Instruct-Q6_K.gguf",
             "SmolLM2-135M-Instruct-Q8_0.gguf", "SmolLM2-135M-Instruct-f16.gguf",
-            "qwen2.5-0.5b-instruct-q8_0.gguf", "Qwen3-0.6B-Q8_0.gguf", "mlx-qwen",
+            "qwen2.5-0.5b-instruct-q8_0.gguf", "Qwen3-0.6B-Q8_0.gguf", "mlx-qwen"
         ] {
             guard let report = try await foldTrade(model: name, context: 800) else { continue }
             print("[fold trade]\n\(report)")
@@ -374,7 +378,7 @@ struct MetalDecodeScheduleTests {
         defer { MetalKernel.mlxFourBitRowsPerSimdgroup.withLock { $0 = 1 } }
         guard let one = try await compile(model: name, context: 800) else { return }
         let raced = try MetalCompiledGraph.race([
-            (four.compiled, four.cache), (one.compiled, one.cache),
+            (four.compiled, four.cache), (one.compiled, one.cache)
         ])
         print(
             "[rows per simdgroup]\n\(name) @ 800: the MLX four-bit GEMV's geometry, in the region\n"
@@ -430,10 +434,13 @@ struct MetalDecodeScheduleTests {
         }
         // Largest class first, so the arms that can move the clock are read
         // before the ones that cannot.
-        let names = classes.keys.sorted { (classes[$0]?.positions.count ?? 0)
-            > (classes[$1]?.positions.count ?? 0) }
-        let arms: [Set<Int>] = [[]] + names.map { classes[$0]?.positions ?? [] }
-            + [Set(0..<Swift.max(groups.count - 1, 0))]
+        let names = classes.keys.sorted {
+            (classes[$0]?.positions.count ?? 0)
+                > (classes[$1]?.positions.count ?? 0)
+        }
+        let arms: [Set<Int>] =
+            [[]] + names.map { classes[$0]?.positions ?? [] }
+            + [Set(0 ..< Swift.max(groups.count - 1, 0))]
         let repeats = 8
         let raced = try compiled.raceBoundaries(
             dropping: arms, cache: cache, passes: 21, repeats: repeats)
@@ -448,7 +455,7 @@ struct MetalDecodeScheduleTests {
             "\(name) @ \(context): what each class of boundary is worth, dropped together "
                 + "(\(repeats) regions a submission)",
             "  all barriers held          \(Self.ms(control / Double(repeats))) ms a region   "
-                + "(\(groups.count - 1) boundaries)",
+                + "(\(groups.count - 1) boundaries)"
         ]
         for (index, key) in names.enumerated() {
             guard let entry = classes[key] else { continue }
@@ -504,7 +511,7 @@ struct MetalDecodeScheduleTests {
         let steps = [1, 2, 3, 5, 10, 20, boundaries]
         // Keep every `k`-th boundary and drop the rest.
         let arms = steps.map { k in
-            Set((0..<boundaries).filter { ($0 + 1) % k != 0 })
+            Set((0 ..< boundaries).filter { ($0 + 1) % k != 0 })
         }
         let repeats = 8
         let raced = try compiled.raceBoundaries(
@@ -512,10 +519,10 @@ struct MetalDecodeScheduleTests {
         let control = raced[0]
         var lines = [
             "\(name) @ \(context): the region as its \(boundaries) boundaries are thinned",
-            "  kept  boundaries  ms a region   saved     % of shipping",
+            "  kept  boundaries  ms a region   saved     % of shipping"
         ]
         for (index, k) in steps.enumerated() {
-            let kept = (0..<boundaries).filter { ($0 + 1) % k == 0 }.count
+            let kept = (0 ..< boundaries).filter { ($0 + 1) % k == 0 }.count
             let seconds = raced[index] / Double(repeats)
             let saved = (control - raced[index]) / Double(repeats)
             lines.append(
@@ -543,7 +550,7 @@ struct MetalDecodeScheduleTests {
         var reported = false
         for name in [
             "mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf", "SmolLM2-135M-Instruct-Q8_0.gguf",
-            "SmolLM2-135M-Instruct-Q4_0.gguf", "SmolLM2-135M-Instruct-Q5_K_M.gguf",
+            "SmolLM2-135M-Instruct-Q4_0.gguf", "SmolLM2-135M-Instruct-Q5_K_M.gguf"
         ] {
             guard let report = try await census(model: name, context: 800) else { continue }
             reported = true

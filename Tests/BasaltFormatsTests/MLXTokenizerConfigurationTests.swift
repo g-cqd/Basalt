@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltFormats
@@ -37,9 +37,10 @@ struct MLXTokenizerConfigurationTests {
     }
 
     @Test func `a special token written as an object is read as its content`() throws {
-        let directory = try Self.directory(tokenizerConfig: """
-            {"bos_token": {"content": "<s>", "lstrip": false}, "eos_token": "</s>"}
-            """)
+        let directory = try Self.directory(
+            tokenizerConfig: """
+                {"bos_token": {"content": "<s>", "lstrip": false}, "eos_token": "</s>"}
+                """)
         defer { try? FileManager.default.removeItem(at: directory) }
         var metadata = ModelMetadata()
         try #require(MLXTokenizerConfiguration(directory: directory)).contribute(to: &metadata)
@@ -49,10 +50,11 @@ struct MLXTokenizerConfigurationTests {
     }
 
     @Test func `a named list of templates contributes the default one`() throws {
-        let directory = try Self.directory(tokenizerConfig: """
-            {"chat_template": [{"name": "tool_use", "template": "T"},
-                               {"name": "default", "template": "D"}]}
-            """)
+        let directory = try Self.directory(
+            tokenizerConfig: """
+                {"chat_template": [{"name": "tool_use", "template": "T"},
+                                   {"name": "default", "template": "D"}]}
+                """)
         defer { try? FileManager.default.removeItem(at: directory) }
         var metadata = ModelMetadata()
         try #require(MLXTokenizerConfiguration(directory: directory)).contribute(to: &metadata)

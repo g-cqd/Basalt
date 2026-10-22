@@ -98,6 +98,6 @@ extension CalibrationProfile {
                     + "below the 9534 peak because a block's normalisation, gate and residual "
                     + "cost time and contribute no counted FLOPs; 9534 remains the arithmetic "
                     + "rate the roofline should price with",
-            ),
+            )
         ])
 }

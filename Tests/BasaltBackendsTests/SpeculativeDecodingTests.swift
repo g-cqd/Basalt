@@ -1,6 +1,6 @@
-import Foundation
 import BasaltCore
 import BasaltFormats
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -168,10 +168,10 @@ struct SpeculativeDecodingTests {
         #expect(draftCache.length(ofLayer: 0) >= expected - 1)
         // No layer may disagree with another, which is what a partial rollback
         // looks like from the outside.
-        for layer in 0..<draft.layerCount {
+        for layer in 0 ..< draft.layerCount {
             #expect(draftCache.length(ofLayer: layer) == draftCache.length(ofLayer: 0))
         }
-        for layer in 0..<target.layerCount {
+        for layer in 0 ..< target.layerCount {
             #expect(targetCache.length(ofLayer: layer) == expected)
         }
     }

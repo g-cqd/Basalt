@@ -164,15 +164,14 @@ extension HostProfile {
     /// The cache is advanced by every step, exactly as a generation advances it,
     /// so the attention this measures reads a cache of a realistic length.
     ///
-    /// - Parameters:
-    ///   - generation: the counters differenced across the timed generation,
-    ///     which is where every device-dependent term comes from.
-    ///   - token: what to embed each step. The same one every time: the
-    ///     region's cost does not depend on which row of the table it gathers.
-    ///   - firstPosition: absolute position of the first step, which must leave
-    ///     `iterations` positions of cache capacity after it.
-    /// - Throws: whatever the region throws.
-    /// - Complexity: `iterations` forward passes, plus `iterations` samplings.
+    /// `generation`: the counters differenced across the timed generation,
+    /// which is where every device-dependent term comes from.
+    /// `token`: what to embed each step. The same one every time: the
+    /// region's cost does not depend on which row of the table it gathers.
+    /// `firstPosition`: absolute position of the first step, which must leave
+    /// `iterations` positions of cache capacity after it.
+    /// `Throws`: whatever the region throws.
+    /// `Complexity`: `iterations` forward passes, plus `iterations` samplings.
     static func measure(
         decoder: CompiledDecoder, cache: any KeyValueCache, policy: SamplingPolicy,
         generation: SubmissionCost, token: Int, firstPosition: Int, iterations: Int
@@ -184,7 +183,7 @@ extension HostProfile {
 
         let before = SubmissionCost(of: decoder)
         let logitsStart = ContinuousClock.now
-        for step in 0..<iterations {
+        for step in 0 ..< iterations {
             row = try decoder.logits(
                 token: token, position: firstPosition + 1 + step, cache: cache)
         }
@@ -196,7 +195,7 @@ extension HostProfile {
         var generator = SeededGenerator(seed: 0)
         var sink = 0
         let samplingStart = ContinuousClock.now
-        for _ in 0..<iterations {
+        for _ in 0 ..< iterations {
             sink &+= SamplingPolicy.draw(from: policy.distribution(from: row), using: &generator)
         }
         let samplingSeconds = seconds(ContinuousClock.now - samplingStart) / Double(iterations)

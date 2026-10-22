@@ -69,7 +69,7 @@ struct MetalDecodeAttributionTests {
         // length is the point of the sweep: everything but the attention
         // reduction costs the same at 64 positions and at 800, so the share it
         // takes is the one number here that moves with the prompt.
-        for position in 0..<context {
+        for position in 0 ..< context {
             _ = try decoder.logits(
                 token: position % architecture.vocabularySize, position: position, cache: cache)
         }
@@ -129,7 +129,7 @@ struct MetalDecodeAttributionTests {
     /// - Complexity: O(1).
     private static func rounded(_ value: Double, places: Int) -> String {
         var scale = 1.0
-        for _ in 0..<places { scale *= 10 }
+        for _ in 0 ..< places { scale *= 10 }
         let ticks = Int((value * scale).rounded())
         let sign = ticks < 0 ? "-" : ""
         let magnitude = abs(ticks)
@@ -149,7 +149,7 @@ struct MetalDecodeAttributionTests {
         for name in [
             "SmolLM2-135M-Instruct-Q4_0.gguf", "SmolLM2-135M-Instruct-Q4_K_M.gguf",
             "SmolLM2-135M-Instruct-Q8_0.gguf", "SmolLM2-135M-Instruct-f16.gguf",
-            "qwen2.5-0.5b-instruct-q8_0.gguf", "mlx-qwen",
+            "qwen2.5-0.5b-instruct-q8_0.gguf", "mlx-qwen"
         ] {
             // 64 and 800: the benchmark decodes after a 795-token prompt, and
             // the attention reduction is the only term that knows the difference.

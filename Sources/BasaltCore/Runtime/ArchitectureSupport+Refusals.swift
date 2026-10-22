@@ -74,27 +74,26 @@ extension ArchitectureSupport {
         }
     }
 
-    static let extraSuffixes:
-        [(feature: String, why: String, names: [String])] = [
-            (
-                "mixture-of-experts routing",
-                "a router that selects which feed-forward experts fire for each token",
-                ["ffn_gate_inp.weight", "mlp.gate.weight", "mlp.router.weight"]
-            ),
-            (
-                "layer normalisation with a bias",
-                "a bias on a normalisation, which makes it a layer normalisation rather than the "
-                    + "root-mean-square form this runtime implements",
-                [
-                    "attn_norm.bias", "ffn_norm.bias",
-                    "input_layernorm.bias", "post_attention_layernorm.bias",
-                ]
-            ),
-        ]
+    static let extraSuffixes: [(feature: String, why: String, names: [String])] = [
+        (
+            "mixture-of-experts routing",
+            "a router that selects which feed-forward experts fire for each token",
+            ["ffn_gate_inp.weight", "mlp.gate.weight", "mlp.router.weight"]
+        ),
+        (
+            "layer normalisation with a bias",
+            "a bias on a normalisation, which makes it a layer normalisation rather than the "
+                + "root-mean-square form this runtime implements",
+            [
+                "attn_norm.bias", "ffn_norm.bias",
+                "input_layernorm.bias", "post_attention_layernorm.bias"
+            ]
+        )
+    ]
 
     /// Checks every block, not just block zero: Gemma3 alternates local/global attention and Mixtral's router is per layer, so block 11 can differ from block 0.
     static func refuseTensorFeatures(in weights: ModelWeights) throws(EngineError) {
-        for layer in 0..<weights.architecture.layerCount {
+        for layer in 0 ..< weights.architecture.layerCount {
             for extra in extraSuffixes {
                 for suffix in extra.names {
                     let candidates = ["blk.\(layer).\(suffix)", "model.layers.\(layer).\(suffix)"]
@@ -119,7 +118,7 @@ extension ArchitectureSupport {
     /// transformer missing a term altogether, and running it would produce
     /// fluent text that means something the checkpoint does not.
     static func refuseUnnormalisedBlocks(in weights: ModelWeights) throws(EngineError) {
-        for layer in 0..<weights.architecture.layerCount {
+        for layer in 0 ..< weights.architecture.layerCount {
             guard let names = try? LayerTensorNames(layer: layer, in: weights) else { continue }
             // Per sub-block, not per block. A block whose feed-forward is
             // normalised and whose attention is not is not a placement — it is
@@ -147,7 +146,7 @@ extension ArchitectureSupport {
 
     /// Catches any tensor `LayerTensorNames` derives but the file doesn't hold, before the first forward pass reads it.
     static func refuseUnresolvableTensors(in weights: ModelWeights) throws(EngineError) {
-        for layer in 0..<weights.architecture.layerCount {
+        for layer in 0 ..< weights.architecture.layerCount {
             let names = try LayerTensorNames(layer: layer, in: weights)
             for name in names.required where !weights.contains(name) {
                 throw EngineError.missingTensor(name: name)
@@ -159,7 +158,7 @@ extension ArchitectureSupport {
     static func refuseUndiscoverableBias(in weights: ModelWeights) throws(EngineError) {
         var attention = false
         var feedForward = false
-        for layer in 0..<weights.architecture.layerCount {
+        for layer in 0 ..< weights.architecture.layerCount {
             guard let names = try? LayerTensorNames(layer: layer, in: weights) else { continue }
             attention =
                 attention || names.queryBias != nil || names.keyBias != nil

@@ -25,7 +25,7 @@ struct ANERotaryVerificationTests {
         positions: [Int]? = nil
     ) async throws -> Double {
         let channels = headDimension * heads
-        let slots = positions ?? Array(0..<sequence)
+        let slots = positions ?? Array(0 ..< sequence)
         let tables = RotaryFixture.tableMatrices(
             headDimension: headDimension, heads: heads, positions: slots, theta: 10000,
             pairing: pairing)
@@ -34,7 +34,7 @@ struct ANERotaryVerificationTests {
                 headDimension: headDimension, heads: heads, sequence: sequence, pairing: pairing),
             inputs: [
                 "x": NumericalGate.activations(sequence: sequence, channels: channels),
-                "rcos": tables.cosines, "rsin": tables.sines,
+                "rcos": tables.cosines, "rsin": tables.sines
             ],
             positions: slots)
     }
@@ -66,7 +66,7 @@ struct ANERotaryVerificationTests {
         // positions — so neither is assumed.
         let error = try await ropeError(
             headDimension: 32, heads: 2, sequence: sequence, pairing: .halved,
-            positions: (0..<sequence).map { 41 + $0 * 7 })
+            positions: (0 ..< sequence).map { 41 + $0 * 7 })
         #expect(error < NumericalGate.tolerance, "S=\(sequence) rope drifted by \(error)")
     }
 
@@ -76,7 +76,7 @@ struct ANERotaryVerificationTests {
         // almost nothing, because the shapes are identical. This gives the
         // accelerator interleaved tables under a halved node.
         let (headDimension, heads, sequence) = (32, 1, 16)
-        let positions = Array(0..<sequence)
+        let positions = Array(0 ..< sequence)
         let mismatched = RotaryFixture.tableMatrices(
             headDimension: headDimension, heads: heads, positions: positions, theta: 10000,
             pairing: .interleaved)
@@ -86,7 +86,7 @@ struct ANERotaryVerificationTests {
             inputs: [
                 "x": NumericalGate.activations(
                     sequence: sequence, channels: headDimension * heads),
-                "rcos": mismatched.cosines, "rsin": mismatched.sines,
+                "rcos": mismatched.cosines, "rsin": mismatched.sines
             ],
             positions: positions)
         #expect(

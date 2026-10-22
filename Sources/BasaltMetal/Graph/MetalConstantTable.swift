@@ -42,30 +42,30 @@ struct MetalConstantTable {
 
     private static func kind(of payload: MetalGraphStep.Payload) -> Int {
         switch payload {
-        case .gemv: 0
-        case .gemm: 1
-        case .norm: 2
-        case .rope: 3
-        case .elementwise: 4
-        case .append: 5
-        case .attention: 6
-        case .argmax: 7
-        case .gather: 8
+            case .gemv: 0
+            case .gemm: 1
+            case .norm: 2
+            case .rope: 3
+            case .elementwise: 4
+            case .append: 5
+            case .attention: 6
+            case .argmax: 7
+            case .gather: 8
         }
     }
 
     /// `gemm` is the only payload with two constants; they land in consecutive *slots* (not just consecutive bytes) so the encoder can find the second by adding ``stride`` to the first without carrying a separate offset.
     static func encode(_ payload: MetalGraphStep.Payload) -> [UInt8] {
         switch payload {
-        case .gemv(let parameters): slot(parameters)
-        case .gemm(let parameters, let weightOffset): slot(parameters) + slot(weightOffset)
-        case .norm(let parameters): slot(parameters)
-        case .rope(let parameters): slot(parameters)
-        case .elementwise(let parameters): slot(parameters)
-        case .append(let parameters): slot(parameters)
-        case .attention(let parameters): slot(parameters)
-        case .argmax(let parameters): slot(parameters)
-        case .gather(let parameters): slot(parameters)
+            case .gemv(let parameters): slot(parameters)
+            case .gemm(let parameters, let weightOffset): slot(parameters) + slot(weightOffset)
+            case .norm(let parameters): slot(parameters)
+            case .rope(let parameters): slot(parameters)
+            case .elementwise(let parameters): slot(parameters)
+            case .append(let parameters): slot(parameters)
+            case .attention(let parameters): slot(parameters)
+            case .argmax(let parameters): slot(parameters)
+            case .gather(let parameters): slot(parameters)
         }
     }
 
@@ -85,7 +85,8 @@ extension MetalCompiledGraph {
 
     /// Safe to write directly into the buffer's CPU-visible memory only because a submission never starts until this returns, and the previous submission's GPU work is already done by the time `execute` returns.
     func patch(plans: [MetalKeyValueCache.AppendPlan?], capacity: UInt32) {
-        patch(program.dynamicPayloads, into: program.constants.buffer, plans: plans,
+        patch(
+            program.dynamicPayloads, into: program.constants.buffer, plans: plans,
             capacity: capacity)
     }
 
@@ -98,16 +99,16 @@ extension MetalCompiledGraph {
         for dynamic in payloads {
             let plan = dynamic.layer < plans.count ? plans[dynamic.layer] : nil
             switch dynamic.payload {
-            case .append(var parameters):
-                parameters.capacity = capacity
-                parameters.slot = UInt32(plan?.slot ?? 0)
-                unsafe write(parameters, to: table, at: dynamic.offset)
-            case .attention(var parameters):
-                parameters.capacity = capacity
-                parameters.length = UInt32(plan?.length ?? 0)
-                parameters.start = UInt32(plan?.start ?? 0)
-                unsafe write(parameters, to: table, at: dynamic.offset)
-            default: continue
+                case .append(var parameters):
+                    parameters.capacity = capacity
+                    parameters.slot = UInt32(plan?.slot ?? 0)
+                    unsafe write(parameters, to: table, at: dynamic.offset)
+                case .attention(var parameters):
+                    parameters.capacity = capacity
+                    parameters.length = UInt32(plan?.length ?? 0)
+                    parameters.start = UInt32(plan?.start ?? 0)
+                    unsafe write(parameters, to: table, at: dynamic.offset)
+                default: continue
             }
         }
     }

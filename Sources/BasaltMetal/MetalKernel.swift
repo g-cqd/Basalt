@@ -131,19 +131,20 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// Load-bearing: 256 = 8 simdgroups * 32 for GEMV/rms_norm/split reduction; 128 = 4 simdgroups for tiled GEMMs.
     var threadsPerThreadgroup: Int {
         switch self {
-        case .gemmFloat16, .gemmFloat32, .gemmFloat16Weights,
-            .gemmFloat16Narrow, .gemmFloat32Narrow, .gemmFloat16WeightsNarrow,
-            .gemmFloat16WeightsExact,
-            .gemmFloat16Activation, .gemmFloat16ActivationNarrow,
-            .gemmFloat16ActivationExact,
-            .gemmFloat16WeightsGated, .gemmFloat16WeightsNarrowGated,
-            .gemmFloat16WeightsExactGated,
-            .gemmFloat16ActivationGated, .gemmFloat16ActivationNarrowGated,
-            .gemmFloat16ActivationExactGated,
-            .gemmFloat32Gated, .gemmFloat32NarrowGated: 128
-        case .attentionFlashFloat16, .attentionFlashFloat32:
-            FlashAttentionLayout.simdgroups * 32
-        default: 256
+            case .gemmFloat16, .gemmFloat32, .gemmFloat16Weights,
+                .gemmFloat16Narrow, .gemmFloat32Narrow, .gemmFloat16WeightsNarrow,
+                .gemmFloat16WeightsExact,
+                .gemmFloat16Activation, .gemmFloat16ActivationNarrow,
+                .gemmFloat16ActivationExact,
+                .gemmFloat16WeightsGated, .gemmFloat16WeightsNarrowGated,
+                .gemmFloat16WeightsExactGated,
+                .gemmFloat16ActivationGated, .gemmFloat16ActivationNarrowGated,
+                .gemmFloat16ActivationExactGated,
+                .gemmFloat32Gated, .gemmFloat32NarrowGated:
+                128
+            case .attentionFlashFloat16, .attentionFlashFloat32:
+                FlashAttentionLayout.simdgroups * 32
+            default: 256
         }
     }
 
@@ -169,9 +170,9 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// with `GEMV_Q4K_BLOCK_BODY`'s hard-coded pair in Quantised.metal.
     var rowsPerSimdgroup: Int {
         switch self {
-        case .gemvMLX4, .gemvMLX4Normalising: 4
-        case .gemvQ4_KBlock, .gemvQ4_KBlockNormalising: 2
-        default: 1
+            case .gemvMLX4, .gemvMLX4Normalising: 4
+            case .gemvQ4_KBlock, .gemvQ4_KBlockNormalising: 2
+            default: 1
         }
     }
 
@@ -197,31 +198,35 @@ enum TiledGEMM: Sendable {
     /// Bytes the weight side's vector load must start on.
     private var weightVectorBytes: Int {
         switch self {
-        case .float32: 16  // float4
-        case .float16, .float16Weights, .float16Activation: 8  // half4
+            case .float32: 16  // float4
+            case .float16, .float16Weights, .float16Activation: 8  // half4
         }
     }
 
     /// The unchecked twin and its reduction block size, where one exists.
     private var exact: (kernel: MetalKernel, reductionBlock: Int)? {
         switch self {
-        case .float16Weights: (.gemmFloat16WeightsExact, 32)
-        case .float16Activation: (.gemmFloat16ActivationExact, 32)
-        case .float16, .float32: nil
+            case .float16Weights: (.gemmFloat16WeightsExact, 32)
+            case .float16Activation: (.gemmFloat16ActivationExact, 32)
+            case .float16, .float32: nil
         }
     }
 
     /// Every family the graph fusion can reach must answer here — nil would silently hand back an ungated kernel and drop the gate, a fluent wrong answer rather than a failure.
     private var gated: (wide: MetalKernel, narrow: MetalKernel, exact: MetalKernel?)? {
         switch self {
-        case .float16Weights:
-            (.gemmFloat16WeightsGated, .gemmFloat16WeightsNarrowGated,
-                .gemmFloat16WeightsExactGated)
-        case .float16Activation:
-            (.gemmFloat16ActivationGated, .gemmFloat16ActivationNarrowGated,
-                .gemmFloat16ActivationExactGated)
-        case .float32: (.gemmFloat32Gated, .gemmFloat32NarrowGated, nil)
-        case .float16: nil
+            case .float16Weights:
+                (
+                    .gemmFloat16WeightsGated, .gemmFloat16WeightsNarrowGated,
+                    .gemmFloat16WeightsExactGated
+                )
+            case .float16Activation:
+                (
+                    .gemmFloat16ActivationGated, .gemmFloat16ActivationNarrowGated,
+                    .gemmFloat16ActivationExactGated
+                )
+            case .float32: (.gemmFloat32Gated, .gemmFloat32NarrowGated, nil)
+            case .float16: nil
         }
     }
 
@@ -244,11 +249,11 @@ enum TiledGEMM: Sendable {
         }
         if unchecked, let exact, inner % exact.reductionBlock == 0 { return exact.kernel }
         switch self {
-        case .float16: return wide ? .gemmFloat16 : .gemmFloat16Narrow
-        case .float32: return wide ? .gemmFloat32 : .gemmFloat32Narrow
-        case .float16Weights: return wide ? .gemmFloat16Weights : .gemmFloat16WeightsNarrow
-        case .float16Activation:
-            return wide ? .gemmFloat16Activation : .gemmFloat16ActivationNarrow
+            case .float16: return wide ? .gemmFloat16 : .gemmFloat16Narrow
+            case .float32: return wide ? .gemmFloat32 : .gemmFloat32Narrow
+            case .float16Weights: return wide ? .gemmFloat16Weights : .gemmFloat16WeightsNarrow
+            case .float16Activation:
+                return wide ? .gemmFloat16Activation : .gemmFloat16ActivationNarrow
         }
     }
 

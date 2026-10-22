@@ -1,9 +1,9 @@
 import BasaltCore
 import Testing
 
-@testable import BasaltANE
-
 import struct Foundation.Data
+
+@testable import BasaltANE
 
 /// The packed constant file, byte for byte.
 ///
@@ -19,7 +19,7 @@ struct ANEWeightsBlobTests {
         _ blob: ANEWeightsBlob, at offset: Int
     ) -> T {
         var value = T.zero
-        for byte in 0..<MemoryLayout<T>.size {
+        for byte in 0 ..< MemoryLayout<T>.size {
             value |= T(blob.bytes[offset + byte]) << (8 * byte)
         }
         return value
@@ -36,7 +36,7 @@ struct ANEWeightsBlobTests {
     @Test func `each tensor gets a 64-byte header carrying its size and absolute offset`() throws {
         let blob = ANEWeightsBlob(constants: [
             ("first", Data(repeating: 0xAA, count: 100)),
-            ("second", Data(repeating: 0xBB, count: 200)),
+            ("second", Data(repeating: 0xBB, count: 200))
         ])
         #expect(read(blob, at: 64) as UInt32 == 0xDEAD_BEEF)
         #expect(read(blob, at: 68) as UInt32 == 1)
@@ -57,7 +57,7 @@ struct ANEWeightsBlobTests {
     @Test func `the offset handed out is the header's, not the data's`() throws {
         // The whole point. An offset of 4096 here would compile and be wrong.
         let blob = ANEWeightsBlob(constants: [
-            ("first", Data(count: 16)), ("second", Data(count: 16)),
+            ("first", Data(count: 16)), ("second", Data(count: 16))
         ])
         #expect(blob.headerOffset(of: "first") == 64)
         #expect(blob.headerOffset(of: "second") == 128)
@@ -83,7 +83,7 @@ struct ANEWeightsBlobTests {
                 guard let range = line.range(of: "offset=uint64(") else { return nil }
                 let rest = line[range.upperBound...]
                 guard let close = rest.firstIndex(of: ")") else { return nil }
-                return Int(rest[rest.startIndex..<close])
+                return Int(rest[rest.startIndex ..< close])
             }
         #expect(offsets == [64, 128, 192, 256])
         for offset in offsets {
@@ -93,10 +93,10 @@ struct ANEWeightsBlobTests {
     }
 
     @Test func `packed bytes survive the round trip`() throws {
-        let payload = Data((0..<64).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        let payload = Data((0 ..< 64).map { UInt8(truncatingIfNeeded: $0 &* 7) })
         let blob = ANEWeightsBlob(constants: [("only", payload)])
         let offset: UInt64 = read(blob, at: 80)
-        let stored = blob.bytes[Int(offset)..<(Int(offset) + payload.count)]
+        let stored = blob.bytes[Int(offset) ..< (Int(offset) + payload.count)]
         #expect(Array(stored) == Array(payload))
     }
 }

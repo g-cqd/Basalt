@@ -1,7 +1,7 @@
-import Benchmark
-import Foundation
 import BasaltBackends
 import BasaltCore
+import Benchmark
+import Foundation
 
 /// Benchmarks that produce the numbers the dispatcher chooses on.
 ///
@@ -77,8 +77,9 @@ private func benchmarkMatrixMultiply(
     name: String, sut: ReferenceBackend, rows: Int, columns: Int, inner: Int,
     scheme: QuantisationScheme
 ) {
-    guard let input = try? BenchmarkFixtures.tensor(
-        shape: [inner, rows], scheme: .none(.float32), seed: 1),
+    guard
+        let input = try? BenchmarkFixtures.tensor(
+            shape: [inner, rows], scheme: .none(.float32), seed: 1),
         let weights = try? BenchmarkFixtures.tensor(
             shape: [inner, columns], scheme: scheme, seed: 2),
         let request = try? MatrixMultiplyRequest(input: input, weights: weights),
@@ -106,9 +107,10 @@ private func benchmarkDequantise(
     name: String, sut: ReferenceBackend, scheme: QuantisationScheme
 ) {
     let count = 4 << 20
-    guard let view = try? BenchmarkFixtures.tensor(
-        shape: [scheme.blockElementCount, count / scheme.blockElementCount],
-        scheme: scheme, seed: 3),
+    guard
+        let view = try? BenchmarkFixtures.tensor(
+            shape: [scheme.blockElementCount, count / scheme.blockElementCount],
+            scheme: scheme, seed: 3),
         let shape = try? TensorShape([count])
     else { return }
     var output = MutableTensor(dataType: .float32, shape: shape)

@@ -1,6 +1,7 @@
 import BasaltCore
 import CBasaltANE
 
+import func Darwin.strlen
 import struct Foundation.Data
 
 /// One compiled, loaded region and the surfaces it reads and writes.
@@ -101,5 +102,3 @@ import struct Foundation.Data
             as: UTF8.self)
     }
 }
-
-import func Darwin.strlen

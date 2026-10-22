@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 
 enum JSONValue: Decodable, Sendable, Hashable {
     case null
@@ -32,22 +32,22 @@ enum JSONValue: Decodable, Sendable, Hashable {
 
     var metadataValue: MetadataValue? {
         switch self {
-        case .null: nil
-        case .bool(let value): .boolean(value)
-        case .integer(let value): .integer(Int64(value))
-        case .number(let value): .float(value)
-        case .string(let value): .string(value)
-        case .array(let values): .array(values.compactMap(\.metadataValue))
-        case .object(let fields):
-            .array(fields.keys.sorted().compactMap { fields[$0]?.metadataValue })
+            case .null: nil
+            case .bool(let value): .boolean(value)
+            case .integer(let value): .integer(Int64(value))
+            case .number(let value): .float(value)
+            case .string(let value): .string(value)
+            case .array(let values): .array(values.compactMap(\.metadataValue))
+            case .object(let fields):
+                .array(fields.keys.sorted().compactMap { fields[$0]?.metadataValue })
         }
     }
 
     var intValue: Int? {
         switch self {
-        case .integer(let value): value
-        case .number(let value): Int(exactly: value.rounded())
-        default: nil
+            case .integer(let value): value
+            case .number(let value): Int(exactly: value.rounded())
+            default: nil
         }
     }
 

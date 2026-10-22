@@ -33,7 +33,7 @@ struct MLXModelShape {
 
     var dispatches: [MLXProjection] {
         var all: [MLXProjection] = []
-        for _ in 0..<layers { all.append(contentsOf: block) }
+        for _ in 0 ..< layers { all.append(contentsOf: block) }
         all.append(head)
         return all
     }
@@ -59,13 +59,13 @@ func mlxQwen25() -> MLXModelShape {
         name: "Qwen2.5-0.5B MLX4-g64",
         groupSize: 64,
         block: [
-            MLXProjection(rows: 896, columns: 896),    // q
-            MLXProjection(rows: 128, columns: 896),    // k
-            MLXProjection(rows: 128, columns: 896),    // v
-            MLXProjection(rows: 896, columns: 896),    // o
-            MLXProjection(rows: 4864, columns: 896),   // gate
-            MLXProjection(rows: 4864, columns: 896),   // up
-            MLXProjection(rows: 896, columns: 4864),   // down
+            MLXProjection(rows: 896, columns: 896),  // q
+            MLXProjection(rows: 128, columns: 896),  // k
+            MLXProjection(rows: 128, columns: 896),  // v
+            MLXProjection(rows: 896, columns: 896),  // o
+            MLXProjection(rows: 4864, columns: 896),  // gate
+            MLXProjection(rows: 4864, columns: 896),  // up
+            MLXProjection(rows: 896, columns: 4864)  // down
         ],
         layers: 24,
         head: MLXProjection(rows: 151_936, columns: 896))
@@ -127,7 +127,7 @@ enum MLXArms {
         MLXArm(function: "mlx4_b4_r4_sg2_al", rowsPerSimdgroup: 4, simdgroups: 2, exact: true),
         MLXArm(function: "mlx4_b4_r4_sg8", rowsPerSimdgroup: 4, simdgroups: 8, exact: true),
         MLXArm(function: "mlx4_b4_r2_sg4_al", rowsPerSimdgroup: 2, simdgroups: 4, exact: true),
-        MLXArm(function: "mlx4_b4_r4_sg4_al", rowsPerSimdgroup: 4, simdgroups: 4, exact: true),
+        MLXArm(function: "mlx4_b4_r4_sg4_al", rowsPerSimdgroup: 4, simdgroups: 4, exact: true)
     ]
 
     /// The eight-bit family, whose baseline is the pre-sweep one-row kernel for
@@ -149,6 +149,6 @@ enum MLXArms {
         MLXArm(function: "gemv_mlx8", rowsPerSimdgroup: 1, simdgroups: 8, exact: true),
         MLXArm(function: "mlx8_r1_sg8", rowsPerSimdgroup: 1, simdgroups: 8, exact: true),
         MLXArm(function: "mlx8_r2_sg8", rowsPerSimdgroup: 2, simdgroups: 8, exact: true),
-        MLXArm(function: "mlx8_r4_sg8", rowsPerSimdgroup: 4, simdgroups: 8, exact: true),
+        MLXArm(function: "mlx8_r4_sg8", rowsPerSimdgroup: 4, simdgroups: 8, exact: true)
     ]
 }

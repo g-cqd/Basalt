@@ -30,7 +30,7 @@ struct MetalActivationPaddingTests {
             (positions: 512, padded: 512),  // its first, which needs nothing
             (positions: 2, padded: 64),
             (positions: 64, padded: 64),
-            (positions: 65, padded: 128),
+            (positions: 65, padded: 128)
         ])
     func `a batched value is rounded up to a whole tile of positions`(
         shape: (positions: Int, padded: Int)

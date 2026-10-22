@@ -19,7 +19,7 @@ struct VocabularyStub: TextTokenizer {
     /// space rule can be tested without a 500 MB SentencePiece download.
     let prefixesSpace: Bool
 
-    /// - Parameter pieces: The bytes each id stands for, in id order.
+    /// `pieces`: The bytes each id stands for, in id order.
     init(pieces: [[UInt8]], control: Set<Int> = [], prefixesSpace: Bool = false) {
         self.pieces = pieces
         self.prefixesSpace = prefixesSpace
@@ -36,7 +36,7 @@ struct VocabularyStub: TextTokenizer {
         var pieces: [[UInt8]] = []
         var index = 0
         while index < bytes.count {
-            pieces.append(Array(bytes[index..<Swift.min(index + size, bytes.count)]))
+            pieces.append(Array(bytes[index ..< Swift.min(index + size, bytes.count)]))
             index += size
         }
         self.init(pieces: pieces, control: control, prefixesSpace: prefixesSpace)

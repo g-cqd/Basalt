@@ -15,37 +15,37 @@ public enum SamplingPolicy: Sendable, Hashable {
     public func distribution(from logits: [Float]) -> [Float] {
         guard !logits.isEmpty else { return [] }
         switch self {
-        case .greedy:
-            var probabilities = [Float](repeating: 0, count: logits.count)
-            probabilities[Self.argmax(logits)] = 1
-            return probabilities
-        case .configured(let configuration):
-            var probabilities = SamplingPolicy.temperature(configuration.temperature)
-                .distribution(from: logits)
-            configuration.truncate(&probabilities)
-            return probabilities
-        case .temperature(let temperature):
-            guard temperature > 0 else {
-                return SamplingPolicy.greedy.distribution(from: logits)
-            }
-            // Shifted by the max before exponentiating — not a nicety: real 49152-entry logit rows routinely exceed 30, and exp(30) is within ~300x of overflowing fp32.
-            var largest = -Float.infinity
-            for value in logits where value > largest { largest = value }
-            guard largest.isFinite else {
-                return SamplingPolicy.greedy.distribution(from: logits)
-            }
-            var probabilities = [Float](repeating: 0, count: logits.count)
-            var total: Float = 0
-            for index in 0..<logits.count {
-                let weight = expf((logits[index] - largest) / temperature)
-                probabilities[index] = weight
-                total += weight
-            }
-            guard total > 0 else {
-                return SamplingPolicy.greedy.distribution(from: logits)
-            }
-            for index in 0..<probabilities.count { probabilities[index] /= total }
-            return probabilities
+            case .greedy:
+                var probabilities = [Float](repeating: 0, count: logits.count)
+                probabilities[Self.argmax(logits)] = 1
+                return probabilities
+            case .configured(let configuration):
+                var probabilities = SamplingPolicy.temperature(configuration.temperature)
+                    .distribution(from: logits)
+                configuration.truncate(&probabilities)
+                return probabilities
+            case .temperature(let temperature):
+                guard temperature > 0 else {
+                    return SamplingPolicy.greedy.distribution(from: logits)
+                }
+                // Shifted by the max before exponentiating — not a nicety: real 49152-entry logit rows routinely exceed 30, and exp(30) is within ~300x of overflowing fp32.
+                var largest = -Float.infinity
+                for value in logits where value > largest { largest = value }
+                guard largest.isFinite else {
+                    return SamplingPolicy.greedy.distribution(from: logits)
+                }
+                var probabilities = [Float](repeating: 0, count: logits.count)
+                var total: Float = 0
+                for index in 0 ..< logits.count {
+                    let weight = expf((logits[index] - largest) / temperature)
+                    probabilities[index] = weight
+                    total += weight
+                }
+                guard total > 0 else {
+                    return SamplingPolicy.greedy.distribution(from: logits)
+                }
+                for index in 0 ..< probabilities.count { probabilities[index] /= total }
+                return probabilities
         }
     }
 
@@ -55,11 +55,11 @@ public enum SamplingPolicy: Sendable, Hashable {
     ) -> Int {
         guard !logits.isEmpty else { return 0 }
         switch self {
-        case .greedy:
-            _ = generator.next()
-            return Self.argmax(logits)
-        case .temperature, .configured:
-            return Self.draw(from: distribution(from: logits), using: &generator)
+            case .greedy:
+                _ = generator.next()
+                return Self.argmax(logits)
+            case .temperature, .configured:
+                return Self.draw(from: distribution(from: logits), using: &generator)
         }
     }
 
@@ -89,7 +89,7 @@ public enum SamplingPolicy: Sendable, Hashable {
 
         var best = -Float.infinity
         var at = Int32.max
-        for lane in 0..<4
+        for lane in 0 ..< 4
         where largest[lane] > best || (largest[lane] == best && winner[lane] < at) {
             best = largest[lane]
             at = winner[lane]
@@ -97,7 +97,7 @@ public enum SamplingPolicy: Sendable, Hashable {
         // Strict `>` in the tail keeps an earlier (vectorised) winner on a tie, matching the scalar loop.
         var chosen = at == .max ? 0 : Int(at)
         var ceiling = at == .max ? -Float.infinity : best
-        for tail in vectorised..<count where values[tail] > ceiling {
+        for tail in vectorised ..< count where values[tail] > ceiling {
             ceiling = values[tail]
             chosen = tail
         }
@@ -108,7 +108,7 @@ public enum SamplingPolicy: Sendable, Hashable {
     static func scalarArgmax(_ values: [Float]) -> Int {
         var best = 0
         var largest = -Float.infinity
-        for index in 0..<values.count where values[index] > largest {
+        for index in 0 ..< values.count where values[index] > largest {
             largest = values[index]
             best = index
         }
@@ -146,7 +146,7 @@ extension SamplingPolicy {
         let threshold = Double(generator.next() >> 11) * (1.0 / 9_007_199_254_740_992.0)
         var cumulative = 0.0
         var last = 0
-        for index in 0..<probabilities.count where probabilities[index] > 0 {
+        for index in 0 ..< probabilities.count where probabilities[index] > 0 {
             cumulative += Double(probabilities[index])
             last = index
             if threshold < cumulative { return index }

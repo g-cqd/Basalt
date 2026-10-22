@@ -24,15 +24,14 @@ enum SyntheticWeights {
     /// A llama-shaped checkpoint, plus whatever extra tensors and keys a test
     /// wants to add to it.
     ///
-    /// - Parameters:
-    ///   - architecture: the family name, which prefixes every GGUF key.
-    ///   - layers: how many blocks to name.
-    ///   - extraTensors: names to add on top of the nine per block.
-    ///   - withoutTensors: names to take *away* from the nine. The only way to
-    ///     build a checkpoint that is shaped unlike a llama rather than shaped
-    ///     like one with extras, which is what a post-normalised family is: it
-    ///     is defined by the tensor it does not ship.
-    ///   - metadata: header keys to add.
+    /// `architecture`: the family name, which prefixes every GGUF key.
+    /// `layers`: how many blocks to name.
+    /// `extraTensors`: names to add on top of the nine per block.
+    /// `withoutTensors`: names to take *away* from the nine. The only way to
+    /// build a checkpoint that is shaped unlike a llama rather than shaped
+    /// like one with extras, which is what a post-normalised family is: it
+    /// is defined by the tensor it does not ship.
+    /// `metadata`: header keys to add.
     static func llama(
         architecture: String = "llama",
         layers: Int = 2,
@@ -49,13 +48,13 @@ enum SyntheticWeights {
         guard let file = backing else { throw SyntheticFixtureError.unavailable }
         let width = 64
         var names = ["token_embd.weight", "output_norm.weight"]
-        for layer in 0..<layers {
+        for layer in 0 ..< layers {
             names += [
                 "blk.\(layer).attn_norm.weight", "blk.\(layer).attn_q.weight",
                 "blk.\(layer).attn_k.weight", "blk.\(layer).attn_v.weight",
                 "blk.\(layer).attn_output.weight", "blk.\(layer).ffn_norm.weight",
                 "blk.\(layer).ffn_gate.weight", "blk.\(layer).ffn_up.weight",
-                "blk.\(layer).ffn_down.weight",
+                "blk.\(layer).ffn_down.weight"
             ]
         }
         names.removeAll(where: withoutTensors.contains)

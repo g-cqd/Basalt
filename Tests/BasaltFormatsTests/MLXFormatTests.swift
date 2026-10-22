@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltFormats
@@ -102,7 +102,7 @@ struct MLXFormatTests {
         // check available without an MLX runtime to compare against.
         let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
         let sut = try MLXFormat.load(at: directory)
-        let view = try sut.view(of: "model.layers.0.self_attn.q_proj.weight").rows(0..<8)
+        let view = try sut.view(of: "model.layers.0.self_attn.q_proj.weight").rows(0 ..< 8)
 
         var output = MutableTensor(dataType: .float32, shape: view.shape)
         try BlockDequantiser.dequantise(view, into: &output)
@@ -127,20 +127,20 @@ struct MLXFormatTests {
         // the same rows as the weights.
         let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
         let sut = try MLXFormat.load(at: directory)
-        let view = try sut.view(of: "model.layers.0.self_attn.k_proj.weight").rows(0..<16)
+        let view = try sut.view(of: "model.layers.0.self_attn.k_proj.weight").rows(0 ..< 16)
 
         var whole = MutableTensor(dataType: .float32, shape: view.shape)
         try BlockDequantiser.dequantise(view, into: &whole)
         let all = try whole.toFloat32Array()
 
-        let slice = try view.rows(4..<9)
+        let slice = try view.rows(4 ..< 9)
         var part = MutableTensor(dataType: .float32, shape: slice.shape)
         try BlockDequantiser.dequantise(slice, into: &part)
         let some = try part.toFloat32Array()
 
         let rowLength = view.shape.leadingDimension
         #expect(some.count == 5 * rowLength)
-        #expect(Array(all[(4 * rowLength)..<(9 * rowLength)]) == some)
+        #expect(Array(all[(4 * rowLength) ..< (9 * rowLength)]) == some)
     }
 
     @Test func `a dense checkpoint reports no routing, and says so as absence`() throws {

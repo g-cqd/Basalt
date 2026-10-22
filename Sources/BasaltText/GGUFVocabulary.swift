@@ -157,7 +157,7 @@ struct GGUFVocabulary: Sendable {
         static let chatTemplate = "tokenizer.chat_template"
         static let additionalTerminators = [
             "tokenizer.ggml.eot_token_id", "tokenizer.ggml.eom_token_id",
-            "tokenizer.ggml.eog_token_id",
+            "tokenizer.ggml.eog_token_id"
         ]
     }
 }

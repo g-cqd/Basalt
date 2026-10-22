@@ -87,10 +87,11 @@ struct MetalDecodeChainTests {
 
     private func prompt(_ count: Int, vocabulary: Int) -> [Int] {
         var state: UInt64 = 0x9E37_79B9_7F4A_7C15
-        return (0..<count).map { _ in
-            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            return Int(state >> 40) % vocabulary
-        }
+        return (0 ..< count)
+            .map { _ in
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                return Int(state >> 40) % vocabulary
+            }
     }
 
     // MARK: - The gate
@@ -219,8 +220,10 @@ struct MetalDecodeChainTests {
     {
         guard let backend = MetalFixtures.backend() else { return }
         guard let setup = try await setup(backend: backend, steps: 8) else { return }
-        let prompts = [prompt(7, vocabulary: setup.vocabulary),
-                       prompt(9, vocabulary: setup.vocabulary)]
+        let prompts = [
+            prompt(7, vocabulary: setup.vocabulary),
+            prompt(9, vocabulary: setup.vocabulary)
+        ]
         var expected: [[Int]] = []
         for prompt in prompts {
             expected.append(
@@ -231,7 +234,7 @@ struct MetalDecodeChainTests {
         // Both caches created up front and held to the end.
         let caches = [
             try MetalKeyValueCache(shape: setup.shape, on: backend),
-            try MetalKeyValueCache(shape: setup.shape, on: backend),
+            try MetalKeyValueCache(shape: setup.shape, on: backend)
         ]
         for (index, prompt) in prompts.enumerated() {
             var options = GenerationOptions(maximumTokens: 20)

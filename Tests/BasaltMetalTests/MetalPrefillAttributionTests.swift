@@ -78,9 +78,9 @@ struct MetalPrefillAttributionTests {
         // One real execution first, so every probe below runs over activations of
         // realistic magnitude rather than over the zeroes a fresh allocation
         // carries — which is where a denormal would otherwise be manufactured.
-        let tokens = (0..<Self.positions).map { $0 % architecture.vocabularySize }
+        let tokens = (0 ..< Self.positions).map { $0 % architecture.vocabularySize }
         _ = try region.normalisedStates(
-            tokens: tokens, positions: Array(0..<Self.positions), cache: cache)
+            tokens: tokens, positions: Array(0 ..< Self.positions), cache: cache)
         // And then wind the ring back, so a probe plans its append at slot zero
         // exactly as the warm-up did. Left alone, every probe would attend over
         // the warm-up's 795 positions *and* its own — doubling the one term
@@ -172,7 +172,7 @@ struct MetalPrefillAttributionTests {
     /// - Complexity: O(1).
     private static func rounded(_ value: Double, places: Int) -> String {
         var scale = 1.0
-        for _ in 0..<places { scale *= 10 }
+        for _ in 0 ..< places { scale *= 10 }
         let ticks = Int((value * scale).rounded())
         let sign = ticks < 0 ? "-" : ""
         let magnitude = abs(ticks)
@@ -187,7 +187,7 @@ struct MetalPrefillAttributionTests {
         var reported = false
         for name in [
             "SmolLM2-135M-Instruct-Q4_0.gguf", "SmolLM2-135M-Instruct-Q8_0.gguf",
-            "SmolLM2-135M-Instruct-f16.gguf", "Qwen3-0.6B-Q8_0.gguf",
+            "SmolLM2-135M-Instruct-f16.gguf", "Qwen3-0.6B-Q8_0.gguf"
         ] {
             guard let report = try await attribute(model: name) else { continue }
             reported = true

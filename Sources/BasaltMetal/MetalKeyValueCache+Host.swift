@@ -18,12 +18,14 @@ extension MetalKeyValueCache {
         let keyValues = try keys.materialisedFloat32()
         let valueValues = try values.materialisedFloat32()
         switch elementType {
-        case .float16:
-            scatter(keyValues, valueValues, as: Float16.self, layer: layer,
-                tokenCount: tokenCount, startSlot: plan.slot)
-        default:
-            scatter(keyValues, valueValues, as: Float.self, layer: layer,
-                tokenCount: tokenCount, startSlot: plan.slot)
+            case .float16:
+                scatter(
+                    keyValues, valueValues, as: Float16.self, layer: layer,
+                    tokenCount: tokenCount, startSlot: plan.slot)
+            default:
+                scatter(
+                    keyValues, valueValues, as: Float.self, layer: layer,
+                    tokenCount: tokenCount, startSlot: plan.slot)
         }
         commit(layer: layer, tokenCount: tokenCount)
     }
@@ -46,12 +48,14 @@ extension MetalKeyValueCache {
         guard resident > 0 else { return }
         let start = oldestSlot(ofLayer: layer, resident: resident)
         switch elementType {
-        case .float16:
-            gather(plane, as: Float16.self, layer: layer, head: head, start: start,
-                length: resident, into: &destination)
-        default:
-            gather(plane, as: Float.self, layer: layer, head: head, start: start,
-                length: resident, into: &destination)
+            case .float16:
+                gather(
+                    plane, as: Float16.self, layer: layer, head: head, start: start,
+                    length: resident, into: &destination)
+            default:
+                gather(
+                    plane, as: Float.self, layer: layer, head: head, start: start,
+                    length: resident, into: &destination)
         }
     }
 
@@ -68,12 +72,12 @@ extension MetalKeyValueCache {
         let dimension = shape.headDimension
         let width = heads * dimension
         unsafe withPlanes(as: Element.self) { keyStore, valueStore in
-            for token in 0..<tokenCount {
+            for token in 0 ..< tokenCount {
                 let slot = (startSlot + token) % shape.capacity
-                for head in 0..<heads {
+                for head in 0 ..< heads {
                     let base = offset(layer: layer, head: head, slot: slot)
                     let source = token * width + head * dimension
-                    for element in 0..<dimension {
+                    for element in 0 ..< dimension {
                         unsafe keyStore[base + element] = Element(keys[source + element])
                         unsafe valueStore[base + element] = Element(values[source + element])
                     }
@@ -91,16 +95,16 @@ extension MetalKeyValueCache {
         unsafe withPlanes(as: Element.self) { keyStore, valueStore in
             let source = unsafe plane == .keys ? keyStore : valueStore
             destination.withMutableSpan(of: Float.self) { out in
-                for position in 0..<length {
+                for position in 0 ..< length {
                     let base = offset(
                         layer: layer, head: head, slot: (start + position) % capacity)
-                    for element in 0..<dimension {
+                    for element in 0 ..< dimension {
                         let value = Float(unsafe source[base + element])
                         switch plane {
-                        // [position][element], as stored.
-                        case .keys: out[position * dimension + element] = value
-                        // [element][position], per the protocol.
-                        case .values: out[element * length + position] = value
+                            // [position][element], as stored.
+                            case .keys: out[position * dimension + element] = value
+                            // [element][position], per the protocol.
+                            case .values: out[element * length + position] = value
                         }
                     }
                 }
@@ -110,8 +114,11 @@ extension MetalKeyValueCache {
 
     /// The one unsafe seam in this file: storageModeShared aliases GPU memory directly, and every caller here runs under the cache's lock or after waitUntilCompleted, so nothing races a kernel.
     private func withPlanes<Element, R>(
-        as: Element.Type, _ body: (UnsafeMutableBufferPointer<Element>,
-            UnsafeMutableBufferPointer<Element>) -> R
+        as: Element.Type,
+        _ body: (
+            UnsafeMutableBufferPointer<Element>,
+            UnsafeMutableBufferPointer<Element>
+        ) -> R
     ) -> R {
         let count = planes.keys.length / MemoryLayout<Element>.stride
         let keyStore = unsafe planes.keys.contents().bindMemory(to: Element.self, capacity: count)

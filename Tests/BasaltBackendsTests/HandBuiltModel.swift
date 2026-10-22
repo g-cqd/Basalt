@@ -1,6 +1,6 @@
-import Foundation
 import BasaltBackends
 import BasaltCore
+import Foundation
 
 /// A checkpoint every weight of which the test chose.
 ///
@@ -102,7 +102,7 @@ struct HandBuiltModel {
     /// rows of `n`, row `j` selecting input `j`.
     static func identity(_ n: Int) -> [Float] {
         var values = [Float](repeating: 0, count: n * n)
-        for index in 0..<n { values[index * n + index] = 1 }
+        for index in 0 ..< n { values[index * n + index] = 1 }
         return values
     }
 
@@ -118,7 +118,7 @@ struct HandBuiltModel {
             offsets.append((tensor, bytes.count))
             for value in tensor.values {
                 var pattern = value.bitPattern.littleEndian
-                for _ in 0..<4 {
+                for _ in 0 ..< 4 {
                     bytes.append(UInt8(truncatingIfNeeded: pattern))
                     pattern >>= 8
                 }
@@ -155,10 +155,9 @@ struct HandBuiltModel {
 /// test's expectation and the block's arithmetic do not share a call — the
 /// oracle for "the term was applied" has to be independent of the term.
 ///
-/// - Parameters:
-///   - values: one row.
-///   - gain: one gain per element, or `nil` for a bare normalisation.
-/// - Complexity: O(*n*).
+/// `values`: one row.
+/// `gain`: one gain per element, or `nil` for a bare normalisation.
+/// `Complexity`: O(*n*).
 func rootMeanSquareNormalise(
     _ values: [Float], gain: [Float]? = nil, epsilon: Float = 1e-5
 ) -> [Float] {

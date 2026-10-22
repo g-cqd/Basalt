@@ -15,7 +15,7 @@ struct GGUFVocabularyTests {
         ("rwkv", "rwkv (trie)"),
         ("plamo2", "plamo2 (Aho-Corasick)"),
         ("no_vocab", "no_vocab (no vocabulary)"),
-        ("something-new", "something-new"),
+        ("something-new", "something-new")
     ])
     func `a vocabulary model this module does not implement is refused by name`(
         declared: String, reported: String
@@ -81,7 +81,7 @@ struct GGUFVocabularyTests {
         metadata[GGUFVocabulary.Key.model] = .string("gpt2")
         metadata[GGUFVocabulary.Key.tokens] = .array([.string("a"), .string("b")])
         metadata[GGUFVocabulary.Key.merges] = .array([
-            .string("ab"), .string("a b"), .string("b a"),
+            .string("ab"), .string("a b"), .string("b a")
         ])
 
         let vocabulary = try GGUFVocabulary(metadata: metadata)

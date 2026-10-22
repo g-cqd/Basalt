@@ -55,17 +55,17 @@ extension MetalDecodeChain {
                 return (gather, rowElements / packing.weightsPerUnit)
             }
             switch quantisation {
-            case .none(.float32):
-                guard offset % TensorDataType.float32.byteWidth == 0 else {
-                    throw refuse(
-                        "an fp32 embedding table \(offset) bytes into its page cannot be read "
-                            + "by a typed load")
-                }
-                return (.gatherFloat32, rowElements)
-            // No alignment test needed: `loadHalf` reads two bytes and assembles them, unlike the typed fp32 load above.
-            case .none(.float16): return (.gatherFloat16, rowElements)
-            default:
-                throw refuse("no Metal kernel gathers a row of \(quantisation)")
+                case .none(.float32):
+                    guard offset % TensorDataType.float32.byteWidth == 0 else {
+                        throw refuse(
+                            "an fp32 embedding table \(offset) bytes into its page cannot be read "
+                                + "by a typed load")
+                    }
+                    return (.gatherFloat32, rowElements)
+                // No alignment test needed: `loadHalf` reads two bytes and assembles them, unlike the typed fp32 load above.
+                case .none(.float16): return (.gatherFloat16, rowElements)
+                default:
+                    throw refuse("no Metal kernel gathers a row of \(quantisation)")
             }
         }
     }
@@ -94,7 +94,7 @@ extension MetalDecodeChain {
             var gatherBindings = [
                 MetalGraphStep.Binding(.buffer(table.buffer), at: 0),
                 MetalGraphStep.Binding(.buffer(residual), at: 1),
-                MetalGraphStep.Binding(.buffer(tokens), at: 3),
+                MetalGraphStep.Binding(.buffer(tokens), at: 3)
             ]
             if let planes {
                 gatherBindings.append(
@@ -108,7 +108,7 @@ extension MetalDecodeChain {
                     bindings: [
                         MetalGraphStep.Binding(.buffer(logits), at: 0),
                         MetalGraphStep.Binding(.buffer(tokens), at: 1),
-                        MetalGraphStep.Binding(.buffer(forbidden), at: 3),
+                        MetalGraphStep.Binding(.buffer(forbidden), at: 3)
                     ],
                     // `forbiddenCount` is 0 here and unused: every submission restates it, since suppression is a property of the generation, not this once-per-model build.
                     payload: .argmax(
@@ -133,7 +133,7 @@ extension MetalDecodeChain {
                         width: unitCount.dividedRoundingUp(
                             by: kernel.threadsPerThreadgroup),
                         height: 1, depth: 1),
-                    writes: [.buffer(residual)]),
+                    writes: [.buffer(residual)])
             ]
         }
     }

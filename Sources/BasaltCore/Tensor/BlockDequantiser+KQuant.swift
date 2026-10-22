@@ -25,7 +25,7 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
-        for block in 0..<blocks {
+        for block in 0 ..< blocks {
             let base = block * 84
             let scalesBase = base
             let quantsBase = base + 16
@@ -34,15 +34,15 @@ extension BlockDequantiser {
 
             var out = block * 256
             var scaleIndex = 0
-            for half in 0..<2 {
+            for half in 0 ..< 2 {
                 var shift: UInt8 = 0
-                for _ in 0..<4 {
-                    for run in 0..<2 {
+                for _ in 0 ..< 4 {
+                    for run in 0 ..< 2 {
                         let packed = byte(source, scalesBase + scaleIndex)
                         scaleIndex += 1
                         let dl = d * Float(packed & 0x0F)
                         let ml = minimum * Float(packed >> 4)
-                        for index in 0..<16 {
+                        for index in 0 ..< 16 {
                             let position = run * 16 + index
                             let quant = Int(
                                 (byte(source, quantsBase + half * 32 + position) >> shift) & 3)
@@ -63,7 +63,7 @@ extension BlockDequantiser {
     ) {
         let lowNibbles: UInt32 = 0x0f0f_0f0f
         let topPairs: UInt32 = 0x0303_0303
-        for block in 0..<blocks {
+        for block in 0 ..< blocks {
             let base = block * 110
             let maskBase = base
             let quantsBase = base + 32
@@ -77,7 +77,7 @@ extension BlockDequantiser {
                 (first & lowNibbles) | (((third >> 0) & topPairs) << 4),
                 (second & lowNibbles) | (((third >> 2) & topPairs) << 4),
                 ((first >> 4) & lowNibbles) | (((third >> 4) & topPairs) << 4),
-                ((second >> 4) & lowNibbles) | (((third >> 6) & topPairs) << 4),
+                ((second >> 4) & lowNibbles) | (((third >> 6) & topPairs) << 4)
             ]
             /// The `is`-th 6-bit scale, as `ggml`'s `(const int8_t *)aux` reads it.
             func scale(_ index: Int) -> Float {
@@ -88,13 +88,13 @@ extension BlockDequantiser {
             var out = block * 256
             var scaleIndex = 0
             var maskBit: UInt8 = 1
-            for half in 0..<2 {
+            for half in 0 ..< 2 {
                 var shift: UInt8 = 0
-                for _ in 0..<4 {
-                    for run in 0..<2 {
+                for _ in 0 ..< 4 {
+                    for run in 0 ..< 2 {
                         let dl = scale(scaleIndex)
                         scaleIndex += 1
-                        for index in 0..<16 {
+                        for index in 0 ..< 16 {
                             let position = run * 16 + index
                             let low = Int(
                                 (byte(source, quantsBase + half * 32 + position) >> shift) & 3)
@@ -115,21 +115,23 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
-        for block in 0..<blocks {
+        for block in 0 ..< blocks {
             let base = block * 144
             let d = half(source, base)
             let dmin = half(source, base + 2)
             let scalesBase = base + 4
             let quantsBase = base + 16
             var out = block * 256
-            for pair in 0..<4 {
+            for pair in 0 ..< 4 {
                 let (scaleLow, minimumLow) = scaleAndMinimum(pair * 2, source, scalesBase)
                 let (scaleHigh, minimumHigh) = scaleAndMinimum(
                     pair * 2 + 1, source, scalesBase)
-                let d1 = d * Float(scaleLow), m1 = dmin * Float(minimumLow)
-                let d2 = d * Float(scaleHigh), m2 = dmin * Float(minimumHigh)
+                let d1 = d * Float(scaleLow)
+                let m1 = dmin * Float(minimumLow)
+                let d2 = d * Float(scaleHigh)
+                let m2 = dmin * Float(minimumHigh)
                 let quants = quantsBase + pair * 32
-                for index in 0..<32 {
+                for index in 0 ..< 32 {
                     let packed = byte(source, quants + index)
                     destination[out + index] = d1 * Float(packed & 0x0F) - m1
                     destination[out + 32 + index] = d2 * Float(packed >> 4) - m2
@@ -144,7 +146,7 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
-        for block in 0..<blocks {
+        for block in 0 ..< blocks {
             let base = block * 176
             let d = half(source, base)
             let dmin = half(source, base + 2)
@@ -154,14 +156,16 @@ extension BlockDequantiser {
             var out = block * 256
             var maskLow: UInt8 = 1
             var maskHigh: UInt8 = 2
-            for pair in 0..<4 {
+            for pair in 0 ..< 4 {
                 let (scaleLow, minimumLow) = scaleAndMinimum(pair * 2, source, scalesBase)
                 let (scaleHigh, minimumHigh) = scaleAndMinimum(
                     pair * 2 + 1, source, scalesBase)
-                let d1 = d * Float(scaleLow), m1 = dmin * Float(minimumLow)
-                let d2 = d * Float(scaleHigh), m2 = dmin * Float(minimumHigh)
+                let d1 = d * Float(scaleLow)
+                let m1 = dmin * Float(minimumLow)
+                let d2 = d * Float(scaleHigh)
+                let m2 = dmin * Float(minimumHigh)
                 let quants = lowBase + pair * 32
-                for index in 0..<32 {
+                for index in 0 ..< 32 {
                     let packed = byte(source, quants + index)
                     let high = byte(source, highBase + index)
                     let lowBit: Float = (high & maskLow) != 0 ? 16 : 0
@@ -181,15 +185,15 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
-        for block in 0..<blocks {
+        for block in 0 ..< blocks {
             let base = block * 210
             let d = half(source, base + 208)
-            for part in 0..<2 {
+            for part in 0 ..< 2 {
                 let low = base + part * 64
                 let high = base + 128 + part * 32
                 let scales = base + 192 + part * 8
                 let out = block * 256 + part * 128
-                for index in 0..<32 {
+                for index in 0 ..< 32 {
                     let group = index / 16
                     let lowByte0 = byte(source, low + index)
                     let lowByte1 = byte(source, low + 32 + index)
@@ -221,12 +225,12 @@ extension BlockDequantiser {
     ) {
         let mask = UInt32((1 << bits) - 1)
         let packedBytesPerGroup = (groupSize * bits) / 8
-        for group in 0..<groups {
+        for group in 0 ..< groups {
             let base = group * packedBytesPerGroup
             let scale = half(scales, group * 2)
             let bias = half(biases, group * 2)
             let out = group * groupSize
-            for index in 0..<groupSize {
+            for index in 0 ..< groupSize {
                 let bitOffset = index * bits
                 let word = unsafe source.unsafeLoadUnaligned(
                     fromByteOffset: base + (bitOffset / 32) * 4, as: UInt32.self)

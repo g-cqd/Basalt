@@ -34,7 +34,7 @@ struct GGUFVocabularyDistinctnessTests {
     /// that Unicode works.
     static let equivalentPairs: [(tonos: String, oxia: String)] = [
         ("\u{03AC}", "\u{1F71}"), ("\u{03AD}", "\u{1F73}"), ("\u{03AE}", "\u{1F75}"),
-        ("\u{03AF}", "\u{1F77}"), ("\u{03CC}", "\u{1F79}"), ("\u{03CD}", "\u{1F7B}"),
+        ("\u{03AF}", "\u{1F77}"), ("\u{03CC}", "\u{1F79}"), ("\u{03CD}", "\u{1F7B}")
     ]
 
     @Test func `the pairs this suite uses really are equal as Swift strings`() {

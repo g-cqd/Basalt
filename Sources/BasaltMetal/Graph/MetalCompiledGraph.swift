@@ -22,7 +22,6 @@ public final class MetalCompiledGraph: CompiledGraph {
     let program: MetalGraphProgram
     let context: MetalContext
 
-
     let submissions = Mutex(Accounting())
 
     let chained = Mutex<MetalDecodeChain?>(nil)

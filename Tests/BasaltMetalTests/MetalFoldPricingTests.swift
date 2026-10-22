@@ -72,7 +72,7 @@ struct MetalFoldPricingTests {
         of slot: MetalGraphStep.Source, producedAt producer: Int, in steps: [MetalGraphStep]
     ) -> [Int] {
         var found: [Int] = []
-        for index in (producer + 1)..<steps.count {
+        for index in (producer + 1) ..< steps.count {
             if steps[index].reads.contains(slot) { found.append(index) }
             if steps[index].writes.contains(slot) { break }
         }
@@ -93,9 +93,9 @@ struct MetalFoldPricingTests {
             guard found.count == 1, let consumer = found.first else { continue }
             let kind: String
             switch steps[consumer].kernel {
-            case .cacheAppend: kind = "append"
-            case .attentionSplit: kind = "attention"
-            default: kind = "other"
+                case .cacheAppend: kind = "append"
+                case .attentionSplit: kind = "attention"
+                default: kind = "other"
             }
             guard kinds.contains(kind) else { continue }
             dropped.insert(index)
@@ -176,8 +176,10 @@ struct MetalFoldPricingTests {
             // one-chunk epilogue; the thirty launches and thirty groups it
             // returned are a level of every block.
             ("baseline (key rotation, normalisation and combine already folded)", 331, 211, { $0 }),
-            ("+ query rotation into the reduction", 301, 211,
-                { Self.foldRopes($0, into: ["attention"]) }),
+            (
+                "+ query rotation into the reduction", 301, 211,
+                { Self.foldRopes($0, into: ["attention"]) }
+            )
         ]
         for (name, steps, groups, transform) in cases {
             let derived = try derive(backend: backend, tokenCount: 1, transform)
@@ -220,15 +222,23 @@ struct MetalFoldPricingTests {
                 range.contains { predicate(program.steps[$0]) }
             }
         }
-        let append = group { if case .append = $0.payload { return true } else { return false } }
-        let rotation = group { if case .rope = $0.payload { return true } else { return false } }
+        let append = group {
+            guard case .append = $0.payload else { return false }
+            return true
+        }
+        let rotation = group {
+            guard case .rope = $0.payload else { return false }
+            return true
+        }
         let reduction = group {
-            if case .attention = $0.payload { return true } else { return false }
+            guard case .attention = $0.payload else { return false }
+            return true
         }
         // Exactly one rotation survives — the query one — and it is dispatched
         // with the append rather than before it.
         let rotations = program.steps.filter {
-            if case .rope = $0.payload { return true } else { return false }
+            guard case .rope = $0.payload else { return false }
+            return true
         }
         #expect(rotations.count == 1)
         #expect(append != nil)

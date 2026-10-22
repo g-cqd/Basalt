@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltFormats
@@ -40,7 +40,7 @@ struct GGUFIdentificationTests {
         arguments: [
             Data(), Data([0x47]), Data([0x47, 0x47, 0x55]),
             Data("\u{93}NUMPY".utf8), Data([0x50, 0x4B, 0x03, 0x04]),
-            Data(repeating: 0, count: 4096),
+            Data(repeating: 0, count: 4096)
         ])
     func `a file that is not GGUF is refused by the sniff and by the parser alike`(
         bytes: Data
@@ -74,14 +74,15 @@ struct GGUFIdentificationTests {
         // later field shifted.
         var writer = GGUFHeaderWriter.minimalLlama()
         writer.version = UInt32(truncatingIfNeeded: version)
-        guard case .unsupportedVersion(let found, let supported) =
-            try #require(try refusal(writer))
+        guard
+            case .unsupportedVersion(let found, let supported) =
+                try #require(try refusal(writer))
         else {
             Issue.record("version \(version) was not refused by version")
             return
         }
         #expect(found == UInt64(UInt32(truncatingIfNeeded: version)))
-        #expect(supported == 2...3)
+        #expect(supported == 2 ... 3)
     }
 
     @Test(arguments: [UInt32(2), 3])

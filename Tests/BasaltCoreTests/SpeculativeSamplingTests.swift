@@ -1,4 +1,5 @@
 import Testing
+
 import func Foundation.pow
 
 @testable import BasaltCore
@@ -25,7 +26,7 @@ struct SpeculativeSamplingTests {
     private func distribution(size: Int, seed: UInt64, sharpness: Double = 1) -> [Float] {
         var generator = SeededGenerator(seed: seed)
         var weights = [Double](repeating: 0, count: size)
-        for index in 0..<size {
+        for index in 0 ..< size {
             // Raised to a power so the mass concentrates the way a real logit
             // row's does: a handful of plausible tokens and a long tail. A
             // uniform fixture would make the acceptance ratio near 1 everywhere
@@ -44,14 +45,14 @@ struct SpeculativeSamplingTests {
         let residual = residualDistribution(draft: draft, target: target)
         var rejection = 0.0
         var emission = [Double](repeating: 0, count: target.count)
-        for token in 0..<target.count {
+        for token in 0 ..< target.count {
             let q = Double(draft[token])
             let p = Double(target[token])
             let accept = q > 0 ? Swift.min(1, p / q) : (p > 0 ? 1 : 0)
             emission[token] += q * accept
             rejection += q * (1 - accept)
         }
-        for token in 0..<target.count {
+        for token in 0 ..< target.count {
             emission[token] += rejection * Double(residual[token])
         }
         return emission.map(Float.init)
@@ -72,7 +73,7 @@ struct SpeculativeSamplingTests {
         let emission = emissionProbabilities(draft: draft, target: target)
 
         var worst: Double = 0
-        for token in 0..<size {
+        for token in 0 ..< size {
             worst = Swift.max(worst, Swift.abs(Double(emission[token] - target[token])))
         }
         #expect(worst < 1e-6, "worst per-token deviation \(worst) at seed \(seed)")
@@ -80,7 +81,7 @@ struct SpeculativeSamplingTests {
         // Non-vacuity: the two models must actually disagree, or the identity
         // is being checked on a case where every rule agrees.
         var divergence: Double = 0
-        for token in 0..<size {
+        for token in 0 ..< size {
             divergence += Swift.abs(Double(draft[token] - target[token]))
         }
         #expect(divergence > 0.2, "the fixture's two distributions are too similar to test")
@@ -98,7 +99,7 @@ struct SpeculativeSamplingTests {
 
         var rejection = 0.0
         var emission = [Double](repeating: 0, count: size)
-        for token in 0..<size {
+        for token in 0 ..< size {
             let q = Double(draft[token])
             let p = Double(target[token])
             let accept = q > 0 ? Swift.min(1, p / q) : 0
@@ -106,10 +107,10 @@ struct SpeculativeSamplingTests {
             rejection += q * (1 - accept)
         }
         // The tempting shortcut: draw the replacement from `p`.
-        for token in 0..<size { emission[token] += rejection * Double(target[token]) }
+        for token in 0 ..< size { emission[token] += rejection * Double(target[token]) }
 
         var worst = 0.0
-        for token in 0..<size {
+        for token in 0 ..< size {
             worst = Swift.max(worst, Swift.abs(emission[token] - Double(target[token])))
         }
         #expect(worst > 1e-3, "the shortcut happened to be correct, so the control is void")
@@ -128,17 +129,17 @@ struct SpeculativeSamplingTests {
 
         var generator = SeededGenerator(seed: 99)
         var histogram = [Int](repeating: 0, count: size)
-        for _ in 0..<trials {
+        for _ in 0 ..< trials {
             let proposed = SamplingPolicy.draw(from: draft, using: &generator)
             switch verifySpeculativeProposal(
                 proposed, draft: draft, target: target, using: &generator)
             {
-            case .accepted: histogram[proposed] += 1
-            case .rejected(let replacement): histogram[replacement] += 1
+                case .accepted: histogram[proposed] += 1
+                case .rejected(let replacement): histogram[replacement] += 1
             }
         }
 
-        for token in 0..<size {
+        for token in 0 ..< size {
             let observed = Double(histogram[token]) / Double(trials)
             let expected = Double(target[token])
             // Three standard errors of a binomial with this many trials, plus a
@@ -159,14 +160,14 @@ struct SpeculativeSamplingTests {
         let draft = distribution(size: size, seed: 41, sharpness: 2)
         let target = distribution(size: size, seed: 42, sharpness: 2)
         var overlap = 0.0
-        for token in 0..<size {
+        for token in 0 ..< size {
             overlap += Swift.min(Double(draft[token]), Double(target[token]))
         }
 
         var generator = SeededGenerator(seed: 7)
         var accepted = 0
         let trials = 50_000
-        for _ in 0..<trials {
+        for _ in 0 ..< trials {
             let proposed = SamplingPolicy.draw(from: draft, using: &generator)
             if case .accepted = verifySpeculativeProposal(
                 proposed, draft: draft, target: target, using: &generator)
@@ -189,7 +190,7 @@ struct SpeculativeSamplingTests {
         #expect(target == [0, 1, 0, 0])
 
         // The draft agrees: accepted, whatever the random stream does.
-        for seed in UInt64(0)..<32 {
+        for seed in UInt64(0) ..< 32 {
             var generator = SeededGenerator(seed: seed)
             #expect(
                 verifySpeculativeProposal(1, draft: target, target: target, using: &generator)
@@ -198,7 +199,7 @@ struct SpeculativeSamplingTests {
         // The draft disagrees: rejected, and replaced by the target's own
         // choice rather than by anything drawn.
         let disagreeing = SamplingPolicy.greedy.distribution(from: [9.0, 5.0, 0.2, 3.0])
-        for seed in UInt64(0)..<32 {
+        for seed in UInt64(0) ..< 32 {
             var generator = SeededGenerator(seed: seed)
             #expect(
                 verifySpeculativeProposal(0, draft: disagreeing, target: target, using: &generator)
@@ -213,7 +214,7 @@ struct SpeculativeSamplingTests {
         // throwing away free tokens.
         let same = distribution(size: 64, seed: 51, sharpness: 2)
         var generator = SeededGenerator(seed: 3)
-        for _ in 0..<2000 {
+        for _ in 0 ..< 2000 {
             let proposed = SamplingPolicy.draw(from: same, using: &generator)
             #expect(
                 verifySpeculativeProposal(
@@ -231,7 +232,7 @@ struct SpeculativeSamplingTests {
         var draft = [Float](repeating: 0.125, count: 8)
         draft[7] = 0.125
 
-        for seed in UInt64(0)..<64 {
+        for seed in UInt64(0) ..< 64 {
             var generator = SeededGenerator(seed: seed)
             let verdict = verifySpeculativeProposal(
                 7, draft: draft, target: target, using: &generator)
@@ -253,7 +254,7 @@ struct SpeculativeSamplingTests {
         #expect(residual.allSatisfy { $0 >= 0 })
         // Where the target wants less than the draft offered, the residual is
         // exactly zero — that mass was already covered by acceptance.
-        for token in 0..<32 where target[token] <= draft[token] {
+        for token in 0 ..< 32 where target[token] <= draft[token] {
             #expect(residual[token] == 0)
         }
     }

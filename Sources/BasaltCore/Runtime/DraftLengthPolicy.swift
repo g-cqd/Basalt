@@ -34,7 +34,7 @@ public struct DraftLengthPolicy: Sendable {
         // Summed directly, not via the closed form (which divides by `1 - α` and loses precision as α approaches 1 — exactly the regime a good draft model is in).
         var total = 1.0
         var power = 1.0
-        for _ in 0..<length {
+        for _ in 0 ..< length {
             power *= acceptanceRate
             total += power
         }
@@ -52,7 +52,7 @@ public struct DraftLengthPolicy: Sendable {
         var best = 0
         var bestRate = expectedTokens(forDraftLength: 0) / plainSeconds
 
-        for length in 1...Swift.max(maximumDraftLength, 1) where length <= maximumDraftLength {
+        for length in 1 ... Swift.max(maximumDraftLength, 1) where length <= maximumDraftLength {
             let seconds = expectedSeconds(forDraftLength: length)
             guard seconds > 0 else { continue }
             let rate = expectedTokens(forDraftLength: length) / seconds

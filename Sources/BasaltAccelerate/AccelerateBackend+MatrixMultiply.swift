@@ -23,12 +23,15 @@ extension AccelerateBackend {
         }
 
         // fp16 only when both operands already are — narrowing fp32 weights to reach the faster kernel would be a precision claim made on the caller's behalf.
-        let half = request.input.quantisation == .none(.float16)
+        let half =
+            request.input.quantisation == .none(.float16)
             && request.weights.quantisation == .none(.float16)
-        let activations = half
+        let activations =
+            half
             ? try Self.materialise(request.input, as: .float16)
             : try Self.materialise(request.input, as: .float32)
-        let weights = half
+        let weights =
+            half
             ? request.weights.bytes
             : try Self.materialise(request.weights, as: .float32)
 
@@ -75,7 +78,7 @@ extension AccelerateBackend {
         unsafe bytes.withUnsafeMutableBytes { raw in
             let typed = unsafe raw.bindMemory(to: Float16.self)
             var span = unsafe typed.mutableSpan
-            for index in 0..<values.count { span[index] = Float16(values[index]) }
+            for index in 0 ..< values.count { span[index] = Float16(values[index]) }
         }
         return bytes
     }
@@ -91,8 +94,8 @@ extension AccelerateBackend {
         let columns = request.descriptor.columns
         let rows = request.descriptor.rows
         output.withMutableSpan(of: Float.self) { destination in
-            for row in 0..<rows {
-                for column in 0..<columns {
+            for row in 0 ..< rows {
+                for column in 0 ..< columns {
                     destination[row * columns + column] += values[column]
                 }
             }

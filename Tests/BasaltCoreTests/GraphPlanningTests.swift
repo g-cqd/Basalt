@@ -1,5 +1,7 @@
 import Testing
 
+import struct Foundation.Data
+
 @testable import BasaltCore
 
 /// A compiling backend that accepts a stated set of operations and nothing
@@ -35,7 +37,7 @@ private struct StubGraphBackend: GraphBackend {
                 backend: identifier.rawValue, operation: graph.name)
         }
         return StubCompiledGraph(
-            backend: identifier, coveredNodes: 0..<graph.nodes.count,
+            backend: identifier, coveredNodes: 0 ..< graph.nodes.count,
             dispatchOverheadSeconds: capabilities.performance.submissionOverheadSeconds)
     }
 
@@ -87,7 +89,7 @@ struct GraphPlanningTests {
             (.rmsNorm, "n1"), (.matmul, "q"), (.matmul, "k"), (.rope, "qr"),
             (.matmul, "scores"), (.softmax, "attn"), (.matmul, "out"),
             (.add, "res"), (.rmsNorm, "n2"), (.matmul, "gate"), (.silu, "act"),
-            (.matmul, "down"), (.add, "res2"),
+            (.matmul, "down"), (.add, "res2")
         ]
         var nodes: [GraphNode] = []
         var previous = "x"
@@ -111,7 +113,7 @@ struct GraphPlanningTests {
         ])
         let plan = sut.plan(try block())
         #expect(plan.regions.count == 1)
-        #expect(plan.regions[0].nodes == 0..<13)
+        #expect(plan.regions[0].nodes == 0 ..< 13)
         #expect(plan.fallbackNodes.isEmpty)
         #expect(plan.dispatchCount == 1)
     }
@@ -129,8 +131,8 @@ struct GraphPlanningTests {
         ])
         let plan = sut.plan(try block())
         #expect(plan.regions.count == 2)
-        #expect(plan.regions[0].nodes == 0..<3)
-        #expect(plan.regions[1].nodes == 4..<13)
+        #expect(plan.regions[0].nodes == 0 ..< 3)
+        #expect(plan.regions[1].nodes == 4 ..< 13)
         #expect(plan.fallbackNodes == [3])
         #expect(plan.dispatchCount == 3)
     }
@@ -167,7 +169,7 @@ struct GraphPlanningTests {
                 performance: .measured(gflops: 1, bandwidthGBs: 1)),
             StubGraphBackend(
                 identifier: "wide", operations: Set(GraphOperation.allCases),
-                performance: .measured(gflops: 1, bandwidthGBs: 1)),
+                performance: .measured(gflops: 1, bandwidthGBs: 1))
         ])
         let plan = sut.plan(try block())
         #expect(plan.regions.count == 1)
@@ -235,5 +237,3 @@ struct GraphPlanningTests {
         #expect(throws: Never.self) { try block().validate() }
     }
 }
-
-import struct Foundation.Data

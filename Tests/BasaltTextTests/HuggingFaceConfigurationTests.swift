@@ -41,9 +41,9 @@ struct HuggingFaceConfigurationTests {
             var lostByDecoder: [String] = []
             Self.compare(actual, expected, path: "\(model)/\(name)") { kind, message in
                 switch kind {
-                case .disagreement: disagreements.append(message)
-                case .absentFromDecoder: lostByDecoder.append(message)
-                case .absentFromTape: disagreements.append(message)
+                    case .disagreement: disagreements.append(message)
+                    case .absentFromDecoder: lostByDecoder.append(message)
+                    case .absentFromTape: disagreements.append(message)
                 }
             }
             #expect(disagreements.isEmpty, "\(disagreements.prefix(5))")
@@ -103,10 +103,10 @@ struct HuggingFaceConfigurationTests {
         if let left = tape.dictionary(), let right = decodable.dictionary() {
             for key in Set(left.keys).union(right.keys) {
                 switch (left[key], right[key]) {
-                case (let l?, let r?):
-                    compare(l, r, path: "\(path)/\(key.string)", report: report)
-                case (nil, _): report(.absentFromTape, "\(path)/\(key.string)")
-                case (_, nil): report(.absentFromDecoder, "\(path)/\(key.string)")
+                    case (let l?, let r?):
+                        compare(l, r, path: "\(path)/\(key.string)", report: report)
+                    case (nil, _): report(.absentFromTape, "\(path)/\(key.string)")
+                    case (_, nil): report(.absentFromDecoder, "\(path)/\(key.string)")
                 }
             }
             return

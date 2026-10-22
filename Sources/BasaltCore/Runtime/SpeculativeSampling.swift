@@ -36,7 +36,7 @@ public func verifySpeculativeProposal(
 public func residualDistribution(draft: [Float], target: [Float]) -> [Float] {
     var residual = [Float](repeating: 0, count: target.count)
     var total: Double = 0
-    for index in 0..<target.count {
+    for index in 0 ..< target.count {
         let excess = Double(target[index]) - Double(index < draft.count ? draft[index] : 0)
         if excess > 0 {
             residual[index] = Float(excess)
@@ -44,7 +44,7 @@ public func residualDistribution(draft: [Float], target: [Float]) -> [Float] {
         }
     }
     guard total > 0 else { return target }
-    for index in 0..<residual.count {
+    for index in 0 ..< residual.count {
         residual[index] = Float(Double(residual[index]) / total)
     }
     return residual

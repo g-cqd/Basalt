@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -74,7 +74,7 @@ struct PerLayerRotaryTests {
         let sut = model()
         let weights = try sut.build(metadata: [
             ("gemma3.rope.freq_base_swa", .float(10_000)),
-            ("gemma3.attention.sliding_window_pattern", .integer(2)),
+            ("gemma3.attention.sliding_window_pattern", .integer(2))
         ])
         let support = try ArchitectureSupport(of: weights)
         #expect(support.rotary.isLocal(0), "block 0 should be the local one")
@@ -82,7 +82,7 @@ struct PerLayerRotaryTests {
 
         let hidden = TensorFixtures.values(count: width, seed: 81, scale: 0.7)
         let position = 3
-        for head in 0..<heads {
+        for head in 0 ..< heads {
             let raw = try cachedKey(weights, layer: 0, head: head, hidden: hidden, position: 0)
             #expect(
                 try cachedKey(weights, layer: 1, head: head, hidden: hidden, position: 0) == raw,
@@ -97,7 +97,7 @@ struct PerLayerRotaryTests {
             let expectedGlobal = try rotatedHead(
                 raw, position: position, headDimension: headDimension, theta: 1_000_000)
 
-            for element in 0..<headDimension {
+            for element in 0 ..< headDimension {
                 #expect(
                     Tolerance.agree(local[element], expectedLocal[element], relative: 1e-5),
                     "head \(head) element \(element): local block turned to \(local[element])")
@@ -123,7 +123,7 @@ struct PerLayerRotaryTests {
         #expect(try ArchitectureSupport(of: weights).rotary.variesByLayer == false)
 
         let hidden = TensorFixtures.values(count: width, seed: 82, scale: 0.7)
-        for head in 0..<heads {
+        for head in 0 ..< heads {
             let first = try cachedKey(weights, layer: 0, head: head, hidden: hidden, position: 5)
             let second = try cachedKey(weights, layer: 1, head: head, hidden: hidden, position: 5)
             #expect(first == second, "head \(head): two blocks of one base disagreed")
@@ -147,7 +147,7 @@ struct PerLayerRotaryTests {
             values: TensorFixtures.values(count: width * 32, seed: 84, scale: 0.5))
         let split = try sut.build(metadata: [
             ("gemma3.rope.freq_base_swa", .float(10_000)),
-            ("gemma3.attention.sliding_window_pattern", .integer(2)),
+            ("gemma3.attention.sliding_window_pattern", .integer(2))
         ])
         let single = try sut.build()
 

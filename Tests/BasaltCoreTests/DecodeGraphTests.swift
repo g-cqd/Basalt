@@ -86,7 +86,7 @@ struct DecodeGraphTests {
         let (withPostNorms, _) = try graph(
             layers: 1,
             extraTensors: [
-                "blk.0.post_attention_norm.weight", "blk.0.post_ffw_norm.weight",
+                "blk.0.post_attention_norm.weight", "blk.0.post_ffw_norm.weight"
             ])
         let (withHeadNorms, _) = try graph(
             layers: 1,
@@ -264,9 +264,10 @@ struct DecodeGraphTests {
         let headDimension = 6
         let heads = 3
         let positions = [0, 5, 41]
-        let frequencies = (0..<(headDimension / 2)).map {
-            1 / powf(10_000, Float(2 * $0) / Float(headDimension))
-        }
+        let frequencies = (0 ..< (headDimension / 2))
+            .map {
+                1 / powf(10_000, Float(2 * $0) / Float(headDimension))
+            }
         let shape = try TensorShape([heads * headDimension, positions.count])
         var cosine = MutableTensor(dataType: .float32, shape: shape)
         var sine = MutableTensor(dataType: .float32, shape: shape)
@@ -278,14 +279,14 @@ struct DecodeGraphTests {
         let sines = try sine.toFloat32Array()
         let half = headDimension / 2
         for (index, position) in positions.enumerated() {
-            for head in 0..<heads {
+            for head in 0 ..< heads {
                 let base = (index * heads + head) * headDimension
-                for pair in 0..<half {
+                for pair in 0 ..< half {
                     let angle = Float(position) * frequencies[pair]
                     let (first, second) =
                         switch pairing {
-                        case .interleaved: (2 * pair, 2 * pair + 1)
-                        case .halved: (pair, pair + half)
+                            case .interleaved: (2 * pair, 2 * pair + 1)
+                            case .halved: (pair, pair + half)
                         }
                     // Both elements of a pair hold the same angle: that
                     // redundancy is what lets a kernel apply the rotation with

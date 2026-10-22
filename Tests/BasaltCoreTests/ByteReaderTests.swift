@@ -9,7 +9,7 @@ import Testing
 struct ByteReaderTests {
     private let sample = Data([
         0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
-        0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00,
+        0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00
     ])
 
     @Test func `integers are read little-endian at every width`() throws {
@@ -94,14 +94,13 @@ struct ByteReaderTests {
     }
 }
 
-
 /// Little-endian bytes of a fixed-width integer, assembled without pointers so
 /// the test fixtures stay inside the same memory-safety rules as the code they
 /// exercise.
 func littleEndian<T: FixedWidthInteger>(_ value: T) -> Data {
     var remaining = value.littleEndian
     var bytes = Data(capacity: MemoryLayout<T>.size)
-    for _ in 0..<MemoryLayout<T>.size {
+    for _ in 0 ..< MemoryLayout<T>.size {
         bytes.append(UInt8(truncatingIfNeeded: remaining))
         remaining >>= 8
     }

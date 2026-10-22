@@ -27,7 +27,7 @@ struct MetalKernelOccupancyTests {
             .gemvMLX4Normalising: 832,
             .gemvQ4_KBlock: 640,
             .gemvQ4_KBlockNormalising: 512,
-            .gemvQ6_KBlockNormalising: 832,
+            .gemvQ6_KBlockNormalising: 832
         ]
         var below: [MetalKernel: Int] = [:]
         for kernel in MetalKernel.allCases where kernel.rawValue.hasPrefix("gemv_") {
@@ -41,6 +41,7 @@ struct MetalKernelOccupancyTests {
         }
         #expect(
             below == chosen,
-            "the kernels below full occupancy are \(below), not the chosen \(chosen) — either a register spill crept in, or a measured choice needs recording here")
+            "the kernels below full occupancy are \(below), not the chosen \(chosen) — either a register spill crept in, or a measured choice needs recording here"
+        )
     }
 }

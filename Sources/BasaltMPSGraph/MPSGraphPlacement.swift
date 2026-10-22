@@ -15,11 +15,11 @@ public enum MPSGraphPlacement: Sendable, Hashable, CaseIterable {
 
     var mask: UInt64? {
         switch self {
-        case .automatic: nil
-        case .gpu: 1
-        case .gpuOrNeuralEngine: 3
-        case .gpuOrCPU: 5
-        case .any: 7
+            case .automatic: nil
+            case .gpu: 1
+            case .gpuOrNeuralEngine: 3
+            case .gpuOrCPU: 5
+            case .any: 7
         }
     }
 

@@ -1,6 +1,6 @@
-import Foundation
 import BasaltBackends
 import BasaltCore
+import Foundation
 import Testing
 
 /// The two terms that sit outside every block: a scale on the way in and a cap
@@ -56,7 +56,7 @@ struct GemmaHeadAndTailTests {
             shape: try KeyValueCacheShape(
                 architecture: model.architecture, capacity: 16, budgetBytes: 1 << 20))
         return try model.logitsOfLastPosition(
-            tokens: tokens, positions: Array(0..<tokens.count), cache: cache)
+            tokens: tokens, positions: Array(0 ..< tokens.count), cache: cache)
     }
 
     // MARK: - The scale on the way in
@@ -77,7 +77,7 @@ struct GemmaHeadAndTailTests {
         let unscaled = try logits(
             try model(architecture: "llama", embeddings: table), tokens: [1, 4])
 
-        for index in 0..<vocabulary {
+        for index in 0 ..< vocabulary {
             #expect(
                 Tolerance.agree(gemma[index], folded[index], relative: 1e-4),
                 "logit \(index): gemma \(gemma[index]) against pre-scaled \(folded[index])")
@@ -116,7 +116,7 @@ struct GemmaHeadAndTailTests {
                 metadata: [("final_logit_softcapping", .float(Double(cap)))]),
             tokens: [2, 5])
 
-        for index in 0..<vocabulary {
+        for index in 0 ..< vocabulary {
             let expected = cap * tanh(raw[index] * (1 / cap))
             #expect(
                 Tolerance.agree(capped[index], expected, relative: 1e-5),

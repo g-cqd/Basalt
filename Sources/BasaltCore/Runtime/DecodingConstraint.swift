@@ -33,13 +33,12 @@ public struct SchemaConstraint: DecodingConstraint {
     public func allowedTokens() -> [Int] {
         guard !state.isComplete else { return [] }
         var allowed: [Int] = []
-        for value in 0...255 {
+        for value in 0 ... 255 {
             let byte = UInt8(value)
             guard schema.step(state, byte) != nil else { continue }
-            for token in alphabet.tokens(startingWith: byte) {
-                if schema.consume(state, alphabet.spelling(of: token)) != nil {
-                    allowed.append(token)
-                }
+            for token in alphabet.tokens(startingWith: byte)
+            where schema.consume(state, alphabet.spelling(of: token)) != nil {
+                allowed.append(token)
             }
         }
         return allowed.sorted()
@@ -60,7 +59,7 @@ public struct SchemaConstraint: DecodingConstraint {
         // Survivors are lifted out, the row flooded with -infinity, then survivors restored — a per-entry membership test would be a set lookup over 128256 entries.
         var kept = [Float](repeating: 0, count: allowed.count)
         for (index, token) in allowed.enumerated() { kept[index] = logits[token] }
-        for index in 0..<logits.count { logits[index] = -.infinity }
+        for index in 0 ..< logits.count { logits[index] = -.infinity }
         for (index, token) in allowed.enumerated() { logits[token] = kept[index] }
     }
 

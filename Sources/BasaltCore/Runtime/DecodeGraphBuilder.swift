@@ -69,16 +69,16 @@ extension DecodeGraphBuilder.RotaryTables {
         cosine.withMutableSpan(of: Float.self) { cosines in
             sine.withMutableSpan(of: Float.self) { sines in
                 for (index, position) in positions.enumerated() {
-                    for pair in 0..<Swift.min(half, inverseFrequencies.count) {
+                    for pair in 0 ..< Swift.min(half, inverseFrequencies.count) {
                         let angle = Float(position) * inverseFrequencies[pair]
                         let cosineValue = cosf(angle)
                         let sineValue = sinf(angle)
                         let (first, second) =
                             switch pairing {
-                            case .interleaved: (2 * pair, 2 * pair + 1)
-                            case .halved: (pair, pair + half)
+                                case .interleaved: (2 * pair, 2 * pair + 1)
+                                case .halved: (pair, pair + half)
                             }
-                        for head in 0..<heads {
+                        for head in 0 ..< heads {
                             let base = (index * heads + head) * headDimension
                             cosines[base + first] = cosineValue
                             cosines[base + second] = cosineValue

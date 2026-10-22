@@ -18,7 +18,7 @@ extension LanguageModel {
                 tokens: tokens, positions: positions, cache: cache, scratch: scratch)
         }
         let last = try normalised.view(named: "normalised")
-            .rows((tokens.count - 1)..<tokens.count)
+            .rows((tokens.count - 1) ..< tokens.count)
         let logits = try project(last, scratch: scratch)
         return try logits.toFloat32Array()
     }
@@ -33,8 +33,8 @@ extension LanguageModel {
         var declined: [String] = []
         for width in Set(widths).sorted() where width > 1 {
             switch await compiledPrefill(width: width, over: cache) {
-            case .compiled(let region): prepared.compiledPrefills[width] = region
-            case .refused(let reason): declined.append("\(width) positions: \(reason)")
+                case .compiled(let region): prepared.compiledPrefills[width] = region
+                case .refused(let reason): declined.append("\(width) positions: \(reason)")
             }
         }
         return (prepared, declined)

@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 
 struct MLXTokenizerConfiguration {
     private struct Payload: Decodable {
@@ -19,8 +19,8 @@ struct MLXTokenizerConfiguration {
 
             var text: String {
                 switch self {
-                case .text(let value): value
-                case .object(let content): content
+                    case .text(let value): value
+                    case .object(let content): content
                 }
             }
 
@@ -43,8 +43,8 @@ struct MLXTokenizerConfiguration {
 
             var defaultTemplate: String? {
                 switch self {
-                case .single(let source): source
-                case .named(let templates): templates["default"]
+                    case .single(let source): source
+                    case .named(let templates): templates["default"]
                 }
             }
 

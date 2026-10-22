@@ -61,10 +61,10 @@ extension LanguageModel {
         token: Int, from table: TensorView, width: Int, scale: Float, index: Int,
         into hidden: inout MutableTensor, row: inout MutableTensor
     ) throws(EngineError) {
-        try BlockDequantiser.dequantise(try table.rows(token..<(token + 1)), into: &row)
+        try BlockDequantiser.dequantise(try table.rows(token ..< (token + 1)), into: &row)
         row.withSpan(of: Float.self) { values in
             hidden.withMutableSpan(of: Float.self) { destination in
-                for element in 0..<width {
+                for element in 0 ..< width {
                     destination[index * width + element] = values[element] * scale
                 }
             }

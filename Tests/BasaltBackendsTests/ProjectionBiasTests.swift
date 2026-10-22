@@ -1,5 +1,5 @@
-import Foundation
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -42,7 +42,8 @@ struct ProjectionBiasTests {
             .forward(
                 hidden: try TensorFixtures.float32(hidden, shape: [width, positions.count]),
                 positions: positions, cache: store
-            ).toFloat32Array()
+            )
+            .toFloat32Array()
         return (output, store)
     }
 
@@ -81,7 +82,7 @@ struct ProjectionBiasTests {
         let before = try run(plain, hidden: hidden, positions: [0])
         let after = try run(biased, hidden: hidden, positions: [0])
 
-        for head in 0..<2 {
+        for head in 0 ..< 2 {
             let keysBefore = try plane(
                 .keys, of: before.cache, head: head, length: 1, headDimension: 4)
             let keysAfter = try plane(
@@ -90,7 +91,7 @@ struct ProjectionBiasTests {
                 .values, of: before.cache, head: head, length: 1, headDimension: 4)
             let valuesAfter = try plane(
                 .values, of: after.cache, head: head, length: 1, headDimension: 4)
-            for element in 0..<4 {
+            for element in 0 ..< 4 {
                 let index = head * 4 + element
                 #expect(
                     Tolerance.agree(
@@ -137,7 +138,7 @@ struct ProjectionBiasTests {
                 .values, of: result.cache, head: 0, length: 2, headDimension: 8)
             var numerator: Float = 0
             var denominator: Float = 0
-            for element in 0..<8 {
+            for element in 0 ..< 8 {
                 let first = values[element * 2]
                 let second = values[element * 2 + 1]
                 let contributed = result.output[8 + element] - hidden[8 + element]
@@ -165,7 +166,7 @@ struct ProjectionBiasTests {
         // rotated to the query's own position.
         let rotatedBias = try rotatedHead(queryBias, position: 1, headDimension: 8)
         var expected: Float = 0
-        for element in 0..<8 {
+        for element in 0 ..< 8 {
             expected += rotatedBias[element] * (keys[element] - keys[8 + element])
         }
         expected /= Float(8).squareRoot()
@@ -194,8 +195,8 @@ struct ProjectionBiasTests {
         let hidden = TensorFixtures.values(count: 16, seed: 23, scale: 0.5)
         let before = try run(plain, hidden: hidden, positions: [0, 1])
         let after = try run(biased, hidden: hidden, positions: [0, 1])
-        for token in 0..<2 {
-            for element in 0..<8 {
+        for token in 0 ..< 2 {
+            for element in 0 ..< 8 {
                 let index = token * 8 + element
                 #expect(
                     Tolerance.agree(
@@ -232,16 +233,20 @@ struct ProjectionBiasTests {
         let result = try run(weights, hidden: hidden, positions: [0])
 
         let feedForwardGain = try #require(
-            sut.tensors.first { $0.name == "blk.0.ffn_norm.weight" }).values
+            sut.tensors.first { $0.name == "blk.0.ffn_norm.weight" }
+        )
+        .values
         let gateWeights = try #require(
-            sut.tensors.first { $0.name == "blk.0.ffn_gate.weight" }).values
+            sut.tensors.first { $0.name == "blk.0.ffn_gate.weight" }
+        )
+        .values
         // Attention contributes nothing, so what the feed-forward normalises is
         // the residual it was handed.
         let normalised = rootMeanSquareNormalise(hidden, gain: feedForwardGain)
         func silu(_ x: Float) -> Float { x / (1 + Foundation.expf(-x)) }
-        for output in 0..<8 {
+        for output in 0 ..< 8 {
             var gate: Float = 0
-            for element in 0..<8 { gate += normalised[element] * gateWeights[output * 8 + element] }
+            for element in 0 ..< 8 { gate += normalised[element] * gateWeights[output * 8 + element] }
             let expected = hidden[output] + silu(gate + gateBias[output]) + downBias[output]
             let misordered = hidden[output] + silu(gate) + gateBias[output] + downBias[output]
             #expect(

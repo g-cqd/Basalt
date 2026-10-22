@@ -59,7 +59,7 @@ struct MetalGraphFusionTests {
                     .matmul, ["x", "wu"], try value("u", width, tokens),
                     GraphAttributes(transposeRight: true)),
                 node(.silu, ["g"], try value("a", width, tokens)),
-                node(.multiply, ["a", "u"], try value("y", width, tokens)),
+                node(.multiply, ["a", "u"], try value("y", width, tokens))
             ])
     }
 
@@ -145,7 +145,7 @@ struct MetalGraphFusionTests {
             .fused(
                 MetalGraphFusion.Fold(
                     kind: .gatedProjection, host: 0, absorbed: [2, 3], dropped: ["g", "a"])),
-            .emit, .folded, .folded,
+            .emit, .folded, .folded
         ])
         #expect(
             plan.objections(against: graph, readers: readers)
@@ -166,7 +166,7 @@ struct MetalGraphFusionTests {
             .fused(
                 MetalGraphFusion.Fold(
                     kind: .gatedProjection, host: 1, absorbed: [2, 3], dropped: ["u", "a", "g"])),
-            .folded, .folded,
+            .folded, .folded
         ])
         let objections = plan.objections(against: graph, readers: readers)
         #expect(objections.contains(.droppedFromOutside(host: 1, value: "g")))
@@ -184,7 +184,7 @@ struct MetalGraphFusionTests {
         // product — which the activation, outside the fold, still reads.
         let plan = MetalGraphFusion(actions: [
             .fused(MetalGraphFusion.Fold(kind: .gate, host: 0, absorbed: [], dropped: ["g"])),
-            .emit, .emit, .emit,
+            .emit, .emit, .emit
         ])
         #expect(
             plan.objections(against: graph, readers: readers)
@@ -201,7 +201,7 @@ struct MetalGraphFusionTests {
             .fused(
                 MetalGraphFusion.Fold(
                     kind: .gatedProjection, host: 1, absorbed: [2, 3], dropped: ["u", "a", "y"])),
-            .folded, .folded,
+            .folded, .folded
         ])
         #expect(
             plan.objections(against: graph, readers: readers)
@@ -228,7 +228,7 @@ struct MetalGraphFusionTests {
             .fused(
                 MetalGraphFusion.Fold(
                     kind: .gatedProjection, host: 1, absorbed: [2, 3], dropped: ["u", "a"])),
-            .emit, .folded,
+            .emit, .folded
         ])
         #expect(
             plan.objections(against: graph, readers: readers)
@@ -246,7 +246,7 @@ struct MetalGraphFusionTests {
             .fused(
                 MetalGraphFusion.Fold(
                     kind: .gate, host: 1, absorbed: [1, 2, 9], dropped: [])),
-            .folded, .emit,
+            .folded, .emit
         ])
         let objections = plan.objections(against: graph, readers: readers)
         #expect(objections.contains(.absorbedTwice(node: 2, by: 0, and: 1)))
@@ -271,8 +271,11 @@ struct MetalGraphFusionTests {
     ///
     /// - Complexity: O(1).
     private func rotations() throws -> ComputeGraph {
-        let headDimension = 4, heads = 2, keyValueHeads = 1
-        let queryWidth = heads * headDimension, keyWidth = keyValueHeads * headDimension
+        let headDimension = 4
+        let heads = 2
+        let keyValueHeads = 1
+        let queryWidth = heads * headDimension
+        let keyWidth = keyValueHeads * headDimension
         let rotation = GraphAttributes(
             theta: 10000, pairing: .interleaved, headDimension: headDimension)
         return ComputeGraph(
@@ -281,7 +284,7 @@ struct MetalGraphFusionTests {
                 try value("q", queryWidth, 1), try value("k", keyWidth, 1),
                 try value("v", keyWidth, 1),
                 try value("qcos", queryWidth, 1), try value("qsin", queryWidth, 1),
-                try value("kcos", keyWidth, 1), try value("ksin", keyWidth, 1),
+                try value("kcos", keyWidth, 1), try value("ksin", keyWidth, 1)
             ],
             outputs: [try value("attended", queryWidth, 1)], constants: [:],
             nodes: [
@@ -291,7 +294,7 @@ struct MetalGraphFusionTests {
                     .attention, ["qr", "kr", "v"], try value("attended", queryWidth, 1),
                     GraphAttributes(
                         scale: 0.5, headDimension: headDimension, headCount: heads,
-                        keyValueHeadCount: keyValueHeads, layerIndex: 0)),
+                        keyValueHeadCount: keyValueHeads, layerIndex: 0))
             ])
     }
 
@@ -382,7 +385,7 @@ struct MetalGraphFusionTests {
                     GraphAttributes(transposeRight: true)),
                 node(
                     .matmul, ["n", "wk"], try value("k", width, tokens),
-                    GraphAttributes(transposeRight: true)),
+                    GraphAttributes(transposeRight: true))
             ])
     }
 
@@ -459,7 +462,7 @@ struct MetalGraphFusionTests {
                 MetalGraphFusion.Fold(
                     kind: .normalisedProjection, host: 1, absorbed: [0], dropped: ["n"],
                     replicated: [0])),
-            .emit,
+            .emit
         ])
         let objections = plan.objections(against: graph, readers: readers)
         #expect(objections.contains(.droppedButStillRead(host: 1, value: "n")))
@@ -475,7 +478,7 @@ struct MetalGraphFusionTests {
             .fused(
                 MetalGraphFusion.Fold(
                     kind: .normalisedProjection, host: 2, absorbed: [0], dropped: ["n"],
-                    replicated: [0])),
+                    replicated: [0]))
         ])
         #expect(whole.objections(against: graph, readers: readers).isEmpty)
     }
@@ -486,10 +489,10 @@ struct MetalGraphFusionTests {
     /// them adds — Qwen2.5's attention shape, which is where the fold that
     /// removes a whole level of a block lives.
     ///
-    /// - Parameter normalised: whether the projections read a normalisation or
-    ///   the region's input directly. The second is what a projection whose
-    ///   packing declines the normalising twin looks like, and it is where
-    ///   ``MetalGraphFusion/Fold/Kind/biasedProjection`` is planned on its own.
+    /// `normalised`: whether the projections read a normalisation or
+    /// the region's input directly. The second is what a projection whose
+    /// packing declines the normalising twin looks like, and it is where
+    /// ``MetalGraphFusion/Fold/Kind/biasedProjection`` is planned on its own.
     /// - Complexity: O(1).
     private func biasedPair(tokens: Int, normalised: Bool = true) throws -> ComputeGraph {
         let width = 8
@@ -513,7 +516,7 @@ struct MetalGraphFusionTests {
             node(
                 .matmul, [operand, "wk"], try value("k", width, tokens),
                 GraphAttributes(transposeRight: true)),
-            node(.add, ["k", "bk"], try value("kb", width, tokens), broadcast),
+            node(.add, ["k", "bk"], try value("kb", width, tokens), broadcast)
         ]
         if normalised {
             nodes.insert(
@@ -621,7 +624,7 @@ struct MetalGraphFusionTests {
                 MetalGraphFusion.Fold(
                     kind: .normalisedBiasedProjection, host: 3, absorbed: [0, 2],
                     dropped: ["n", "k"], replicated: [0])),
-            .emit,
+            .emit
         ])
         let objections = plan.objections(against: graph, readers: readers)
         #expect(objections.contains(.absorbedTwice(node: 2, by: 1, and: 3)))
@@ -641,7 +644,7 @@ struct MetalGraphFusionTests {
                 MetalGraphFusion.Fold(
                     kind: .normalisedProjection, host: 1, absorbed: [0], dropped: ["n"],
                     replicated: [0, 2])),
-            .emit,
+            .emit
         ])
         #expect(
             plan.objections(against: graph, readers: readers)
@@ -665,7 +668,7 @@ struct MetalGraphFusionTests {
                     replicated: [0])),
             .fused(
                 MetalGraphFusion.Fold(
-                    kind: .residual, host: 2, absorbed: [0], dropped: ["n"])),
+                    kind: .residual, host: 2, absorbed: [0], dropped: ["n"]))
         ])
         #expect(
             plan.objections(against: graph, readers: readers)

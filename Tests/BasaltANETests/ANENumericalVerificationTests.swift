@@ -14,9 +14,11 @@ import Testing
 struct ANENumericalVerificationTests {
     // MARK: - Per-operation
 
-    @Test(.enabled(if: ANERuntime.isAvailable), arguments: [
-        GraphOperation.identity, .relu, .sigmoid, .tanh, .gelu, .silu, .absolute,
-    ])
+    @Test(
+        .enabled(if: ANERuntime.isAvailable),
+        arguments: [
+            GraphOperation.identity, .relu, .sigmoid, .tanh, .gelu, .silu, .absolute
+        ])
     func `each unary matches the oracle`(operation: GraphOperation) async throws {
         let graph = try GraphFixtures.singleNode(operation, channels: 32, sequence: 16)
         let error = try await NumericalGate.worstError(
@@ -24,9 +26,11 @@ struct ANENumericalVerificationTests {
         #expect(error < NumericalGate.tolerance, "\(operation.rawValue) drifted by \(error)")
     }
 
-    @Test(.enabled(if: ANERuntime.isAvailable), arguments: [
-        GraphOperation.add, .subtract, .multiply,
-    ])
+    @Test(
+        .enabled(if: ANERuntime.isAvailable),
+        arguments: [
+            GraphOperation.add, .subtract, .multiply
+        ])
     func `each binary matches the oracle`(operation: GraphOperation) async throws {
         let shape = try GraphFixtures.channelSequence(channels: 32, sequence: 16)
         let graph = ComputeGraph(
@@ -42,7 +46,7 @@ struct ANENumericalVerificationTests {
             graph,
             inputs: [
                 "x": NumericalGate.activations(sequence: 16, channels: 32),
-                "z": NumericalGate.activations(sequence: 16, channels: 32).map { $0.reversed() },
+                "z": NumericalGate.activations(sequence: 16, channels: 32).map { $0.reversed() }
             ])
         #expect(error < NumericalGate.tolerance, "\(operation.rawValue) drifted by \(error)")
     }
@@ -105,7 +109,7 @@ struct ANENumericalVerificationTests {
         // gate has ever judged — the fp16 drift accumulates through eight
         // chained reductions and a softmax.
         let channels = 32
-        let positions = (0..<sequence).map { 11 + $0 * 3 }
+        let positions = (0 ..< sequence).map { 11 + $0 * 3 }
         let tables = RotaryFixture.tableMatrices(
             headDimension: channels, heads: 1, positions: positions, theta: 10000,
             pairing: .halved)
@@ -114,7 +118,7 @@ struct ANENumericalVerificationTests {
                 channels: channels, hidden: 64, sequence: sequence),
             inputs: [
                 "x": NumericalGate.activations(sequence: sequence, channels: channels),
-                "rcos": tables.cosines, "rsin": tables.sines,
+                "rcos": tables.cosines, "rsin": tables.sines
             ],
             positions: positions)
         #expect(error < NumericalGate.tolerance, "the whole block drifted by \(error) at S=\(sequence)")
@@ -154,8 +158,8 @@ struct ANENumericalVerificationTests {
         let straight = try NumericalGate.weights(outputs: square, inputs: square)
         let values = try ReferenceGraphEvaluator.unpack(straight)
         var transposed = [Double](repeating: 0, count: values.count)
-        for row in 0..<square {
-            for column in 0..<square {
+        for row in 0 ..< square {
+            for column in 0 ..< square {
                 transposed[column * square + row] = values[row * square + column]
             }
         }
@@ -176,8 +180,11 @@ struct ANENumericalVerificationTests {
         try compiled.execute(
             inputs: ["x": try NumericalGate.channelMajorView(activations, name: "x")],
             outputs: &accelerated)
-        let want = try ReferenceGraphEvaluator().evaluate(
-            oracleGraph, inputs: ["x": activations])["y"] ?? []
+        let want =
+            try
+            ReferenceGraphEvaluator()
+            .evaluate(
+                oracleGraph, inputs: ["x": activations])["y"] ?? []
         let produced = try #require(accelerated["y"]).toFloat32Array()
         let error = NumericalGate.disagreement(produced, against: want)
         #expect(

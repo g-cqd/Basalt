@@ -69,14 +69,14 @@ enum MetalFixtures {
         let start = backing.startIndex + lead
         return try TensorView(
             descriptor: descriptor,
-            bytes: backing[start..<(start + descriptor.byteCount)])
+            bytes: backing[start ..< (start + descriptor.byteCount)])
     }
 
     /// Deterministic bytes, each below 0x40.
     static func pattern(count: Int, seed: UInt64) -> Data {
         var state = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
         var bytes = Data(count: count)
-        for index in 0..<count {
+        for index in 0 ..< count {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             bytes[index] = UInt8(truncatingIfNeeded: state >> 33) & 0x3F
         }
@@ -88,13 +88,13 @@ enum MetalFixtures {
     /// Every ggml packing the shaders implement, plus the two MLX widths. Listed
     /// once so a new kernel cannot be added without a correctness case.
     static let ggufSchemes: [QuantisationScheme] = [
-        .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q4_K, .q5_K, .q6_K,
+        .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q4_K, .q5_K, .q6_K
     ]
 
     static let mlxSchemes: [QuantisationScheme] = [
         .mlxAffine(bits: 4, groupSize: 32),
         .mlxAffine(bits: 4, groupSize: 64),
         .mlxAffine(bits: 8, groupSize: 32),
-        .mlxAffine(bits: 8, groupSize: 64),
+        .mlxAffine(bits: 8, groupSize: 64)
     ]
 }

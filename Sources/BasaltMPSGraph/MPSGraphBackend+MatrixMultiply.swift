@@ -111,7 +111,7 @@ extension MPSGraphBackend {
             let widened = graph.cast(product, to: .float32, name: "result")
             let feeds: [MPSGraphTensor: MPSGraphShapedType] = [
                 a: MPSGraphShapedType(shape: activationShape, dataType: element),
-                w: MPSGraphShapedType(shape: weightShape, dataType: element),
+                w: MPSGraphShapedType(shape: weightShape, dataType: element)
             ]
             let executable = graph.compile(
                 with: MPSGraphDevice(mtlDevice: context.device), feeds: feeds,

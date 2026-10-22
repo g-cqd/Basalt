@@ -24,7 +24,7 @@ enum ANEBoundary {
         try BlockDequantiser.dequantise(view, into: &widened)
         let values = try widened.toFloat32Array()
         scratch.withMutableSpan(of: Float16.self) { destination in
-            for index in 0..<destination.count {
+            for index in 0 ..< destination.count {
                 destination[index] = Float16(values[index])
             }
         }
@@ -49,7 +49,7 @@ enum ANEBoundary {
         }
         let values = try scratch.toFloat32Array()
         tensor.withMutableSpan(of: Float.self) { destination in
-            for index in 0..<destination.count { destination[index] = values[index] }
+            for index in 0 ..< destination.count { destination[index] = values[index] }
         }
     }
 }

@@ -167,7 +167,7 @@ struct GGUFHeaderWriter {
     static func littleEndian<T: FixedWidthInteger>(_ value: T) -> Data {
         var remaining = value.littleEndian
         var bytes = Data(capacity: MemoryLayout<T>.size)
-        for _ in 0..<MemoryLayout<T>.size {
+        for _ in 0 ..< MemoryLayout<T>.size {
             bytes.append(UInt8(truncatingIfNeeded: remaining))
             remaining >>= 8
         }
@@ -195,7 +195,7 @@ struct GGUFHeaderWriter {
             Self.string("general.architecture", family),
             Self.uint32("\(family).block_count", 2),
             Self.uint32("\(family).embedding_length", 64),
-            Self.uint32("\(family).attention.head_count", 4),
+            Self.uint32("\(family).attention.head_count", 4)
         ]
         let elements = dimensions.reduce(UInt64(1), *)
         writer.descriptors = [

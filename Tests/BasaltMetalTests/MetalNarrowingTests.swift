@@ -27,12 +27,11 @@ struct MetalNarrowingTests {
 
     /// A normalisation and one reader of it, with everything else held fixed.
     ///
-    /// - Parameters:
-    ///   - reader: the node that consumes the normalised row.
-    ///   - weights: what the region compiles in, so a projection reader can be
-    ///     given a packing to be tested against.
-    ///   - escapes: whether the region hands the normalised row back.
-    /// - Complexity: O(1).
+    /// `reader`: the node that consumes the normalised row.
+    /// `weights`: what the region compiles in, so a projection reader can be
+    /// given a packing to be tested against.
+    /// `escapes`: whether the region hands the normalised row back.
+    /// `Complexity`: O(1).
     private func region(
         reader: GraphNode, constants: [String: TensorView], escapes: Bool, tokens: Int
     ) throws -> ComputeGraph {
@@ -50,7 +49,7 @@ struct MetalNarrowingTests {
                     operation: .rmsNorm, inputs: ["in", "gain"],
                     output: try value("n", width, tokens),
                     attributes: GraphAttributes(epsilon: 1e-5)),
-                reader,
+                reader
             ])
     }
 
@@ -145,7 +144,7 @@ struct MetalNarrowingTests {
                     output: try value("n", Self.width, 16),
                     attributes: GraphAttributes(epsilon: 1e-5)),
                 node,
-                GraphNode(operation: .add, inputs: ["n", "p"], output: try value("s", Self.width, 16)),
+                GraphNode(operation: .add, inputs: ["n", "p"], output: try value("s", Self.width, 16))
             ])
         #expect(!narrows(graph))
     }
@@ -168,7 +167,7 @@ struct MetalNarrowingTests {
         let narrowing = MetalNarrowing(of: graph, readers: MetalValueReaders(of: graph))
         #expect(
             narrowing.narrowed == [
-                "blk0.attn_norm", "blk0.ffn_norm", "blk1.attn_norm", "blk1.ffn_norm",
+                "blk0.attn_norm", "blk0.ffn_norm", "blk1.attn_norm", "blk1.ffn_norm"
             ])
         // And at one position the same lowering narrows nothing at all.
         let decode = try DecodeGraph.lower(
