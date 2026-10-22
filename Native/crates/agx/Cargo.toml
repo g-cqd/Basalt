@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[dependencies]
+basalt-binary = { path = "../binary" }
+
 [lints]
 workspace = true
 

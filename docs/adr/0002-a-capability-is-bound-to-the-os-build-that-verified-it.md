@@ -49,6 +49,8 @@ Machine for every "verified" entry unless stated: Apple M2 Pro, 16 GiB.
 | BNNS fp16 matrix multiply | `BNNSMatMul` of 2×3 | `basalt_bnns_available()` | 26B5112a: Accelerate suites pass | Deprecated in the SDK; roadmap 0002 |
 | Neural engine: `mapIOSurfacesWithRequest:cacheInference:error:` | `respondsToSelector:`, then a call on a compiled identity model | None: not adopted | 26B5112a: returns YES, mapped evaluate returns the right bytes | No measurable latency gain over six runs (ratio 0.78 to 1.18, loaded machine) |
 | Neural engine: real-time task (`beginRealTimeTask`) | Decompiled gate in `aned` | None: not adoptable | 26B5112a: `_ANEXPCServiceHelper allowRestrictedAccessFor:` reads an entitlement | Refused without the restricted-access entitlement |
+| Neural engine: direct `ANECCompile` capture | `Scripts/probes/ane-compile.m`, status and nonempty HWX | Standalone probe only; no backend adoption | 26B5112a (M2 Pro), 26B5101f (M1), 25G241 (M3) | Directory-prefix keys require trailing slashes; HWX reader/spec in domain/ane 0002–0003 |
+| Neural engine: explicit precompiled HWX load | `Scripts/probes/ane-run-hwx.m` on the original add program | None: route unavailable in these runs | 26B5112a/26B5101f: code 57, underlying 23, stage 4; 25G241: code 6 / 0x170004 | No hardware evaluation reached; not evidence about edited-code acceptance through JIT |
 | IOReport energy and DRAM counters | `libIOReport` entry points | `CBasaltMeter` | Used by the traffic census | Private library, measurement only |
 
 ## Consequences

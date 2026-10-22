@@ -93,16 +93,24 @@ impl<'a> Bytes<'a> {
         String::from_utf8(used.to_vec()).map_err(|_| Error::Malformed { what, detail: "name is not UTF-8".into() })
     }
 
-    /// A NUL-terminated string starting at `offset`.
+    /// A NUL-terminated string starting at `offset`, borrowed from the input.
     ///
     /// # Errors
     /// [`Error::Truncated`] when no terminator is found, [`Error::Malformed`] when not UTF-8.
-    pub fn c_string(&self, offset: usize, what: &'static str) -> Result<String, Error> {
+    pub fn c_str(&self, offset: usize, what: &'static str) -> Result<&'a str, Error> {
         let rest = self.data.get(offset..).ok_or(Error::Truncated { what, offset, length: 1 })?;
         let end =
             rest.iter().position(|&byte| byte == 0).ok_or(Error::Truncated { what, offset, length: rest.len() })?;
         let used = rest.get(..end).ok_or(Error::Truncated { what, offset, length: end })?;
-        String::from_utf8(used.to_vec()).map_err(|_| Error::Malformed { what, detail: "string is not UTF-8".into() })
+        std::str::from_utf8(used).map_err(|_| Error::Malformed { what, detail: "string is not UTF-8".into() })
+    }
+
+    /// An owned copy of a NUL-terminated input string.
+    ///
+    /// # Errors
+    /// The same truncation and UTF-8 errors as [`Self::c_str`].
+    pub fn c_string(&self, offset: usize, what: &'static str) -> Result<String, Error> {
+        self.c_str(offset, what).map(str::to_owned)
     }
 }
 

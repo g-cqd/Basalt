@@ -1,0 +1,17 @@
+[package]
+name = "ane"
+version = "0.1.0"
+description = "Reads captured Apple neural-engine HWX containers, without executing them."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+basalt-binary = { path = "../binary" }
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "anedump"
+path = "src/bin/anedump.rs"

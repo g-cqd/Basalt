@@ -5,3 +5,17 @@ version = 4
 [[package]]
 name = "agx"
 version = "0.1.0"
+dependencies = [
+ "basalt-binary",
+]
+
+[[package]]
+name = "ane"
+version = "0.1.0"
+dependencies = [
+ "basalt-binary",
+]
+
+[[package]]
+name = "basalt-binary"
+version = "0.1.0"

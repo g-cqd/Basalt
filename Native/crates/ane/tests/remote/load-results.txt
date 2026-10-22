@@ -1,0 +1,18 @@
+Explicit precompiled route, original add program; 2026-10-23.
+No evaluation submitted when load returned false.
+
+M2 Pro, 26B5112a
+device=h14s
+os=Version 27.2 (Build 26B5112a) load=0 error=Error Domain=com.apple.appleneuralengine Code=57 "createProgramInstanceForModel:modelToken:modelFilePath:qos:isPreCompiled:enablePowerSaving:skipPreparePhase:statsMask:memoryPoolID:enableLateLatch:modelIdentityStr:owningPid:cacheUrlIdentifier:aotCacheUrlIdentifier:optOutOfModelMemoryUnwiring:intermediateBufferSizeHint:error:: Program load failed — operation not permitted (check entitlements) (underlying=0x17)" UserInfo={_ANEErrorUnderlyingStatus=23, NSLocalizedDescription=createProgramInstanceForModel:modelToken:modelFilePath:qos:isPreCompiled:enablePowerSaving:skipPreparePhase:statsMask:memoryPoolID:enableLateLatch:modelIdentityStr:owningPid:cacheUrlIdentifier:aotCacheUrlIdentifier:optOutOfModelMemoryUnwiring:intermediateBufferSizeHint:error:: Program load failed — operation not permitted (check entitlements) (underlying=0x17), _ANEErrorLoadStage=4}
+
+M1, 26B5101f
+os=Version 27.2 (Build 26B5101f) requested-target=h13g status=0 bytes=49152 path=/private/tmp/basalt-ane-probe-20261023/add.hwx
+device=h13g
+os=Version 27.2 (Build 26B5101f) load=0 error=Error Domain=com.apple.appleneuralengine Code=57 "createProgramInstanceForModel:modelToken:modelFilePath:qos:isPreCompiled:enablePowerSaving:skipPreparePhase:statsMask:memoryPoolID:enableLateLatch:modelIdentityStr:owningPid:cacheUrlIdentifier:aotCacheUrlIdentifier:optOutOfModelMemoryUnwiring:intermediateBufferSizeHint:error:: Program load failed — operation not permitted (check entitlements) (underlying=0x17)" UserInfo={_ANEErrorUnderlyingStatus=23, NSLocalizedDescription=createProgramInstanceForModel:modelToken:modelFilePath:qos:isPreCompiled:enablePowerSaving:skipPreparePhase:statsMask:memoryPoolID:enableLateLatch:modelIdentityStr:owningPid:cacheUrlIdentifier:aotCacheUrlIdentifier:optOutOfModelMemoryUnwiring:intermediateBufferSizeHint:error:: Program load failed — operation not permitted (check entitlements) (underlying=0x17), _ANEErrorLoadStage=4}
+precompiled load/evaluate exit=1
+
+M3, 25G241
+os=Version 26.7.1 (Build 25G241) requested-target=h15g status=0 bytes=49152 path=/private/tmp/basalt-ane-probe-20261023/add.hwx
+device=h15g
+os=Version 26.7.1 (Build 25G241) load=0 error=Error Domain=com.apple.appleneuralengine Code=6 "createProgramInstanceForModel:modelToken:modelFilePath:qos:isPreCompiled:enablePowerSaving:skipPreparePhase:statsMask:memoryPoolID:enableLateLatch:modelIdentityStr:owningPid:cacheUrlIdentifier:aotCacheUrlIdentifier:optOutOfModelMemoryUnwiring:error:: Program load failure (0x170004)" UserInfo={NSLocalizedDescription=createProgramInstanceForModel:modelToken:modelFilePath:qos:isPreCompiled:enablePowerSaving:skipPreparePhase:statsMask:memoryPoolID:enableLateLatch:modelIdentityStr:owningPid:cacheUrlIdentifier:aotCacheUrlIdentifier:optOutOfModelMemoryUnwiring:error:: Program load failure (0x170004)}
+precompiled load/evaluate exit=1

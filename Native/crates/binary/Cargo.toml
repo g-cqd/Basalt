@@ -1,0 +1,10 @@
+[package]
+name = "basalt-binary"
+version = "0.1.0"
+description = "Checked byte views for Basalt's offline native-code readers."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
