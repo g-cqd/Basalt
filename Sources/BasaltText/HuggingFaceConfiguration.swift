@@ -1,4 +1,4 @@
-import ADJSONCore
+import AemiJSONCore
 import Foundation
 import Hub
 
@@ -24,7 +24,7 @@ enum HuggingFaceConfiguration {
         _ bytes: [UInt8], from path: String
     ) throws(TokenizerError) -> Config {
         do {
-            return configuration(from: try ADJSON.parse(bytes).root)
+            return configuration(from: try AemiJSON.parse(bytes).root)
         } catch {
             throw TokenizerError.unreadableTokenizerFile(
                 path: path, reason: String(describing: error))

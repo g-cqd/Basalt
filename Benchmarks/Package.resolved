@@ -2,21 +2,19 @@
   "originHash" : "e388ca9491e602074e692fcd942e344e16fef416e2a2c620130bd96608081f29",
   "pins" : [
     {
-      "identity" : "adfoundation",
+      "identity" : "aemi",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/g-cqd/ADFoundation.git",
+      "location" : "https://github.com/Aemi-Studio/aemi.git",
       "state" : {
-        "revision" : "1c18a999192d59127ca5df7f32251c5a165dcf8c",
-        "version" : "0.1.1"
+        "revision" : "08e7c649c013e43fad927e31c01cb7c925c50796"
       }
     },
     {
-      "identity" : "adjson",
+      "identity" : "aemijson",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/g-cqd/ADJSON",
+      "location" : "https://github.com/g-cqd/AemiJSON.git",
       "state" : {
-        "revision" : "34b763ccd4e31f4a0e100efb7dad56b94c1a18bf",
-        "version" : "0.1.1"
+        "revision" : "e8a6b0e5db6671cb73ddd80348defd0c3275245e"
       }
     },
     {
@@ -132,8 +130,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftlang/swift-syntax.git",
       "state" : {
-        "revision" : "79e4b74a295b6eb74a8b585e3a39d29e70c1dbd1",
-        "version" : "603.0.2"
+        "revision" : "050f1a346fbbac0ca2cfb15a95274f7bd1cf0ccf",
+        "version" : "604.0.0"
       }
     },
     {

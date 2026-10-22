@@ -32,6 +32,9 @@ let package = Package(
         // forward pass never links a vocabulary, a Jinja engine, or a JSON
         // parser, and the core stays buildable with nothing checked out.
         .library(name: "BasaltText", targets: ["BasaltText"]),
+        // Constrained decoding to a JSON Schema: a byte automaton over a schema document, read and judged by
+        // AemiJSON. Separate from `BasaltCore` so the core links no JSON engine.
+        .library(name: "BasaltStructured", targets: ["BasaltStructured"]),
         .library(name: "BasaltBackends", targets: ["BasaltBackends"]),
         // Kept a separate product from ``BasaltBackends`` so that depending on
         // the engine does not drag in private API. Everything that reaches for
@@ -119,12 +122,26 @@ let package = Package(
         // entries — and its conversion ends in `fatalError` on an unrecognised
         // type, i.e. a trap on input, in a library.
         //
-        // `ADJSONCore` is the engine alone: Foundation-free, no swift-syntax,
+        // `AemiJSONCore` is the engine alone: Foundation-free, no swift-syntax,
         // no macros, and built with `.strictMemorySafety()` as `BasaltCore` is.
-        // Pinned to the tag rather than `main`: at `main` it takes `aemi` on a
-        // branch, and a branch requirement would propagate into this package's
-        // graph, where everything else is pinned by version.
-        .package(url: "https://github.com/g-cqd/ADJSON", from: "0.1.1")
+        //
+        // AemiJSON is also what constrained decoding is judged against and
+        // reads its schemas with: its strict RFC 8259 parser and its JSON Schema
+        // validator are the oracle for the byte automaton in `BasaltStructured`,
+        // so the engine owns no second opinion about what valid JSON is.
+        //
+        // Pinned by revision, the ecosystem's mechanism: AemiJSON itself pins
+        // `aemi` by revision, which a version requirement cannot resolve, and the
+        // two revisions below are the ones AemiJSON's `main` names together.
+        .package(
+            url: "https://github.com/g-cqd/AemiJSON.git",
+            revision: "e8a6b0e5db6671cb73ddd80348defd0c3275245e"),
+        // Shared low-level primitives (`AemiKernel`'s UTF-8 validation, which
+        // defines what a well-formed string is), and the `lint` and `format`
+        // command plugins `Scripts/quality.sh` and the reusable workflow run.
+        .package(
+            url: "https://github.com/Aemi-Studio/aemi.git",
+            revision: "08e7c649c013e43fad927e31c01cb7c925c50796")
     ],
     targets: [
         .target(name: "BasaltCore", swiftSettings: .strict),
@@ -139,7 +156,15 @@ let package = Package(
                 // already on disk or from a header already in memory.
                 .product(name: "Hub", package: "swift-transformers"),
                 .product(name: "Jinja", package: "swift-jinja"),
-                .product(name: "ADJSONCore", package: "ADJSON")
+                .product(name: "AemiJSONCore", package: "AemiJSON")
+            ],
+            swiftSettings: .strict),
+        .target(
+            name: "BasaltStructured",
+            dependencies: [
+                "BasaltCore",
+                .product(name: "AemiJSONCore", package: "AemiJSON"),
+                .product(name: "AemiKernel", package: "aemi")
             ],
             swiftSettings: .strict),
         .target(name: "BasaltBackends", dependencies: ["BasaltCore"], swiftSettings: .strict),
@@ -239,6 +264,17 @@ let package = Package(
         // Reads `docs/` from disk and checks the documentation law's shape. Depends on nothing in the
         // engine on purpose: it must keep passing while the engine does not build.
         .testTarget(name: "BasaltDocumentationTests", swiftSettings: .strict),
+        // The grammar is judged by AemiJSON, not by this repository: its strict RFC 8259 parser says what is
+        // valid JSON and its JSON Schema validator says what conforms. The umbrella product is test-only, so
+        // swift-syntax and the macros never reach a client of the engine.
+        .testTarget(
+            name: "BasaltStructuredTests",
+            dependencies: [
+                "BasaltStructured", "BasaltCore", "BasaltFormats", "BasaltBackends",
+                .product(name: "AemiJSON", package: "AemiJSON"),
+                .product(name: "AemiKernel", package: "aemi")
+            ],
+            swiftSettings: .strict),
         .testTarget(
             name: "BasaltCoreTests", dependencies: ["BasaltCore"], swiftSettings: .strict),
         .testTarget(
@@ -305,17 +341,6 @@ let package = Package(
             swiftSettings: .strict)
     ]
 )
-
-// Dev-only tooling, resolved only under BASALT_DEV so a client never sees it:
-// aemi's `lint` and `format` command plugins, which the reusable
-// swift-quality workflow and Scripts/quality.sh run. Pinned by revision, the
-// ecosystem's mechanism, since aemi publishes no tags; a revision pin in the
-// default graph would stop Basalt being a versioned dependency, so it stays
-// behind the flag.
-if Context.environment["BASALT_DEV"] != nil {
-    package.dependencies.append(
-        .package(url: "https://github.com/Aemi-Studio/aemi.git", revision: "70762bbd2cf97ca8aa37c1608db7b3744db21f53"))
-}
 
 extension [SwiftSetting] {
     /// Warnings as errors plus complete concurrency checking, so a data race or

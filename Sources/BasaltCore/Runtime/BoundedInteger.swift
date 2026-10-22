@@ -3,25 +3,31 @@
 /// A digit is admitted only if some continuation of the digits so far can still end inside `bounds`, so a
 /// constrained sampler is never led into a prefix it cannot finish: after `1` with bounds `1...20` a `3` is
 /// refused (13 is fine, but `3` at the second place of `...2x` is not) only when no completion remains.
-struct BoundedInteger: Sendable, Hashable {
-    let bounds: ClosedRange<Int>
+public struct BoundedInteger: Sendable, Hashable {
+    public let bounds: ClosedRange<Int>
 
     let maximumDigits: Int
 
-    init(bounds: ClosedRange<Int>) {
+    public init(bounds: ClosedRange<Int>) {
         self.bounds = bounds
         self.maximumDigits = String(Swift.max(bounds.lowerBound.magnitude, bounds.upperBound.magnitude)).count
     }
 
     /// The digits read so far: their value without sign, how many, and whether a minus opened them.
-    struct Progress: Sendable, Hashable {
-        var magnitude: Int
-        var digits: Int
-        var negative: Bool
+    public struct Progress: Sendable, Hashable {
+        public var magnitude: Int
+        public var digits: Int
+        public var negative: Bool
+
+        public init(magnitude: Int, digits: Int, negative: Bool) {
+            self.magnitude = magnitude
+            self.digits = digits
+            self.negative = negative
+        }
     }
 
     /// The first byte of a value: a minus (only if a negative number is in range) or a first digit.
-    func start(_ byte: UInt8) -> Progress? {
+    public func start(_ byte: UInt8) -> Progress? {
         if byte == UInt8(ascii: "-") {
             guard bounds.lowerBound < 0 else { return nil }
             return Progress(magnitude: 0, digits: 0, negative: true)
@@ -31,7 +37,7 @@ struct BoundedInteger: Sendable, Hashable {
     }
 
     /// A digit appended to `progress`, or `nil` if no completion would stay in range.
-    func extend(_ progress: Progress, withDigit digit: Int) -> Progress? {
+    public func extend(_ progress: Progress, withDigit digit: Int) -> Progress? {
         // The digit right after a minus sign is still a "first digit" and gets the same leading-zero rule.
         guard progress.digits > 0 else {
             guard acceptsFirstDigit(digit, negative: progress.negative) else { return nil }
@@ -49,7 +55,7 @@ struct BoundedInteger: Sendable, Hashable {
     }
 
     /// Whether the digits so far are a whole value inside the range.
-    func isComplete(_ progress: Progress) -> Bool {
+    public func isComplete(_ progress: Progress) -> Bool {
         guard progress.digits > 0 else { return false }
         return bounds.contains(progress.negative ? -progress.magnitude : progress.magnitude)
     }
@@ -78,7 +84,7 @@ struct BoundedInteger: Sendable, Hashable {
         return isExtendable(magnitude: digit, digits: 1, negative: negative)
     }
 
-    static func digit(_ byte: UInt8) -> Int? {
+    public static func digit(_ byte: UInt8) -> Int? {
         byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9") ? Int(byte - UInt8(ascii: "0")) : nil
     }
 }

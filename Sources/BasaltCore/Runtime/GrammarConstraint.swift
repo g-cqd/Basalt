@@ -1,0 +1,144 @@
+import Synchronization
+
+/// A grammar read one byte at a time, with a value-type state so asking "would this byte be legal" is a copy
+/// and a discard.
+public protocol ByteGrammar: Sendable {
+    associatedtype State: Sendable, Hashable
+
+    var initialState: State { get }
+
+    /// Advances one byte; `nil` if the grammar forbids it here.
+    func step(_ state: State, _ byte: UInt8) -> State?
+
+    func isComplete(_ state: State) -> Bool
+}
+
+extension ByteGrammar {
+    /// Runs a whole token's bytes through, all-or-nothing — per byte, not per token, because a token can straddle a grammar decision like `":` or `12,`.
+    public func consume(_ state: State, _ bytes: [UInt8]) -> State? {
+        guard !bytes.isEmpty else { return nil }
+        var current = state
+        for byte in bytes {
+            guard let advanced = step(current, byte) else { return nil }
+            current = advanced
+        }
+        return current
+    }
+}
+
+extension JSONObjectSchema: ByteGrammar {
+    public func isComplete(_ state: State) -> Bool { state.isComplete }
+}
+
+/// Which tokens a grammar allows from each state it has been asked about.
+///
+/// The allowed set is a function of the state alone, and generation revisits states constantly: every byte
+/// inside a string is the same state when the length is uncapped, and every structural position recurs. So the
+/// mask is computed once per state and reused. The cache is bounded by token count, not entries, because one
+/// entry in a string body holds most of a vocabulary; past the bound it is emptied rather than evicted piecemeal,
+/// which costs one recompute per live state and no bookkeeping.
+@usableFromInline
+final class MaskCache<State: Hashable & Sendable>: Sendable {
+    /// 4 million token identifiers: 16 MB of `Int32`.
+    private static var tokenLimit: Int { 4_000_000 }
+
+    private struct Storage {
+        var masks: [State: [Int32]] = [:]
+        var tokenCount = 0
+    }
+
+    private let storage = Mutex(Storage())
+
+    @usableFromInline init() {}
+
+    /// Not inlinable: the lock and the dictionary are once per mask, and it is `compute`, the trie walk, that
+    /// must be compiled where the grammar is known.
+    @usableFromInline
+    func mask(for state: State, computing compute: () -> [Int32]) -> [Int32] {
+        if let known = storage.withLock({ $0.masks[state] }) { return known }
+        // Computed outside the lock: a trie walk is the expensive part, and a second thread asking the same
+        // question at worst repeats it once.
+        let computed = compute()
+        storage.withLock { storage in
+            if storage.tokenCount + computed.count > Self.tokenLimit {
+                storage.masks.removeAll(keepingCapacity: true)
+                storage.tokenCount = 0
+            }
+            if storage.masks.updateValue(computed, forKey: state) == nil {
+                storage.tokenCount += computed.count
+            }
+        }
+        return computed
+    }
+
+    @usableFromInline var cachedStateCount: Int { storage.withLock { $0.masks.count } }
+}
+
+/// Admits exactly the documents `Grammar` describes.
+public struct GrammarConstraint<Grammar: ByteGrammar>: DecodingConstraint {
+    @usableFromInline let grammar: Grammar
+    @usableFromInline let alphabet: TokenAlphabet
+    @usableFromInline var state: Grammar.State
+    @usableFromInline let cache = MaskCache<Grammar.State>()
+
+    public init(grammar: Grammar, alphabet: TokenAlphabet) {
+        self.grammar = grammar
+        self.alphabet = alphabet
+        self.state = grammar.initialState
+    }
+
+    @inlinable public var isComplete: Bool { grammar.isComplete(state) }
+
+    /// How many distinct grammar states have had a mask computed, for measuring how well the cache is doing.
+    @inlinable public var cachedStateCount: Int { cache.cachedStateCount }
+
+    @inlinable
+    public func allowedTokens() -> [Int] {
+        allowed().map(Int.init)
+    }
+
+    @inlinable
+    func allowed() -> [Int32] {
+        guard !grammar.isComplete(state) else { return [] }
+        return cache.mask(for: state) {
+            alphabet.trie.allowedTokens(from: state, under: grammar)
+        }
+    }
+
+    @inlinable
+    public func mask(_ logits: inout [Float]) throws(EngineError) {
+        guard logits.count == alphabet.vocabularySize else {
+            throw EngineError.shapeMismatch(
+                expected: [alphabet.vocabularySize], actual: [logits.count])
+        }
+        let allowed = allowed()
+        guard !allowed.isEmpty else {
+            throw EngineError.malformedField(
+                "the schema constraint admits no token here: no spelling in the alphabet "
+                    + "continues the object. A vocabulary missing the characters the schema "
+                    + "needs — most often the quote or the brace — is the usual cause")
+        }
+        // Survivors are lifted out, the row flooded with -infinity, then survivors restored — a per-entry membership test would be a set lookup over 128256 entries.
+        let kept = allowed.map { logits[Int($0)] }
+        for index in 0 ..< logits.count { logits[index] = -.infinity }
+        for (index, token) in allowed.enumerated() { logits[Int(token)] = kept[index] }
+    }
+
+    @inlinable
+    public mutating func advance(to token: Int) throws(EngineError) {
+        guard let next = grammar.consume(state, alphabet.spelling(of: token)) else {
+            throw EngineError.malformedField(
+                "token \(token) is not a legal continuation of the constrained object")
+        }
+        state = next
+    }
+}
+
+/// The constraint for one object of required integer properties, as it has always been spelled.
+public typealias SchemaConstraint = GrammarConstraint<JSONObjectSchema>
+
+extension GrammarConstraint where Grammar == JSONObjectSchema {
+    public init(schema: JSONObjectSchema, alphabet: TokenAlphabet) {
+        self.init(grammar: schema, alphabet: alphabet)
+    }
+}

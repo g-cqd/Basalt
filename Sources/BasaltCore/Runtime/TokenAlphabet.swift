@@ -1,8 +1,11 @@
 /// What each token identifier spells, indexed by first byte since testing every token against a grammar is ~250k byte comparisons per step, unaffordable at a 3.7 ms budget. A token absent from `spellings` is deliberately never allowed by any constraint, so a constrained run can't end early via an undescribed byte-fallback token.
 public struct TokenAlphabet: Sendable {
-    private let spellings: [[UInt8]]
+    @usableFromInline let spellings: [[UInt8]]
 
     private let byFirstByte: [[Int]]
+
+    /// The same spellings as a trie, which is what a grammar walks; built once with the alphabet.
+    @usableFromInline let trie: TokenTrie
 
     public let vocabularySize: Int
 
@@ -23,6 +26,7 @@ public struct TokenAlphabet: Sendable {
         }
         self.spellings = table
         self.byFirstByte = buckets
+        self.trie = TokenTrie(spellings: table)
         self.vocabularySize = vocabularySize
     }
 
@@ -32,7 +36,7 @@ public struct TokenAlphabet: Sendable {
             spellings: strings.mapValues { Array($0.utf8) }, vocabularySize: vocabularySize)
     }
 
-    public func spelling(of token: Int) -> [UInt8] {
+    @inlinable public func spelling(of token: Int) -> [UInt8] {
         token >= 0 && token < spellings.count ? spellings[token] : []
     }
 

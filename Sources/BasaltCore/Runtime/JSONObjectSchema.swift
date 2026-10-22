@@ -144,17 +144,6 @@ public struct JSONObjectSchema: Sendable, Hashable {
         return .done
     }
 
-    /// Runs a whole token's bytes through, all-or-nothing — per-byte (not per-token) because a token can straddle a grammar decision like `":` or `12,`.
-    public func consume(_ state: State, _ bytes: [UInt8]) -> State? {
-        guard !bytes.isEmpty else { return nil }
-        var current = state
-        for byte in bytes {
-            guard let advanced = step(current, byte) else { return nil }
-            current = advanced
-        }
-        return current
-    }
-
     private func allowsWhitespace(_ phase: State.Phase) -> Bool {
         switch phase {
             case .start, .beforeKey, .beforeColon, .beforeValue, .afterValue: whitespaceRun > 0
