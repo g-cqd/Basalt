@@ -7,9 +7,11 @@ import Synchronization
 public final class MetalKeyValueCache: KeyValueCache {
     public let shape: KeyValueCacheShape
 
-    /// Host memory, not device memory: a linear-attention block's state is read and rewritten by the host path,
-    /// and is a few megabytes however long the context runs.
-    public let recurrentState: RecurrentStateStore?
+    /// The host copy of the linear-attention state, and the device mirror a compiled region rewrites in place.
+    /// Which of the two is current is ``recurrentAuthority``; see `MetalKeyValueCache+Recurrent.swift`.
+    let recurrentStore: RecurrentStateStore?
+    let recurrentPlanes: RecurrentPlanes?
+    let recurrentAuthority = Mutex(RecurrentAuthority.coherent)
 
     /// The two device planes, allocated once and never replaced; @unchecked Sendable because only their contents change, under this cache's lock or one command buffer at a time.
     struct Planes: @unchecked Sendable {
@@ -55,8 +57,11 @@ public final class MetalKeyValueCache: KeyValueCache {
         unsafe memset(keys.contents(), 0, planeBytes)
         unsafe memset(values.contents(), 0, planeBytes)
         self.shape = shape
-        self.recurrentState = try shape.recurrent.map { (recurrent) throws(EngineError) in
+        self.recurrentStore = try shape.recurrent.map { (recurrent) throws(EngineError) in
             try RecurrentStateStore(shape: recurrent)
+        }
+        self.recurrentPlanes = try shape.recurrent.map { (recurrent) throws(EngineError) in
+            try RecurrentPlanes(shape: recurrent, on: backend)
         }
         self.elementType = element
         self.planes = Planes(keys: keys, values: values)
@@ -88,7 +93,7 @@ public final class MetalKeyValueCache: KeyValueCache {
     }
 
     public func reset() {
-        recurrentState?.reset()
+        resetRecurrentState()
         state.withLock { book in
             for layer in 0 ..< shape.layerCount {
                 book.nextSlot[layer] = 0

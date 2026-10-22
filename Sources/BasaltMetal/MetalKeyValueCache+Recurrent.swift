@@ -1,0 +1,163 @@
+public import BasaltCore
+import Foundation
+import Metal
+import Synchronization
+
+/// Which copy of a hybrid model's recurrent state is the current one.
+enum RecurrentAuthority: Sendable, Equatable {
+    /// Host and device hold the same bytes.
+    case coherent
+    /// The host path may have rewritten its copy; the device mirror is behind.
+    case host
+    /// A compiled region has rewritten the device mirror; the host copy is behind.
+    case device
+}
+
+/// The two device buffers a compiled region rewrites in place: every linear-attention block's convolution history
+/// and delta-rule matrices, in the host store's own layout (`[layer][tap][channel]` and
+/// `[layer][valueHead][valueRow][keyColumn]`, fp32), so a copy between the two is a `memcpy` and a comparison is
+/// bit for bit.
+///
+/// @unchecked Sendable: only the contents change, and only under the cache's authority lock or one command buffer at a time.
+struct RecurrentPlanes: @unchecked Sendable {
+    let convolution: any MTLBuffer
+    let delta: any MTLBuffer
+
+    /// Floats one block's state occupies in each buffer.
+    let convolutionStride: Int
+    let deltaStride: Int
+    let layerCount: Int
+
+    init(shape: RecurrentStateShape, on backend: MetalBackend) throws(EngineError) {
+        let geometry = shape.geometry
+        convolutionStride = geometry.convolutionStateCount
+        deltaStride = geometry.deltaStateCount
+        layerCount = shape.layerCount
+        let float = MemoryLayout<Float>.stride
+        // At least one element, so a model with no linear block (a degenerate hybrid) still gets a bindable buffer.
+        let convolutionBytes = Swift.max(shape.layerCount * convolutionStride, 1) * float
+        let deltaBytes = Swift.max(shape.layerCount * deltaStride, 1) * float
+        let limit = backend.capabilities.maxAllocationBytes
+        guard convolutionBytes <= limit, deltaBytes <= limit,
+            let convolution = backend.context.emptyBuffer(byteCount: convolutionBytes),
+            let delta = backend.context.emptyBuffer(byteCount: deltaBytes)
+        else {
+            throw EngineError.allocationTooLarge(
+                requested: Swift.max(convolutionBytes, deltaBytes), limit: limit)
+        }
+        // Zeroed explicitly for the reason the key/value planes are: `makeBuffer(length:)` is not documented as zero-filled.
+        unsafe memset(convolution.contents(), 0, convolutionBytes)
+        unsafe memset(delta.contents(), 0, deltaBytes)
+        self.convolution = convolution
+        self.delta = delta
+    }
+
+    func zero() {
+        unsafe memset(convolution.contents(), 0, convolution.length)
+        unsafe memset(delta.contents(), 0, delta.length)
+    }
+}
+
+/// The recurrent state's two homes, and the explicit pair of copies that keeps them in step.
+///
+/// The device mirror is what a compiled region reads and writes; the host store is what the per-operation path,
+/// the oracle and the tests read. Neither is ever read stale: `recurrentState` reads the device back first when a
+/// region was the last writer, and a region uploads first when the host path was.
+extension MetalKeyValueCache {
+    /// The host store, current: when a compiled region wrote last, the device state is read back before it is
+    /// returned. The caller may rewrite what it is handed, so the device mirror is then treated as behind.
+    public var recurrentState: RecurrentStateStore? {
+        guard let recurrentStore else { return nil }
+        recurrentAuthority.withLock { authority in
+            if authority == .device { copyDeviceStateToHost() }
+            authority = .host
+        }
+        return recurrentStore
+    }
+
+    /// Copies the device state into the host store and leaves the two coherent. Does nothing unless a region wrote last.
+    public func readBackRecurrentState() {
+        recurrentAuthority.withLock { authority in
+            guard authority == .device else { return }
+            copyDeviceStateToHost()
+            authority = .coherent
+        }
+    }
+
+    /// Copies the host store onto the device unconditionally and leaves the two coherent.
+    public func uploadRecurrentState() {
+        recurrentAuthority.withLock { authority in
+            copyHostStateToDevice()
+            authority = .coherent
+        }
+    }
+
+    /// Called before a region that rewrites the state is submitted: brings the device current, and records that from
+    /// here on the host copy is the stale one.
+    func claimRecurrentStateForDevice() {
+        recurrentAuthority.withLock { authority in
+            if authority == .host { copyHostStateToDevice() }
+            authority = .device
+        }
+    }
+
+    /// Counts tokens on the host store without touching its tensors, so a region that ran does not pay a read-back
+    /// to say so.
+    func advanceRecurrentState(by count: Int) {
+        recurrentStore?.advance(by: count)
+    }
+
+    func resetRecurrentState() {
+        recurrentAuthority.withLock { authority in
+            recurrentStore?.reset()
+            recurrentPlanes?.zero()
+            authority = .coherent
+        }
+    }
+
+    /// Both copies run under `recurrentAuthority`'s lock and, for the device side, only while no command buffer is in
+    /// flight on this cache: a region's submission blocks until the GPU is done.
+    private func copyDeviceStateToHost() {
+        guard let recurrentStore, let recurrentPlanes else { return }
+        let float = MemoryLayout<Float>.stride
+        for slot in 0 ..< recurrentPlanes.layerCount {
+            recurrentStore.withState(ofRecurrentLayer: slot) { (convolution, delta) in
+                unsafe convolution.withUnsafeMutableBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    unsafe base.copyMemory(
+                        from: recurrentPlanes.convolution.contents()
+                            + slot * recurrentPlanes.convolutionStride * float,
+                        byteCount: recurrentPlanes.convolutionStride * float)
+                }
+                unsafe delta.withUnsafeMutableBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    unsafe base.copyMemory(
+                        from: recurrentPlanes.delta.contents()
+                            + slot * recurrentPlanes.deltaStride * float,
+                        byteCount: recurrentPlanes.deltaStride * float)
+                }
+            }
+        }
+    }
+
+    private func copyHostStateToDevice() {
+        guard let recurrentStore, let recurrentPlanes else { return }
+        let float = MemoryLayout<Float>.stride
+        for slot in 0 ..< recurrentPlanes.layerCount {
+            recurrentStore.withState(ofRecurrentLayer: slot) { (convolution, delta) in
+                unsafe convolution.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    unsafe (recurrentPlanes.convolution.contents()
+                        + slot * recurrentPlanes.convolutionStride * float)
+                        .copyMemory(from: base, byteCount: recurrentPlanes.convolutionStride * float)
+                }
+                unsafe delta.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    unsafe (recurrentPlanes.delta.contents()
+                        + slot * recurrentPlanes.deltaStride * float)
+                        .copyMemory(from: base, byteCount: recurrentPlanes.deltaStride * float)
+                }
+            }
+        }
+    }
+}
