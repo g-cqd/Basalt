@@ -18,6 +18,9 @@ public struct KeyValueCacheShape: Sendable, Hashable {
 
     public let bytesPerToken: Int
 
+    /// What the linear-attention blocks carry beside the keys and values; `nil` for a model without any.
+    public let recurrent: RecurrentStateShape?
+
     /// Throws `.misalignedTensor` when the packing's block doesn't divide the head width — a straddling position couldn't be written without decoding its neighbour.
     public init(
         layerCount: Int,
@@ -26,6 +29,7 @@ public struct KeyValueCacheShape: Sendable, Hashable {
         capacity: Int,
         storage: QuantisationScheme = .none(.float16),
         eviction: KeyValueCacheEviction = .refuse,
+        recurrent: RecurrentStateShape? = nil,
         budgetBytes: Int
     ) throws(EngineError) {
         let extents = [layerCount, keyValueHeadCount, headDimension, capacity]
@@ -40,9 +44,12 @@ public struct KeyValueCacheShape: Sendable, Hashable {
         let perToken = try storage.byteCount(
             forElements: 2 * layerCount * keyValueHeadCount * headDimension)
         let total = perToken * capacity
-        guard total <= budgetBytes else {
-            throw EngineError.allocationTooLarge(requested: total, limit: budgetBytes)
+        // The recurrent state is part of what the cache costs, though it does not grow with the context.
+        guard total + (recurrent?.byteCount ?? 0) <= budgetBytes else {
+            throw EngineError.allocationTooLarge(
+                requested: total + (recurrent?.byteCount ?? 0), limit: budgetBytes)
         }
+        self.recurrent = recurrent
         self.layerCount = layerCount
         self.keyValueHeadCount = keyValueHeadCount
         self.headDimension = headDimension
@@ -60,13 +67,19 @@ public struct KeyValueCacheShape: Sendable, Hashable {
         eviction: KeyValueCacheEviction = .refuse,
         budgetBytes: Int
     ) throws(EngineError) {
+        // A hybrid model's cache holds only the blocks that attend; the others own recurrent state instead.
+        let linearBlocks = architecture.layerCount - architecture.attentionLayerCount()
+        let recurrent = try architecture.hybrid.map { (hybrid) throws(EngineError) in
+            RecurrentStateShape(geometry: hybrid.linearAttention, layerCount: linearBlocks)
+        }
         try self.init(
-            layerCount: architecture.layerCount,
+            layerCount: architecture.attentionLayerCount(),
             keyValueHeadCount: architecture.keyValueHeadCount,
             headDimension: architecture.headDimension,
             capacity: capacity,
             storage: storage,
             eviction: eviction,
+            recurrent: recurrent,
             budgetBytes: budgetBytes)
     }
 

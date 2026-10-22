@@ -71,8 +71,9 @@ public struct ArchitectureSupport: Sendable, Hashable {
         } else {
             resolved = try RotaryScaling(metadata: metadata, family: family)
         }
+        // Over the rotated slice only: a partial rotation spaces its frequencies across the slice, not the head.
         var frequencies = resolved.inverseFrequencies(
-            headDimension: architecture.headDimension, theta: architecture.ropeTheta)
+            headDimension: architecture.ropeDimension, theta: architecture.ropeTheta)
         try Self.applyPrecomputedMultipliers(from: weights, to: &frequencies)
 
         self.scaling = resolved

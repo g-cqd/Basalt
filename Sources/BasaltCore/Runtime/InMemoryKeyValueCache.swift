@@ -4,6 +4,8 @@ import Synchronization
 public final class InMemoryKeyValueCache: KeyValueCache {
     public let shape: KeyValueCacheShape
 
+    public let recurrentState: RecurrentStateStore?
+
     private struct Storage {
         var keys: MutableTensor
         var values: MutableTensor
@@ -33,6 +35,9 @@ public final class InMemoryKeyValueCache: KeyValueCache {
                     "key/value cache storage \(shape.storage)")
         }
         self.shape = shape
+        self.recurrentState = try shape.recurrent.map { (recurrent) throws(EngineError) in
+            try RecurrentStateStore(shape: recurrent)
+        }
         let keys = MutableTensor(
             dataType: element,
             shape: try TensorShape([
@@ -93,6 +98,7 @@ public final class InMemoryKeyValueCache: KeyValueCache {
     }
 
     public func reset() {
+        recurrentState?.reset()
         state.withLock { storage in
             for layer in 0 ..< shape.layerCount {
                 storage.nextSlot[layer] = 0

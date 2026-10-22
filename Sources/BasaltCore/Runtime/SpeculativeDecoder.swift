@@ -16,6 +16,15 @@ public struct SpeculativeDecoder: Sendable {
         policy: SamplingPolicy = .greedy,
         draftLength: DraftLengthPolicy
     ) throws(EngineError) {
+        // A rejected draft is un-written by cutting the caches back, which a recurrent state cannot do.
+        for model in [draft, target] where model.architecture.hybrid != nil {
+            throw EngineError.unsupportedArchitecture(
+                feature: "speculative decoding over a recurrent state",
+                detail:
+                    "a rejected draft token is undone by truncating the cache, and the "
+                    + "delta-rule state of a linear-attention block has folded the token in with "
+                    + "no way to take it back")
+        }
         guard draft.architecture.vocabularySize == target.architecture.vocabularySize else {
             throw EngineError.shapeMismatch(
                 expected: [target.architecture.vocabularySize],

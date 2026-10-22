@@ -113,9 +113,10 @@ public struct LanguageModel: Sendable {
             throw EngineError.shapeMismatch(
                 expected: [positions.count], actual: [tokens.count])
         }
-        guard cache.shape.layerCount >= layers.count else {
+        let slots = architecture.attentionLayerCount(upTo: layers.count)
+        guard cache.shape.layerCount >= slots else {
             throw EngineError.shapeMismatch(
-                expected: [layers.count], actual: [cache.shape.layerCount])
+                expected: [slots], actual: [cache.shape.layerCount])
         }
         var hidden = try embed(tokens, scratch: scratch)
         for layer in layers {
@@ -125,6 +126,8 @@ public struct LanguageModel: Sendable {
             scratch?.give(hidden)
             hidden = next
         }
+        // Once per sequence, after every block has folded these tokens into its state.
+        cache.recurrentState?.advance(by: tokens.count)
         let normalised = try normalise(try hidden.view(named: "hidden"), scratch: scratch)
         scratch?.give(hidden)
         return normalised

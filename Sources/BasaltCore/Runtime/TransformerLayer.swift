@@ -3,11 +3,14 @@ public struct TransformerLayer: Sendable {
     // `dispatcher`/`architecture` aren't `private` because `TransformerLayer+Attention.swift` needs them and Swift's `private` doesn't cross files; only projection-only state stays private.
     let dispatcher: BackendDispatcher
     let architecture: ArchitectureMetadata
-    private let names: LayerTensorNames
-    private let weights: ModelWeights
+    let names: LayerTensorNames
+    let weights: ModelWeights
+
+    /// The recurrence of a linear-attention block; `nil` for a block that attends.
+    let linearAttention: GatedDeltaNet?
 
     /// Per-block, not per-model — Gemma 3/4 give local blocks a base of 10 000 and global blocks 1 000 000, so this can't be hoisted to a shared constant.
-    private let inverseFrequencies: [Float]
+    let inverseFrequencies: [Float]
 
     /// The base `inverseFrequencies` was derived from — kept alongside it so a request states one rotation, not a table from one base and a fallback from another.
     private let ropeTheta: Float
@@ -17,8 +20,15 @@ public struct TransformerLayer: Sendable {
 
     let attentionSoftcap: Float?
 
-    /// Which block this is — determines the slice of the cache it owns.
+    /// Which block this is, counting every block.
     let index: Int
+
+    /// The slice of the key/value cache this block owns. A cache is sized for the blocks that attend, so in a
+    /// hybrid model this is not ``index``; for a linear-attention block it is unused.
+    let cacheLayer: Int
+
+    /// The slot of the recurrent state this block owns, for a linear-attention block.
+    let recurrentSlot: Int?
 
     /// `support` defaults to resolving fresh (refused the same way a whole model would be) — pass the shared instance from `LanguageModel` so a thirty-block model resolves it once, not per block.
     public init(
@@ -40,6 +50,37 @@ public struct TransformerLayer: Sendable {
         self.attentionScale = resolved.attentionScale
         self.attentionSoftcap = resolved.attentionLogitSoftcap
         self.index = index
+        self.cacheLayer = weights.architecture.attentionSlot(ofLayer: index) ?? 0
+        self.recurrentSlot = weights.architecture.recurrentSlot(ofLayer: index)
+        self.linearAttention = try Self.linearAttention(
+            of: names, layer: index, in: weights)
+    }
+
+    /// A block's own tensors decide what it is, and the header's layer flags must agree with them: a flag that
+    /// says "attends" over a block that ships a convolution would run the wrong half of the model.
+    private static func linearAttention(
+        of names: LayerTensorNames, layer: Int, in weights: ModelWeights
+    ) throws(EngineError) -> GatedDeltaNet? {
+        let architecture = weights.architecture
+        guard let linear = names.linearAttention else {
+            guard !architecture.isLinearAttention(layer: layer) else {
+                throw EngineError.missingTensor(name: "blk.\(layer).attn_qkv.weight")
+            }
+            return nil
+        }
+        guard let hybrid = architecture.hybrid, architecture.isLinearAttention(layer: layer) else {
+            throw EngineError.unsupportedArchitecture(
+                feature: "linear-attention block the header does not declare",
+                detail:
+                    "block \(layer) ships \(linear.qkv), but the metadata does not mark it "
+                    + "recurrent, so its geometry is unknown")
+        }
+        guard names.attentionNorm != nil else {
+            throw EngineError.missingTensor(name: "the pre-attention gain of block \(layer)")
+        }
+        return try GatedDeltaNet(
+            names: linear, geometry: hybrid.linearAttention, epsilon: architecture.normEpsilon,
+            weights: weights)
     }
 
     /// `hidden` is `positions.count` rows of `embeddingDimension`, fp32; a `cache` shaped for another model is refused rather than written into.
@@ -47,26 +88,34 @@ public struct TransformerLayer: Sendable {
         hidden: TensorView, positions: [Int], cache: any KeyValueCache,
         scratch: ScratchArena? = nil
     ) throws(EngineError) -> MutableTensor {
+        let attention: (output: MutableTensor, normalised: MutableTensor?)
+        if linearAttention != nil {
+            attention = try linearAttentionHalf(hidden: hidden, cache: cache, scratch: scratch)
+        } else {
+            try requireCompatible(cache)
+            attention = try attentionHalf(
+                hidden: hidden, positions: positions, cache: cache, scratch: scratch)
+        }
+        let output = try feedForwardHalf(afterAttention: attention.output, scratch: scratch)
+        // Given last, as it always was, so the arena hands buffers back in the same order.
+        if let normalised = attention.normalised { scratch?.give(normalised) }
+        return output
+    }
+
+    private func requireCompatible(_ cache: any KeyValueCache) throws(EngineError) {
         let keyValueHeads = architecture.keyValueHeadCount
         let headDimension = architecture.headDimension
-        guard cache.shape.layerCount > index,
+        guard cache.shape.layerCount > cacheLayer,
             cache.shape.keyValueHeadCount == keyValueHeads,
             cache.shape.headDimension == headDimension
         else {
             throw EngineError.shapeMismatch(
-                expected: [architecture.layerCount, keyValueHeads, headDimension],
+                expected: [architecture.attentionLayerCount(), keyValueHeads, headDimension],
                 actual: [
                     cache.shape.layerCount, cache.shape.keyValueHeadCount,
                     cache.shape.headDimension
                 ])
         }
-
-        let attention = try attentionHalf(
-            hidden: hidden, positions: positions, cache: cache, scratch: scratch)
-        let output = try feedForwardHalf(afterAttention: attention.output, scratch: scratch)
-        // Given last, as it always was, so the arena hands buffers back in the same order.
-        if let normalised = attention.normalised { scratch?.give(normalised) }
-        return output
     }
 
     /// The attention sub-block and its residual add. `normalised` is the pre-norm buffer, returned for the
@@ -86,8 +135,15 @@ public struct TransformerLayer: Sendable {
             normalised = try normalise(hidden, gain: gain, scratch: scratch)
         }
         let normalisedView = try normalised?.view() ?? hidden
-        let projectedQueries = try project(
+        var projectedQueries = try project(
             normalisedView, by: names.query, bias: names.queryBias, scratch: scratch)
+        // Qwen3.5's query projection carries the attention output's gate beside each head's query.
+        var outputGate: MutableTensor?
+        if architecture.attentionOutputGate {
+            let split = try splitGatedQueries(projectedQueries, tokens: tokens, scratch: scratch)
+            projectedQueries = split.queries
+            outputGate = split.gate
+        }
         let projectedKeys = try project(
             normalisedView, by: names.key, bias: names.keyBias, scratch: scratch)
         let values = try project(
@@ -109,14 +165,18 @@ public struct TransformerLayer: Sendable {
             scratch: scratch)
         try cache.append(
             keys: try keys.view(named: "keys"), values: try values.view(named: "values"),
-            layer: index, tokenCount: tokens)
+            layer: cacheLayer, tokenCount: tokens)
         scratch?.give(keys)
         scratch?.give(values)
 
-        let attended = try attend(
+        var attended = try attend(
             queries: queries, cache: cache, tokens: tokens,
             heads: heads, headDimension: headDimension, scratch: scratch)
         scratch?.give(queries)
+        if let outputGate {
+            applyOutputGate(outputGate, to: &attended)
+            scratch?.give(outputGate)
+        }
         let projected = try project(
             try attended.view(), by: names.attentionOutput, bias: names.attentionOutputBias,
             scratch: scratch)
@@ -170,7 +230,7 @@ public struct TransformerLayer: Sendable {
         return output
     }
 
-    private func normalise(
+    func normalise(
         _ input: TensorView, gain name: String, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
         let request = try NormalisationRequest(
@@ -233,7 +293,7 @@ public struct TransformerLayer: Sendable {
         return normalised
     }
 
-    private func project(
+    func project(
         _ input: TensorView, by name: String, bias biasName: String? = nil,
         scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
@@ -253,6 +313,11 @@ public struct TransformerLayer: Sendable {
         _ input: consuming MutableTensor, positions: [Int], heads: Int, dim: Int,
         scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
+        // A rotation of part of a head is not a request the backends take: they rotate the whole of it.
+        if architecture.ropeDimension < dim {
+            return try rotatePartially(
+                input, positions: positions, heads: heads, headDimension: dim, scratch: scratch)
+        }
         let shape = input.shape
         let request = try RotaryRequest(
             input: try input.view(), headDimension: dim, headCount: heads,
@@ -266,7 +331,7 @@ public struct TransformerLayer: Sendable {
         return output
     }
 
-    private func add(
+    func add(
         _ lhs: TensorView, _ rhs: consuming MutableTensor
     ) throws(EngineError) -> MutableTensor {
         let left = try lhs.materialisedFloat32()

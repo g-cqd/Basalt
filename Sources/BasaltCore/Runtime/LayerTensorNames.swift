@@ -36,6 +36,11 @@ public struct LayerTensorNames: Sendable, Hashable {
     public let upBias: String?
     public let downBias: String?
 
+    /// Present for a linear-attention block, which has none of ``query``, ``key``, ``value`` or
+    /// ``attentionOutput``: those four still hold the names a full-attention block would use, and nothing reads
+    /// them when this is set.
+    public let linearAttention: LinearAttentionTensorNames?
+
     private struct Convention {
         let attentionNorm: String
         let query: String
@@ -53,6 +58,7 @@ public struct LayerTensorNames: Sendable, Hashable {
         let feedForwardPostNorm: [String]
         let queryNorm: String
         let keyNorm: String
+        let linear: LinearAttentionTensorNames
     }
 
     private static func gguf(_ index: Int) -> Convention {
@@ -72,7 +78,14 @@ public struct LayerTensorNames: Sendable, Hashable {
                 "blk.\(index).post_ffw_norm.weight", "blk.\(index).ffn_post_norm.weight"
             ],
             queryNorm: "blk.\(index).attn_q_norm.weight",
-            keyNorm: "blk.\(index).attn_k_norm.weight")
+            keyNorm: "blk.\(index).attn_k_norm.weight",
+            linear: LinearAttentionTensorNames(
+                qkv: "blk.\(index).attn_qkv.weight", gate: "blk.\(index).attn_gate.weight",
+                convolution: "blk.\(index).ssm_conv1d.weight",
+                timeStepBias: "blk.\(index).ssm_dt.bias", decay: "blk.\(index).ssm_a",
+                decayIsLogarithm: false, beta: "blk.\(index).ssm_beta.weight",
+                alpha: "blk.\(index).ssm_alpha.weight", norm: "blk.\(index).ssm_norm.weight",
+                output: "blk.\(index).ssm_out.weight"))
     }
 
     private static func huggingFace(_ index: Int) -> Convention {
@@ -93,8 +106,21 @@ public struct LayerTensorNames: Sendable, Hashable {
             attentionPostNorm: ["model.layers.\(index).post_attention_layernorm.weight"],
             feedForwardPostNorm: ["model.layers.\(index).post_feedforward_layernorm.weight"],
             queryNorm: "model.layers.\(index).self_attn.q_norm.weight",
-            keyNorm: "model.layers.\(index).self_attn.k_norm.weight")
+            keyNorm: "model.layers.\(index).self_attn.k_norm.weight",
+            linear: LinearAttentionTensorNames(
+                qkv: "model.layers.\(index).linear_attn.in_proj_qkv.weight",
+                gate: "model.layers.\(index).linear_attn.in_proj_z.weight",
+                convolution: "model.layers.\(index).linear_attn.conv1d.weight",
+                timeStepBias: "model.layers.\(index).linear_attn.dt_bias",
+                decay: "model.layers.\(index).linear_attn.A_log", decayIsLogarithm: true,
+                beta: "model.layers.\(index).linear_attn.in_proj_b.weight",
+                alpha: "model.layers.\(index).linear_attn.in_proj_a.weight",
+                norm: "model.layers.\(index).linear_attn.norm.weight",
+                output: "model.layers.\(index).linear_attn.out_proj.weight"))
     }
+
+    /// Families whose `post_attention_norm` is the gain applied before the feed-forward.
+    static let postAttentionNormPrecedesFeedForward: Set<String> = ["qwen35"]
 
     /// Derived rather than listed a second time per convention: both spell it as the weight name with `.bias` for `.weight`, and a duplicated table is a table that drifts.
     public static func biasName(besides weight: String) -> String {
@@ -103,11 +129,19 @@ public struct LayerTensorNames: Sendable, Hashable {
     }
 
     public init(layer index: Int, in weights: ModelWeights) throws(EngineError) {
-        for convention in [Self.gguf(index), Self.huggingFace(index)] where weights.contains(convention.query) {
+        for convention in [Self.gguf(index), Self.huggingFace(index)]
+        where weights.contains(convention.query) || weights.contains(convention.linear.qkv) {
+            // Qwen3.5 names the gain before its feed-forward `post_attention_norm`, the way Gemma names the gain
+            // after attention. Which meaning applies is the family's, and no tensor says: OLMo 2 ships the same
+            // name for a gain that is applied after attention.
+            var feedForwardCandidates = convention.feedForwardNorm
+            if Self.postAttentionNormPrecedesFeedForward.contains(weights.architecture.architecture) {
+                feedForwardCandidates = convention.attentionPostNorm + feedForwardCandidates
+            }
             // The last candidate is the fallback rather than `nil`, so a missing feed-forward gain fails later by name instead of by empty string.
             let feedForwardNorm =
-                convention.feedForwardNorm.first(where: weights.contains)
-                ?? convention.feedForwardNorm[convention.feedForwardNorm.count - 1]
+                feedForwardCandidates.first(where: weights.contains)
+                ?? feedForwardCandidates[feedForwardCandidates.count - 1]
             // Resolved by presence, not by convention: a pre-norm-absent block has no such tensor, and demanding one refuses a family this runtime can otherwise run. A block that has neither pre- nor post-normalisation is a different matter and is refused at the gate.
             self.attentionNorm =
                 weights.contains(convention.attentionNorm) ? convention.attentionNorm : nil
@@ -139,6 +173,8 @@ public struct LayerTensorNames: Sendable, Hashable {
             self.gateBias = bias(of: convention.gate)
             self.upBias = bias(of: convention.up)
             self.downBias = bias(of: convention.down)
+            self.linearAttention =
+                weights.contains(convention.linear.qkv) ? convention.linear : nil
             return
         }
         throw EngineError.missingTensor(name: "blk.\(index).attn_q.weight")
@@ -146,9 +182,8 @@ public struct LayerTensorNames: Sendable, Hashable {
 
     /// Resolved by convention (only ``query`` is checked for presence before a convention is chosen), so a name here isn't necessarily one the file contains — ``ArchitectureSupport`` closes that gap at the gate, before a checkpoint dies on its first forward pass naming a tensor it never had.
     public var required: [String] {
-        [
-            query, key, value, attentionOutput, gate, up, down
-        ] + [attentionNorm, feedForwardNorm].compactMap(\.self)
+        let mixer = linearAttention?.required ?? [query, key, value, attentionOutput]
+        return mixer + [gate, up, down] + [attentionNorm, feedForwardNorm].compactMap(\.self)
     }
 
     public var all: [String] {
@@ -158,5 +193,42 @@ public struct LayerTensorNames: Sendable, Hashable {
                 valueBias, attentionOutputBias, gateBias, upBias, downBias
             ]
             .compactMap(\.self)
+    }
+}
+
+/// The tensors of one gated delta-net block.
+///
+/// Everything here but `gate` and `beta`'s siblings is small: only the five projections are matrices, and the
+/// rest are per-channel or per-head vectors read once at load.
+public struct LinearAttentionTensorNames: Sendable, Hashable {
+    /// Queries, keys and values together: `[embedding, 2·keyWidth + valueWidth]`.
+    public let qkv: String
+
+    /// The output gate `z`: `[embedding, valueWidth]`.
+    public let gate: String
+
+    /// The depthwise causal convolution's taps, one row per channel of ``qkv``.
+    public let convolution: String
+
+    public let timeStepBias: String
+
+    /// Either the per-head decay rate `A` already negated (GGUF stores `-exp(A_log)`), or `A_log` itself, which
+    /// is what ``decayIsLogarithm`` says.
+    public let decay: String
+    public let decayIsLogarithm: Bool
+
+    /// The write strength before its sigmoid: `[embedding, valueHeads]`.
+    public let beta: String
+
+    /// The decay's input before the softplus: `[embedding, valueHeads]`.
+    public let alpha: String
+
+    /// The gain of the gated normalisation over each value head.
+    public let norm: String
+
+    public let output: String
+
+    public var required: [String] {
+        [qkv, gate, convolution, timeStepBias, decay, beta, alpha, norm, output]
     }
 }

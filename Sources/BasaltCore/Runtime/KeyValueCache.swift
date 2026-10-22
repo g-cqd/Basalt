@@ -21,6 +21,10 @@ public protocol KeyValueCache: AnyObject, Sendable {
     /// Drops the newest positions of `layer`, keeping the oldest `length` currently resident. `length` is relative to `length(ofLayer:)`, not an absolute position; never un-evicts, since bytes behind an evicted position are already overwritten.
     func truncate(toLength length: Int, layer: Int) throws(EngineError)
 
+    /// What the linear-attention blocks of a hybrid model carry between tokens; `nil` for a cache whose model has
+    /// none. It lives here because the cache is the one object a generation already threads through every block.
+    var recurrentState: RecurrentStateStore? { get }
+
     /// Forgets everything but keeps the buffer allocated; stale bytes behind the new length stay unreachable through `read`.
     func reset()
 }
@@ -28,6 +32,16 @@ public protocol KeyValueCache: AnyObject, Sendable {
 extension KeyValueCache {
     /// Drops the newest positions of every layer, keeping the oldest `length` — all-or-nothing (every layer checked before any layer changes), since layers left at different lengths would attend over different position counts.
     public func truncate(toLength length: Int) throws(EngineError) {
+        // A recurrent state cannot be rewound, so a cache that holds one can only be "truncated" to where it is.
+        if let recurrent = recurrentState, length != recurrent.consumedTokenCount {
+            throw EngineError.unsupportedArchitecture(
+                feature: "rewinding a recurrent state",
+                detail:
+                    "the cache holds \(recurrent.consumedTokenCount) tokens folded into a "
+                    + "delta-rule state, which keeps no record of which token wrote what, so it "
+                    + "cannot be cut back to \(length). Only the key/value half could be, and "
+                    + "that would leave the two halves describing different contexts")
+        }
         for layer in 0 ..< shape.layerCount {
             let resident = self.length(ofLayer: layer)
             guard length >= 0, length <= resident else {

@@ -27,9 +27,10 @@ extension LanguageModel {
         guard !prompt.isEmpty else {
             throw EngineError.shapeMismatch(expected: [1], actual: [0])
         }
-        guard cache.shape.layerCount >= layerCount else {
+        let slots = architecture.attentionLayerCount(upTo: layerCount)
+        guard cache.shape.layerCount >= slots else {
             throw EngineError.shapeMismatch(
-                expected: [layerCount], actual: [cache.shape.layerCount])
+                expected: [slots], actual: [cache.shape.layerCount])
         }
         if cache.shape.eviction == .refuse, prompt.count > cache.shape.capacity {
             throw EngineError.cacheCapacityExceeded(

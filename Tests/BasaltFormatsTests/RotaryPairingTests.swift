@@ -93,8 +93,8 @@ struct RotaryPairingTests {
         // name appearing in both lists resolves to whichever is tested first.
         let all = [
             GGUFFamily.interleavedFamilies, GGUFFamily.halvedFamilies,
-            GGUFFamily.sectionedFamilies, GGUFFamily.unrotatedFamilies,
-            Set(GGUFFamily.sectionBranchingFamilies.keys)
+            GGUFFamily.sectionedFamilies, GGUFFamily.textOnlySectionedFamilies,
+            GGUFFamily.unrotatedFamilies, Set(GGUFFamily.sectionBranchingFamilies.keys)
         ]
         for (index, left) in all.enumerated() {
             for right in all[(index + 1)...] {
@@ -115,13 +115,63 @@ struct RotaryPairingTests {
         #expect(outcome(of: "dflash") == "rotary pairing")
     }
 
-    @Test(arguments: ["qwen2vl", "qwen3vl", "qwen35", "paddleocr"])
+    @Test(arguments: ["qwen2vl", "qwen3vl", "qwen35moe", "paddleocr"])
     func `a family whose position is split into sections is refused`(family: String) throws {
         // These sat in the halved list, which is closer to right than
         // interleaved and still not right: m-RoPE turns different slices of the
         // head by different components of the position, and a runtime carrying
         // one position per token cannot express that by choosing a pairing.
         #expect(outcome(of: family) == "sectioned rotary positions")
+    }
+
+    /// Qwen3.5 splits its position into sections, one per axis of an image or video. A text token has one axis,
+    /// so every section carries the same position and the rotation is plain NeoX over the rotated slice. That is
+    /// only so while no section is left for an axis that text does not have.
+    @Test func `a sectioned family whose sections all carry the text position runs as halved`() {
+        #expect(outcome(of: "qwen35") == "halved")
+    }
+
+    @Test(arguments: [[11, 11, 10, 0], [11, 11, 9, 1], [8, 8, 8, 8]])
+    func `a fourth section means an axis text does not have and is refused`(sections: [Int]) {
+        let family = "qwen35"
+        let result: String
+        do {
+            _ = try GGUFArchitecture.metadata(
+                from: ModelMetadata([
+                    ("general.architecture", .string(family)),
+                    ("\(family).block_count", .integer(2)),
+                    ("\(family).embedding_length", .integer(64)),
+                    ("\(family).attention.head_count", .integer(4)),
+                    (
+                        "\(family).rope.dimension_sections",
+                        .array(sections.map { .integer(Int64($0)) })
+                    )
+                ]))
+            result = "accepted"
+        } catch {
+            guard case .unsupportedArchitecture(let feature, _) = error else { return }
+            result = feature
+        }
+        #expect(result == (sections.last == 0 ? "accepted" : "sectioned rotary positions"))
+    }
+
+    @Test func `a model that attends in both directions is refused, not run under a causal mask`() {
+        let result: String
+        do {
+            _ = try GGUFArchitecture.metadata(
+                from: ModelMetadata([
+                    ("general.architecture", .string("llama")),
+                    ("llama.block_count", .integer(2)),
+                    ("llama.embedding_length", .integer(64)),
+                    ("llama.attention.head_count", .integer(4)),
+                    ("llama.attention.causal", .boolean(false))
+                ]))
+            result = "accepted"
+        } catch {
+            guard case .unsupportedArchitecture(let feature, _) = error else { return }
+            result = feature
+        }
+        #expect(result == "bidirectional attention")
     }
 
     @Test(arguments: ["gpt2", "bloom", "mamba", "rwkv7", "t5", "jina-bert-v2"])

@@ -49,20 +49,30 @@ extension ArchitectureSupport {
                     + "an approximation of that, it is a different model")
         }
 
+        // The rotated slice is the architecture's own statement (`ropeDimension`), so what is refused is a header
+        // that disagrees with it, and a whole head is not assumed.
         let rotary = metadata.first(of: [key("rope.dimension_count")])?.intValue
-        if let rotary, rotary != architecture.headDimension {
+        if let rotary, rotary != architecture.ropeDimension {
             throw EngineError.unsupportedArchitecture(
                 feature: "partial RoPE",
                 detail:
-                    "\(key("rope.dimension_count")) is \(rotary) against a head width of "
-                    + "\(architecture.headDimension); this runtime rotates the whole head")
+                    "\(key("rope.dimension_count")) is \(rotary) against a rotated width of "
+                    + "\(architecture.ropeDimension) in the architecture")
         }
         if let fraction = metadata.first(of: ["partial_rotary_factor"])?.doubleValue,
-            fraction < 1
+            fraction < 1,
+            Double(architecture.ropeDimension) != fraction * Double(architecture.headDimension)
         {
             throw EngineError.unsupportedArchitecture(
                 feature: "partial RoPE",
-                detail: "partial_rotary_factor is \(fraction); this runtime rotates the whole head")
+                detail:
+                    "partial_rotary_factor is \(fraction) of a \(architecture.headDimension)-wide "
+                    + "head, and the architecture rotates \(architecture.ropeDimension)")
+        }
+        guard architecture.ropeDimension > 0, architecture.ropeDimension <= architecture.headDimension,
+            architecture.ropeDimension % 2 == 0
+        else {
+            throw EngineError.invalidShape(dimensions: [architecture.ropeDimension])
         }
 
         if architecture.sparsity?.isSparse == true {

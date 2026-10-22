@@ -6,7 +6,10 @@ enum GGUFArchitecture {
         let family = try metadata.requireString(["general.architecture"])
         func key(_ suffix: String) -> String { "\(family).\(suffix)" }
 
-        let layerCount = try metadata.requireInt([key("block_count")])
+        // Qwen3.5 stores its multi-token-prediction block after the trunk, in the same numbering. It is a draft
+        // head, not part of the model's forward pass, and counting it would make a 32-block model 33.
+        let nextnBlocks = metadata.int([key("nextn_predict_layers")], default: 0)
+        let layerCount = try metadata.requireInt([key("block_count")]) - nextnBlocks
         let embedding = try metadata.requireInt([key("embedding_length")])
         let heads = try metadata.requireInt([key("attention.head_count")])
         // Multi-head attention is the default when the key is absent — grouped-query attention was the later innovation, so files predating it omit it.
@@ -25,6 +28,8 @@ enum GGUFArchitecture {
         let vocabulary =
             metadata["tokenizer.ggml.tokens"]?.arrayValue?.count
             ?? metadata.int([key("vocab_size")], default: 0)
+        try refuseBidirectionalAttention(metadata, key: key, family: family)
+        try validateTextOnlySections(metadata, key: key, family: family)
 
         return ArchitectureMetadata(
             architecture: family,
@@ -44,7 +49,75 @@ enum GGUFArchitecture {
             activation: try activation(for: family),
             // llama.cpp emits no `output.weight` when the model ties embeddings, so the tensor's absence is the signal; the metadata key is preferred when present.
             tiesWordEmbeddings: metadata[key("tie_word_embeddings")]?.boolValue ?? false,
-            sparsity: sparsity(from: metadata, key: key))
+            sparsity: sparsity(from: metadata, key: key),
+            ropeDimension: metadata.int([key("rope.dimension_count")], default: headDimension),
+            attentionOutputGate: GGUFFamily.gatedAttentionFamilies.contains(family),
+            hybrid: try hybridLayout(from: metadata, key: key, layerCount: layerCount))
+    }
+
+    /// Absent for a model with no state-space or linear-attention keys, which is every family but Qwen3.5.
+    private static func hybridLayout(
+        from metadata: ModelMetadata, key: (String) -> String, layerCount: Int
+    ) throws(EngineError) -> HybridLayout? {
+        guard let convolution = metadata[key("ssm.conv_kernel")]?.intValue else { return nil }
+        let keyDimension = try metadata.requireInt([key("ssm.state_size")])
+        let keyHeads = try metadata.requireInt([key("ssm.group_count")])
+        let valueHeads = try metadata.requireInt([key("ssm.time_step_rank")])
+        let inner = try metadata.requireInt([key("ssm.inner_size")])
+        guard valueHeads > 0, inner % valueHeads == 0 else {
+            throw EngineError.invalidShape(dimensions: [inner, valueHeads])
+        }
+        let geometry = try LinearAttentionGeometry(
+            convolutionWidth: convolution, keyHeadCount: keyHeads, valueHeadCount: valueHeads,
+            keyHeadDimension: keyDimension, valueHeadDimension: inner / valueHeads,
+            // The converter permutes the value-side weights so a plain tiling is right.
+            valueHeadOrder: .tiled)
+        // Stated per block when the converter wrote it; otherwise every `interval`-th block attends.
+        let flags: [Bool]
+        if let stated = metadata[key("attention.recurrent_layers")]?.arrayValue {
+            let all = stated.compactMap(\.boolValue)
+            guard all.count == stated.count, all.count >= layerCount else {
+                throw EngineError.malformedField(
+                    "\(key("attention.recurrent_layers")) lists \(stated.count) flags for "
+                        + "\(layerCount) blocks")
+            }
+            flags = Array(all.prefix(layerCount))
+        } else {
+            let interval = metadata.int([key("full_attention_interval")], default: 4)
+            guard interval > 0 else { throw EngineError.invalidShape(dimensions: [interval]) }
+            flags = (0 ..< layerCount).map { ($0 + 1) % interval != 0 }
+        }
+        return HybridLayout(linearAttention: geometry, isLinear: flags)
+    }
+
+    /// Run as plain causal attention, a model that attends in both directions is a different model.
+    private static func refuseBidirectionalAttention(
+        _ metadata: ModelMetadata, key: (String) -> String, family: String
+    ) throws(EngineError) {
+        guard metadata[key("attention.causal")]?.boolValue == false else { return }
+        throw EngineError.unsupportedArchitecture(
+            feature: "bidirectional attention",
+            detail:
+                "\(key("attention.causal")) is false, so every position attends over every "
+                + "other, later ones included. This runtime masks the future, and a model "
+                + "trained to read it is not one that a causal mask runs")
+    }
+
+    /// The position is shared across sections only while no section is left for the axis text does not have.
+    private static func validateTextOnlySections(
+        _ metadata: ModelMetadata, key: (String) -> String, family: String
+    ) throws(EngineError) {
+        guard GGUFFamily.textOnlySectionedFamilies.contains(family),
+            let sections = metadata[key("rope.dimension_sections")]?.intArrayValue
+        else { return }
+        guard sections.count == 4, sections[3] == 0 else {
+            throw EngineError.unsupportedArchitecture(
+                feature: "sectioned rotary positions",
+                detail:
+                    "\(key("rope.dimension_sections")) is \(sections): a fourth section rotates "
+                    + "by an axis that a text token does not have, so the rotation is not the "
+                    + "plain one this runtime computes")
+        }
     }
 
     /// GGUF has no vocabulary for nested/per-layer MoE (e.g. Gemma's "E4B"): such a checkpoint flattens to whichever submodel was converted, so this returns `nil` rather than a fraction it can't support.

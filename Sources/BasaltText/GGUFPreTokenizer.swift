@@ -41,6 +41,16 @@ enum GGUFPreTokenizer {
                     #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}"#
                         + #"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#)
 
+            // Qwen3.5: the Qwen2 split with combining marks (`\p{M}`) counted as letters, so a word with an accent
+            // written as a base letter and a mark stays one piece. This is the regex in the checkpoint's
+            // `tokenizer_config.json` (`pretokenize_regex`) and in llama.cpp's table. Its `tokenizer.json` still
+            // carries the Qwen2 one, so the two files of one checkpoint disagree on text with combining marks;
+            // a GGUF is run the way llama.cpp runs it.
+            case "qwen35":
+                split(
+                    #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}"#
+                        + #"| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#)
+
             default:
                 throw TokenizerError.unsupportedPreTokenizer(name)
         }

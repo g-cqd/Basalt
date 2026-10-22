@@ -12,6 +12,9 @@ enum GGUFFamily {
     }
 
     static func rotation(of family: String, declaresRotarySections: Bool = false) -> Rotation {
+        // Qwen3.5 splits the position into sections, one per axis of an image or video. Text has one axis, so
+        // every section carries the same position and the rotation is plain NeoX over the rotated slice.
+        if textOnlySectionedFamilies.contains(family) { return .halved }
         if let branch = sectionBranchingFamilies[family] {
             return declaresRotarySections ? .sectioned : branch
         }
@@ -48,8 +51,16 @@ enum GGUFFamily {
     ]
 
     static let sectionedFamilies: Set<String> = [
-        "paddleocr", "qwen2vl", "qwen35", "qwen35moe", "qwen3tts", "qwen3vl", "qwen3vlmoe"
+        "paddleocr", "qwen2vl", "qwen35moe", "qwen3tts", "qwen3vl", "qwen3vlmoe"
     ]
+
+    /// Sectioned families this runtime runs, because its one position per token is every section's position.
+    /// The text path of such a model is exactly what this engine computes; an image or a video is not, and has
+    /// no way in.
+    static let textOnlySectionedFamilies: Set<String> = ["qwen35"]
+
+    /// Blocks whose query projection is twice as wide, the second half gating the attention output.
+    static let gatedAttentionFamilies: Set<String> = ["qwen35"]
 
     static let unrotatedFamilies: Set<String> = [
         "arwkv7", "bloom", "gpt2", "gptj", "jais", "jamba", "jina-bert-v2", "kimi-k3",

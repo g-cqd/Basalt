@@ -7,6 +7,10 @@ import Synchronization
 public final class MetalKeyValueCache: KeyValueCache {
     public let shape: KeyValueCacheShape
 
+    /// Host memory, not device memory: a linear-attention block's state is read and rewritten by the host path,
+    /// and is a few megabytes however long the context runs.
+    public let recurrentState: RecurrentStateStore?
+
     /// The two device planes, allocated once and never replaced; @unchecked Sendable because only their contents change, under this cache's lock or one command buffer at a time.
     struct Planes: @unchecked Sendable {
         let keys: any MTLBuffer
@@ -51,6 +55,9 @@ public final class MetalKeyValueCache: KeyValueCache {
         unsafe memset(keys.contents(), 0, planeBytes)
         unsafe memset(values.contents(), 0, planeBytes)
         self.shape = shape
+        self.recurrentState = try shape.recurrent.map { (recurrent) throws(EngineError) in
+            try RecurrentStateStore(shape: recurrent)
+        }
         self.elementType = element
         self.planes = Planes(keys: keys, values: values)
         let zeroes = [Int](repeating: 0, count: shape.layerCount)
@@ -81,6 +88,7 @@ public final class MetalKeyValueCache: KeyValueCache {
     }
 
     public func reset() {
+        recurrentState?.reset()
         state.withLock { book in
             for layer in 0 ..< shape.layerCount {
                 book.nextSlot[layer] = 0

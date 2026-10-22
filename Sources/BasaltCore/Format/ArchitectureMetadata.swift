@@ -24,6 +24,17 @@ public struct ArchitectureMetadata: Sendable, Hashable {
     /// How much of the model runs for one token; `nil` means dense. Must not be assumed dense — mixture-of-experts and nested/per-layer-embedding checkpoints read a fraction of stored parameters.
     public let sparsity: SparseActivation?
 
+    /// How many leading elements of each head are rotated. Equal to ``headDimension`` for every family but
+    /// Qwen3.5, which turns a quarter of each head and leaves the rest as projected.
+    public let ropeDimension: Int
+
+    /// Whether the query projection is twice as wide, its second half being a per-element gate applied to the
+    /// attention output through a sigmoid (Qwen3.5's full-attention blocks).
+    public let attentionOutputGate: Bool
+
+    /// `nil` for a model whose every block is full attention.
+    public let hybrid: HybridLayout?
+
     public init(
         architecture: String,
         layerCount: Int,
@@ -39,7 +50,10 @@ public struct ArchitectureMetadata: Sendable, Hashable {
         ropePairing: RotaryPairing,
         activation: ActivationFunction,
         tiesWordEmbeddings: Bool,
-        sparsity: SparseActivation? = nil
+        sparsity: SparseActivation? = nil,
+        ropeDimension: Int? = nil,
+        attentionOutputGate: Bool = false,
+        hybrid: HybridLayout? = nil
     ) {
         self.architecture = architecture
         self.layerCount = layerCount
@@ -56,6 +70,34 @@ public struct ArchitectureMetadata: Sendable, Hashable {
         self.activation = activation
         self.tiesWordEmbeddings = tiesWordEmbeddings
         self.sparsity = sparsity
+        self.ropeDimension = ropeDimension ?? headDimension
+        self.attentionOutputGate = attentionOutputGate
+        self.hybrid = hybrid
+    }
+
+    /// Whether `layer` is a linear-attention block, which owns recurrent state and no keys or values.
+    public func isLinearAttention(layer: Int) -> Bool {
+        guard let hybrid, layer >= 0, layer < hybrid.isLinear.count else { return false }
+        return hybrid.isLinear[layer]
+    }
+
+    /// The slot of the key/value cache `layer` owns, or `nil` for a block that keeps none. A cache is sized for
+    /// the blocks that attend, so a hybrid model's cache is a quarter of the size a dense count would make it.
+    public func attentionSlot(ofLayer layer: Int) -> Int? {
+        guard !isLinearAttention(layer: layer) else { return nil }
+        return layer - (0 ..< layer).count(where: { isLinearAttention(layer: $0) })
+    }
+
+    /// How many of the first `depth` blocks attend, and so how many cache slots they need.
+    public func attentionLayerCount(upTo depth: Int? = nil) -> Int {
+        let depth = Swift.min(depth ?? layerCount, layerCount)
+        return depth - (0 ..< depth).count(where: { isLinearAttention(layer: $0) })
+    }
+
+    /// The linear-attention block's slot among the recurrent states, or `nil` for an attending block.
+    public func recurrentSlot(ofLayer layer: Int) -> Int? {
+        guard isLinearAttention(layer: layer) else { return nil }
+        return (0 ..< layer).count(where: { isLinearAttention(layer: $0) })
     }
 
     public var groupedQueryFactor: Int {
@@ -69,7 +111,7 @@ public struct ArchitectureMetadata: Sendable, Hashable {
     }
 
     public func keyValueCacheBytesPerToken(dataType: TensorDataType) -> Int {
-        2 * layerCount * keyValueHeadCount * headDimension * dataType.byteWidth
+        2 * attentionLayerCount() * keyValueHeadCount * headDimension * dataType.byteWidth
     }
 }
 

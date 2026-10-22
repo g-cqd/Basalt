@@ -9,7 +9,7 @@ extension TransformerLayer {
         var output =
             scratch?.take(dataType: .float32, shape: outputShape)
             ?? MutableTensor(dataType: .float32, shape: outputShape)
-        let length = cache.length(ofLayer: index)
+        let length = cache.length(ofLayer: cacheLayer)
         guard length > 0, tokens > 0 else { return output }
 
         // Result discarded: this call exists only to throw if no backend's working set can hold the cache at this length — the loops below always run regardless, since this is the oracle path.
@@ -43,8 +43,8 @@ extension TransformerLayer {
             causalOffset: length - tokens)
 
         for keyValueHead in 0 ..< cache.shape.keyValueHeadCount {
-            try cache.read(.keys, layer: index, head: keyValueHead, into: &keyScratch)
-            try cache.read(.values, layer: index, head: keyValueHead, into: &valueScratch)
+            try cache.read(.keys, layer: cacheLayer, head: keyValueHead, into: &keyScratch)
+            try cache.read(.values, layer: cacheLayer, head: keyValueHead, into: &valueScratch)
 
             for head in 0 ..< heads
             where architecture.keyValueHead(forQueryHead: head) == keyValueHead {

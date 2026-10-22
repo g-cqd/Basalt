@@ -77,7 +77,7 @@ public struct LayerRotaryFrequencies: Sendable, Hashable {
                         + "stretching them are both fluent and only one is the model")
             }
             series = RotaryScaling.none.inverseFrequencies(
-                headDimension: architecture.headDimension, theta: declared)
+                headDimension: architecture.ropeDimension, theta: declared)
             secondBase = declared
             pattern = flags
         }

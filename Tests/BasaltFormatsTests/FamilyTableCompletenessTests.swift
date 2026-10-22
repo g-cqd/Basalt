@@ -34,6 +34,7 @@ struct FamilyTableCompletenessTests {
         GGUFFamily.interleavedFamilies
             .union(GGUFFamily.halvedFamilies)
             .union(GGUFFamily.sectionedFamilies)
+            .union(GGUFFamily.textOnlySectionedFamilies)
             .union(GGUFFamily.unrotatedFamilies)
             .union(GGUFFamily.sectionBranchingFamilies.keys)
     }
@@ -73,7 +74,9 @@ struct FamilyTableCompletenessTests {
         arguments: [
             ("interleaved", GGUFFamily.interleavedFamilies.count, 44),
             ("halved", GGUFFamily.halvedFamilies.count, 70),
-            ("sectioned", GGUFFamily.sectionedFamilies.count, 7),
+            ("sectioned", GGUFFamily.sectionedFamilies.count, 6),
+            ("text-only sectioned", GGUFFamily.textOnlySectionedFamilies.count, 1),
+            ("gated attention", GGUFFamily.gatedAttentionFamilies.count, 1),
             ("unrotated", GGUFFamily.unrotatedFamilies.count, 21),
             ("m-RoPE branching", GGUFFamily.sectionBranchingFamilies.count, 3),
             ("tanh GELU", GGUFFamily.tanhGeluFamilies.count, 16),
