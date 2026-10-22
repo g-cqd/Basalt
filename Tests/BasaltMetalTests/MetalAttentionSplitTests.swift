@@ -207,7 +207,7 @@ struct MetalAttentionSplitTests {
         model name: String, context: Int
     ) async throws -> (region: MetalCompiledGraph, cache: MetalKeyValueCache)? {
         let url = Self.models.appendingPathComponent(name)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        try MetalFixtures.requireCheckpoint(url)
         guard let backend = MetalFixtures.backend() else { return nil }
         let weights = try ModelLoader(formats: [GGUFFormat.self, MLXFormat.self]).load(at: url)
         let architecture = weights.architecture
@@ -236,10 +236,10 @@ struct MetalAttentionSplitTests {
     /// contamination reason.
     @Test("what the group boundaries cost a decode region")
     func regionBubble() async throws {
-        for name in [
+        for name in try MetalFixtures.present([
             "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
             "SmolLM2-135M-Instruct-Q4_K_M.gguf"
-        ] {
+        ]) {
             guard let built = try await compile(model: name, context: 800) else { continue }
             let region = built.region
             var withBarriers = Double.infinity
@@ -378,12 +378,11 @@ struct MetalAttentionSplitTests {
     /// eight, which is where the host gap lives.
     @Test("which models chain")
     func whoChains() async throws {
-        for name in [
+        for name in try MetalFixtures.present([
             "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
             "SmolLM2-135M-Instruct-Q4_K_M.gguf", "qwen2.5-0.5b-instruct-q8_0.gguf"
-        ] {
+        ]) {
             let url = Self.models.appendingPathComponent(name)
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
             guard let backend = MetalFixtures.backend() else { return }
             let weights = try ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
                 .load(at: url)
@@ -407,9 +406,9 @@ struct MetalAttentionSplitTests {
     /// part of a token pipelining across command buffers could hide.
     @Test("host time beside device time, per submission")
     func hostGap() async throws {
-        for name in [
+        for name in try MetalFixtures.present([
             "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "SmolLM2-135M-Instruct-Q4_K_M.gguf"
-        ] {
+        ]) {
             guard let built = try await compile(model: name, context: 800) else { continue }
             let passes = 16
             var device = 0.0
@@ -443,10 +442,10 @@ struct MetalAttentionSplitTests {
     /// `MetalKernel.q4KBlockFoldPays` and race pass by pass.
     @Test("whether the q4_K normalisation fold pays with the super-block kernel")
     func q4KFold() async throws {
-        for name in [
+        for name in try MetalFixtures.present([
             "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
             "SmolLM2-135M-Instruct-Q4_K_M.gguf"
-        ] {
+        ]) {
             let folded = try await MetalKernel.$q4KBlockFoldPays.withValue(true) {
                 try await compile(model: name, context: 800)
             }
@@ -502,10 +501,10 @@ struct MetalAttentionSplitTests {
     /// other race here. An instrument, not an assertion.
     @Test("where a decode region's device time goes")
     func regionShares() async throws {
-        for name in [
+        for name in try MetalFixtures.present([
             "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
             "mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf", "SmolLM2-135M-Instruct-Q8_0.gguf"
-        ] {
+        ]) {
             guard let built = try await compile(model: name, context: 800) else { continue }
             let region = built.region
             let steps = region.program.steps

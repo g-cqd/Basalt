@@ -1,15 +1,25 @@
 ---
 status: pending
-blocked-by: 
+blocked-by:
 date: 2026-10-22
 ---
 
-# 0008 — A fixture download script
+# 0008 — Fetch the rest of the fixtures
 
-The checkpoint tests read `/tmp/basalt-models` and the Hugging Face cache, and are cancelled with the
-missing path when absent. `/tmp` is cleared on reboot, and no script restores the set. One script, with
-each file pinned by size and SHA-256, makes the full suite reproducible on any machine.
+`Scripts/fixtures.sh` fetches and verifies the `core` tier: eight GGUF checkpoints whose sizes and SHA-256
+match the ones `Benchmarks/Comparison/results/measurement.json` recorded, so the files are the bytes that
+run was measured on. With them present the suite runs 943 of 992 tests; `Scripts/test-report.py` names the
+49 that still cancel.
 
-Some tests reach a checkpoint through a helper that returns nil and then `return`, so they **pass**
-rather than cancel when it is absent (diary 2026-10-22-01). Those helpers go through
-`ModelFixtures.require` as part of this entry, so a run says what it did not test.
+## What is left
+
+Checkpoints read by one suite each, not yet in the manifest because their provenance is not recorded:
+
+- an MLX Llama 3.2 3B 4-bit snapshot in the Hugging Face cache, and `mlx-qwen` (285 MB, MLX 4-bit g64);
+- TinyLlama 1.1B Chat Q4_K_M and Q2_K, Gemma 2B Q4_K_M, a Gemma 4 E4B IQ2_M;
+- Qwen2.5-1.5B Instruct Q4_K_M and OLMo 2 1B Instruct Q4_K_M;
+- the tokenizer references under `reference/`.
+
+For each: find the file whose hash the suites' expectations were written against (a differently built file
+changes greedy tokens and the llama.cpp agreement tests would disagree for a reason that is not the engine),
+pin it in `Scripts/fixtures.manifest`, and fetch it.

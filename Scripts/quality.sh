@@ -60,7 +60,14 @@ swift build --package-path Benchmarks -c release || fail "the benchmarks package
 printf '==> build and test (release)\n'
 # Optimized tests with testability explicitly enabled: a debug build measures a program nobody ships.
 # A test whose checkpoint is absent is cancelled with its path, not failed, so this is green on a
-# machine that has not downloaded the fixtures and complete on one that has.
-swift test -c release --enable-testable-imports
+# machine that has not downloaded the fixtures and complete on one that has (Scripts/fixtures.sh).
+events=$(mktemp)
+trap 'rm -f "$events"' EXIT
+swift test -c release --enable-testable-imports \
+    --event-stream-output-path "$events" --event-stream-version 0
+# The console folds a cancelled test into "passed"; this says how many there were and which, so a green run
+# on a machine without the checkpoints is not mistaken for a run that checked them.
+need python3 "Install Python 3 to report cancelled tests."
+python3 Scripts/test-report.py "$events"
 
 printf '\n[OK] clean\n'

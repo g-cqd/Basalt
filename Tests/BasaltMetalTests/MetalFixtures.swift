@@ -15,6 +15,31 @@ enum MetalFixtures {
     /// Built per call rather than cached in a `static let`: pipeline creation is
     /// a few milliseconds and caching it in a global would need a lock that
     /// buys nothing at this cadence.
+    /// Where the comparison checkpoints are kept: outside the repository, because a 100 MB model has no place
+    /// in git, and discovered rather than required.
+    static let models = URL(fileURLWithPath: "/tmp/basalt-models")
+
+    /// Cancels the calling test, naming the file, unless `url` exists. Cancelled rather than returned from, so a
+    /// run says what it did not test: a test that quietly returns is reported as a pass.
+    static func requireCheckpoint(_ url: URL) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            try Test.cancel("fixture missing: \(url.path)")
+        }
+    }
+
+    /// The checkpoints among `names` that exist, for a test that reports on each. Cancels the test when none do,
+    /// naming them all, and otherwise runs on the ones present, so a machine with one model still measures it.
+    static func present(_ names: [String]) throws -> [String] {
+        let found = names.filter {
+            FileManager.default.fileExists(atPath: models.appendingPathComponent($0).path)
+        }
+        guard !found.isEmpty else {
+            try Test.cancel(
+                "fixture missing: none of \(names.joined(separator: ", ")) in \(models.path)")
+        }
+        return found
+    }
+
     static func backend() -> MetalBackend? {
         MetalBackend.probe(calibration: .appleM1).backend as? MetalBackend
     }

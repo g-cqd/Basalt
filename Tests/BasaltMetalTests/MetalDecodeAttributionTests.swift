@@ -43,7 +43,7 @@ struct MetalDecodeAttributionTests {
     /// - Complexity: one compile, one execution, and two probes per category.
     private func attribute(model name: String, context: Int) async throws -> String? {
         let url = Self.models.appendingPathComponent(name)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        try MetalFixtures.requireCheckpoint(url)
         guard let backend = MetalFixtures.backend() else { return nil }
 
         let weights = try ModelLoader(formats: [GGUFFormat.self, MLXFormat.self]).load(at: url)
@@ -146,11 +146,11 @@ struct MetalDecodeAttributionTests {
         // three-engine table loses: the projections having reached the read
         // roof, whatever is left is what the remaining gap to mlx-lm is made
         // of, and this is the only instrument that says which category it is.
-        for name in [
+        for name in try MetalFixtures.present([
             "SmolLM2-135M-Instruct-Q4_0.gguf", "SmolLM2-135M-Instruct-Q4_K_M.gguf",
             "SmolLM2-135M-Instruct-Q8_0.gguf", "SmolLM2-135M-Instruct-f16.gguf",
             "qwen2.5-0.5b-instruct-q8_0.gguf", "mlx-qwen"
-        ] {
+        ]) {
             // 64 and 800: the benchmark decodes after a 795-token prompt, and
             // the attention reduction is the only term that knows the difference.
             for context in [64, 800] {

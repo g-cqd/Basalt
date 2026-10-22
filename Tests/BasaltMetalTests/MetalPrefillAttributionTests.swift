@@ -51,7 +51,7 @@ struct MetalPrefillAttributionTests {
     /// - Complexity: one compile, one execution, and one probe per category.
     private func attribute(model name: String) async throws -> String? {
         let url = Self.models.appendingPathComponent(name)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        try MetalFixtures.requireCheckpoint(url)
         guard let backend = MetalFixtures.backend() else { return nil }
 
         let weights = try ModelLoader(formats: [GGUFFormat.self]).load(at: url)
@@ -185,10 +185,10 @@ struct MetalPrefillAttributionTests {
     @Test("where a prompt chunk's device time goes")
     func attribution() async throws {
         var reported = false
-        for name in [
+        for name in try MetalFixtures.present([
             "SmolLM2-135M-Instruct-Q4_0.gguf", "SmolLM2-135M-Instruct-Q8_0.gguf",
             "SmolLM2-135M-Instruct-f16.gguf", "Qwen3-0.6B-Q8_0.gguf"
-        ] {
+        ]) {
             guard let report = try await attribute(model: name) else { continue }
             reported = true
             print("[attribution]\n\(report)")

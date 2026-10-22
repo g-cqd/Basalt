@@ -65,7 +65,7 @@ struct MetalDecodeScheduleTests {
         model name: String, context: Int
     ) async throws -> (compiled: MetalCompiledGraph, cache: MetalKeyValueCache)? {
         let url = Self.models.appendingPathComponent(name)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        try MetalFixtures.requireCheckpoint(url)
         guard let backend = MetalFixtures.backend() else { return nil }
         let weights = try ModelLoader(formats: [GGUFFormat.self, MLXFormat.self]).load(at: url)
         let architecture = weights.architecture
@@ -310,12 +310,12 @@ struct MetalDecodeScheduleTests {
 
     @Test("what the normalising twin costs the region that folded it in")
     func normalisationFold() async throws {
-        for name in [
+        for name in try MetalFixtures.present([
             "SmolLM2-135M-Instruct-Q4_0.gguf", "SmolLM2-135M-Instruct-Q4_K_M.gguf",
             "SmolLM2-135M-Instruct-Q5_K_M.gguf", "SmolLM2-135M-Instruct-Q6_K.gguf",
             "SmolLM2-135M-Instruct-Q8_0.gguf", "SmolLM2-135M-Instruct-f16.gguf",
             "qwen2.5-0.5b-instruct-q8_0.gguf", "Qwen3-0.6B-Q8_0.gguf", "mlx-qwen"
-        ] {
+        ]) {
             guard let report = try await foldTrade(model: name, context: 800) else { continue }
             print("[fold trade]\n\(report)")
         }
@@ -369,7 +369,7 @@ struct MetalDecodeScheduleTests {
         // The two checkpoints in the comparison set whose projections carry a
         // bias. Qwen3 dropped them and every llama-shaped checkpoint never had
         // them, so a third entry here would print two identical regions.
-        for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+        for name in try MetalFixtures.present(["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"]) {
             guard let report = try await biasTrade(model: name, context: 800) else { continue }
             print("[bias trade]\n\(report)")
         }
@@ -490,7 +490,7 @@ struct MetalDecodeScheduleTests {
 
     @Test("which of a block's boundaries the schedule term is actually in")
     func boundaryClasses() async throws {
-        for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+        for name in try MetalFixtures.present(["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"]) {
             guard let report = try await boundaryPrices(model: name, context: 800) else { continue }
             print("[boundary classes]\n\(report)")
         }
@@ -545,7 +545,7 @@ struct MetalDecodeScheduleTests {
 
     @Test("what any fusion spanning whole levels could win, before it is written")
     func boundaryThinning() async throws {
-        for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+        for name in try MetalFixtures.present(["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"]) {
             guard let report = try await thinning(model: name, context: 800) else { continue }
             print("[boundary thinning]\n\(report)")
         }
@@ -557,10 +557,10 @@ struct MetalDecodeScheduleTests {
     @Test("what a decode step's groups cost, and what no barriers would cost")
     func schedule() async throws {
         var reported = false
-        for name in [
+        for name in try MetalFixtures.present([
             "mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf", "SmolLM2-135M-Instruct-Q8_0.gguf",
             "SmolLM2-135M-Instruct-Q4_0.gguf", "SmolLM2-135M-Instruct-Q5_K_M.gguf"
-        ] {
+        ]) {
             guard let report = try await census(model: name, context: 800) else { continue }
             reported = true
             print("[decode schedule]\n\(report)")

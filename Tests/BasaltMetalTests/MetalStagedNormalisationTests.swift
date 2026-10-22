@@ -38,7 +38,7 @@ struct MetalStagedNormalisationTests {
         steps: [MetalGraphStep], width: Int
     )? {
         let url = Self.models.appendingPathComponent(name)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        try MetalFixtures.requireCheckpoint(url)
         guard let backend = MetalFixtures.backend() else { return nil }
 
         let weights = try ModelLoader(formats: [GGUFFormat.self]).load(at: url)

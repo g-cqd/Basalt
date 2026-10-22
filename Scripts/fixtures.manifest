@@ -1,0 +1,14 @@
+# tier	name	repository	bytes	sha256
+# core: the files the correctness suites and the comparison's first cells read. Hashes and sizes are the
+# ones Benchmarks/Comparison/results/measurement.json recorded for the files it was measured on, and they
+# match the Hugging Face LFS listing, so a verified download is the same bytes as that run's.
+# extra: read by one suite each; large, so not fetched by default.
+core	SmolLM2-135M-Instruct-Q4_0.gguf	bartowski/SmolLM2-135M-Instruct-GGUF	91893088	bcc3af2849ad6095af57e9b5cd43775256efdc66e306acb529172f92d0c04b03
+core	SmolLM2-135M-Instruct-Q4_K_M.gguf	bartowski/SmolLM2-135M-Instruct-GGUF	105454432	2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d
+core	SmolLM2-135M-Instruct-Q5_K_M.gguf	bartowski/SmolLM2-135M-Instruct-GGUF	112103776	731d0c9cf598dada9712242ceddcca88aa0502fc8f9b8f773917df9f9113463a
+core	SmolLM2-135M-Instruct-Q6_K.gguf	bartowski/SmolLM2-135M-Instruct-GGUF	138383200	012e83bc3f8ae14bdead7abdd577bdb0b8ad5a3a913ac1a843a6a3a8d7d5d8a5
+core	SmolLM2-135M-Instruct-Q8_0.gguf	bartowski/SmolLM2-135M-Instruct-GGUF	144811360	5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83
+core	SmolLM2-135M-Instruct-f16.gguf	bartowski/SmolLM2-135M-Instruct-GGUF	270885952	f535f83ec568d040f88ddc04a199fa6da90923bbb41d4dcaed02caa924d6ef57
+core	qwen2.5-0.5b-instruct-q8_0.gguf	Qwen/Qwen2.5-0.5B-Instruct-GGUF	675710816	ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e
+core	Qwen3-0.6B-Q8_0.gguf	Qwen/Qwen3-0.6B-GGUF	639446688	9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
+extra	qwen2.5-0.5b-instruct-q6_k.gguf	Qwen/Qwen2.5-0.5B-Instruct-GGUF	650379104	2f82233630c349ccf6b8daccf48f9a7865713d9f08a2eadfa456cebe9b97c7f5

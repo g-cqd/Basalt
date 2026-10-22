@@ -197,7 +197,7 @@ struct MetalDecodeTrafficTests {
     ///   `passes · (categories + 5)` metered submissions.
     private func census(model name: String, context: Int) async throws -> String? {
         let url = Self.models.appendingPathComponent(name)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        try MetalFixtures.requireCheckpoint(url)
         guard let backend = MetalFixtures.backend() else { return nil }
 
         let weights = try ModelLoader(formats: [GGUFFormat.self, MLXFormat.self]).load(at: url)
@@ -349,7 +349,7 @@ struct MetalDecodeTrafficTests {
         // measured traffic per token divided by their weights differs by a
         // factor the projections cannot account for, because the projections are
         // at the read roof on both.
-        for name in ["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"] {
+        for name in try MetalFixtures.present(["mlx-qwen", "qwen2.5-0.5b-instruct-q8_0.gguf"]) {
             guard let report = try await census(model: name, context: 800) else { continue }
             reported = true
             print("[traffic census]\n\(report)")
