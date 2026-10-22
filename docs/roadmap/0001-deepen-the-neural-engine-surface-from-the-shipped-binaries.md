@@ -14,18 +14,29 @@ manager, a Mach-O patcher and a program cache. What exists is listed; what helps
 
 - `-[_ANEInMemoryModel mapIOSurfacesWithRequest:cacheInference:error:]`: whether mapping once removes
   per-evaluate cost from the 89 µs dispatch.
-- `-[_ANEClient mapMutableWeightsForModel:andProcedure:mappedWeightsBuffer:size:error:]` and
-  `syncMutableWeights…`: whether weights can change without a recompile, and what a program must declare
-  for it.
+- Weight swapping without a recompile. The daemon has **no** `mapMutableWeights…` server method; its
+  mechanism is `-[_ANEProgramForLoad createProgramInstanceWithWeights:modelToken:qos:…]` behind
+  `-[_ANEServer loadModelNewInstance:options:modelInstParams:qos:withReply:]` — a new weight *file set*
+  loaded into an already-compiled program. The client-side `mapMutableWeights…` selectors on
+  `_ANEClient` exist in the framework but no daemon method answers them; probe what actually happens
+  before investing.
 - `_ANEChainingRequest` (loopback input and output symbols): whether consecutive evaluations can chain
   without the host.
 - `_ANESharedEvents` / `requestWithInputs:…sharedEvents:`: whether a request can wait on and signal an
   event a Metal command buffer also uses.
-- `-[_ANEClient beginRealTimeTask]`, `evaluateRealTimeWithModel:…`: whether real-time evaluation is
-  available without an entitlement and changes latency or its spread.
+- `-[_ANEClient beginRealTimeTask]`, `evaluateRealTimeWithModel:…`: **refused, and not adoptable.**
+  `aned` gates `beginRealTimeTaskWithReply:` and `endRealTimeTaskWithReply:` (and even `echo:`) on the
+  restricted XPC connection behind `_ANEXPCServiceHelper allowRestrictedAccessFor:`, which reads
+  `valueForEntitlement:` on the connection. Real-time scheduling needs an entitlement this engine does
+  not hold; verified by decompiling the gate in `/usr/libexec/aned` on 26B5112a.
 
 ## What lands
 
 For each candidate that works: a probe test, an adoption behind `ANERuntime`'s availability check, the
 measurement, and a row in ADR-0002 with the build that verified it. For each that does not: the
 refusal, recorded in the diary.
+
+Verified by decompiling `/usr/libexec/aned` (arm64 slice, SHA-256
+9b9c25b2f6a97066b62f02564488f23a4a81b52d7ca0764ab594b7e437679190) on 26B5112a; see the diary for
+2026-10-22. Nothing here is adopted: ADR-0002 requires a probe that exercises a capability before it
+enters the ledger.
