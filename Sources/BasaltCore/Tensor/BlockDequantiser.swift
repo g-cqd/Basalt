@@ -39,7 +39,7 @@ public enum BlockDequantiser {
                     output.withMutableSpan(of: Float.self) { destination in
                         dequantiseMLXAffine(
                             source, scales: scales, biases: biases, into: &destination,
-                            bits: bits, groupSize: groupSize, groups: count / groupSize)
+                            layout: (bits: bits, groupSize: groupSize, groups: count / groupSize))
                     }
                 }
             }

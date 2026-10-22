@@ -221,8 +221,9 @@ extension BlockDequantiser {
         scales: RawSpan,
         biases: RawSpan,
         into destination: inout MutableSpan<Float>,
-        bits: Int, groupSize: Int, groups: Int
+        layout: (bits: Int, groupSize: Int, groups: Int)
     ) {
+        let (bits, groupSize, groups) = layout
         let mask = UInt32((1 << bits) - 1)
         let packedBytesPerGroup = (groupSize * bits) / 8
         for group in 0 ..< groups {

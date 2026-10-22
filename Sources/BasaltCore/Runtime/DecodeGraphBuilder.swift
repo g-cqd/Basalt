@@ -60,11 +60,21 @@ struct DecodeGraphBuilder {
 }
 
 extension DecodeGraphBuilder.RotaryTables {
+    /// One checkpoint's rotation, the same for its query and key tables; only the head count differs.
+    struct Schedule {
+        let headDimension: Int
+        let pairing: RotaryPairing
+        let inverseFrequencies: [Float]
+    }
+
     /// Computed in fp32 with `cosf`/`sinf` — the same expression and precision as `ComputeBackend.rotaryEmbedding`'s reference path, so results are bit-for-bit identical.
     static func fill(
         cosine: inout MutableTensor, sine: inout MutableTensor, positions: [Int], heads: Int,
-        headDimension: Int, pairing: RotaryPairing, inverseFrequencies: [Float]
+        schedule: Schedule
     ) {
+        let headDimension = schedule.headDimension
+        let pairing = schedule.pairing
+        let inverseFrequencies = schedule.inverseFrequencies
         let half = headDimension / 2
         cosine.withMutableSpan(of: Float.self) { cosines in
             sine.withMutableSpan(of: Float.self) { sines in

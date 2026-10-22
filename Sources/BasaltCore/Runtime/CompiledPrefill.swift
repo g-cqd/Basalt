@@ -84,21 +84,19 @@ public final class CompiledPrefill: Sendable {
             do throws(EngineError) {
                 for (index, token) in tokens.enumerated() {
                     try LanguageModel.gather(
-                        token: token, from: table, width: architecture.embeddingDimension,
-                        scale: support.embeddingScale, index: index, into: &state.hidden,
+                        token: token, from: table, scale: support.embeddingScale, index: index, into: &state.hidden,
                         row: &state.row)
                 }
+                let rotarySchedule = DecodeGraphBuilder.RotaryTables.Schedule(
+                    headDimension: architecture.headDimension, pairing: architecture.ropePairing,
+                    inverseFrequencies: support.inverseFrequencies)
                 DecodeGraphBuilder.RotaryTables.fill(
                     cosine: &state.queryCosine, sine: &state.querySine, positions: positions,
-                    heads: architecture.headCount, headDimension: architecture.headDimension,
-                    pairing: architecture.ropePairing,
-                    inverseFrequencies: support.inverseFrequencies)
+                    heads: architecture.headCount, schedule: rotarySchedule)
                 DecodeGraphBuilder.RotaryTables.fill(
                     cosine: &state.keyCosine, sine: &state.keySine, positions: positions,
                     heads: architecture.keyValueHeadCount,
-                    headDimension: architecture.headDimension,
-                    pairing: architecture.ropePairing,
-                    inverseFrequencies: support.inverseFrequencies)
+                    schedule: rotarySchedule)
                 let inputs: [String: TensorView] = [
                     DecodeGraph.hiddenName: try state.hidden.view(named: DecodeGraph.hiddenName),
                     tables.queryCosine: try state.queryCosine.view(named: tables.queryCosine),

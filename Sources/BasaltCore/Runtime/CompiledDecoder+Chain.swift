@@ -87,21 +87,19 @@ extension CompiledDecoder {
                         operation: "this decoder was never prepared for chained decoding")
                 }
                 try LanguageModel.gather(
-                    token: firstToken, from: table, width: architecture.embeddingDimension,
-                    scale: support.embeddingScale, index: 0, into: &state.hidden,
+                    token: firstToken, from: table, scale: support.embeddingScale, index: 0, into: &state.hidden,
                     row: &state.row)
+                let rotarySchedule = DecodeGraphBuilder.RotaryTables.Schedule(
+                    headDimension: architecture.headDimension, pairing: architecture.ropePairing,
+                    inverseFrequencies: support.inverseFrequencies)
                 DecodeGraphBuilder.RotaryTables.fill(
                     cosine: &state.chainQueryCosine, sine: &state.chainQuerySine,
                     positions: positions, heads: architecture.headCount,
-                    headDimension: architecture.headDimension,
-                    pairing: architecture.ropePairing,
-                    inverseFrequencies: support.inverseFrequencies)
+                    schedule: rotarySchedule)
                 DecodeGraphBuilder.RotaryTables.fill(
                     cosine: &state.chainKeyCosine, sine: &state.chainKeySine,
                     positions: positions, heads: architecture.keyValueHeadCount,
-                    headDimension: architecture.headDimension,
-                    pairing: architecture.ropePairing,
-                    inverseFrequencies: support.inverseFrequencies)
+                    schedule: rotarySchedule)
                 let inputs: [String: TensorView] = [
                     DecodeGraph.hiddenName: try state.hidden.view(named: DecodeGraph.hiddenName),
                     names.queryCosine: try state.chainQueryCosine.view(

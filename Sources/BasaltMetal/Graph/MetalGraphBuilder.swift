@@ -211,7 +211,9 @@ struct MetalGraphBuilder {
         return groups
     }
 
-    func refusal(_ what: String) -> EngineError {
+    func refusal(_ what: String) -> EngineError { Self.refusal(what) }
+
+    static func refusal(_ what: String) -> EngineError {
         .unsupportedOperation(backend: MetalBackend.backendIdentifier.rawValue, operation: what)
     }
 }

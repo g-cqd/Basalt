@@ -58,16 +58,9 @@ public struct SpeculativeDecoder: Sendable {
             var draftDistributions: [[Float]] = []
             if length > 0 {
                 let drafting = ContinuousClock.now
-                for _ in 0 ..< length {
-                    let fed = tokens.count + proposals.count
-                    let pending = Array((tokens + proposals)[draftCovered ..< fed])
-                    let logits = try draft.logitsOfLastPosition(
-                        tokens: pending, positions: Array(draftCovered ..< fed), cache: draftCache)
-                    draftCovered = fed
-                    let distribution = policy.distribution(from: logits)
-                    proposals.append(SamplingPolicy.draw(from: distribution, using: &generator))
-                    draftDistributions.append(distribution)
-                }
+                (proposals, draftDistributions) = try propose(
+                    length, after: tokens, covered: &draftCovered, cache: draftCache,
+                    using: &generator)
                 statistics.draftSeconds += (ContinuousClock.now - drafting).seconds
                 statistics.draftForwardCount += length
             }
@@ -121,16 +114,8 @@ public struct SpeculativeDecoder: Sendable {
             let round = Array(proposals.prefix(accepted)) + [extra]
 
             // A round emits a burst, so a stop token can land mid-burst — checking only the last token would run up to k tokens past the stop.
-            var stopped = false
-            for token in round {
-                guard emitted.count < maximumTokens else { break }
-                tokens.append(token)
-                emitted.append(token)
-                if stopTokens.contains(token) {
-                    stopped = true
-                    break
-                }
-            }
+            let stopped = Self.emit(
+                round, onto: &tokens, emitted: &emitted, limit: maximumTokens, stoppingAt: stopTokens)
 
             // Everything past the accepted prefix was written by discarded proposals, and the replacement hasn't been run through either model yet — both caches must roll back.
             targetCovered = Swift.min(targetCovered, tokens.count - 1)
@@ -145,6 +130,41 @@ public struct SpeculativeDecoder: Sendable {
             tokens: emitted, counters: statistics,
             duration: (ContinuousClock.now - started).seconds,
             finalAcceptanceEstimate: policyState.acceptanceRate)
+    }
+
+    /// `length` draft tokens, each sampled from the draft's distribution after the ones before it; `covered` is how
+    /// far the draft's cache has been fed, and advances as it is.
+    private func propose(
+        _ length: Int, after tokens: [Int], covered draftCovered: inout Int,
+        cache draftCache: any KeyValueCache, using generator: inout SeededGenerator
+    ) throws(EngineError) -> (proposals: [Int], distributions: [[Float]]) {
+        var proposals: [Int] = []
+        var draftDistributions: [[Float]] = []
+        for _ in 0 ..< length {
+            let fed = tokens.count + proposals.count
+            let pending = Array((tokens + proposals)[draftCovered ..< fed])
+            let logits = try draft.logitsOfLastPosition(
+                tokens: pending, positions: Array(draftCovered ..< fed), cache: draftCache)
+            draftCovered = fed
+            let distribution = policy.distribution(from: logits)
+            proposals.append(SamplingPolicy.draw(from: distribution, using: &generator))
+            draftDistributions.append(distribution)
+        }
+        return (proposals, draftDistributions)
+    }
+
+    /// Appends a round's tokens up to `limit`, and reports whether one of them was a stop token.
+    private static func emit(
+        _ round: [Int], onto tokens: inout [Int], emitted: inout [Int], limit: Int,
+        stoppingAt stopTokens: Set<Int>
+    ) -> Bool {
+        for token in round {
+            guard emitted.count < limit else { break }
+            tokens.append(token)
+            emitted.append(token)
+            if stopTokens.contains(token) { return true }
+        }
+        return false
     }
 
     /// Two gotchas: `truncate(toLength:layer:)` counts *resident* positions, not absolute (a cache that has evicted offsets by its evicted count); and a draft built from a block prefix has permanently-empty layers past its depth, which the whole-cache `truncate(toLength:)` would incorrectly refuse, so this uses the per-layer form instead.

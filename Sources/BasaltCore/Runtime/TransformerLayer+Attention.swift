@@ -38,7 +38,9 @@ extension TransformerLayer {
             scratch?.take(dataType: .float32, shape: scoreShape)
             ?? MutableTensor(dataType: .float32, shape: scoreShape)
 
-        let causalOffset = length - tokens
+        let walk = AttentionWalk(
+            heads: heads, headDimension: headDimension, tokens: tokens, length: length,
+            causalOffset: length - tokens)
 
         for keyValueHead in 0 ..< cache.shape.keyValueHeadCount {
             try cache.read(.keys, layer: index, head: keyValueHead, into: &keyScratch)
@@ -46,49 +48,10 @@ extension TransformerLayer {
 
             for head in 0 ..< heads
             where architecture.keyValueHead(forQueryHead: head) == keyValueHead {
-                queries.withSpan(of: Float.self) { queryValues in
-                    keyScratch.withSpan(of: Float.self) { keyValues in
-                        scores.withMutableSpan(of: Float.self) { destination in
-                            for query in 0 ..< tokens {
-                                let queryBase = (query * heads + head) * headDimension
-                                let queryHead = queryValues.extracting(
-                                    queryBase ..< (queryBase + headDimension))
-                                let row = query * length
-                                let visible = Swift.min(length, query + causalOffset + 1)
-                                for key in 0 ..< visible {
-                                    let keyBase = key * headDimension
-                                    destination[row + key] = Self.dot(
-                                        queryHead,
-                                        keyValues.extracting(
-                                            keyBase ..< (keyBase + headDimension)))
-                                }
-                            }
-                        }
-                    }
-                }
-                try weightScores(scores, into: &weighted, scale: scale, causalOffset: causalOffset)
-
-                weighted.withSpan(of: Float.self) { attentionWeights in
-                    valueScratch.withSpan(of: Float.self) { valueValues in
-                        output.withMutableSpan(of: Float.self) { destination in
-                            for query in 0 ..< tokens {
-                                let row = query * length
-                                let outputBase = (query * heads + head) * headDimension
-                                let visible = Swift.min(length, query + causalOffset + 1)
-                                let weightRow = attentionWeights.extracting(
-                                    row ..< (row + visible))
-                                for element in 0 ..< headDimension {
-                                    // Values are stored element-major, so this walk over positions is contiguous.
-                                    let valueBase = element * length
-                                    destination[outputBase + element] = Self.dot(
-                                        weightRow,
-                                        valueValues.extracting(
-                                            valueBase ..< (valueBase + visible)))
-                                }
-                            }
-                        }
-                    }
-                }
+                walk.score(head: head, queries: queries, keys: keyScratch, into: &scores)
+                try weightScores(
+                    scores, into: &weighted, scale: scale, causalOffset: walk.causalOffset)
+                walk.mix(head: head, weights: weighted, values: valueScratch, into: &output)
             }
         }
         scratch?.give(keyScratch)
@@ -160,5 +123,68 @@ extension TransformerLayer {
             input: try scores.view(named: "scores"), scale: scale, softcap: attentionSoftcap,
             causalOffset: causalOffset)
         try dispatcher.backend(for: request.descriptor).softmax(request, into: &weighted)
+    }
+}
+
+/// One attention reduction's fixed geometry, so the scoring and mixing loops share it rather than taking it as
+/// arguments.
+struct AttentionWalk {
+    let heads: Int
+    let headDimension: Int
+    let tokens: Int
+    let length: Int
+    /// Row r sees cache indices `0...r+causalOffset`.
+    let causalOffset: Int
+
+    /// Query-key dot products for one head, up to each row's visible length.
+    @inline(__always)
+    func score(
+        head: Int, queries: MutableTensor, keys: MutableTensor, into scores: inout MutableTensor
+    ) {
+        queries.withSpan(of: Float.self) { queryValues in
+            keys.withSpan(of: Float.self) { keyValues in
+                scores.withMutableSpan(of: Float.self) { destination in
+                    for query in 0 ..< tokens {
+                        let queryBase = (query * heads + head) * headDimension
+                        let queryHead = queryValues.extracting(
+                            queryBase ..< (queryBase + headDimension))
+                        let row = query * length
+                        let visible = Swift.min(length, query + causalOffset + 1)
+                        for key in 0 ..< visible {
+                            let keyBase = key * headDimension
+                            destination[row + key] = TransformerLayer.dot(
+                                queryHead,
+                                keyValues.extracting(keyBase ..< (keyBase + headDimension)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The softmax-weighted sum of values for one head.
+    @inline(__always)
+    func mix(
+        head: Int, weights: MutableTensor, values: MutableTensor, into output: inout MutableTensor
+    ) {
+        weights.withSpan(of: Float.self) { attentionWeights in
+            values.withSpan(of: Float.self) { valueValues in
+                output.withMutableSpan(of: Float.self) { destination in
+                    for query in 0 ..< tokens {
+                        let row = query * length
+                        let outputBase = (query * heads + head) * headDimension
+                        let visible = Swift.min(length, query + causalOffset + 1)
+                        let weightRow = attentionWeights.extracting(row ..< (row + visible))
+                        for element in 0 ..< headDimension {
+                            // Values are stored element-major, so this walk over positions is contiguous.
+                            let valueBase = element * length
+                            destination[outputBase + element] = TransformerLayer.dot(
+                                weightRow,
+                                valueValues.extracting(valueBase ..< (valueBase + visible)))
+                        }
+                    }
+                }
+            }
+        }
     }
 }

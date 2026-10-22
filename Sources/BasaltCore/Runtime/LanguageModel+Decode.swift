@@ -57,10 +57,12 @@ extension LanguageModel {
     }
 
     /// Gemma's `sqrt(d)` is applied here rather than folded into the embedding table at load: the table is mapped and may be quantised, so scaling it in place would mean materialising 2.5 GiB of fp32 to save one multiply per element per token.
+    /// `row` is one embedding row of scratch; its length is the width every row is copied at.
     static func gather(
-        token: Int, from table: TensorView, width: Int, scale: Float, index: Int,
+        token: Int, from table: TensorView, scale: Float, index: Int,
         into hidden: inout MutableTensor, row: inout MutableTensor
     ) throws(EngineError) {
+        let width = row.elementCount
         try BlockDequantiser.dequantise(try table.rows(token ..< (token + 1)), into: &row)
         row.withSpan(of: Float.self) { values in
             hidden.withMutableSpan(of: Float.self) { destination in

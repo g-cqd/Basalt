@@ -146,7 +146,7 @@ public struct LanguageModel: Sendable {
                     expected: [architecture.vocabularySize], actual: [token])
             }
             try Self.gather(
-                token: token, from: table, width: width, scale: support.embeddingScale,
+                token: token, from: table, scale: support.embeddingScale,
                 index: index, into: &hidden, row: &row)
         }
         return hidden

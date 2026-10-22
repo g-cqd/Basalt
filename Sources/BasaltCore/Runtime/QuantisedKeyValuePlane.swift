@@ -52,8 +52,9 @@ struct QuantisedKeyValuePlane: Sendable {
     /// `source` is `tokenCount` rows of `kvHeads * headDim`, as the projections produce them.
     func scatter(
         _ source: [Float], plane: KeyValuePlane, into data: inout MutableTensor,
-        scales: inout MutableTensor, layer: Int, tokenCount: Int, startSlot: Int
+        scales: inout MutableTensor, span: KeyValueRingSpan
     ) {
+        let (layer, tokenCount, startSlot) = (span.layer, span.count, span.start)
         let heads = shape.keyValueHeadCount
         let dimension = shape.headDimension
         let capacity = shape.capacity
@@ -99,8 +100,9 @@ struct QuantisedKeyValuePlane: Sendable {
     /// Dequantises oldest-first, unwrapping the ring.
     func gather(
         _ data: MutableTensor, scales: MutableTensor, plane: KeyValuePlane,
-        layer: Int, head: Int, start: Int, length: Int, into destination: inout MutableTensor
+        window: KeyValueRingWindow, into destination: inout MutableTensor
     ) {
+        let (layer, head, start, length) = (window.layer, window.head, window.start, window.length)
         let dimension = shape.headDimension
         let capacity = shape.capacity
         let base = layer * shape.keyValueHeadCount + head

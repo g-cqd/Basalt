@@ -15,15 +15,6 @@ struct TransformerBlockLowering {
         into builder: inout DecodeGraphBuilder, reading input: String,
         rotary: DecodeGraphBuilder.RotaryTables, of weights: ModelWeights
     ) throws(EngineError) -> String {
-        let width = architecture.embeddingDimension
-        let heads = architecture.headCount
-        let keyValueHeads = architecture.keyValueHeadCount
-        let headDimension = architecture.headDimension
-        let queryWidth = heads * headDimension
-        let keyWidth = keyValueHeads * headDimension
-        let tokens = builder.tokenCount
-        func local(_ suffix: String) -> String { "blk\(index).\(suffix)" }
-
         if let cap = attentionSoftcap {
             throw EngineError.unsupportedArchitecture(
                 feature: "attention logit softcapping in a compiled region",
@@ -33,6 +24,25 @@ struct TransformerBlockLowering {
                     + "for it. This block runs through the per-operation path instead, where "
                     + "SoftmaxRequest.softcap carries the term")
         }
+        let afterAttention = try emitAttention(
+            into: &builder, reading: input, rotary: rotary, of: weights)
+        return try emitFeedForward(into: &builder, reading: afterAttention, of: weights)
+    }
+
+    private func local(_ suffix: String) -> String { "blk\(index).\(suffix)" }
+
+    /// The attention sub-block and its residual add.
+    private func emitAttention(
+        into builder: inout DecodeGraphBuilder, reading input: String,
+        rotary: DecodeGraphBuilder.RotaryTables, of weights: ModelWeights
+    ) throws(EngineError) -> String {
+        let width = architecture.embeddingDimension
+        let heads = architecture.headCount
+        let keyValueHeads = architecture.keyValueHeadCount
+        let headDimension = architecture.headDimension
+        let queryWidth = heads * headDimension
+        let keyWidth = keyValueHeads * headDimension
+        let tokens = builder.tokenCount
 
         // A pre-norm-absent block emits no node at all and the sub-block reads
         // the residual stream directly, which is what OLMo 2 was trained as.
@@ -45,22 +55,22 @@ struct TransformerBlockLowering {
         }
 
         let queries = try project(
-            &builder, normalised, by: names.query, bias: names.queryBias,
-            named: local("q"), width: queryWidth, of: weights)
+            &builder, normalised, by: (names.query, names.queryBias), named: local("q"),
+            width: queryWidth, of: weights)
         let keys = try project(
-            &builder, normalised, by: names.key, bias: names.keyBias,
-            named: local("k"), width: keyWidth, of: weights)
+            &builder, normalised, by: (names.key, names.keyBias), named: local("k"),
+            width: keyWidth, of: weights)
         let values = try project(
-            &builder, normalised, by: names.value, bias: names.valueBias,
-            named: local("v"), width: keyWidth, of: weights)
+            &builder, normalised, by: (names.value, names.valueBias), named: local("v"),
+            width: keyWidth, of: weights)
 
         // Reshaped to `[headDimension, heads · tokens]` because the norm reduces over one *head*, not one token — the same reinterpretation `TransformerLayer` does via a reinterpreting `MutableTensor`; must match, or the two implementations diverge.
         let normalisedQueries = try normalisePerHead(
-            &builder, queries, gain: names.queryNorm, heads: heads,
-            headDimension: headDimension, tokens: tokens, named: local("q_norm"), of: weights)
+            &builder, queries, gain: names.queryNorm, heads: heads, named: local("q_norm"),
+            of: weights)
         let normalisedKeys = try normalisePerHead(
-            &builder, keys, gain: names.keyNorm, heads: keyValueHeads,
-            headDimension: headDimension, tokens: tokens, named: local("k_norm"), of: weights)
+            &builder, keys, gain: names.keyNorm, heads: keyValueHeads, named: local("k_norm"),
+            of: weights)
 
         let rotation = GraphAttributes(
             theta: architecture.ropeTheta, pairing: architecture.ropePairing,
@@ -81,18 +91,26 @@ struct TransformerBlockLowering {
                 keyValueHeadCount: keyValueHeads, layerIndex: index))
 
         let projected = try project(
-            &builder, attended, by: names.attentionOutput, bias: names.attentionOutputBias,
+            &builder, attended, by: (names.attentionOutput, names.attentionOutputBias),
             named: local("attn_out"), width: width, of: weights)
-        let afterAttention = try builder.emit(
+        return try builder.emit(
             .add,
             [
                 input,
                 try postNormalise(
-                    &builder, projected, gain: names.attentionPostNorm, width: width,
-                    tokens: tokens, named: local("attn_post"), of: weights)
+                    &builder, projected, gain: names.attentionPostNorm, named: local("attn_post"),
+                    of: weights)
             ],
             named: local("residual"), shape: [width, tokens])
+    }
 
+    /// The feed-forward sub-block and its residual add.
+    private func emitFeedForward(
+        into builder: inout DecodeGraphBuilder, reading afterAttention: String,
+        of weights: ModelWeights
+    ) throws(EngineError) -> String {
+        let width = architecture.embeddingDimension
+        let tokens = builder.tokenCount
         var normalisedAgain = afterAttention
         if let gain = names.feedForwardNorm {
             normalisedAgain = try builder.emit(
@@ -103,26 +121,26 @@ struct TransformerBlockLowering {
         let feedForward = architecture.feedForwardDimension
         // Gate's bias is added by the projection, before the activation — `silu(Wx + b)` and `silu(Wx) + b` have the same shape and magnitude and are different models.
         let gate = try project(
-            &builder, normalisedAgain, by: names.gate, bias: names.gateBias,
-            named: local("gate"), width: feedForward, of: weights)
+            &builder, normalisedAgain, by: (names.gate, names.gateBias), named: local("gate"),
+            width: feedForward, of: weights)
         let up = try project(
-            &builder, normalisedAgain, by: names.up, bias: names.upBias,
-            named: local("up"), width: feedForward, of: weights)
+            &builder, normalisedAgain, by: (names.up, names.upBias), named: local("up"),
+            width: feedForward, of: weights)
         let activated = try builder.emit(
             try Self.activation(architecture.activation), [gate],
             named: local("activated"), shape: [feedForward, tokens])
         let gated = try builder.emit(
             .multiply, [activated, up], named: local("gated"), shape: [feedForward, tokens])
         let down = try project(
-            &builder, gated, by: names.down, bias: names.downBias,
-            named: local("down"), width: width, of: weights)
+            &builder, gated, by: (names.down, names.downBias), named: local("down"), width: width,
+            of: weights)
         return try builder.emit(
             .add,
             [
                 afterAttention,
                 try postNormalise(
-                    &builder, down, gain: names.feedForwardPostNorm, width: width, tokens: tokens,
-                    named: local("ffn_post"), of: weights)
+                    &builder, down, gain: names.feedForwardPostNorm, named: local("ffn_post"),
+                    of: weights)
             ],
             named: local("out"), shape: [width, tokens])
     }
@@ -144,9 +162,11 @@ struct TransformerBlockLowering {
 
     /// Bias is a separate `.add`, not a third matmul operand (that would be a new contract for every backend) — it declares `GraphAttributes.rowLength` so "one bias row per position" is a stated node property at any width, not an accident of shape.
     private func project(
-        _ builder: inout DecodeGraphBuilder, _ input: String, by name: String, bias biasName: String?,
-        named output: String, width: Int, of weights: ModelWeights
+        _ builder: inout DecodeGraphBuilder, _ input: String,
+        by projection: (weight: String, bias: String?), named output: String, width: Int,
+        of weights: ModelWeights
     ) throws(EngineError) -> String {
+        let (name, biasName) = projection
         let tokens = builder.tokenCount
         let product = try builder.emit(
             .matmul, [input, builder.constant(try weights.view(of: name))],
@@ -166,9 +186,11 @@ struct TransformerBlockLowering {
     /// and the oracle compute different models.
     private func normalisePerHead(
         _ builder: inout DecodeGraphBuilder, _ input: String, gain name: String?, heads: Int,
-        headDimension: Int, tokens: Int, named output: String, of weights: ModelWeights
+        named output: String, of weights: ModelWeights
     ) throws(EngineError) -> String {
         guard let name else { return input }
+        let headDimension = architecture.headDimension
+        let tokens = builder.tokenCount
         let gain = try weights.view(of: name)
         let width = heads * headDimension
         let elements = gain.shape.elementCount
@@ -186,10 +208,12 @@ struct TransformerBlockLowering {
     }
 
     private func postNormalise(
-        _ builder: inout DecodeGraphBuilder, _ input: String, gain name: String?, width: Int,
-        tokens: Int, named output: String, of weights: ModelWeights
+        _ builder: inout DecodeGraphBuilder, _ input: String, gain name: String?,
+        named output: String, of weights: ModelWeights
     ) throws(EngineError) -> String {
         guard let name else { return input }
+        let width = architecture.embeddingDimension
+        let tokens = builder.tokenCount
         return try builder.emit(
             .rmsNorm, [input, builder.constant(try weights.view(of: name))],
             named: output, shape: [width, tokens],

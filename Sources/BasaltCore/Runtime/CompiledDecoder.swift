@@ -99,20 +99,18 @@ public final class CompiledDecoder: Sendable {
         let outcome: Result<[Float], EngineError> = state.withLock { state in
             do throws(EngineError) {
                 try LanguageModel.gather(
-                    token: token, from: table, width: architecture.embeddingDimension,
-                    scale: support.embeddingScale, index: 0, into: &state.hidden,
+                    token: token, from: table, scale: support.embeddingScale, index: 0, into: &state.hidden,
                     row: &state.row)
+                let rotarySchedule = DecodeGraphBuilder.RotaryTables.Schedule(
+                    headDimension: architecture.headDimension, pairing: architecture.ropePairing,
+                    inverseFrequencies: support.inverseFrequencies)
                 DecodeGraphBuilder.RotaryTables.fill(
                     cosine: &state.queryCosine, sine: &state.querySine, positions: [position],
-                    heads: architecture.headCount, headDimension: architecture.headDimension,
-                    pairing: architecture.ropePairing,
-                    inverseFrequencies: support.inverseFrequencies)
+                    heads: architecture.headCount, schedule: rotarySchedule)
                 DecodeGraphBuilder.RotaryTables.fill(
                     cosine: &state.keyCosine, sine: &state.keySine, positions: [position],
                     heads: architecture.keyValueHeadCount,
-                    headDimension: architecture.headDimension,
-                    pairing: architecture.ropePairing,
-                    inverseFrequencies: support.inverseFrequencies)
+                    schedule: rotarySchedule)
                 let inputs: [String: TensorView] = [
                     DecodeGraph.hiddenName: try state.hidden.view(named: DecodeGraph.hiddenName),
                     tables.queryCosine: try state.queryCosine.view(named: tables.queryCosine),

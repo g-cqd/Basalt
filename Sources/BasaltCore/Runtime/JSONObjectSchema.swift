@@ -75,73 +75,89 @@ public struct JSONObjectSchema: Sendable, Hashable {
         }
         next.whitespace = 0
 
+        let phase: State.Phase?
         switch state.phase {
             case .start:
-                guard byte == UInt8(ascii: "{") else { return nil }
-                next.phase = .beforeKey(0)
+                phase = byte == UInt8(ascii: "{") ? .beforeKey(0) : nil
             case .beforeKey(let index):
-                guard byte == UInt8(ascii: "\""), index < keyBytes.count else { return nil }
-                next.phase = .inKey(index: index, offset: 0)
+                phase =
+                    byte == UInt8(ascii: "\"") && index < keyBytes.count
+                    ? .inKey(index: index, offset: 0) : nil
             case .inKey(let index, let offset):
-                let key = keyBytes[index]
-                if offset < key.count {
-                    guard byte == key[offset] else { return nil }
-                    next.phase = .inKey(index: index, offset: offset + 1)
-                } else {
-                    guard byte == UInt8(ascii: "\"") else { return nil }
-                    next.phase = .beforeColon(index)
-                }
+                phase = keyPhase(index: index, offset: offset, byte)
             case .beforeColon(let index):
-                guard byte == UInt8(ascii: ":") else { return nil }
-                next.phase = .beforeValue(index)
+                phase = byte == UInt8(ascii: ":") ? .beforeValue(index) : nil
             case .beforeValue(let index):
-                if byte == UInt8(ascii: "-") {
-                    guard bounds.lowerBound < 0 else { return nil }
-                    next.phase = .inValue(index: index, magnitude: 0, digits: 0, negative: true)
-                } else {
-                    guard let digit = Self.digit(byte), acceptsFirstDigit(digit, negative: false)
-                    else { return nil }
-                    next.phase = .inValue(index: index, magnitude: digit, digits: 1, negative: false)
-                }
+                phase = valueStart(index: index, byte)
             case .inValue(let index, let magnitude, let digits, let negative):
-                guard let digit = Self.digit(byte) else {
-                    guard digits > 0, let value = signed(magnitude, negative: negative),
-                        bounds.contains(value)
-                    else { return nil }
-                    return step(State(phase: .afterValue(index), whitespace: 0), byte)
-                }
-                // The digit right after a minus sign is still a "first digit" and gets the same leading-zero rule.
-                guard digits > 0 else {
-                    guard acceptsFirstDigit(digit, negative: negative) else { return nil }
-                    next.phase = .inValue(
-                        index: index, magnitude: digit, digits: 1, negative: negative)
-                    return next
-                }
-                // JSON forbids a leading zero on anything but zero itself, so a value that opened with 0 can only end here.
-                guard !(digits == 1 && magnitude == 0) else { return nil }
-                let (scaled, overflowed) = magnitude.multipliedReportingOverflow(by: 10)
-                guard !overflowed else { return nil }
-                let extended = scaled + digit
-                guard digits < maximumDigits,
-                    isExtendable(magnitude: extended, digits: digits + 1, negative: negative)
-                else { return nil }
-                next.phase = .inValue(
-                    index: index, magnitude: extended, digits: digits + 1, negative: negative)
+                return continueValue(
+                    next, index: index, magnitude: magnitude, digits: digits, negative: negative,
+                    byte)
             case .afterValue(let index):
-                if byte == UInt8(ascii: ",") {
-                    guard index + 1 < keyBytes.count else { return nil }
-                    next.phase = .beforeKey(index + 1)
-                } else if byte == UInt8(ascii: "}") {
-                    // Every property is required, so the object may only close once the last key has a value.
-                    guard index + 1 == keyBytes.count else { return nil }
-                    next.phase = .done
-                } else {
-                    return nil
-                }
+                phase = afterValue(index: index, byte)
             case .done:
-                return nil
+                phase = nil
         }
+        guard let phase else { return nil }
+        next.phase = phase
         return next
+    }
+
+    private func keyPhase(index: Int, offset: Int, _ byte: UInt8) -> State.Phase? {
+        let key = keyBytes[index]
+        if offset < key.count {
+            return byte == key[offset] ? .inKey(index: index, offset: offset + 1) : nil
+        }
+        return byte == UInt8(ascii: "\"") ? .beforeColon(index) : nil
+    }
+
+    private func valueStart(index: Int, _ byte: UInt8) -> State.Phase? {
+        if byte == UInt8(ascii: "-") {
+            guard bounds.lowerBound < 0 else { return nil }
+            return .inValue(index: index, magnitude: 0, digits: 0, negative: true)
+        }
+        guard let digit = Self.digit(byte), acceptsFirstDigit(digit, negative: false) else {
+            return nil
+        }
+        return .inValue(index: index, magnitude: digit, digits: 1, negative: false)
+    }
+
+    /// A digit extends the number; anything else ends it, and is then read again as the first byte after the value.
+    private func continueValue(
+        _ next: State, index: Int, magnitude: Int, digits: Int, negative: Bool, _ byte: UInt8
+    ) -> State? {
+        var next = next
+        guard let digit = Self.digit(byte) else {
+            guard digits > 0, let value = signed(magnitude, negative: negative),
+                bounds.contains(value)
+            else { return nil }
+            return step(State(phase: .afterValue(index), whitespace: 0), byte)
+        }
+        // The digit right after a minus sign is still a "first digit" and gets the same leading-zero rule.
+        guard digits > 0 else {
+            guard acceptsFirstDigit(digit, negative: negative) else { return nil }
+            next.phase = .inValue(index: index, magnitude: digit, digits: 1, negative: negative)
+            return next
+        }
+        // JSON forbids a leading zero on anything but zero itself, so a value that opened with 0 can only end here.
+        guard !(digits == 1 && magnitude == 0) else { return nil }
+        let (scaled, overflowed) = magnitude.multipliedReportingOverflow(by: 10)
+        guard !overflowed else { return nil }
+        let extended = scaled + digit
+        guard digits < maximumDigits,
+            isExtendable(magnitude: extended, digits: digits + 1, negative: negative)
+        else { return nil }
+        next.phase = .inValue(index: index, magnitude: extended, digits: digits + 1, negative: negative)
+        return next
+    }
+
+    private func afterValue(index: Int, _ byte: UInt8) -> State.Phase? {
+        if byte == UInt8(ascii: ",") {
+            return index + 1 < keyBytes.count ? .beforeKey(index + 1) : nil
+        }
+        // Every property is required, so the object may only close once the last key has a value.
+        guard byte == UInt8(ascii: "}"), index + 1 == keyBytes.count else { return nil }
+        return .done
     }
 
     /// Runs a whole token's bytes through, all-or-nothing — per-byte (not per-token) because a token can straddle a grammar decision like `":` or `12,`.

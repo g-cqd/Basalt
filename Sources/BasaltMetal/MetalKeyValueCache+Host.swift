@@ -46,16 +46,12 @@ extension MetalKeyValueCache {
                 expected: [needed], actual: [destination.elementCount])
         }
         guard resident > 0 else { return }
-        let start = oldestSlot(ofLayer: layer, resident: resident)
+        let window = KeyValueRingWindow(
+            layer: layer, head: head, start: oldestSlot(ofLayer: layer, resident: resident),
+            length: resident)
         switch elementType {
-            case .float16:
-                gather(
-                    plane, as: Float16.self, layer: layer, head: head, start: start,
-                    length: resident, into: &destination)
-            default:
-                gather(
-                    plane, as: Float.self, layer: layer, head: head, start: start,
-                    length: resident, into: &destination)
+            case .float16: gather(plane, as: Float16.self, window: window, into: &destination)
+            default: gather(plane, as: Float.self, window: window, into: &destination)
         }
     }
 
@@ -87,9 +83,10 @@ extension MetalKeyValueCache {
     }
 
     private func gather<Element: BinaryFloatingPoint>(
-        _ plane: KeyValuePlane, as: Element.Type, layer: Int, head: Int, start: Int, length: Int,
+        _ plane: KeyValuePlane, as: Element.Type, window: KeyValueRingWindow,
         into destination: inout MutableTensor
     ) {
+        let (layer, head, start, length) = (window.layer, window.head, window.start, window.length)
         let dimension = shape.headDimension
         let capacity = shape.capacity
         unsafe withPlanes(as: Element.self) { keyStore, valueStore in

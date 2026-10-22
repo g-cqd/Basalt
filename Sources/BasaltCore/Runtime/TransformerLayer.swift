@@ -47,10 +47,8 @@ public struct TransformerLayer: Sendable {
         hidden: TensorView, positions: [Int], cache: any KeyValueCache,
         scratch: ScratchArena? = nil
     ) throws(EngineError) -> MutableTensor {
-        let heads = architecture.headCount
         let keyValueHeads = architecture.keyValueHeadCount
         let headDimension = architecture.headDimension
-        let tokens = positions.count
         guard cache.shape.layerCount > index,
             cache.shape.keyValueHeadCount == keyValueHeads,
             cache.shape.headDimension == headDimension
@@ -63,6 +61,23 @@ public struct TransformerLayer: Sendable {
                 ])
         }
 
+        let attention = try attentionHalf(
+            hidden: hidden, positions: positions, cache: cache, scratch: scratch)
+        let output = try feedForwardHalf(afterAttention: attention.output, scratch: scratch)
+        // Given last, as it always was, so the arena hands buffers back in the same order.
+        if let normalised = attention.normalised { scratch?.give(normalised) }
+        return output
+    }
+
+    /// The attention sub-block and its residual add. `normalised` is the pre-norm buffer, returned for the
+    /// caller to give back once the whole block is done.
+    private func attentionHalf(
+        hidden: TensorView, positions: [Int], cache: any KeyValueCache, scratch: ScratchArena?
+    ) throws(EngineError) -> (output: MutableTensor, normalised: MutableTensor?) {
+        let heads = architecture.headCount
+        let keyValueHeads = architecture.keyValueHeadCount
+        let headDimension = architecture.headDimension
+        let tokens = positions.count
         // A pre-norm-absent block (OLMo 2, EXAONE 4) reads the residual stream
         // unnormalised. Left `nil` rather than copied so the arena is never
         // handed a buffer it did not issue.
@@ -110,7 +125,13 @@ public struct TransformerLayer: Sendable {
         let afterAttention = try add(
             hidden,
             try postNormalise(projected, gain: names.attentionPostNorm, scratch: scratch))
+        return (afterAttention, normalised)
+    }
 
+    /// The feed-forward sub-block and its residual add; gives `afterAttention` back once it is summed.
+    private func feedForwardHalf(
+        afterAttention: MutableTensor, scratch: ScratchArena?
+    ) throws(EngineError) -> MutableTensor {
         var normalisedAgain: MutableTensor?
         if let gain = names.feedForwardNorm {
             normalisedAgain = try normalise(
@@ -146,7 +167,6 @@ public struct TransformerLayer: Sendable {
             try afterAttention.view(),
             try postNormalise(down, gain: names.feedForwardPostNorm, scratch: scratch))
         scratch?.give(afterAttention)
-        if let normalised { scratch?.give(normalised) }
         return output
     }
 

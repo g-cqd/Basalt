@@ -135,70 +135,9 @@ extension RotaryScaling {
                 }
                 self = .linear(factor: factor)
             case "llama3":
-                guard let factor, factor > 0 else {
-                    throw EngineError.unsupportedArchitecture(
-                        feature: "llama3 RoPE scaling", detail: "no positive scaling factor")
-                }
-                let low = metadata["rope_scaling.low_freq_factor"]?.floatValue
-                let high = metadata["rope_scaling.high_freq_factor"]?.floatValue
-                let trained = metadata.first(of: [
-                    "rope_scaling.original_max_position_embeddings",
-                    key("rope.scaling.original_context_length")
-                ])?
-                .intValue
-                guard let low, let high, let trained, high > low, low > 0, trained > 0 else {
-                    let read = "low \(String(describing: low)), high \(String(describing: high))"
-                    throw EngineError.unsupportedArchitecture(
-                        feature: "llama3 RoPE scaling",
-                        detail:
-                            "needs low_freq_factor, high_freq_factor and "
-                            + "original_max_position_embeddings with high > low > 0; read "
-                            + read + ", trained context \(String(describing: trained))")
-                }
-                self = .llama3(
-                    factor: factor, lowFrequencyFactor: low, highFrequencyFactor: high,
-                    originalContextLength: trained)
+                self = try Self.llama3(metadata: metadata, family: family, factor: factor)
             case "yarn":
-                guard let factor, factor > 0 else {
-                    throw EngineError.unsupportedArchitecture(
-                        feature: "yarn RoPE scaling", detail: "no positive scaling factor")
-                }
-                let trained = metadata.first(of: [
-                    "rope_scaling.original_max_position_embeddings",
-                    key("rope.scaling.original_context_length")
-                ])?
-                .intValue
-                guard let trained, trained > 0 else {
-                    throw EngineError.unsupportedArchitecture(
-                        feature: "yarn RoPE scaling",
-                        detail:
-                            "needs original_max_position_embeddings: the ramp is expressed in "
-                            + "rotations inside the *trained* window, and there is no honest default "
-                            + "for how long that window was")
-                }
-                // Unlike llama3's low/high frequency factors, these have published defaults (32, 1) every reference applies when omitted — defaulting here is reading the spec, not guessing.
-                let betaFast =
-                    metadata.first(of: [
-                        "rope_scaling.beta_fast", key("rope.scaling.yarn_beta_fast")
-                    ])?
-                    .floatValue ?? 32
-                let betaSlow =
-                    metadata.first(of: [
-                        "rope_scaling.beta_slow", key("rope.scaling.yarn_beta_slow")
-                    ])?
-                    .floatValue ?? 1
-                guard betaFast > betaSlow, betaSlow > 0 else {
-                    throw EngineError.unsupportedArchitecture(
-                        feature: "yarn RoPE scaling",
-                        detail:
-                            "beta_fast \(betaFast) and beta_slow \(betaSlow) do not bracket a band; "
-                            + "the ramp needs beta_fast > beta_slow > 0")
-                }
-                self = .yarn(
-                    factor: factor, originalContextLength: trained, betaFast: betaFast,
-                    betaSlow: betaSlow,
-                    attentionFactor: Self.attentionRoot(
-                        metadata: metadata, key: key, factor: factor))
+                self = try Self.yarn(metadata: metadata, family: family, factor: factor)
             case let other? where Self.unimplementedSchemes.contains(other):
                 throw EngineError.unsupportedArchitecture(
                     feature: "\(other) RoPE scaling",
@@ -240,4 +179,83 @@ extension RotaryScaling {
     public static let refusableFeatures: [String] =
         ["RoPE scaling", "linear RoPE scaling", "llama3 RoPE scaling", "yarn RoPE scaling"]
         + unimplementedSchemes.map { "\($0) RoPE scaling" }
+}
+
+extension RotaryScaling {
+    /// Llama 3's band-limited stretch, which has no published defaults for its frequency factors.
+    private static func llama3(
+        metadata: ModelMetadata, family: String, factor: Float?
+    ) throws(EngineError) -> RotaryScaling {
+        func key(_ suffix: String) -> String { "\(family).\(suffix)" }
+        guard let factor, factor > 0 else {
+            throw EngineError.unsupportedArchitecture(
+                feature: "llama3 RoPE scaling", detail: "no positive scaling factor")
+        }
+        let low = metadata["rope_scaling.low_freq_factor"]?.floatValue
+        let high = metadata["rope_scaling.high_freq_factor"]?.floatValue
+        let trained = metadata.first(of: [
+            "rope_scaling.original_max_position_embeddings",
+            key("rope.scaling.original_context_length")
+        ])?
+        .intValue
+        guard let low, let high, let trained, high > low, low > 0, trained > 0 else {
+            let read = "low \(String(describing: low)), high \(String(describing: high))"
+            throw EngineError.unsupportedArchitecture(
+                feature: "llama3 RoPE scaling",
+                detail:
+                    "needs low_freq_factor, high_freq_factor and "
+                    + "original_max_position_embeddings with high > low > 0; read "
+                    + read + ", trained context \(String(describing: trained))")
+        }
+        return .llama3(
+            factor: factor, lowFrequencyFactor: low, highFrequencyFactor: high,
+            originalContextLength: trained)
+    }
+
+    /// YaRN's ramp, whose beta defaults are published and applied by every reference.
+    private static func yarn(
+        metadata: ModelMetadata, family: String, factor: Float?
+    ) throws(EngineError) -> RotaryScaling {
+        func key(_ suffix: String) -> String { "\(family).\(suffix)" }
+        guard let factor, factor > 0 else {
+            throw EngineError.unsupportedArchitecture(
+                feature: "yarn RoPE scaling", detail: "no positive scaling factor")
+        }
+        let trained = metadata.first(of: [
+            "rope_scaling.original_max_position_embeddings",
+            key("rope.scaling.original_context_length")
+        ])?
+        .intValue
+        guard let trained, trained > 0 else {
+            throw EngineError.unsupportedArchitecture(
+                feature: "yarn RoPE scaling",
+                detail:
+                    "needs original_max_position_embeddings: the ramp is expressed in "
+                    + "rotations inside the *trained* window, and there is no honest default "
+                    + "for how long that window was")
+        }
+        // Unlike llama3's low/high frequency factors, these have published defaults (32, 1) every reference applies when omitted — defaulting here is reading the spec, not guessing.
+        let betaFast =
+            metadata.first(of: [
+                "rope_scaling.beta_fast", key("rope.scaling.yarn_beta_fast")
+            ])?
+            .floatValue ?? 32
+        let betaSlow =
+            metadata.first(of: [
+                "rope_scaling.beta_slow", key("rope.scaling.yarn_beta_slow")
+            ])?
+            .floatValue ?? 1
+        guard betaFast > betaSlow, betaSlow > 0 else {
+            throw EngineError.unsupportedArchitecture(
+                feature: "yarn RoPE scaling",
+                detail:
+                    "beta_fast \(betaFast) and beta_slow \(betaSlow) do not bracket a band; "
+                    + "the ramp needs beta_fast > beta_slow > 0")
+        }
+        return .yarn(
+            factor: factor, originalContextLength: trained, betaFast: betaFast,
+            betaSlow: betaSlow,
+            attentionFactor: Self.attentionRoot(
+                metadata: metadata, key: key, factor: factor))
+    }
 }

@@ -68,24 +68,8 @@ extension MetalGraphBuilder {
         normalisation: GraphNode? = nil
     ) throws(EngineError) {
         let scheme = weights.quantisation
-        guard let plain = Self.gemvKernel(for: scheme) else {
-            throw EngineError.unsupportedQuantisation("no Metal GEMV reads \(scheme)")
-        }
-        var kernel = plain
-        if normalisation != nil {
-            guard let twin = plain.normalising else {
-                throw EngineError.unsupportedQuantisation(
-                    "\(plain.rawValue) has no normalising twin, so \(node.output.name) cannot "
-                        + "absorb the normalisation the plan folded into it")
-            }
-            kernel = twin
-            // Staged and twin are bit-identical; picking staged when it fits is a speed choice only, never a correctness one.
-            if inner * MemoryLayout<Float>.stride <= MetalKernel.stagedNormalisingByteLimit,
-                let staged = twin.stagedNormalising
-            {
-                kernel = staged
-            }
-        }
+        let kernel = try Self.gemvKernel(
+            for: scheme, normalising: normalisation != nil, inner: inner, product: node.output.name)
         let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
         let packing = MetalPacking.of(scheme)
         let blockSize = Swift.max(scheme.blockElementCount, 1)
@@ -106,52 +90,11 @@ extension MetalGraphBuilder {
             bindings.append(MetalGraphStep.Binding(.buffer(try upload(biases)), at: 5))
         }
         // Bound before the output is allocated, so the pool can't hand the destination the buffer this step is still reading as the residual.
-        var hasResidual: UInt32 = 0
-        if let residual {
-            let addend = try Self.foldedAddend(of: residual, product: node.output.name)
-            if let view = constants[addend] {
-                guard view.elementCount == columns else {
-                    throw EngineError.shapeMismatch(
-                        expected: [columns], actual: [view.elementCount])
-                }
-                bindings.append(
-                    MetalGraphStep.Binding(
-                        .buffer(try materialise(view, named: addend)), at: 6))
-            } else {
-                bindings.append(try binding(of: addend).at(6))
-            }
-            hasResidual = 1
-        }
-        // A Metal kernel that reads an unbound buffer gets undefined data, not zero, so buffer 6 is always bound; the flag (not the binding) decides whether it's read.
-        if hasResidual == 0 { bindings.append(activationBinding.at(6)) }
-
-        // Same reason as buffer 6: a normalisation with no gain binds the activation there instead, and it's at least as long as the row `rms_gain` might load from.
-        var hasGain: UInt32 = 0
-        var epsilon: Float = 0
-        if let normalisation {
-            guard let value = normalisation.attributes.epsilon else {
-                throw refusal(
-                    "rmsNorm \(normalisation.output.name) has no epsilon. 1e-5 and 1e-6 give "
-                        + "visibly different logits, so it is never defaulted")
-            }
-            epsilon = value
-            var gain = activationBinding.at(MetalKernel.gemvGainBufferIndex)
-            if normalisation.inputs.count == 2 {
-                guard let view = constants[normalisation.inputs[1]] else {
-                    throw refusal(
-                        "rmsNorm \(normalisation.output.name): the gain must be a constant")
-                }
-                guard view.elementCount == inner else {
-                    throw EngineError.shapeMismatch(
-                        expected: [inner], actual: [view.elementCount])
-                }
-                gain = MetalGraphStep.Binding(
-                    .buffer(try materialise(view, named: normalisation.inputs[1])),
-                    at: MetalKernel.gemvGainBufferIndex)
-                hasGain = 1
-            }
-            bindings.append(gain)
-        }
+        let addend = try residualBinding(
+            residual, product: node.output.name, columns: columns, fallback: activationBinding)
+        bindings.append(addend.binding)
+        let gain = try gainBinding(normalisation, inner: inner, fallback: activationBinding)
+        if let binding = gain.binding { bindings.append(binding) }
 
         let written = residual?.output ?? node.output
         let destination = try activation(written)
@@ -166,7 +109,8 @@ extension MetalGraphBuilder {
                         unitsPerRow: UInt32(packing?.unitCount(forElements: inner) ?? inner),
                         groupSize: UInt32(blockSize),
                         groupsPerRow: UInt32(inner / blockSize),
-                        hasResidual: hasResidual, hasGain: hasGain, epsilon: epsilon)),
+                        hasResidual: addend.isRead ? 1 : 0, hasGain: gain.isRead ? 1 : 0,
+                        epsilon: gain.epsilon)),
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: kernel.rowsPerThreadgroup),
@@ -175,6 +119,71 @@ extension MetalGraphBuilder {
                 writes: [.buffer(destination)],
                 scratch: kernel.stagesItsActivation
                     ? .fixed(inner * MemoryLayout<Float>.stride) : .none))
+    }
+
+    /// The plain GEMV for `scheme`, or its normalising twin when the plan folded a normalisation into the
+    /// projection. Staged and twin are bit-identical; picking staged when it fits is a speed choice only, never a
+    /// correctness one.
+    private static func gemvKernel(
+        for scheme: QuantisationScheme, normalising: Bool, inner: Int, product: String
+    ) throws(EngineError) -> MetalKernel {
+        guard let plain = gemvKernel(for: scheme) else {
+            throw EngineError.unsupportedQuantisation("no Metal GEMV reads \(scheme)")
+        }
+        guard normalising else { return plain }
+        guard let twin = plain.normalising else {
+            throw EngineError.unsupportedQuantisation(
+                "\(plain.rawValue) has no normalising twin, so \(product) cannot "
+                    + "absorb the normalisation the plan folded into it")
+        }
+        if inner * MemoryLayout<Float>.stride <= MetalKernel.stagedNormalisingByteLimit,
+            let staged = twin.stagedNormalising
+        {
+            return staged
+        }
+        return twin
+    }
+
+    /// Buffer 6. A Metal kernel that reads an unbound buffer gets undefined data, not zero, so it is always bound;
+    /// the flag, not the binding, decides whether it is read.
+    private mutating func residualBinding(
+        _ residual: GraphNode?, product: String, columns: Int, fallback: MetalGraphStep.Binding
+    ) throws(EngineError) -> (binding: MetalGraphStep.Binding, isRead: Bool) {
+        guard let residual else { return (fallback.at(6), false) }
+        let addend = try Self.foldedAddend(of: residual, product: product)
+        guard let view = constants[addend] else {
+            return (try binding(of: addend).at(6), true)
+        }
+        guard view.elementCount == columns else {
+            throw EngineError.shapeMismatch(expected: [columns], actual: [view.elementCount])
+        }
+        return (MetalGraphStep.Binding(.buffer(try materialise(view, named: addend)), at: 6), true)
+    }
+
+    /// The folded normalisation's gain. A normalisation with no gain binds the activation there instead, for the
+    /// same reason as buffer 6, and it's at least as long as the row `rms_gain` might load from.
+    private mutating func gainBinding(
+        _ normalisation: GraphNode?, inner: Int, fallback: MetalGraphStep.Binding
+    ) throws(EngineError) -> (binding: MetalGraphStep.Binding?, isRead: Bool, epsilon: Float) {
+        guard let normalisation else { return (nil, false, 0) }
+        guard let epsilon = normalisation.attributes.epsilon else {
+            throw refusal(
+                "rmsNorm \(normalisation.output.name) has no epsilon. 1e-5 and 1e-6 give "
+                    + "visibly different logits, so it is never defaulted")
+        }
+        guard normalisation.inputs.count == 2 else {
+            return (fallback.at(MetalKernel.gemvGainBufferIndex), false, epsilon)
+        }
+        guard let view = constants[normalisation.inputs[1]] else {
+            throw refusal("rmsNorm \(normalisation.output.name): the gain must be a constant")
+        }
+        guard view.elementCount == inner else {
+            throw EngineError.shapeMismatch(expected: [inner], actual: [view.elementCount])
+        }
+        let gain = MetalGraphStep.Binding(
+            .buffer(try materialise(view, named: normalisation.inputs[1])),
+            at: MetalKernel.gemvGainBufferIndex)
+        return (gain, true, epsilon)
     }
 
     private static func foldedAddend(

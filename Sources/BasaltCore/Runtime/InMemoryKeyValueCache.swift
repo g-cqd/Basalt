@@ -131,30 +131,25 @@ public final class InMemoryKeyValueCache: KeyValueCache {
                     requested: resident + tokenCount, capacity: shape.capacity)
             }
             let startSlot = storage.nextSlot[layer]
+            let span = KeyValueRingSpan(layer: layer, start: startSlot, count: tokenCount)
             switch (storage.keys.dataType, quantised) {
                 case (.int8, .some(let codec)):
                     codec.scatter(
                         keyValues, plane: .keys, into: &storage.keys,
-                        scales: &storage.keyScales, layer: layer, tokenCount: tokenCount,
-                        startSlot: startSlot)
+                        scales: &storage.keyScales, span: span)
                     codec.scatter(
                         valueValues, plane: .values, into: &storage.values,
-                        scales: &storage.valueScales, layer: layer, tokenCount: tokenCount,
-                        startSlot: startSlot)
+                        scales: &storage.valueScales, span: span)
                 case (.float32, _):
                     scatter(
-                        keyValues, as: Float.self, plane: .keys, into: &storage.keys,
-                        layer: layer, tokenCount: tokenCount, startSlot: startSlot)
+                        keyValues, as: Float.self, plane: .keys, into: &storage.keys, span: span)
                     scatter(
-                        valueValues, as: Float.self, plane: .values, into: &storage.values,
-                        layer: layer, tokenCount: tokenCount, startSlot: startSlot)
+                        valueValues, as: Float.self, plane: .values, into: &storage.values, span: span)
                 default:
                     scatter(
-                        keyValues, as: Float16.self, plane: .keys, into: &storage.keys,
-                        layer: layer, tokenCount: tokenCount, startSlot: startSlot)
+                        keyValues, as: Float16.self, plane: .keys, into: &storage.keys, span: span)
                     scatter(
-                        valueValues, as: Float16.self, plane: .values, into: &storage.values,
-                        layer: layer, tokenCount: tokenCount, startSlot: startSlot)
+                        valueValues, as: Float16.self, plane: .values, into: &storage.values, span: span)
             }
             storage.nextSlot[layer] = (startSlot + tokenCount) % shape.capacity
             let total = resident + tokenCount
@@ -167,8 +162,9 @@ public final class InMemoryKeyValueCache: KeyValueCache {
 
     private func scatter<Element: BinaryFloatingPoint>(
         _ source: [Float], as: Element.Type, plane: KeyValuePlane,
-        into tensor: inout MutableTensor, layer: Int, tokenCount: Int, startSlot: Int
+        into tensor: inout MutableTensor, span: KeyValueRingSpan
     ) {
+        let (layer, tokenCount, startSlot) = (span.layer, span.count, span.start)
         let heads = shape.keyValueHeadCount
         let dimension = shape.headDimension
         let capacity = shape.capacity
@@ -209,22 +205,19 @@ public final class InMemoryKeyValueCache: KeyValueCache {
         guard resident > 0 else { return }
         state.withLock { storage in
             let start = (storage.nextSlot[layer] + shape.capacity - resident) % shape.capacity
+            let window = KeyValueRingWindow(layer: layer, head: head, start: start, length: resident)
             let source = plane == .keys ? storage.keys : storage.values
             switch (source.dataType, quantised) {
                 case (.int8, .some(let codec)):
                     codec.gather(
                         source,
                         scales: plane == .keys ? storage.keyScales : storage.valueScales,
-                        plane: plane, layer: layer, head: head, start: start, length: resident,
-                        into: &destination)
+                        plane: plane, window: window, into: &destination)
                 case (.float32, _):
-                    gather(
-                        source, as: Float.self, plane: plane, layer: layer, head: head,
-                        start: start, length: resident, into: &destination)
+                    gather(source, as: Float.self, plane: plane, window: window, into: &destination)
                 default:
                     gather(
-                        source, as: Float16.self, plane: plane, layer: layer, head: head,
-                        start: start, length: resident, into: &destination)
+                        source, as: Float16.self, plane: plane, window: window, into: &destination)
             }
         }
     }
@@ -232,8 +225,9 @@ public final class InMemoryKeyValueCache: KeyValueCache {
     /// Two contiguous runs, not a per-element modulo+switch: the previous form did that 9.2 million times per token (795 positions × 3 kv heads), for addresses that were consecutive all along.
     private func gather<Element: BinaryFloatingPoint>(
         _ tensor: MutableTensor, as: Element.Type, plane: KeyValuePlane,
-        layer: Int, head: Int, start: Int, length: Int, into destination: inout MutableTensor
+        window: KeyValueRingWindow, into destination: inout MutableTensor
     ) {
+        let (layer, head, start, length) = (window.layer, window.head, window.start, window.length)
         let heads = shape.keyValueHeadCount
         let dimension = shape.headDimension
         let capacity = shape.capacity

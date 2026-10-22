@@ -273,7 +273,8 @@ struct DecodeGraphTests {
         var sine = MutableTensor(dataType: .float32, shape: shape)
         DecodeGraphBuilder.RotaryTables.fill(
             cosine: &cosine, sine: &sine, positions: positions, heads: heads,
-            headDimension: headDimension, pairing: pairing, inverseFrequencies: frequencies)
+            schedule: DecodeGraphBuilder.RotaryTables.Schedule(
+                headDimension: headDimension, pairing: pairing, inverseFrequencies: frequencies))
 
         let cosines = try cosine.toFloat32Array()
         let sines = try sine.toFloat32Array()

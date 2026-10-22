@@ -3,9 +3,11 @@ import Metal
 
 extension MetalGraphBuilder {
     mutating func emitFlash(
-        _ node: GraphNode, queries: MetalGraphStep.Binding, heads: Int, headDimension: Int,
-        tokens: Int, keyValueHeads: Int, layer: Int, scale: Float
+        _ node: GraphNode, queries: MetalGraphStep.Binding, geometry: MetalAttentionGeometry
     ) throws(EngineError) -> Bool {
+        let tokens = geometry.tokens
+        let heads = geometry.heads
+        let headDimension = geometry.headDimension
         guard tokens > 1 else { return false }
         // Sized for fp32 (the widest cache element): layout is fixed per region at compile time, but the cache type is chosen per call.
         let layout = FlashAttentionLayout(
@@ -17,10 +19,7 @@ extension MetalGraphBuilder {
         }
 
         let output = try activation(node.output)
-        let parameters = AttentionParams(
-            headCount: UInt32(heads), keyValueHeadCount: UInt32(keyValueHeads),
-            headDimension: UInt32(headDimension), length: 0, tokenCount: UInt32(tokens),
-            capacity: 0, start: 0, layer: UInt32(layer), scale: scale)
+        let parameters = geometry.parameters
         steps.append(
             MetalGraphStep(
                 kernel: .attentionFlash(headDimension: headDimension),
@@ -34,7 +33,7 @@ extension MetalGraphBuilder {
                     width: tokens.dividedRoundingUp(by: FlashAttentionLayout.queryTile),
                     height: heads, depth: 1),
                 writes: [.buffer(output)], scratch: .flash(headDimension: headDimension),
-                layer: layer))
+                layer: geometry.layer))
         return true
     }
 }

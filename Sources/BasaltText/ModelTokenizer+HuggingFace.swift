@@ -113,18 +113,24 @@ extension ModelTokenizer {
         return bound
     }
 
+    /// The four special tokens `tokenizer_config.json` names, resolved to identifiers.
+    struct DeclaredIdentifiers {
+        let beginOfSequence: Int?
+        let endOfSequence: Int?
+        let padding: Int?
+        let unknown: Int?
+    }
+
     static func declaredIdentifiers(
         settings: Config, encoder: any Tokenizers.Tokenizer
-    ) throws(TokenizerError) -> (
-        beginOfSequence: Int?, endOfSequence: Int?, padding: Int?, unknown: Int?
-    ) {
+    ) throws(TokenizerError) -> DeclaredIdentifiers {
         func identifier(_ key: String) -> Int? {
             let value = settings[BinaryDistinctString(key)]
             // The field is a bare string in some exports and an object with a content field in others; both are current.
             guard let text = value.string() ?? value["content"].string() else { return nil }
             return encoder.convertTokenToId(text)
         }
-        return (
+        return DeclaredIdentifiers(
             beginOfSequence: identifier("bos_token"),
             endOfSequence: identifier("eos_token"),
             padding: identifier("pad_token"),

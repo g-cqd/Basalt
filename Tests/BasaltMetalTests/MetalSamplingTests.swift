@@ -194,7 +194,7 @@ struct MetalSamplingTests {
                 var scratch = MutableTensor(
                     dataType: .float32, shape: try TensorShape([width]))
                 try LanguageModel.gather(
-                    token: token, from: table, width: width, scale: scale, index: 0,
+                    token: token, from: table, scale: scale, index: 0,
                     into: &hidden, row: &scratch)
                 let expected = try hidden.toFloat32Array()
                 let produced = try backend.gather(row: token, from: table, scale: scale)
@@ -217,7 +217,7 @@ struct MetalSamplingTests {
             var hidden = MutableTensor(dataType: .float32, shape: try TensorShape([width, 1]))
             var scratch = MutableTensor(dataType: .float32, shape: try TensorShape([width]))
             try LanguageModel.gather(
-                token: token, from: table, width: width, scale: 1, index: 0, into: &hidden,
+                token: token, from: table, scale: 1, index: 0, into: &hidden,
                 row: &scratch)
             #expect(try backend.gather(row: token, from: table) == hidden.toFloat32Array())
         }
