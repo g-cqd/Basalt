@@ -23,3 +23,8 @@ Checkpoints read by one suite each, not yet in the manifest because their proven
 For each: find the file whose hash the suites' expectations were written against (a differently built file
 changes greedy tokens and the llama.cpp agreement tests would disagree for a reason that is not the engine),
 pin it in `Scripts/fixtures.manifest`, and fetch it.
+
+`mlx-qwen` is now present, fetched with `huggingface_hub` from `mlx-community/Qwen2.5-0.5B-Instruct-4bit`
+(278 MB of weights) and not yet in the manifest, which pins single files by SHA-256. A directory entry, with each
+file pinned, is part of this.
+
