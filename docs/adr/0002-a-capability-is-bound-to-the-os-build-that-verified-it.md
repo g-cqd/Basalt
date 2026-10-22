@@ -47,6 +47,8 @@ Machine for every "verified" entry unless stated: Apple M2 Pro, 16 GiB.
 | AMX coprocessor | `AMX_SET`/`AMX_CLR` under a SIGILL handler, once | `camx_available()` | 26B5112a: AMX suites pass | The manifest states AMX is absent after M3; not probed here, no such part available |
 | SME | `sysctl hw.optional.arm.FEAT_SME` | `SMEBackend.probe` | 26B5112a: 0, backend reports unavailable with the key | |
 | BNNS fp16 matrix multiply | `BNNSMatMul` of 2×3 | `basalt_bnns_available()` | 26B5112a: Accelerate suites pass | Deprecated in the SDK; roadmap 0002 |
+| Neural engine: `mapIOSurfacesWithRequest:cacheInference:error:` | `respondsToSelector:`, then a call on a compiled identity model | None: not adopted | 26B5112a: returns YES, mapped evaluate returns the right bytes | No measurable latency gain over six runs (ratio 0.78 to 1.18, loaded machine) |
+| Neural engine: real-time task (`beginRealTimeTask`) | Decompiled gate in `aned` | None: not adoptable | 26B5112a: `_ANEXPCServiceHelper allowRestrictedAccessFor:` reads an entitlement | Refused without the restricted-access entitlement |
 | IOReport energy and DRAM counters | `libIOReport` entry points | `CBasaltMeter` | Used by the traffic census | Private library, measurement only |
 
 ## Consequences

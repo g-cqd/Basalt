@@ -46,11 +46,14 @@ module built with testing enabled.
 ## What a split buys, measured
 
 - **Dependency resolution.** Removing `BasaltText` and its three dependencies from a copy of the manifest
-  makes `swift package resolve` report **0** external packages. The package pins **12** today
-  (adfoundation, adjson, eventsource, swift-asn1, swift-collections, swift-crypto, swift-huggingface,
-  swift-jinja, swift-syntax, swift-system, swift-transformers, yyjson), every one of them because of
-  `BasaltText`. SwiftPM resolves a dependency's whole graph whether or not the client links the product,
-  so a client that wants only `BasaltCore` and `BasaltMetal` pays for all twelve today.
+  makes `swift package resolve` report **0** external packages. The package pins **12** today, every one of
+  them because of `BasaltText`. SwiftPM resolves a dependency's whole graph whether or not the client links
+  the product, so a client that wants only `BasaltCore` and `BasaltMetal` pays for all twelve today.
+
+  Under the white paper's dependency rule, seven of the twelve need no justification: swift-asn1,
+  swift-collections, swift-crypto and swift-system (Apple), swift-syntax (swiftlang), adfoundation and adjson
+  (g-cqd). **Five are outside it**: swift-transformers, swift-jinja and swift-huggingface (Hugging Face),
+  eventsource (mattt) and yyjson (ibireme). The benefit that matters is those five, not the twelve.
 - **Private API, by checkout.** Product boundaries already keep a private framework out of a client's
   link line. A package boundary would additionally keep its source out of the client's checkout. That is
   real for compliance review and not measurable here, so it is not counted as a benefit.

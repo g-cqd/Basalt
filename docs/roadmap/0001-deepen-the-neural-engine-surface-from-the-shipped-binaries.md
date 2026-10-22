@@ -12,8 +12,12 @@ manager, a Mach-O patcher and a program cache. What exists is listed; what helps
 
 ## Candidates, each a claim to probe
 
-- `-[_ANEInMemoryModel mapIOSurfacesWithRequest:cacheInference:error:]`: whether mapping once removes
-  per-evaluate cost from the 89 µs dispatch.
+- `-[_ANEInMemoryModel mapIOSurfacesWithRequest:cacheInference:error:]`: **works, no measurable gain.**
+  On 26B5112a it returns YES for a compiled model and a mapped evaluate returns the right bytes. Mapped and
+  unmapped requests alternated in one loop (order flipped each iteration), best of 5 rounds of 400
+  evaluations, six process runs: the unmapped/mapped ratio was 1.09, 1.00, 0.85, 1.18, 0.78, 0.88, with
+  evaluates at 156 to 206 µs on a loaded machine. The spread is larger than any effect, so it is not
+  adopted. Reopen on a quiet machine: `Scripts/probes/ane-map-iosurfaces.m`.
 - Weight swapping without a recompile. The daemon has **no** `mapMutableWeights…` server method; its
   mechanism is `-[_ANEProgramForLoad createProgramInstanceWithWeights:modelToken:qos:…]` behind
   `-[_ANEServer loadModelNewInstance:options:modelInstParams:qos:withReply:]` — a new weight *file set*

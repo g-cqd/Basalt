@@ -67,8 +67,11 @@ better without it.
 ## Dependencies
 
 The engine's graph is what a client resolves, so it carries only what a library needs. Measurement
-tools live in `Benchmarks/Package.swift`; lint tooling resolves only under `BASALT_DEV`. Every
-dependency is pinned and named for one job in the manifest, with what was considered and rejected.
+tools live in `Benchmarks/Package.swift`; lint tooling resolves only under `BASALT_DEV`.
+
+**Dependencies from g-cqd, Aemi-Studio, Apple and swiftlang need no justification** beyond a use: they are
+the ecosystem's own and the toolchain's. Anything else is named for one job in the manifest, with what was
+considered and rejected, because a client resolves it too. Every dependency is pinned.
 
 ## Gates
 

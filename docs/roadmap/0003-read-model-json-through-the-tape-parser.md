@@ -22,9 +22,11 @@ machine at load 47 to 76 (so an upper bound):
 | 3,000 | 353 KB | 51.3 ms |
 | 10,000 | 1,185 KB | 164.5 ms |
 
-A 70B 4-bit MLX model has about 2,000 tensors: roughly 35 ms of a load that takes seconds. Adopting the tape
-in `BasaltFormats` would also make the ADJSON graph a dependency of every client of the format loaders,
-against ADR-0003's zero external packages for a client that does not read text.
+A 70B 4-bit MLX model has about 2,000 tensors: roughly 35 ms of a load that takes seconds.
+
+**The first version of this entry also argued that the tape would make ADJSON a dependency of every format
+client.** ADJSON is g-cqd's, and the white paper's dependency rule makes that no cost, so the argument is
+withdrawn. The measurement stands alone: there is no time to save at these sizes.
 
 Reopen if a header past 10,000 tensors becomes common, or if `BasaltFormats` gains a reader of a file in the
-tens of megabytes.
+tens of megabytes. At that point adopting the tape in `BasaltFormats` is free of any dependency objection.
