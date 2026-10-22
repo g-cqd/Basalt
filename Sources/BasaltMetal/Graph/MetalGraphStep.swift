@@ -8,13 +8,6 @@ struct MetalGraphStep: Sendable {
         /// `attention_split2_f16` or `attention_split2_f32`; head dimension must stay part of `Equatable` since it selects a distinct pipeline (the register-allocated accumulator's trip count is compile-time).
         case attentionSplit(headDimension: Int)
         case attentionFlash(headDimension: Int)
-
-        var isSplitReduction: Bool {
-            switch self {
-                case .attentionSplit: true
-                default: false
-            }
-        }
     }
 
     enum Source: Sendable, Hashable {

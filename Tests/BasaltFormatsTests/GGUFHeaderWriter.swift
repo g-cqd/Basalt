@@ -95,13 +95,6 @@ struct GGUFHeaderWriter {
         return Pair(key: key, type: 9, payload: payload)
     }
 
-    static func stringArray(_ key: String, _ values: [String]) -> Pair {
-        var elements = Data()
-        for value in values { elements.append(lengthPrefixed(value)) }
-        return array(
-            key, elementType: 8, count: UInt64(values.count), elements: elements)
-    }
-
     // MARK: - Assembly
 
     /// The whole file.

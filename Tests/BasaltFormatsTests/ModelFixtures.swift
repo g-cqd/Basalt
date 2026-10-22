@@ -41,10 +41,20 @@ enum ModelFixtures {
         }
     }
 
-    /// Skips the calling test unless `url` exists.
+    /// Skips the calling test unless `url` exists. A missing checkpoint cancels the test, naming the file, so a
+    /// machine without the downloads runs green on everything else instead of red on what it cannot check.
     static func require(_ url: URL, _ comment: Comment) throws -> URL {
-        try #require(
-            FileManager.default.fileExists(atPath: url.path) ? url : nil,
-            "fixture missing: \(url.path) — \(comment.description)")
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            try Test.cancel("fixture missing: \(url.path) — \(comment.description)")
+        }
+        return url
+    }
+
+    /// Skips the calling test unless an MLX checkpoint is in the Hugging Face cache.
+    static func requireMLX(_ comment: Comment) throws -> URL {
+        guard let directory = mlxDirectory else {
+            try Test.cancel("fixture missing: an MLX checkpoint in the Hugging Face cache — \(comment.description)")
+        }
+        return directory
     }
 }

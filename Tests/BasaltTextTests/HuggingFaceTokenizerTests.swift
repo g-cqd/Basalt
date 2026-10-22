@@ -11,7 +11,7 @@ struct HuggingFaceTokenizerTests {
     // MARK: - The MLX path, end to end
 
     @Test func `an MLX export's tokenizer is built from the files beside its weights`() throws {
-        let directory = try #require(ModelFixtures.mlxDirectory, "fixture missing: MLX Llama 3.2")
+        let directory = try ModelFixtures.requireMLX("fixture missing: MLX Llama 3.2")
         let weights = try MLXFormat.load(at: directory)
         // Loading the model and asking it for its tokenizer must reach the same
         // place as naming the directory, or the reference is decorative.

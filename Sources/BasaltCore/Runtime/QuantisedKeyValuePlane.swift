@@ -17,10 +17,6 @@ struct QuantisedKeyValuePlane: Sendable {
         self.groupsPerHead = shape.headDimension / Swift.max(shape.storage.blockElementCount, 1)
     }
 
-    var scaleElementCount: Int {
-        groupsPerHead * shape.capacity * shape.keyValueHeadCount * shape.layerCount
-    }
-
     /// Innermost first, mirroring `plane`'s own layout.
     func scaleShape(_ plane: KeyValuePlane) throws(EngineError) -> TensorShape {
         let outer = [shape.keyValueHeadCount, shape.layerCount]

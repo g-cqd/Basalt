@@ -136,8 +136,7 @@ struct RoundTripTests {
     // MARK: - Helpers
 
     static func llama32() throws -> ModelTokenizer {
-        let directory = try #require(
-            ModelFixtures.mlxDirectory, "fixture missing: mlx-community/Llama-3.2-3B-Instruct-4bit")
+        let directory = try ModelFixtures.requireMLX("fixture missing: mlx-community/Llama-3.2-3B-Instruct-4bit")
         return try ModelTokenizer(huggingFaceDirectory: directory)
     }
 
@@ -157,7 +156,9 @@ struct RoundTripTests {
         if ModelFixtures.mlxDirectory != nil {
             tokenizers.append(try llama32())
         }
-        try #require(!tokenizers.isEmpty, "no fixtures present; run the fixture download")
+        guard !tokenizers.isEmpty else {
+            try Test.cancel("fixture missing: no tokenizer checkpoint present; run the fixture download")
+        }
         return tokenizers
     }
 }

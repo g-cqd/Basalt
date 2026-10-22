@@ -7,8 +7,7 @@ import Testing
 @Suite("MLX tokenizer settings")
 struct MLXTokenizerConfigurationTests {
     @Test func `a loaded MLX model states its chat template under GGUF's own key`() throws {
-        let directory = try #require(
-            ModelFixtures.mlxDirectory, "fixture missing: MLX Llama 3.2")
+        let directory = try ModelFixtures.requireMLX("fixture missing: MLX Llama 3.2")
         let weights = try MLXFormat.load(at: directory)
         let template = try #require(
             weights.metadata[MLXTokenizerConfiguration.Key.chatTemplate]?.stringValue)
@@ -20,8 +19,7 @@ struct MLXTokenizerConfigurationTests {
     }
 
     @Test func `the special tokens are lifted as the text they are, not as ids`() throws {
-        let directory = try #require(
-            ModelFixtures.mlxDirectory, "fixture missing: MLX Llama 3.2")
+        let directory = try ModelFixtures.requireMLX("fixture missing: MLX Llama 3.2")
         let metadata = try MLXFormat.load(at: directory).metadata
 
         #expect(

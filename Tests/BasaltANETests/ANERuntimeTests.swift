@@ -192,14 +192,17 @@ struct ANERuntimeTests {
     @Test(.enabled(if: ANERuntime.isAvailable))
     func `a program the compiler rejects fails with the phase and the reason`() throws {
         // Hand-written rather than lowered, because the lowering refuses this
-        // shape before it can be emitted — which is the point of the lowering.
+        // program before it can be emitted — which is the point of the lowering.
+        // An operation no compiler defines, rather than an fp32 edge: the fp32
+        // identity this test used to send is rejected on 26A5388g and compiles on
+        // 26B5112a, so it measured the OS, not the error path.
         let broken = MILProgram(
             text: """
                 program(1.3)
                 [buildInfo = dict<string, string>({{"coremltools-version", "9.0"}})]
                 {
-                  func main<ios18>(tensor<fp32, [1, 8, 1, 4]> x) {
-                    tensor<fp32, [1, 8, 1, 4]> y = identity(x=x)[name=string("y")];
+                  func main<ios18>(tensor<fp16, [1, 8, 1, 4]> x) {
+                    tensor<fp16, [1, 8, 1, 4]> y = no_such_operation(x=x)[name=string("y")];
                   } -> (y);
                 }
 

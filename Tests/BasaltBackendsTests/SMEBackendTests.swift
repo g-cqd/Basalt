@@ -1,4 +1,5 @@
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltBackends
@@ -21,15 +22,18 @@ struct SMEBackendTests {
         #expect(reason.contains(HardwareProbe.machineModel))
     }
 
-    @Test func `the sysctl probe agrees with the system on a flag that does exist`() {
+    @Test func `the sysctl probe agrees with the system on a flag that does exist`() throws {
         // Guards against a probe that returns nil for everything and so would
-        // report every feature absent regardless of the hardware.
-        #expect(HardwareProbe.integer("hw.physicalcpu") == 8)
-        #expect(HardwareProbe.performanceCoreCount == 4)
-        #expect(HardwareProbe.efficiencyCoreCount == 4)
-        #expect(HardwareProbe.cpuBrand == "Apple M1")
+        // report every feature absent regardless of the hardware. Compared with
+        // what Foundation reads by another route rather than with one machine's
+        // numbers: the suite first ran on an M1 and asserted 8 cores and 16 GiB,
+        // which failed on every other Mac without the probe being wrong.
+        let cores = try #require(HardwareProbe.integer("hw.physicalcpu"))
+        #expect(cores == ProcessInfo.processInfo.processorCount)
+        #expect(HardwareProbe.performanceCoreCount + HardwareProbe.efficiencyCoreCount == cores)
+        #expect(HardwareProbe.cpuBrand.hasPrefix("Apple M"))
         #expect(HardwareProbe.integer("hw.optional.arm.definitely_not_a_feature") == nil)
-        #expect(HardwareProbe.physicalMemoryBytes == 16 * 1024 * 1024 * 1024)
+        #expect(HardwareProbe.physicalMemoryBytes == Int(ProcessInfo.processInfo.physicalMemory))
     }
 
     @Test func `discovery drops it and reports why, without the dispatcher knowing it`() {

@@ -83,7 +83,7 @@ struct EndToEndTests {
     }
 
     @Test func `an MLX block runs forward through the same code path`() throws {
-        let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let directory = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         let weights = try loader().load(at: directory)
         // Layer 0 of a 3B model at 3072 wide: one token, because the oracle is
         // two orders below the machine's ceiling and this is a correctness
@@ -160,7 +160,7 @@ struct EndToEndTests {
         #expect(ggufNames.query == "blk.0.attn_q.weight")
         #expect(ggufNames.all.allSatisfy { gguf.contains($0) })
 
-        let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let directory = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         let mlx = try loader().load(at: directory)
         let mlxNames = try LayerTensorNames(layer: 0, in: mlx)
         #expect(mlxNames.query == "model.layers.0.self_attn.q_proj.weight")

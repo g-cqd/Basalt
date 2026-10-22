@@ -83,7 +83,7 @@ struct GenerationTests {
         // it the model ran on the unstretched series — fluent, and with the
         // wrong sense of distance past 8192 positions and a subtly wrong one
         // before. It is also tied, and says so, unlike the GGUF fixture.
-        let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let directory = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         let weights = try ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
             .load(at: directory)
         #expect(weights.architecture.tiesWordEmbeddings)

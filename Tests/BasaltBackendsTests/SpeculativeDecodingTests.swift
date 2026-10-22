@@ -211,7 +211,7 @@ struct SpeculativeDecodingTests {
         // to it. Caught where the pair is formed, because the alternative is an
         // acceptance rate that collapses for reasons no counter explains.
         let target = try model("Q8_0")
-        let mismatched = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let mismatched = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         let other = try LanguageModel(
             weights: try ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
                 .load(at: mismatched),

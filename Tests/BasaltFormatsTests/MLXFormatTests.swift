@@ -9,7 +9,7 @@ struct MLXFormatTests {
     // MARK: - Against a real MLX export
 
     @Test func `a 4-bit MLX export loads with the architecture its config states`() throws {
-        let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let directory = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         #expect(MLXFormat.canLoad(at: directory))
 
         let sut = try MLXFormat.load(at: directory)
@@ -32,7 +32,7 @@ struct MLXFormatTests {
         // Invisible in every shape and audible in the output: a model loaded
         // with the wrong pairing is fluent and ignores word order. It is
         // carried per format rather than inferred because neither file says.
-        let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let directory = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         let sut = try MLXFormat.load(at: directory)
         #expect(sut.architecture.ropePairing == .halved)
 
@@ -48,7 +48,7 @@ struct MLXFormatTests {
         // for that purpose. MLX gets there with four bits plus one fp16 scale
         // and one fp16 bias per 64 weights; GGUF's Q4_0 with four bits plus one
         // fp16 scale per 32.
-        let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let directory = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         let sut = try MLXFormat.load(at: directory)
         let descriptor = try sut.descriptor(of: "model.layers.0.mlp.down_proj.weight")
         let scheme = descriptor.quantisation
@@ -62,7 +62,7 @@ struct MLXFormatTests {
         // weights share a uint32. The runtime needs 8192 in-features and
         // innermost-first, and the conversion happens here so no kernel has to
         // know that MLX packs.
-        let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let directory = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         let sut = try MLXFormat.load(at: directory)
         let descriptor = try sut.descriptor(of: "model.layers.0.mlp.down_proj.weight")
         #expect(descriptor.shape.dimensions == [8192, 3072])
@@ -74,7 +74,7 @@ struct MLXFormatTests {
     @Test func `scale and bias planes are attached to their weight, not listed beside it`() throws {
         // Surfacing them as tensors would let a caller apply a scale twice, and
         // would make the tensor count disagree with the model's parameter count.
-        let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let directory = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         let sut = try MLXFormat.load(at: directory)
         #expect(!sut.contains("model.layers.0.mlp.down_proj.scales"))
         #expect(!sut.contains("model.layers.0.mlp.down_proj.biases"))
@@ -86,7 +86,7 @@ struct MLXFormatTests {
     }
 
     @Test func `an unquantised tensor keeps its own dtype and has no planes`() throws {
-        let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let directory = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         let sut = try MLXFormat.load(at: directory)
         let norm = try sut.descriptor(of: "model.layers.0.input_layernorm.weight")
         #expect(norm.quantisation == .none(.float16))
@@ -100,7 +100,7 @@ struct MLXFormatTests {
         // values; a wrong plane offset decodes to NaN or to zero. Both are
         // caught by looking at the distribution, which is the only external
         // check available without an MLX runtime to compare against.
-        let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let directory = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         let sut = try MLXFormat.load(at: directory)
         let view = try sut.view(of: "model.layers.0.self_attn.q_proj.weight").rows(0 ..< 8)
 
@@ -125,7 +125,7 @@ struct MLXFormatTests {
         // The path a sparsely activated model reads its active subset through,
         // on the packing where it is hardest: the scale planes have to slice by
         // the same rows as the weights.
-        let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let directory = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         let sut = try MLXFormat.load(at: directory)
         let view = try sut.view(of: "model.layers.0.self_attn.k_proj.weight").rows(0 ..< 16)
 
@@ -144,7 +144,7 @@ struct MLXFormatTests {
     }
 
     @Test func `a dense checkpoint reports no routing, and says so as absence`() throws {
-        let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let directory = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         let sut = try MLXFormat.load(at: directory)
         #expect(sut.architecture.sparsity == nil)
     }
@@ -153,7 +153,7 @@ struct MLXFormatTests {
         // `rope_scaling` describes Llama 3's frequency stretching, which this
         // phase does not implement. Dropping it at the boundary would make the
         // layer that does implement it reopen the file.
-        let directory = try #require(ModelFixtures.mlxDirectory, "no MLX model in the HF cache")
+        let directory = try ModelFixtures.requireMLX("no MLX model in the HF cache")
         let sut = try MLXFormat.load(at: directory)
         #expect(sut.metadata["rope_scaling"] != nil)
         #expect(sut.metadata["quantization"] != nil)
