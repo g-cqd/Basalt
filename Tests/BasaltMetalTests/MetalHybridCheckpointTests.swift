@@ -60,8 +60,8 @@ struct MetalHybridCheckpointTests {
         let backend: MetalBackend
     }
 
-    private func load(_ name: String) async throws -> Pair? {
-        let url = MetalFixtures.models.appendingPathComponent(name)
+    private func load(_ name: String, at directory: URL = MetalFixtures.models) async throws -> Pair? {
+        let url = directory.appendingPathComponent(name)
         try MetalFixtures.requireCheckpoint(url)
         guard let backend = MetalFixtures.backend() else { return nil }
         let weights = try ModelLoader(formats: [GGUFFormat.self, MLXFormat.self]).load(at: url)
@@ -149,6 +149,25 @@ struct MetalHybridCheckpointTests {
             #expect(one.tokens.count == index + 1)
             #expect(eight.tokens == one.tokens, "\(name), stop at \(index)")
             #expect(eight.state == one.state, "\(name), stop at \(index): the state differs")
+        }
+    }
+
+    /// The 9B lives outside `/tmp`, and its prefill does not compile (every weight unpacked to fp16 would be 18 GB), so
+    /// its prompts run through the per-operation path and only its decode is compiled. Two scenarios, since the
+    /// per-operation oracle takes a second a token at this size.
+    @Test
+    func `the 9B continues as the per-operation path does, its prefill on the host`() async throws {
+        let home = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".models/llm")
+        guard let pair = try await load("Ornith-1.5-9B-Q4_K_M.gguf", at: home) else { return }
+        for scenario in [
+            Scenario(promptLength: 5, chunk: 16, compiled: []),
+            Scenario(promptLength: 40, chunk: 20, compiled: [])
+        ] {
+            let model = try await compiled(pair, for: scenario)
+            let expected = try await generate(
+                pair.oracle, pair, scenario: scenario, batch: 1, tokens: 10)
+            let chained = try await generate(model, pair, scenario: scenario, batch: 8, tokens: 10)
+            #expect(chained.tokens == expected.tokens, "\(scenario.testDescription)")
         }
     }
 }

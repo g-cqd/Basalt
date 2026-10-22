@@ -295,30 +295,52 @@ extension MetalGraphBuilder {
                     actual: [try elementCount(of: table)])
             }
         }
-        if let rotaryDimension = node.attributes.rotaryDimension {
-            return try emitPartialRope(
-                node, headDimension: headDimension, rotaryDimension: rotaryDimension, heads: heads,
-                tokens: tokens)
-        }
+        let rotary = try partialRotation(of: node, headDimension: headDimension)
         let bindings = [
             try binding(of: node.inputs[0]).at(0), try binding(of: node.inputs[1]).at(1),
             try binding(of: node.inputs[2]).at(2)
         ]
         let output = try activation(node.output)
         let pairs = tokens * heads * (headDimension / 2)
+        let elements = tokens * heads * headDimension
+        let payload: MetalGraphStep.Payload =
+            rotary.map {
+                .partialRope(
+                    PartialRopeParams(
+                        headDimension: UInt32(headDimension), rotaryDimension: UInt32($0),
+                        headCount: UInt32(heads), tokenCount: UInt32(tokens)))
+            }
+            ?? .rope(
+                RopeParams(
+                    headDimension: UInt32(headDimension), headCount: UInt32(heads),
+                    tokenCount: UInt32(tokens), interleaved: pairing == .interleaved ? 1 : 0))
         steps.append(
             MetalGraphStep(
-                kernel: .fixed(.rope),
+                kernel: .fixed(rotary == nil ? .rope : .partialRope),
                 bindings: bindings + [MetalGraphStep.Binding(.buffer(output), at: 3)],
-                payload: .rope(
-                    RopeParams(
-                        headDimension: UInt32(headDimension), headCount: UInt32(heads),
-                        tokenCount: UInt32(tokens),
-                        interleaved: pairing == .interleaved ? 1 : 0)),
-                payloadIndex: 4,
+                payload: payload, payloadIndex: 4,
                 threadgroups: MTLSize(
-                    width: pairs.dividedRoundingUp(by: Self.threadsPerThreadgroup), height: 1,
-                    depth: 1),
+                    width: (rotary == nil ? pairs : elements)
+                        .dividedRoundingUp(by: Self.threadsPerThreadgroup),
+                    height: 1, depth: 1),
                 writes: [.buffer(output)]))
+    }
+}
+
+extension MetalGraphBuilder {
+    /// How many leading elements of a head the rotation turns, or `nil` for the whole head. A partial rotation is
+    /// halved-pairing only, the pairing the host oracle's implements.
+    fileprivate func partialRotation(
+        of node: GraphNode, headDimension: Int
+    ) throws(EngineError) -> Int? {
+        guard let rotary = node.attributes.rotaryDimension else { return nil }
+        guard rotary > 0, rotary < headDimension, rotary % 2 == 0, node.attributes.pairing == .halved
+        else {
+            throw refusal(
+                "rope \(node.output.name): a partial rotation of \(rotary) of \(headDimension) "
+                    + "elements must be an even width under the head's, and halved-pairing; an "
+                    + "interleaved partial rotation is not implemented")
+        }
+        return rotary
     }
 }

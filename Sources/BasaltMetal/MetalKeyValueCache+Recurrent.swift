@@ -120,47 +120,41 @@ extension MetalKeyValueCache {
         }
     }
 
-    /// Both copies run under `recurrentAuthority`'s lock and, for the device side, only while no command buffer is in
-    /// flight on this cache: a region's submission blocks until the GPU is done.
-    private func copyDeviceStateToHost() {
-        guard let recurrentStore, let recurrentPlanes else { return }
-        let float = MemoryLayout<Float>.stride
-        for slot in 0 ..< recurrentPlanes.layerCount {
-            recurrentStore.withState(ofRecurrentLayer: slot) { (convolution, delta) in
-                unsafe convolution.withUnsafeMutableBytes { raw in
-                    guard let base = raw.baseAddress else { return }
-                    unsafe base.copyMemory(
-                        from: recurrentPlanes.convolution.contents()
-                            + slot * recurrentPlanes.convolutionStride * float,
-                        byteCount: recurrentPlanes.convolutionStride * float)
-                }
-                unsafe delta.withUnsafeMutableBytes { raw in
-                    guard let base = raw.baseAddress else { return }
-                    unsafe base.copyMemory(
-                        from: recurrentPlanes.delta.contents()
-                            + slot * recurrentPlanes.deltaStride * float,
-                        byteCount: recurrentPlanes.deltaStride * float)
-                }
-            }
-        }
-    }
+    private func copyDeviceStateToHost() { copyState(toDevice: false) }
 
-    private func copyHostStateToDevice() {
+    private func copyHostStateToDevice() { copyState(toDevice: true) }
+
+    /// Both directions run under `recurrentAuthority`'s lock and, for the device side, only while no command buffer is
+    /// in flight on this cache: a region's submission blocks until the GPU is done.
+    private func copyState(toDevice: Bool) {
         guard let recurrentStore, let recurrentPlanes else { return }
         let float = MemoryLayout<Float>.stride
         for slot in 0 ..< recurrentPlanes.layerCount {
+            let pairs: [(plane: any MTLBuffer, stride: Int)] = [
+                (recurrentPlanes.convolution, recurrentPlanes.convolutionStride),
+                (recurrentPlanes.delta, recurrentPlanes.deltaStride)
+            ]
             recurrentStore.withState(ofRecurrentLayer: slot) { (convolution, delta) in
-                unsafe convolution.withUnsafeBytes { raw in
-                    guard let base = raw.baseAddress else { return }
-                    unsafe (recurrentPlanes.convolution.contents()
-                        + slot * recurrentPlanes.convolutionStride * float)
-                        .copyMemory(from: base, byteCount: recurrentPlanes.convolutionStride * float)
-                }
-                unsafe delta.withUnsafeBytes { raw in
-                    guard let base = raw.baseAddress else { return }
-                    unsafe (recurrentPlanes.delta.contents()
-                        + slot * recurrentPlanes.deltaStride * float)
-                        .copyMemory(from: base, byteCount: recurrentPlanes.deltaStride * float)
+                for (index, pair) in pairs.enumerated() {
+                    let device = unsafe pair.plane.contents() + slot * pair.stride * float
+                    let byteCount = pair.stride * float
+                    if toDevice {
+                        let tensor = index == 0 ? convolution : delta
+                        unsafe tensor.withUnsafeBytes { raw in
+                            guard let base = raw.baseAddress else { return }
+                            unsafe device.copyMemory(from: base, byteCount: byteCount)
+                        }
+                    } else if index == 0 {
+                        unsafe convolution.withUnsafeMutableBytes { raw in
+                            guard let base = raw.baseAddress else { return }
+                            unsafe base.copyMemory(from: device, byteCount: byteCount)
+                        }
+                    } else {
+                        unsafe delta.withUnsafeMutableBytes { raw in
+                            guard let base = raw.baseAddress else { return }
+                            unsafe base.copyMemory(from: device, byteCount: byteCount)
+                        }
+                    }
                 }
             }
         }

@@ -1,13 +1,28 @@
 import BasaltCore
 import Metal
 
-/// The nodes of a gated delta-net block and of a gated, partially rotated attention block: which kernel each
-/// becomes, with what parameters, and which of the cache's state it declares itself to write.
+/// The nodes of a gated delta-net block and of a gated attention block: which kernel each becomes, with what
+/// parameters, and which of the cache's state it declares itself to write.
 ///
 /// A recurrent node declares `.recurrentConvolution` or `.recurrentDelta` in `writes`, as the attention node
 /// declares the cache planes, so the schedule orders two blocks' use of one state buffer exactly as it orders their
 /// use of any other.
 extension MetalGraphBuilder {
+    /// One launch: `bindings` at indices 0 upward, then the node's output at the next, its payload after that.
+    /// `state` is the recurrent buffer the kernel rewrites, listed among its writes.
+    private mutating func append(
+        _ kernel: MetalKernel, reading bindings: [MetalGraphStep.Binding], writing node: GraphNode,
+        state: MetalGraphStep.Source? = nil, payload: MetalGraphStep.Payload, over grid: MTLSize
+    ) throws(EngineError) {
+        let output = try activation(node.output)
+        steps.append(
+            MetalGraphStep(
+                kernel: .fixed(kernel),
+                bindings: bindings + [MetalGraphStep.Binding(.buffer(output), at: bindings.count)],
+                payload: payload, payloadIndex: bindings.count + 1, threadgroups: grid,
+                writes: [.buffer(output)] + (state.map { [$0] } ?? [])))
+    }
+
     /// A node's linear-attention geometry and the block it belongs to, refused by name when either is missing.
     private func recurrence(
         of node: GraphNode
@@ -26,235 +41,156 @@ extension MetalGraphBuilder {
     private mutating func requireRecurrentState(
         for node: GraphNode, geometry: LinearAttentionGeometry, slot: Int, tokens: Int
     ) throws(EngineError) {
-        guard let existing = recurrent else {
-            recurrent = MetalRecurrentRequirement(
-                layerCount: slot + 1, geometry: geometry, tokenCount: tokens)
-            return
-        }
-        guard existing.geometry == geometry, existing.tokenCount == tokens else {
+        let existing = recurrent
+        guard existing == nil || (existing?.geometry == geometry && existing?.tokenCount == tokens)
+        else {
             throw refusal(
                 "\(node.operation.rawValue) \(node.output.name) disagrees with an earlier block of "
                     + "this region about the recurrent state's shape or the chunk it consumes; one "
                     + "cache cannot serve both")
         }
         recurrent = MetalRecurrentRequirement(
-            layerCount: Swift.max(existing.layerCount, slot + 1), geometry: geometry,
+            layerCount: Swift.max(existing?.layerCount ?? 0, slot + 1), geometry: geometry,
             tokenCount: tokens)
     }
 
-    private func checkCount(
-        _ name: String, is expected: Int, of node: GraphNode
-    ) throws(EngineError) {
-        let actual = try elementCount(of: name)
-        guard actual == expected else {
-            throw EngineError.shapeMismatch(expected: [expected], actual: [actual])
-        }
-        _ = node
-    }
-
-    mutating func emitConvolution(_ node: GraphNode) throws(EngineError) {
-        guard node.inputs.count == 2 else {
-            throw refusal("convolution \(node.output.name) takes the channels and their taps")
-        }
-        let (geometry, slot) = try recurrence(of: node)
-        let channels = geometry.convolutionChannels
-        let width = geometry.convolutionWidth
-        let tokens = node.output.shape.elementCount / channels
-        guard tokens > 0, node.output.shape.elementCount == tokens * channels else {
-            throw EngineError.shapeMismatch(
-                expected: [channels], actual: [node.output.shape.leadingDimension])
-        }
-        try checkCount(node.inputs[0], is: tokens * channels, of: node)
-        guard let taps = constants[node.inputs[1]], taps.elementCount == channels * width else {
-            throw refusal(
-                "convolution \(node.output.name): the taps must be a constant of "
-                    + "\(channels) channels by \(width) taps")
-        }
-        try requireRecurrentState(for: node, geometry: geometry, slot: slot, tokens: tokens)
-        let input = try binding(of: node.inputs[0]).at(0)
-        let weights = MetalGraphStep.Binding(.buffer(try materialise(taps)), at: 1)
-        let output = try activation(node.output)
-        steps.append(
-            MetalGraphStep(
-                kernel: .fixed(.convolution),
-                bindings: [
-                    input, weights, MetalGraphStep.Binding(.recurrentConvolution, at: 2),
-                    MetalGraphStep.Binding(.buffer(output), at: 3)
-                ],
-                payload: .convolution(
-                    ConvolutionParams(
-                        channels: UInt32(channels), tokens: UInt32(tokens), width: UInt32(width),
-                        stateOffset: UInt32(slot * geometry.convolutionStateCount))),
-                payloadIndex: 4,
-                threadgroups: MTLSize(
-                    width: channels.dividedRoundingUp(by: Self.threadsPerThreadgroup), height: 1,
-                    depth: 1),
-                writes: [.buffer(output), .recurrentConvolution]))
-    }
-
-    mutating func emitL2Norm(_ node: GraphNode) throws(EngineError) {
-        guard node.inputs.count == 1 else {
-            throw refusal("l2Norm \(node.output.name) takes one operand")
-        }
-        let (geometry, _) = try recurrence(of: node)
-        guard let epsilon = node.attributes.epsilon, let queryScale = node.attributes.scale else {
-            throw refusal(
-                "l2Norm \(node.output.name) needs its epsilon and the query's scale; neither is "
-                    + "ever defaulted")
-        }
-        let channels = geometry.convolutionChannels
-        let width = 2 * geometry.keyWidth
-        let tokens = node.output.shape.elementCount / width
-        guard tokens > 0, node.output.shape.elementCount == tokens * width else {
+    /// Whole rows of `width` the node writes, refused when it writes a fraction of one, and the operands'
+    /// element counts, refused when they are not `rows` of the stated widths.
+    private func rows(
+        of node: GraphNode, width: Int, operands: [(index: Int, width: Int)] = []
+    ) throws(EngineError) -> Int {
+        let count = node.output.shape.elementCount
+        guard width > 0, count > 0, count % width == 0 else {
             throw EngineError.shapeMismatch(
                 expected: [width], actual: [node.output.shape.leadingDimension])
         }
-        try checkCount(node.inputs[0], is: tokens * channels, of: node)
+        for (index, operandWidth) in operands {
+            let actual = try elementCount(of: node.inputs[index])
+            guard actual == count / width * operandWidth else {
+                throw EngineError.shapeMismatch(
+                    expected: [count / width * operandWidth], actual: [actual])
+            }
+        }
+        return count / width
+    }
+
+    /// A one-dimensional grid of `count` items at `perGroup` to a threadgroup.
+    private func grid(_ count: Int, per perGroup: Int) -> MTLSize {
+        MTLSize(width: count.dividedRoundingUp(by: perGroup), height: 1, depth: 1)
+    }
+
+    mutating func emitConvolution(_ node: GraphNode) throws(EngineError) {
+        let (geometry, slot) = try recurrence(of: node)
+        let (channels, width) = (geometry.convolutionChannels, geometry.convolutionWidth)
+        guard node.inputs.count == 2, let taps = constants[node.inputs[1]],
+            taps.elementCount == channels * width
+        else {
+            throw refusal(
+                "convolution \(node.output.name) takes the channels and, as a constant, "
+                    + "\(channels) channels of \(width) taps")
+        }
+        let tokens = try rows(of: node, width: channels, operands: [(0, channels)])
+        try requireRecurrentState(for: node, geometry: geometry, slot: slot, tokens: tokens)
+        try append(
+            .convolution,
+            reading: [
+                try binding(of: node.inputs[0]).at(0),
+                MetalGraphStep.Binding(.buffer(try materialise(taps)), at: 1),
+                MetalGraphStep.Binding(.recurrentConvolution, at: 2)
+            ],
+            writing: node, state: .recurrentConvolution,
+            payload: .convolution(
+                ConvolutionParams(
+                    channels: UInt32(channels), tokens: UInt32(tokens), width: UInt32(width),
+                    stateOffset: UInt32(slot * geometry.convolutionStateCount))),
+            over: grid(channels, per: Self.threadsPerThreadgroup))
+    }
+
+    mutating func emitL2Norm(_ node: GraphNode) throws(EngineError) {
+        let (geometry, _) = try recurrence(of: node)
+        guard node.inputs.count == 1, let epsilon = node.attributes.epsilon,
+            let queryScale = node.attributes.scale
+        else {
+            throw refusal(
+                "l2Norm \(node.output.name) takes one operand and needs its epsilon and the "
+                    + "query's scale; neither is ever defaulted")
+        }
+        let (channels, width) = (geometry.convolutionChannels, 2 * geometry.keyWidth)
+        let tokens = try rows(of: node, width: width, operands: [(0, channels)])
         let heads = 2 * geometry.keyHeadCount
-        let input = try binding(of: node.inputs[0]).at(0)
-        let output = try activation(node.output)
-        steps.append(
-            MetalGraphStep(
-                kernel: .fixed(.l2Norm),
-                bindings: [input, MetalGraphStep.Binding(.buffer(output), at: 1)],
-                payload: .l2Norm(
-                    L2NormParams(
-                        headDimension: UInt32(geometry.keyHeadDimension), headCount: UInt32(heads),
-                        keyHeadCount: UInt32(geometry.keyHeadCount), tokens: UInt32(tokens),
-                        inputStride: UInt32(channels), outputStride: UInt32(width),
-                        epsilon: epsilon, queryScale: queryScale)),
-                payloadIndex: 2,
-                threadgroups: MTLSize(
-                    width: (tokens * heads).dividedRoundingUp(by: Self.simdgroupsPerThreadgroup),
-                    height: 1, depth: 1),
-                writes: [.buffer(output)]))
+        try append(
+            .l2Norm, reading: [try binding(of: node.inputs[0]).at(0)], writing: node,
+            payload: .l2Norm(
+                L2NormParams(
+                    headDimension: UInt32(geometry.keyHeadDimension), headCount: UInt32(heads),
+                    keyHeadCount: UInt32(geometry.keyHeadCount), tokens: UInt32(tokens),
+                    inputStride: UInt32(channels), outputStride: UInt32(width), epsilon: epsilon,
+                    queryScale: queryScale)),
+            over: grid(tokens * heads, per: Self.simdgroupsPerThreadgroup))
     }
 
     mutating func emitDeltaRule(_ node: GraphNode) throws(EngineError) {
-        guard node.inputs.count == 6 else {
-            throw refusal(
-                "deltaRule \(node.output.name) takes the normalised queries and keys, the "
-                    + "convolved channels, the write strength, the decay input, and the two "
-                    + "per-head constants")
-        }
         let (geometry, slot) = try recurrence(of: node)
-        let valueWidth = geometry.valueWidth
         let heads = geometry.valueHeadCount
-        let tokens = node.output.shape.elementCount / valueWidth
-        guard tokens > 0, node.output.shape.elementCount == tokens * valueWidth else {
-            throw EngineError.shapeMismatch(
-                expected: [valueWidth], actual: [node.output.shape.leadingDimension])
-        }
-        try checkCount(node.inputs[0], is: tokens * 2 * geometry.keyWidth, of: node)
-        try checkCount(node.inputs[1], is: tokens * geometry.convolutionChannels, of: node)
-        try checkCount(node.inputs[2], is: tokens * heads, of: node)
-        try checkCount(node.inputs[3], is: tokens * heads, of: node)
-        guard let bias = constants[node.inputs[4]], bias.elementCount == heads,
+        guard node.inputs.count == 6, let bias = constants[node.inputs[4]], bias.elementCount == heads,
             let rate = constants[node.inputs[5]], rate.elementCount == heads
         else {
             throw refusal(
-                "deltaRule \(node.output.name): the time-step bias and the decay rate must be "
-                    + "constants of one value per head")
+                "deltaRule \(node.output.name) takes the normalised queries and keys, the "
+                    + "convolved channels, the write strength, the decay input, and, as constants, "
+                    + "the time-step bias and the decay rate of one value per head")
         }
+        let tokens = try rows(
+            of: node, width: geometry.valueWidth,
+            operands: [
+                (0, 2 * geometry.keyWidth), (1, geometry.convolutionChannels), (2, heads),
+                (3, heads)
+            ])
         try requireRecurrentState(for: node, geometry: geometry, slot: slot, tokens: tokens)
-        let bindings = [
-            try binding(of: node.inputs[0]).at(0), try binding(of: node.inputs[1]).at(1),
-            try binding(of: node.inputs[2]).at(2), try binding(of: node.inputs[3]).at(3),
+        var bindings = try (0 ..< 4)
+            .map { (index) throws(EngineError) in
+                try binding(of: node.inputs[index]).at(index)
+            }
+        bindings += [
             MetalGraphStep.Binding(.buffer(try materialise(bias)), at: 4),
             MetalGraphStep.Binding(.buffer(try materialise(rate)), at: 5),
             MetalGraphStep.Binding(.recurrentDelta, at: 6)
         ]
-        let output = try activation(node.output)
-        steps.append(
-            MetalGraphStep(
-                kernel: .fixed(.deltaRule),
-                bindings: bindings + [MetalGraphStep.Binding(.buffer(output), at: 7)],
-                payload: .delta(
-                    DeltaParams(
-                        keyHeadCount: UInt32(geometry.keyHeadCount), valueHeadCount: UInt32(heads),
-                        keyHeadDimension: UInt32(geometry.keyHeadDimension),
-                        valueHeadDimension: UInt32(geometry.valueHeadDimension),
-                        tokens: UInt32(tokens),
-                        grouped: geometry.valueHeadOrder == .grouped ? 1 : 0,
-                        stateOffset: UInt32(slot * geometry.deltaStateCount),
-                        valueStride: UInt32(geometry.convolutionChannels))),
-                payloadIndex: 8,
-                threadgroups: MTLSize(
-                    width: geometry.valueHeadDimension.dividedRoundingUp(
-                        by: Self.simdgroupsPerThreadgroup),
-                    height: heads, depth: 1),
-                writes: [.buffer(output), .recurrentDelta]))
+        try append(
+            .deltaRule, reading: bindings, writing: node, state: .recurrentDelta,
+            payload: .delta(DeltaParams(geometry: geometry, slot: slot, tokens: tokens)),
+            over: MTLSize(
+                width: geometry.valueHeadDimension.dividedRoundingUp(
+                    by: Self.simdgroupsPerThreadgroup),
+                height: heads, depth: 1))
     }
 
     mutating func emitQuerySplit(_ node: GraphNode) throws(EngineError) {
-        guard node.inputs.count == 1 else {
-            throw refusal("querySplit \(node.output.name) takes one operand")
-        }
-        guard let headDimension = node.attributes.headDimension, headDimension > 0,
-            let heads = node.attributes.headCount, heads > 0,
+        guard node.inputs.count == 1, let headDimension = node.attributes.headDimension,
+            headDimension > 0, let heads = node.attributes.headCount, heads > 0,
             let part = node.attributes.part, part == 0 || part == 1
         else {
             throw refusal(
-                "querySplit \(node.output.name) needs the head count and width, and which half "
-                    + "(0 or 1) it takes")
+                "querySplit \(node.output.name) takes one operand and needs the head count and "
+                    + "width, and which half (0 or 1) it takes")
         }
-        let count = node.output.shape.elementCount
-        let width = heads * headDimension
-        guard count % width == 0 else {
-            throw refusal(
-                "querySplit \(node.output.name): \(count) elements is not whole "
-                    + "\(width)-wide rows")
-        }
-        let tokens = count / width
-        try checkCount(node.inputs[0], is: 2 * count, of: node)
-        let input = try binding(of: node.inputs[0]).at(0)
-        let output = try activation(node.output)
-        steps.append(
-            MetalGraphStep(
-                kernel: .fixed(.querySplit),
-                bindings: [input, MetalGraphStep.Binding(.buffer(output), at: 1)],
-                payload: .split(
-                    SplitParams(
-                        headDimension: UInt32(headDimension), headCount: UInt32(heads),
-                        tokens: UInt32(tokens), part: UInt32(part))),
-                payloadIndex: 2,
-                threadgroups: MTLSize(
-                    width: count.dividedRoundingUp(by: Self.threadsPerThreadgroup), height: 1,
-                    depth: 1),
-                writes: [.buffer(output)]))
+        let tokens = try rows(of: node, width: heads * headDimension)
+        try checkWholeProjection(of: node, tokens: tokens, width: 2 * heads * headDimension)
+        try append(
+            .querySplit, reading: [try binding(of: node.inputs[0]).at(0)], writing: node,
+            payload: .split(
+                SplitParams(
+                    headDimension: UInt32(headDimension), headCount: UInt32(heads),
+                    tokens: UInt32(tokens), part: UInt32(part))),
+            over: grid(node.output.shape.elementCount, per: Self.threadsPerThreadgroup))
     }
 
-    /// The rotation of the first `rotaryDimension` elements of every head; the rest of the head is copied through.
-    mutating func emitPartialRope(
-        _ node: GraphNode, headDimension: Int, rotaryDimension: Int, heads: Int, tokens: Int
+    private func checkWholeProjection(
+        of node: GraphNode, tokens: Int, width: Int
     ) throws(EngineError) {
-        guard rotaryDimension > 0, rotaryDimension < headDimension, rotaryDimension % 2 == 0,
-            node.attributes.pairing == .halved
-        else {
-            throw refusal(
-                "rope \(node.output.name): a partial rotation of \(rotaryDimension) of "
-                    + "\(headDimension) elements must be an even width, under the head's, and "
-                    + "halved-pairing; an interleaved partial rotation is not implemented")
+        let actual = try elementCount(of: node.inputs[0])
+        guard actual == tokens * width else {
+            throw EngineError.shapeMismatch(expected: [tokens * width], actual: [actual])
         }
-        let bindings = [
-            try binding(of: node.inputs[0]).at(0), try binding(of: node.inputs[1]).at(1),
-            try binding(of: node.inputs[2]).at(2)
-        ]
-        let output = try activation(node.output)
-        let count = tokens * heads * headDimension
-        steps.append(
-            MetalGraphStep(
-                kernel: .fixed(.partialRope),
-                bindings: bindings + [MetalGraphStep.Binding(.buffer(output), at: 3)],
-                payload: .partialRope(
-                    PartialRopeParams(
-                        headDimension: UInt32(headDimension),
-                        rotaryDimension: UInt32(rotaryDimension), headCount: UInt32(heads),
-                        tokenCount: UInt32(tokens))),
-                payloadIndex: 4,
-                threadgroups: MTLSize(
-                    width: count.dividedRoundingUp(by: Self.threadsPerThreadgroup), height: 1,
-                    depth: 1),
-                writes: [.buffer(output)]))
     }
 }

@@ -1,5 +1,7 @@
 // Every struct here must match its C twin in the shader headers field for field; the tests that dispatch each kernel are what say so.
 
+import BasaltCore
+
 /// unitsPerRow is computed on the host so one dispatch skeleton serves every packing.
 struct GEMVParams: Sendable {
     var columns: UInt32
@@ -153,6 +155,20 @@ struct DeltaParams: Sendable {
     var stateOffset: UInt32
     /// Floats between one token's row and the next in the convolution output.
     var valueStride: UInt32
+}
+
+extension DeltaParams {
+    /// The parameters of block `slot` over `tokens` positions, in a delta plane that holds one block's matrices after another.
+    init(geometry: LinearAttentionGeometry, slot: Int, tokens: Int) {
+        self.init(
+            keyHeadCount: UInt32(geometry.keyHeadCount),
+            valueHeadCount: UInt32(geometry.valueHeadCount),
+            keyHeadDimension: UInt32(geometry.keyHeadDimension),
+            valueHeadDimension: UInt32(geometry.valueHeadDimension), tokens: UInt32(tokens),
+            grouped: geometry.valueHeadOrder == .grouped ? 1 : 0,
+            stateOffset: UInt32(slot * geometry.deltaStateCount),
+            valueStride: UInt32(geometry.convolutionChannels))
+    }
 }
 
 struct SplitParams: Sendable {

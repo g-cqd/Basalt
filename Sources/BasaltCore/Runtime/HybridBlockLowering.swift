@@ -1,59 +1,17 @@
 import func Foundation.expf
 
-/// The blocks of a hybrid model, and the attention blocks that carry a gate or turn only part of a head, written out
-/// as `GraphNode`s. Like `TransformerBlockLowering`, deliberately not a second implementation: every term is the
-/// one `TransformerLayer` and `GatedDeltaNet` compute, in the same order, so a checkpoint whose terms this cannot
-/// express is refused, not approximated. The feed-forward half is `TransformerBlockLowering`'s own.
-struct HybridBlockLowering {
-    let index: Int
-    let names: LayerTensorNames
-    let architecture: ArchitectureMetadata
-    let attentionScale: Float
-    let attentionSoftcap: Float?
-
-    /// Whether `architecture` has any block the plain lowering cannot write: a linear-attention block, a gated
-    /// attention output, or a rotation of part of a head.
-    static func applies(to architecture: ArchitectureMetadata) -> Bool {
-        architecture.hybrid != nil || architecture.attentionOutputGate
-            || architecture.ropeDimension != architecture.headDimension
-    }
-
-    private var plain: TransformerBlockLowering {
-        TransformerBlockLowering(
-            index: index, names: names, architecture: architecture,
-            attentionScale: attentionScale, attentionSoftcap: attentionSoftcap)
-    }
-
-    private func local(_ suffix: String) -> String { "blk\(index).\(suffix)" }
-
-    func emit(
-        into builder: inout DecodeGraphBuilder, reading input: String,
-        rotary: DecodeGraphBuilder.RotaryTables, of weights: ModelWeights
-    ) throws(EngineError) -> String {
-        if let cap = attentionSoftcap {
-            throw EngineError.unsupportedArchitecture(
-                feature: "attention logit softcapping in a compiled region",
-                detail:
-                    "the checkpoint caps its attention scores at \(cap), which GraphOperation.attention has no attribute for"
-            )
-        }
-        let afterMixer: String
-        if architecture.isLinearAttention(layer: index) {
-            afterMixer = try emitLinearAttention(into: &builder, reading: input, of: weights)
-        } else {
-            afterMixer = try emitAttention(
-                into: &builder, reading: input, rotary: rotary, of: weights)
-        }
-        return try plain.emitFeedForward(into: &builder, reading: afterMixer, of: weights)
-    }
-
+/// What a hybrid model's blocks add to `TransformerBlockLowering`: the gated delta-net block, and an attention block
+/// that carries a gate on its output or turns only part of a head. Deliberately not a second lowering: every term is
+/// the one `TransformerLayer` and `GatedDeltaNet` compute, in the same order, so a checkpoint whose terms this cannot
+/// express is refused, not approximated.
+extension TransformerBlockLowering {
     // MARK: - Gated delta-net
 
     /// The widest key row the delta-rule kernel holds in registers, and the taps the convolution kernel unrolls.
     static let maximumKeyHeadDimension = 512
     static let maximumConvolutionWidth = 8
 
-    private func emitLinearAttention(
+    func emitLinearAttention(
         into builder: inout DecodeGraphBuilder, reading input: String, of weights: ModelWeights
     ) throws(EngineError) -> String {
         guard let linear = names.linearAttention, let hybrid = architecture.hybrid,
@@ -73,22 +31,23 @@ struct HybridBlockLowering {
         let epsilon = architecture.normEpsilon
         let state = GraphAttributes(recurrentSlot: slot, linearGeometry: geometry)
 
-        let normalised = try builder.emit(
-            .rmsNorm, [input, builder.constant(try weights.view(of: gain))],
-            named: local("attn_norm"), shape: [width, tokens],
-            attributes: GraphAttributes(epsilon: epsilon))
-        let mixed = try plain.project(
-            &builder, normalised, by: (linear.qkv, nil), named: local("qkv"), width: channels,
+        let normalised = try emitNorm(
+            &builder, input, gain: gain, named: local("attn_norm"), shape: [width, tokens],
             of: weights)
-        let gate = try plain.project(
-            &builder, normalised, by: (linear.gate, nil), named: local("z"), width: valueWidth,
-            of: weights)
-        let beta = try plain.project(
-            &builder, normalised, by: (linear.beta, nil), named: local("beta"), width: heads,
-            of: weights)
-        let alpha = try plain.project(
-            &builder, normalised, by: (linear.alpha, nil), named: local("alpha"), width: heads,
-            of: weights)
+        // The four projections of one normalised row: the channels to convolve, the output gate `z`, and the two
+        // per-head scalars.
+        let projections = [
+            (linear.qkv, "qkv", channels), (linear.gate, "z", valueWidth),
+            (linear.beta, "beta", heads), (linear.alpha, "alpha", heads)
+        ]
+        var projected: [String] = []
+        for (weight, name, outputWidth) in projections {
+            projected.append(
+                try project(
+                    &builder, normalised, by: (weight, nil), named: local(name),
+                    width: outputWidth, of: weights))
+        }
+        let (mixed, gate, beta, alpha) = (projected[0], projected[1], projected[2], projected[3])
 
         let convolved = try builder.emit(
             .convolution, [mixed, builder.constant(try weights.view(of: linear.convolution))],
@@ -110,21 +69,28 @@ struct HybridBlockLowering {
 
         // `rmsnorm(o) · gain · silu(z)` over each value head: an ordinary per-head normalisation, then the gate
         // every feed-forward already has, so neither needs a node of its own.
-        let normalisedHeads = try builder.emit(
-            .rmsNorm, [recurrence, builder.constant(try weights.view(of: linear.norm))],
-            named: local("delta_norm"), shape: [geometry.valueHeadDimension, heads * tokens],
-            attributes: GraphAttributes(epsilon: epsilon))
-        let activated = try builder.emit(
-            .silu, [gate], named: local("z_activated"), shape: [valueWidth, tokens])
-        let gated = try builder.emit(
-            .multiply, [normalisedHeads, activated], named: local("delta_gated"),
-            shape: [valueWidth, tokens])
+        let normalisedHeads = try emitNorm(
+            &builder, recurrence, gain: linear.norm, named: local("delta_norm"),
+            shape: [geometry.valueHeadDimension, heads * tokens], of: weights)
+        let gated = try emitGate(
+            &builder, activating: gate, by: .silu, times: normalisedHeads,
+            named: ("z_activated", "delta_gated"), width: valueWidth)
 
-        let projected = try plain.project(
+        let output = try project(
             &builder, gated, by: (linear.output, nil), named: local("ssm_out"), width: width,
             of: weights)
         return try builder.emit(
-            .add, [input, projected], named: local("residual"), shape: [width, tokens])
+            .add, [input, output], named: local("residual"), shape: [width, tokens])
+    }
+
+    /// A normalisation with a gain read from the checkpoint, over rows of `shape`'s leading extent.
+    private func emitNorm(
+        _ builder: inout DecodeGraphBuilder, _ input: String, gain: String, named name: String,
+        shape: [Int], of weights: ModelWeights
+    ) throws(EngineError) -> String {
+        try builder.emit(
+            .rmsNorm, [input, builder.constant(try weights.view(of: gain))], named: name,
+            shape: shape, attributes: GraphAttributes(epsilon: architecture.normEpsilon))
     }
 
     private static func require(_ geometry: LinearAttentionGeometry) throws(EngineError) {
@@ -165,89 +131,9 @@ struct HybridBlockLowering {
 
     // MARK: - Gated, partially rotated attention
 
-    private func emitAttention(
-        into builder: inout DecodeGraphBuilder, reading input: String,
-        rotary: DecodeGraphBuilder.RotaryTables, of weights: ModelWeights
-    ) throws(EngineError) -> String {
-        guard let slot = architecture.attentionSlot(ofLayer: index) else {
-            throw EngineError.unsupportedArchitecture(
-                feature: "attention block", detail: "block \(index) keeps no key/value slot")
-        }
-        let width = architecture.embeddingDimension
-        let heads = architecture.headCount
-        let keyValueHeads = architecture.keyValueHeadCount
-        let headDimension = architecture.headDimension
-        let queryWidth = heads * headDimension
-        let keyWidth = keyValueHeads * headDimension
-        let tokens = builder.tokenCount
-
-        var normalised = input
-        if let gain = names.attentionNorm {
-            normalised = try builder.emit(
-                .rmsNorm, [input, builder.constant(try weights.view(of: gain))],
-                named: local("attn_norm"), shape: [width, tokens],
-                attributes: GraphAttributes(epsilon: architecture.normEpsilon))
-        }
-
-        var (queries, outputGate) = try emitQueries(
-            into: &builder, reading: normalised, of: weights)
-        let keys = try plain.project(
-            &builder, normalised, by: (names.key, names.keyBias), named: local("k"),
-            width: keyWidth, of: weights)
-        let values = try plain.project(
-            &builder, normalised, by: (names.value, names.valueBias), named: local("v"),
-            width: keyWidth, of: weights)
-
-        queries = try plain.normalisePerHead(
-            &builder, queries, gain: names.queryNorm, heads: heads, named: local("q_norm"),
-            of: weights)
-        let normalisedKeys = try plain.normalisePerHead(
-            &builder, keys, gain: names.keyNorm, heads: keyValueHeads, named: local("k_norm"),
-            of: weights)
-
-        let rotation = try rotation()
-        let rotatedQueries = try builder.emit(
-            .rope, [queries, rotary.queryCosine, rotary.querySine],
-            named: local("qr"), shape: [queryWidth, tokens], attributes: rotation)
-        let rotatedKeys = try builder.emit(
-            .rope, [normalisedKeys, rotary.keyCosine, rotary.keySine],
-            named: local("kr"), shape: [keyWidth, tokens], attributes: rotation)
-
-        var attended = try builder.emit(
-            .attention, [rotatedQueries, rotatedKeys, values],
-            named: local("attended"), shape: [queryWidth, tokens],
-            attributes: GraphAttributes(
-                scale: attentionScale / Float(headDimension).squareRoot(),
-                headDimension: headDimension, headCount: heads,
-                keyValueHeadCount: keyValueHeads, layerIndex: slot))
-        if let outputGate {
-            // `attended · sigmoid(gate)`: the activation immediately before its multiply, which is the shape a
-            // gated feed-forward has and the one the backend folds into one launch.
-            let squashed = try builder.emit(
-                .sigmoid, [outputGate], named: local("attn_gate_activated"),
-                shape: [queryWidth, tokens])
-            attended = try builder.emit(
-                .multiply, [attended, squashed], named: local("attended_gated"),
-                shape: [queryWidth, tokens])
-        }
-
-        let projected = try plain.project(
-            &builder, attended, by: (names.attentionOutput, names.attentionOutputBias),
-            named: local("attn_out"), width: width, of: weights)
-        return try builder.emit(
-            .add,
-            [
-                input,
-                try plain.postNormalise(
-                    &builder, projected, gain: names.attentionPostNorm, named: local("attn_post"),
-                    of: weights)
-            ],
-            named: local("residual"), shape: [width, tokens])
-    }
-
     /// The queries, and the output gate when the checkpoint has one: its query projection is twice as wide, each
     /// head's `headDimension` query values followed by its `headDimension` gate values.
-    private func emitQueries(
+    func emitQueries(
         into builder: inout DecodeGraphBuilder, reading normalised: String, of weights: ModelWeights
     ) throws(EngineError) -> (queries: String, gate: String?) {
         let heads = architecture.headCount
@@ -256,12 +142,12 @@ struct HybridBlockLowering {
         let tokens = builder.tokenCount
         guard architecture.attentionOutputGate else {
             return (
-                try plain.project(
+                try project(
                     &builder, normalised, by: (names.query, names.queryBias), named: local("q"),
                     width: queryWidth, of: weights), nil
             )
         }
-        let both = try plain.project(
+        let both = try project(
             &builder, normalised, by: (names.query, names.queryBias), named: local("q_full"),
             width: 2 * queryWidth, of: weights)
         let half = GraphAttributes(headDimension: headDimension, headCount: heads)
@@ -275,6 +161,17 @@ struct HybridBlockLowering {
         )
     }
 
+    /// `attended · sigmoid(gate)`.
+    func gated(
+        _ attended: String, by gate: String?, into builder: inout DecodeGraphBuilder
+    ) throws(EngineError) -> String {
+        guard let gate else { return attended }
+        return try emitGate(
+            &builder, activating: gate, by: .sigmoid, times: attended,
+            named: ("attn_gate_activated", "attended_gated"),
+            width: architecture.headCount * architecture.headDimension)
+    }
+
     private static func part(_ part: Int, of attributes: GraphAttributes) -> GraphAttributes {
         var attributes = attributes
         attributes.part = part
@@ -283,7 +180,7 @@ struct HybridBlockLowering {
 
     /// The rotation both queries and keys get. A rotation of part of a head is halved-pairing only: the pairing the
     /// checkpoint family uses, and the only one the host oracle's partial rotation implements.
-    private func rotation() throws(EngineError) -> GraphAttributes {
+    func rotation() throws(EngineError) -> GraphAttributes {
         var attributes = GraphAttributes(
             theta: architecture.ropeTheta, pairing: architecture.ropePairing,
             headDimension: architecture.headDimension)

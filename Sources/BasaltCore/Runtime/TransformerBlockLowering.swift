@@ -24,8 +24,10 @@ struct TransformerBlockLowering {
                     + "for it. This block runs through the per-operation path instead, where "
                     + "SoftmaxRequest.softcap carries the term")
         }
-        let afterAttention = try emitAttention(
-            into: &builder, reading: input, rotary: rotary, of: weights)
+        let afterAttention =
+            architecture.isLinearAttention(layer: index)
+            ? try emitLinearAttention(into: &builder, reading: input, of: weights)
+            : try emitAttention(into: &builder, reading: input, rotary: rotary, of: weights)
         return try emitFeedForward(into: &builder, reading: afterAttention, of: weights)
     }
 
@@ -54,9 +56,8 @@ struct TransformerBlockLowering {
                 attributes: GraphAttributes(epsilon: architecture.normEpsilon))
         }
 
-        let queries = try project(
-            &builder, normalised, by: (names.query, names.queryBias), named: local("q"),
-            width: queryWidth, of: weights)
+        let (queries, outputGate) = try emitQueries(
+            into: &builder, reading: normalised, of: weights)
         let keys = try project(
             &builder, normalised, by: (names.key, names.keyBias), named: local("k"),
             width: keyWidth, of: weights)
@@ -72,9 +73,7 @@ struct TransformerBlockLowering {
             &builder, keys, gain: names.keyNorm, heads: keyValueHeads, named: local("k_norm"),
             of: weights)
 
-        let rotation = GraphAttributes(
-            theta: architecture.ropeTheta, pairing: architecture.ropePairing,
-            headDimension: headDimension)
+        let rotation = try rotation()
         let rotatedQueries = try builder.emit(
             .rope, [normalisedQueries, rotary.queryCosine, rotary.querySine],
             named: local("qr"), shape: [queryWidth, tokens], attributes: rotation)
@@ -82,13 +81,17 @@ struct TransformerBlockLowering {
             .rope, [normalisedKeys, rotary.keyCosine, rotary.keySine],
             named: local("kr"), shape: [keyWidth, tokens], attributes: rotation)
 
-        let attended = try builder.emit(
-            .attention, [rotatedQueries, rotatedKeys, values],
-            named: local("attended"), shape: [queryWidth, tokens],
-            attributes: GraphAttributes(
-                scale: attentionScale / Float(headDimension).squareRoot(),
-                headDimension: headDimension, headCount: heads,
-                keyValueHeadCount: keyValueHeads, layerIndex: index))
+        // A hybrid model's cache holds only the blocks that attend, so a block addresses its slot among them.
+        let attended = try gated(
+            try builder.emit(
+                .attention, [rotatedQueries, rotatedKeys, values],
+                named: local("attended"), shape: [queryWidth, tokens],
+                attributes: GraphAttributes(
+                    scale: attentionScale / Float(headDimension).squareRoot(),
+                    headDimension: headDimension, headCount: heads,
+                    keyValueHeadCount: keyValueHeads,
+                    layerIndex: architecture.attentionSlot(ofLayer: index) ?? index)),
+            by: outputGate, into: &builder)
 
         let projected = try project(
             &builder, attended, by: (names.attentionOutput, names.attentionOutputBias),
@@ -126,11 +129,9 @@ struct TransformerBlockLowering {
         let up = try project(
             &builder, normalisedAgain, by: (names.up, names.upBias), named: local("up"),
             width: feedForward, of: weights)
-        let activated = try builder.emit(
-            try Self.activation(architecture.activation), [gate],
-            named: local("activated"), shape: [feedForward, tokens])
-        let gated = try builder.emit(
-            .multiply, [activated, up], named: local("gated"), shape: [feedForward, tokens])
+        let gated = try emitGate(
+            &builder, activating: gate, by: try Self.activation(architecture.activation),
+            times: up, named: ("activated", "gated"), width: feedForward)
         let down = try project(
             &builder, gated, by: (names.down, names.downBias), named: local("down"), width: width,
             of: weights)
@@ -143,6 +144,20 @@ struct TransformerBlockLowering {
                     of: weights)
             ],
             named: local("out"), shape: [width, tokens])
+    }
+
+    /// `activation(gate) · other`: the activation immediately before its multiply, which is the shape the backend folds
+    /// into one launch. A feed-forward, a delta-net block's output gate and an attention block's all take it.
+    func emitGate(
+        _ builder: inout DecodeGraphBuilder, activating gate: String,
+        by activation: GraphOperation, times other: String, named names: (String, String),
+        width: Int
+    ) throws(EngineError) -> String {
+        let tokens = builder.tokenCount
+        let activated = try builder.emit(
+            activation, [gate], named: local(names.0), shape: [width, tokens])
+        return try builder.emit(
+            .multiply, [activated, other], named: local(names.1), shape: [width, tokens])
     }
 
     /// `geluTanh` has no `GraphOperation` case and differs from the exact form by up to 0.003 absolute — small until it's the difference between two token logits, so it's refused here rather than substituted; the per-operation path computes it exactly.

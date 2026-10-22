@@ -193,12 +193,7 @@ private struct DeviceBlock {
             threadgroups: MTLSize(
                 width: (geometry.valueHeadDimension + 7) / 8, height: heads, depth: 1),
             buffers: [normalised, convolved, beta, alpha, bias, rate, delta, raw],
-            parameters: DeltaParams(
-                keyHeadCount: UInt32(geometry.keyHeadCount), valueHeadCount: UInt32(heads),
-                keyHeadDimension: UInt32(geometry.keyHeadDimension),
-                valueHeadDimension: UInt32(geometry.valueHeadDimension), tokens: UInt32(count),
-                grouped: geometry.valueHeadOrder == .grouped ? 1 : 0, stateOffset: 0,
-                valueStride: UInt32(channels)))
+            parameters: DeltaParams(geometry: geometry, slot: 0, tokens: count))
         // The gated normalisation is two kernels that already existed: a per-head RMS norm with a gain, then
         // `silu(z) * normalised` as the elementwise kernel's gated mode.
         let rows = count * heads

@@ -26,18 +26,8 @@ public enum DecodeGraph {
 
         var stream = Self.hiddenName
         for index in 0 ..< layerCount {
-            let names = try LayerTensorNames(layer: index, in: weights)
-            if HybridBlockLowering.applies(to: architecture) {
-                stream = try HybridBlockLowering(
-                    index: index, names: names, architecture: architecture,
-                    attentionScale: support.attentionScale,
-                    attentionSoftcap: support.attentionLogitSoftcap
-                )
-                .emit(into: &builder, reading: stream, rotary: tables, of: weights)
-                continue
-            }
             let lowering = TransformerBlockLowering(
-                index: index, names: names,
+                index: index, names: try LayerTensorNames(layer: index, in: weights),
                 architecture: architecture, attentionScale: support.attentionScale,
                 attentionSoftcap: support.attentionLogitSoftcap)
             stream = try lowering.emit(
