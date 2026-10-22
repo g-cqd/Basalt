@@ -28,7 +28,8 @@ struct HandBuiltModel {
         width: Int, heads: Int, keyValueHeads: Int, headDimension: Int, feedForward: Int,
         layers: Int = 1, ropeTheta: Float = 10_000, normEpsilon: Float = 1e-5,
         pairing: RotaryPairing = .interleaved, contextLength: Int = 4096,
-        architecture family: String = "handbuilt"
+        architecture family: String = "handbuilt", vocabularySize: Int = 32,
+        ropeDimension: Int? = nil, attentionOutputGate: Bool = false, hybrid: HybridLayout? = nil
     ) {
         architecture = ArchitectureMetadata(
             architecture: family,
@@ -38,13 +39,16 @@ struct HandBuiltModel {
             headCount: heads,
             keyValueHeadCount: keyValueHeads,
             headDimension: headDimension,
-            vocabularySize: 32,
+            vocabularySize: vocabularySize,
             contextLength: contextLength,
             normEpsilon: normEpsilon,
             ropeTheta: ropeTheta,
             ropePairing: pairing,
             activation: .silu,
-            tiesWordEmbeddings: false)
+            tiesWordEmbeddings: false,
+            ropeDimension: ropeDimension,
+            attentionOutputGate: attentionOutputGate,
+            hybrid: hybrid)
     }
 
     /// Adds one tensor, replacing any tensor of the same name.
