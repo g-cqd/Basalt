@@ -152,18 +152,26 @@ struct HybridModelTests {
         }
     }
 
-    @Test func `a compiled region declines a hybrid model by name`() throws {
+    @Test func `a compiled region lowers a hybrid model, each block as the kind it is`() throws {
         let fixture = try Fixture(order: .tiled)
         let weights = try fixture.model.build()
         let support = try ArchitectureSupport(of: weights)
-        #expect {
-            try DecodeGraph.lower(
-                of: weights, support: support, layerCount: 4, outputNorm: "output_norm.weight",
-                head: "output.weight")
-        } throws: { error in
-            guard case EngineError.unsupportedArchitecture(let feature, _) = error else { return false }
-            return feature == "linear attention in a compiled region"
+        let graph = try DecodeGraph.lower(
+            of: weights, support: support, layerCount: 4, outputNorm: "output_norm.weight",
+            head: "output.weight")
+        func nodes(_ operation: GraphOperation) -> [GraphNode] {
+            graph.nodes.filter { $0.operation == operation }
         }
+        // Three delta-net blocks: a convolution, a normalisation and a recurrence each, on slots 0, 1 and 2.
+        #expect(nodes(.convolution).compactMap(\.attributes.recurrentSlot) == [0, 1, 2])
+        #expect(nodes(.deltaRule).compactMap(\.attributes.recurrentSlot) == [0, 1, 2])
+        #expect(nodes(.l2Norm).count == 3)
+        // One gated attention block, on the first and only key/value slot: its query projection split in two,
+        // both rotations turning part of the head, and its output gated.
+        #expect(nodes(.querySplit).compactMap(\.attributes.part) == [0, 1])
+        #expect(nodes(.attention).compactMap(\.attributes.layerIndex) == [0])
+        #expect(nodes(.rope).compactMap(\.attributes.rotaryDimension) == [4, 4])
+        #expect(nodes(.sigmoid).count == 1)
     }
 
     @Test func `speculative decoding over a recurrent state is refused`() throws {
