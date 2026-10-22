@@ -236,6 +236,9 @@ let package = Package(
             // thing it judges.
             dependencies: ["BasaltANE", "BasaltCore", "BasaltBackends"],
             swiftSettings: .strict),
+        // Reads `docs/` from disk and checks the documentation law's shape. Depends on nothing in the
+        // engine on purpose: it must keep passing while the engine does not build.
+        .testTarget(name: "BasaltDocumentationTests", swiftSettings: .strict),
         .testTarget(
             name: "BasaltCoreTests", dependencies: ["BasaltCore"], swiftSettings: .strict),
         .testTarget(
