@@ -54,6 +54,18 @@ fi
 printf '==> static analyzers (deadwood, dolly, arcleak)\n'
 Scripts/analyzers.sh || fail "static analyzer findings"
 
+printf '==> native workspace (rustfmt, clippy, tests)\n'
+# Native/ is Rust: machine-code readers for the GPU and the neural engine. Its lints live in Native/Cargo.toml
+# (pedantic, no unsafe, no unchecked arithmetic or indexing outside tests) and are errors here.
+need cargo "Install Rust with rustup (https://rustup.rs)."
+if [ "$check_only" -eq 1 ]; then
+    cargo fmt --manifest-path Native/Cargo.toml --all --check || fail "Rust formatting drift — run Scripts/quality.sh to fix"
+else
+    cargo fmt --manifest-path Native/Cargo.toml --all
+fi
+cargo clippy --manifest-path Native/Cargo.toml --release --all-targets -- -D warnings || fail "clippy findings in Native/"
+cargo test --manifest-path Native/Cargo.toml --release --quiet || fail "Native/ tests fail"
+
 printf '==> benchmarks package builds\n'
 swift build --package-path Benchmarks -c release || fail "the benchmarks package does not build"
 

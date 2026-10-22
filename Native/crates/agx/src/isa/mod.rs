@@ -1,0 +1,10 @@
+//! AGX instruction sets.
+//!
+//! [`agx2`] is the G13/G14 set (M1, M2). Its structural table is generated from the reference disassembler
+//! and every decoding is held to that reference by golden tests over Basalt's own compiled kernels.
+
+pub mod agx2;
+mod agx2_table;
+pub mod table;
+
+pub use agx2_table::SOURCE_COMMIT as AGX2_SOURCE_COMMIT;

@@ -80,4 +80,46 @@ struct DocumentationLawTests {
             }
         }
     }
+
+    // MARK: - Reconstructed specifications
+
+    static let verdicts: Set<String> = [
+        "HARDWARE-VERIFIED", "OBSERVED", "REFERENCE-CHECKED", "INFERRED", "UNKNOWN"
+    ]
+
+    @Test func `a specification declares its status and what it was verified on, and numbers without gaps`() {
+        for area in Layout.domainAreas() {
+            let files = Layout.files(in: "domain/\(area)")
+            #expect(!files.isEmpty, "domain/\(area) is empty")
+            let numbers = files.map { Layout.number(of: $0) }
+            #expect(!numbers.contains(nil), "every file in domain/\(area) is named NNNN-words.md")
+            #expect(numbers.compactMap { $0 } == Array(1 ... files.count), "domain/\(area) numbers have a gap")
+            for file in files {
+                let name = "\(area)/\(file.lastPathComponent)"
+                let front = Layout.frontMatter(of: file)
+                #expect(["draft", "reviewed"].contains(front?["status"] ?? ""), "\(name): status")
+                #expect(front?["verified-on"]?.isEmpty == false, "\(name) does not say what it was verified on")
+                let number = Layout.number(of: file).map { Layout.padded($0) } ?? "?"
+                let heading = Layout.text(of: file).split(separator: "\n").first { $0.hasPrefix("# ") }
+                #expect(heading?.hasPrefix("# \(number) ") == true, "\(name) should open with '# \(number) title'")
+            }
+        }
+    }
+
+    @Test func `every claim of a specification carries a verdict from the closed vocabulary`() {
+        for area in Layout.domainAreas() {
+            for file in Layout.files(in: "domain/\(area)") {
+                let name = "\(area)/\(file.lastPathComponent)"
+                let rows = Layout.claimRows(of: file)
+                #expect(!rows.isEmpty, "\(name) states no claims in a Claim / Evidence / Verdict table")
+                for row in rows {
+                    let verdict = row.verdict.trimmingCharacters(in: CharacterSet(charactersIn: "* "))
+                    #expect(Self.verdicts.contains(verdict), "\(name): claim \(row.claim) has verdict '\(verdict)'")
+                    #expect(
+                        !row.evidence.trimmingCharacters(in: .whitespaces).isEmpty,
+                        "\(name): claim \(row.claim) has no evidence")
+                }
+            }
+        }
+    }
 }

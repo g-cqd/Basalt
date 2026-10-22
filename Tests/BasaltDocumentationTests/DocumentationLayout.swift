@@ -54,4 +54,41 @@ enum DocumentationLayout {
         let digits = String(number)
         return String(repeating: "0", count: max(4 - digits.count, 0)) + digits
     }
+
+    /// The subdirectories of `docs/domain`, one per reconstructed specification.
+    static func domainAreas() -> [String] {
+        let url = root.appendingPathComponent("domain")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+        return names.filter { !$0.hasPrefix(".") }.sorted()
+    }
+
+    /// One row of a claims table: the claim's number, its evidence, its verdict.
+    struct ClaimRow {
+        let claim: String
+        let evidence: String
+        let verdict: String
+    }
+
+    /// The rows of every table whose header is `| # | Claim | Evidence | Verdict |`.
+    static func claimRows(of file: URL) -> [ClaimRow] {
+        var rows: [ClaimRow] = []
+        var inTable = false
+        for line in text(of: file).split(separator: "\n", omittingEmptySubsequences: false) {
+            let cells = line.split(separator: "|", omittingEmptySubsequences: false)
+                .map {
+                    $0.trimmingCharacters(in: .whitespaces)
+                }
+            guard line.hasPrefix("|"), cells.count >= 6 else {
+                inTable = false
+                continue
+            }
+            if cells[1] == "#", cells[2] == "Claim", cells[3] == "Evidence", cells[4] == "Verdict" {
+                inTable = true
+                continue
+            }
+            guard inTable, !cells[1].hasPrefix("-") else { continue }
+            rows.append(ClaimRow(claim: cells[1], evidence: cells[3], verdict: cells[4]))
+        }
+        return rows
+    }
 }

@@ -1,0 +1,14 @@
+[package]
+name = "agx"
+version = "0.1.0"
+description = "Reads Apple GPU binaries: the Metal binary-archive container, the GPU Mach-O inside it, and AGX machine code."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "agxdump"
+path = "src/bin/agxdump.rs"

@@ -103,3 +103,4 @@ Baselines exist only for duplication that predates the gate, and they shrink.
 | `docs/adr/NNNN-title.md` | One decision per file. A decision changed by evidence is superseded by a new ADR. |
 | `docs/roadmap/NNNN-title.md` | One claimable unit of work per file, declaring `status:`. |
 | `docs/diary/YYYY-MM-DD-NN.md` | The working log, where probe history lives. Capped at 256 lines. |
+| `docs/domain/AREA/NNNN-title.md` | A specification reconstructed by reverse engineering, one subject per file. Declares `status:` and `verified-on:`; every claim is a row of a `Claim / Evidence / Verdict` table whose verdict is HARDWARE-VERIFIED, OBSERVED, REFERENCE-CHECKED, INFERRED or UNKNOWN. |
