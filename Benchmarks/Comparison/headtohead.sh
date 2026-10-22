@@ -19,7 +19,7 @@ TOKENS="${TOKENS:-64}"
 LLAMA=/tmp/llamacpp/build/bin/llama-completion
 
 for i in $(seq 1 "$REPS"); do
-    "$ROOT/.build/release/BasaltRun" --model "$MODEL" --prompt-file "$HERE/prompt-long.txt" \
+    "$ROOT/Benchmarks/.build/release/BasaltRun" --model "$MODEL" --prompt-file "$HERE/prompt-long.txt" \
         --tokens "$TOKENS" --ctx 1024 --prefill-chunk 512 --ignore-eos --measure-prefill \
         --json "/tmp/h2h-basalt-$i.json" >/dev/null 2>&1
     "$LLAMA" -m "$MODEL" -f "$HERE/prompt-long.txt" -no-cnv --no-escape \

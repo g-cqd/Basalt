@@ -40,7 +40,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 MODELS = Path("/tmp/basalt-models")
-BASALT = ROOT / ".build/release/BasaltRun"
+BASALT = ROOT / "Benchmarks/.build/release/BasaltRun"
 LLAMA = Path("/tmp/llamacpp/build/bin/llama-completion")
 MLXPY = Path("/tmp/basalt-mlxlm-venv/bin/python")
 PROMPT = HERE / "prompt-long.txt"
@@ -157,7 +157,7 @@ def race(model, opponent, reps):
 
 def main():
     reps = int(sys.argv[1]) if len(sys.argv) > 1 else 5
-    for path, what in [(BASALT, "BasaltRun (swift build -c release)"),
+    for path, what in [(BASALT, "BasaltRun (Comparison/build.sh)"),
                        (MODELS, "the checkpoint directory")]:
         if not path.exists():
             raise SystemExit(f"refusing: {what} is not at {path}")

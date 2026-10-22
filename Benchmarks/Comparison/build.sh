@@ -52,7 +52,7 @@ clang -O2 -Wall -o "$HERE/diestate" "$HERE/diestate.m" \
     -framework Foundation -framework IOKit
 
 echo "==> basalt-run (release)"
-swift build --package-path "$BASALT_ROOT" -c release --product BasaltRun
+swift build --package-path "$BASALT_ROOT/Benchmarks" -c release --product BasaltRun
 
 echo
 echo "Built. Next:"

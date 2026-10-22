@@ -14,9 +14,13 @@ import PackageDescription
 /// backend throws away most of the machine. So the core asks each backend what
 /// it can do and how fast it measured, and picks per operation and per shape.
 ///
-/// Deliberately absent from this package: any private API. The AMX inline asm,
-/// the MPSGraph ANE routing, and the `_ANEClient` path all sit behind
-/// ``ComputeBackend`` and arrive later without the core changing.
+/// Private API is confined, not absent: the neural engine bridge, the AMX
+/// microkernel, the IOReport meter and MPSGraph's device key each live in a
+/// target of their own behind ``ComputeBackend``, so a client that must stay
+/// clean links products that name none of them, and the core never does.
+///
+/// Measurement executables live in `Benchmarks/Package.swift`, so a client of
+/// the engine never resolves the benchmark framework.
 let package = Package(
     name: "Basalt",
     platforms: [.macOS(.v27)],
@@ -61,16 +65,12 @@ let package = Package(
         // declared in no SDK header and is set by key-value coding. A client that
         // must name no private API links ``BasaltMPS`` and not this.
         .library(name: "BasaltMPSGraph", targets: ["BasaltMPSGraph"]),
+        // Per-block energy and exact DRAM byte counters. A product only so the
+        // benchmarks package can link it; it names IOReport, a private library,
+        // and is for measurement, never for a shipped client.
+        .library(name: "CBasaltMeter", targets: ["CBasaltMeter"])
     ],
     dependencies: [
-        // The standard's benchmark requirement, and the only way to produce the
-        // calibration data the dispatcher consumes without hand-rolling a
-        // harness. Considered and rejected: XCTest's `measure`, which reports a
-        // mean and a standard deviation rather than the percentiles a hitch
-        // shows up in and cannot emit machine-readable output; and a bespoke
-        // timing loop, which is what `/tmp/mlceiling` already is and which would
-        // have to re-solve warm-up, outlier rejection and allocation counting.
-        .package(url: "https://github.com/ordo-one/benchmark", from: "1.29.0"),
         // The vocabulary layer, for ``BasaltText`` only. Considered and
         // rejected: hand-rolling byte-level BPE and SentencePiece, which is a
         // week of work whose failure mode is *silent* — a merge table applied
@@ -124,7 +124,7 @@ let package = Package(
         // Pinned to the tag rather than `main`: at `main` it takes `aemi` on a
         // branch, and a branch requirement would propagate into this package's
         // graph, where everything else is pinned by version.
-        .package(url: "https://github.com/g-cqd/ADJSON", from: "0.1.1"),
+        .package(url: "https://github.com/g-cqd/ADJSON", from: "0.1.1")
     ],
     targets: [
         .target(name: "BasaltCore", swiftSettings: .strict),
@@ -139,7 +139,7 @@ let package = Package(
                 // already on disk or from a header already in memory.
                 .product(name: "Hub", package: "swift-transformers"),
                 .product(name: "Jinja", package: "swift-jinja"),
-                .product(name: "ADJSONCore", package: "ADJSON"),
+                .product(name: "ADJSONCore", package: "ADJSON")
             ],
             swiftSettings: .strict),
         .target(name: "BasaltBackends", dependencies: ["BasaltCore"], swiftSettings: .strict),
@@ -152,7 +152,7 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("Foundation"),
                 .linkedFramework("IOSurface"),
-                .linkedFramework("IOKit"),
+                .linkedFramework("IOKit")
             ]),
         .target(
             name: "BasaltANE", dependencies: ["BasaltCore", "CBasaltANE"],
@@ -168,10 +168,10 @@ let package = Package(
             dependencies: ["BasaltCore"],
             exclude: [
                 "QuantisedDecoders.h", "AttentionParams.h", "TiledStaging.h",
-                "TiledEpilogue.h", "Activation.h", "Normalisation.h",
+                "TiledEpilogue.h", "Activation.h", "Normalisation.h"
             ],
             resources: [
-                .process("Dense.metal"), .process("Quantised.metal"), .process("Fused.metal"),
+                .process("Dense.metal"), .process("Quantised.metal"), .process("Fused.metal")
             ],
             swiftSettings: .strict),
         // The matrix coprocessor's microkernel. C because Swift cannot emit an
@@ -226,7 +226,7 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("CoreFoundation"),
                 .linkedFramework("IOKit"),
-                .linkedLibrary("IOReport"),
+                .linkedLibrary("IOReport")
             ]),
         .testTarget(
             name: "BasaltANETests",
@@ -297,42 +297,22 @@ let package = Package(
             // answer that question only together: the meter alone is whole-SoC
             // over a window, and removing a category alone is seconds.
             dependencies: [
-                "BasaltMetal", "BasaltCore", "BasaltBackends", "BasaltFormats", "CBasaltMeter",
+                "BasaltMetal", "BasaltCore", "BasaltBackends", "BasaltFormats", "CBasaltMeter"
             ],
-            swiftSettings: .strict),
-        .executableTarget(
-            name: "BasaltBenchmarks",
-            dependencies: [
-                "BasaltBackends", "BasaltCore", "BasaltFormats", "BasaltANE", "BasaltMetal",
-                "CBasaltMeter",
-                .product(name: "Benchmark", package: "benchmark"),
-            ],
-            path: "Benchmarks/BasaltBenchmarks",
-            swiftSettings: .strictBorrowingThirdParty,
-            plugins: [.plugin(name: "BenchmarkPlugin", package: "benchmark")]),
-        // The engine under test in the head-to-head comparison against
-        // llama.cpp. An executable rather than a test, because the thing being
-        // measured includes process start, model load and shader compilation —
-        // charging the comparison for what a reader actually waits for.
-        .executableTarget(
-            name: "BasaltRun",
-            dependencies: [
-                "BasaltBackends", "BasaltCore", "BasaltFormats", "BasaltMetal", "BasaltText",
-                "CBasaltMeter",
-            ],
-            path: "Benchmarks/Comparison/BasaltRun",
-            swiftSettings: .strictBorrowingThirdParty),
-        // What the memory system will actually give a decode step, measured
-        // rather than assumed. Depends on nothing in this package on purpose: it
-        // reads `BasaltMetal`'s `.metal` sources off disk and compiles them at
-        // run time, so a kernel can be perturbed — a load widened, a decoder
-        // emptied — without rebuilding the engine that ships it.
-        .executableTarget(
-            name: "GPURoof",
-            path: "Benchmarks/GPURoof",
-            swiftSettings: .strictBorrowingThirdParty),
+            swiftSettings: .strict)
     ]
 )
+
+// Dev-only tooling, resolved only under BASALT_DEV so a client never sees it:
+// aemi's `lint` and `format` command plugins, which the reusable
+// swift-quality workflow and Scripts/quality.sh run. Pinned by revision, the
+// ecosystem's mechanism, since aemi publishes no tags; a revision pin in the
+// default graph would stop Basalt being a versioned dependency, so it stays
+// behind the flag.
+if Context.environment["BASALT_DEV"] != nil {
+    package.dependencies.append(
+        .package(url: "https://github.com/Aemi-Studio/aemi.git", revision: "70762bbd2cf97ca8aa37c1608db7b3744db21f53"))
+}
 
 extension [SwiftSetting] {
     /// Warnings as errors plus complete concurrency checking, so a data race or
@@ -350,26 +330,7 @@ extension [SwiftSetting] {
             .enableUpcomingFeature("InferIsolatedConformances"),
             .enableUpcomingFeature("InternalImportsByDefault"),
             .enableUpcomingFeature("MemberImportVisibility"),
-            .treatAllWarnings(as: .error),
-        ]
-    }
-
-    /// ``strict`` without strict memory safety, for the one target that calls
-    /// into a dependency not written under that rule.
-    ///
-    /// The benchmark harness exposes a mutable global and unsafe-typed
-    /// primitives, so adopting the setting here would mean scattering `unsafe`
-    /// over someone else's API rather than over anything this package can
-    /// audit. Everything shipped as a library keeps the full setting; nothing
-    /// in this target is linked into one.
-    static var strictBorrowingThirdParty: Self {
-        [
-            .swiftLanguageMode(.v6),
-            .enableUpcomingFeature("ExistentialAny"),
-            .enableUpcomingFeature("InferIsolatedConformances"),
-            .enableUpcomingFeature("InternalImportsByDefault"),
-            .enableUpcomingFeature("MemberImportVisibility"),
-            .treatAllWarnings(as: .error),
+            .treatAllWarnings(as: .error)
         ]
     }
 }

@@ -16,7 +16,7 @@ TOKENS="${TOKENS:-64}"
 EXTRA="${EXTRA:---measure-prefill}"
 
 for i in $(seq 1 "$REPS"); do
-    "$ROOT/.build/release/BasaltRun" \
+    "$ROOT/Benchmarks/.build/release/BasaltRun" \
         --model "$MODEL" \
         --prompt-file "$HERE/prompt-long.txt" \
         --tokens "$TOKENS" --ctx 1024 --prefill-chunk 512 --ignore-eos \

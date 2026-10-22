@@ -106,7 +106,7 @@ LLAMA_COMPLETION = LLAMA_BIN / "llama-completion"
 LLAMA_TOKENIZE = LLAMA_BIN / "llama-tokenize"
 LLAMA_BENCH = LLAMA_BIN / "llama-bench"
 
-BASALT_RUN = BASALT_ROOT / ".build" / "release" / "BasaltRun"
+BASALT_RUN = BASALT_ROOT / "Benchmarks" / ".build" / "release" / "BasaltRun"
 SOCWATT = HERE / "socwatt"
 DIESTATE = HERE / "diestate"
 
@@ -471,7 +471,12 @@ def stale_binary() -> str | None:
         return f"{BASALT_RUN} does not exist; run build.sh"
     built = BASALT_RUN.stat().st_mtime
     newest, newest_path = 0.0, None
-    roots = [BASALT_ROOT / "Sources", HERE / "BasaltRun", BASALT_ROOT / "Package.swift"]
+    roots = [
+        BASALT_ROOT / "Sources",
+        HERE / "BasaltRun",
+        BASALT_ROOT / "Package.swift",
+        BASALT_ROOT / "Benchmarks" / "Package.swift",
+    ]
     for root in roots:
         if root.is_file():
             candidates = [root]
@@ -494,7 +499,7 @@ def stale_binary() -> str | None:
             f"but {newest_path} changed at "
             f"{datetime.datetime.fromtimestamp(newest).isoformat(timespec='seconds')}. "
             "The record would name a commit the binary was not built from. "
-            "Rebuild: swift build -c release --product BasaltRun"
+            "Rebuild: swift build --package-path Benchmarks -c release --product BasaltRun"
         )
     return None
 
