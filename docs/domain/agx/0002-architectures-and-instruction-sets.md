@@ -25,4 +25,4 @@ translated by `metal-tt` for every architecture `applegpu-nt -archs` lists, at a
 | 6 | G15 and later use a different encoding: the same kernel shares no instruction bytes with its G14 translation, and its prologue is a run of `0x0006` halfwords. | `axpy` for g15g, g16g, g17g. | OBSERVED |
 | 7 | G17 differs again from G15 and G16. | `axpy` prologue bytes differ (`0300 0700 …` against `2300 0702 …`). | OBSERVED |
 | 8 | The reference disassembler (Dougall Johnson's `applegpu`, written for G13) decodes G14 code without an unknown halfword. | 46,008 instructions over 118 kernels, none unrecognised. | REFERENCE-CHECKED |
-| 9 | The agx3 encoding. | Not studied. | UNKNOWN |
+| 9 | The agx3 encoding. | First fields in 0007; the rest not studied. | UNKNOWN |
