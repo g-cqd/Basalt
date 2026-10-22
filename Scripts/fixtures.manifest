@@ -1,4 +1,4 @@
-# tier	name	repository	bytes	sha256
+# tier	name	repository	bytes	sha256	remote name (optional)
 # core: the files the correctness suites and the comparison's first cells read. Hashes and sizes are the
 # ones Benchmarks/Comparison/results/measurement.json recorded for the files it was measured on, and they
 # match the Hugging Face LFS listing, so a verified download is the same bytes as that run's.
@@ -12,3 +12,9 @@ core	SmolLM2-135M-Instruct-f16.gguf	bartowski/SmolLM2-135M-Instruct-GGUF	2708859
 core	qwen2.5-0.5b-instruct-q8_0.gguf	Qwen/Qwen2.5-0.5B-Instruct-GGUF	675710816	ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e
 core	Qwen3-0.6B-Q8_0.gguf	Qwen/Qwen3-0.6B-GGUF	639446688	9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
 extra	qwen2.5-0.5b-instruct-q6_k.gguf	Qwen/Qwen2.5-0.5B-Instruct-GGUF	650379104	2f82233630c349ccf6b8daccf48f9a7865713d9f08a2eadfa456cebe9b97c7f5
+# extra: read by one suite each. Hashes are the Hugging Face LFS listing's, not a recorded run's, so unlike the core tier
+# they say the file is intact, not that it is the one a past measurement used.
+extra	TinyLlama-1.1B-Chat-v1.0.Q2_K.gguf	TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF	483116416	030a469a63576d59f601ef5608846b7718eaa884dd820e9aa7493efec1788afa	tinyllama-1.1b-chat-v1.0.Q2_K.gguf
+extra	tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf	TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF	668788096	9fecc3b3cd76bba89d504f29b616eedf7da85b96540e490ca5824d3f7d2776a0	tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf
+extra	Qwen2.5-1.5B-Instruct-Q4_K_M.gguf	bartowski/Qwen2.5-1.5B-Instruct-GGUF	986048768	1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370	Qwen2.5-1.5B-Instruct-Q4_K_M.gguf
+extra	OLMo-2-0425-1B-Instruct-Q4_K_M.gguf	allenai/OLMo-2-0425-1B-Instruct-GGUF	935515296	abd8187934a438fbf7cfff0a1de5b9d2793ce913f158794df1951dcba6c93cc6	OLMo-2-0425-1B-Instruct-Q4_K_M.gguf

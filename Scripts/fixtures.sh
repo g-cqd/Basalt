@@ -48,7 +48,8 @@ plan=$(mktemp)
 trap 'rm -f "$plan"' EXIT
 wanted > "$plan"
 # Read from a file, not a pipe: an `exit` inside a piped loop would end only its subshell.
-while IFS="$(printf '\t')" read -r _ name repo bytes sha; do
+while IFS="$(printf '\t')" read -r _ name repo bytes sha remote; do
+    remote="${remote:-$name}"
     file="$DEST/$name"
     if verify "$file" "$bytes" "$sha"; then
         printf 'ok       %s\n' "$name"
@@ -61,7 +62,7 @@ while IFS="$(printf '\t')" read -r _ name repo bytes sha; do
     for attempt in 1 2; do
         printf 'fetching %s (%s MB)\n' "$name" "$((bytes / 1000000))"
         # -C - resumes a partial file; -f turns an HTTP error into a failure instead of saving its body.
-        curl -fsSL --retry 3 -C - -o "$file" "https://huggingface.co/$repo/resolve/main/$name" || true
+        curl -fsSL --retry 3 -C - -o "$file" "https://huggingface.co/$repo/resolve/main/$remote" || true
         verify "$file" "$bytes" "$sha" && break
         rm -f "$file"
         [ "$attempt" -eq 2 ] && { printf 'FAILED   %s does not match its pinned size and SHA-256\n' "$name" >&2; exit 1; }
