@@ -115,3 +115,56 @@ struct AttentionParams: Sendable {
     var layer: UInt32
     var scale: Float
 }
+
+/// The hybrid kernels' parameters, each the C twin of a struct in `Hybrid.metal`, field for field.
+struct ConvolutionParams: Sendable {
+    var channels: UInt32
+    var tokens: UInt32
+    /// Taps, the newest input included.
+    var width: UInt32
+    /// Floats into the history plane at which this block's history starts.
+    var stateOffset: UInt32
+}
+
+struct L2NormParams: Sendable {
+    var headDimension: UInt32
+    /// Query heads then key heads.
+    var headCount: UInt32
+    /// The first this many heads are queries.
+    var keyHeadCount: UInt32
+    var tokens: UInt32
+    var inputStride: UInt32
+    var outputStride: UInt32
+    var epsilon: Float
+    var queryScale: Float
+}
+
+struct DeltaParams: Sendable {
+    var keyHeadCount: UInt32
+    var valueHeadCount: UInt32
+    var keyHeadDimension: UInt32
+    var valueHeadDimension: UInt32
+    var tokens: UInt32
+    /// Value head `h` reads key head `h / ratio` rather than `h % keyHeads`.
+    var grouped: UInt32
+    /// Floats into the delta plane at which this block's matrices start.
+    var stateOffset: UInt32
+    /// Floats between one token's row and the next in the convolution output.
+    var valueStride: UInt32
+}
+
+struct SplitParams: Sendable {
+    var headDimension: UInt32
+    var headCount: UInt32
+    var tokens: UInt32
+    /// 0 for the queries, 1 for the gate.
+    var part: UInt32
+}
+
+struct PartialRopeParams: Sendable {
+    var headDimension: UInt32
+    var rotaryDimension: UInt32
+    var headCount: UInt32
+    var tokenCount: UInt32
+    var tableOffset: UInt32 = 0
+}
