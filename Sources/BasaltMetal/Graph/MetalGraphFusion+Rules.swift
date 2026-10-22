@@ -85,7 +85,7 @@ extension MetalGraphFusion {
     static func biasAdd(
         after index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
     ) -> Int? {
-        guard foldsProjectionBias.withLock({ $0 }) else { return nil }
+        guard foldsProjectionBias else { return nil }
         let node = graph.nodes[index]
         guard isProjection(node, of: graph), isOnePosition(node) else { return nil }
         guard readers.useCount(of: node.output.name) == 1 else { return nil }

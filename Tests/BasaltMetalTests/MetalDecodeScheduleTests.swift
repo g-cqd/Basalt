@@ -287,11 +287,14 @@ struct MetalDecodeScheduleTests {
     /// twin is 1.28–1.58× slower per byte, and the census says the fold removes
     /// two dispatches and two barriers a block. Only the region can add those up.
     private func foldTrade(model name: String, context: Int) async throws -> String? {
-        MetalGraphFusion.replicatesNormalisation.withLock { $0 = true }
-        guard let folded = try await compile(model: name, context: context) else { return nil }
-        MetalGraphFusion.replicatesNormalisation.withLock { $0 = false }
-        defer { MetalGraphFusion.replicatesNormalisation.withLock { $0 = true } }
-        guard let apart = try await compile(model: name, context: context) else { return nil }
+        let folded = try await MetalGraphFusion.$replicatesNormalisation.withValue(true) {
+            try await compile(model: name, context: context)
+        }
+        guard let folded else { return nil }
+        let apart = try await MetalGraphFusion.$replicatesNormalisation.withValue(false) {
+            try await compile(model: name, context: context)
+        }
+        guard let apart else { return nil }
         let raced = try MetalCompiledGraph.race([
             (folded.compiled, folded.cache), (apart.compiled, apart.cache)
         ])
@@ -327,11 +330,14 @@ struct MetalDecodeScheduleTests {
     /// block's megabytes — and the group they occupy costs a barrier and a ramp
     /// like any other.
     private func biasTrade(model name: String, context: Int) async throws -> String? {
-        MetalGraphFusion.foldsProjectionBias.withLock { $0 = true }
-        guard let folded = try await compile(model: name, context: context) else { return nil }
-        MetalGraphFusion.foldsProjectionBias.withLock { $0 = false }
-        defer { MetalGraphFusion.foldsProjectionBias.withLock { $0 = true } }
-        guard let apart = try await compile(model: name, context: context) else { return nil }
+        let folded = try await MetalGraphFusion.$foldsProjectionBias.withValue(true) {
+            try await compile(model: name, context: context)
+        }
+        guard let folded else { return nil }
+        let apart = try await MetalGraphFusion.$foldsProjectionBias.withValue(false) {
+            try await compile(model: name, context: context)
+        }
+        guard let apart else { return nil }
         // Nothing to say about a checkpoint with no projection bias, and saying
         // it anyway would print two identical regions as though one were a
         // control.
@@ -372,11 +378,14 @@ struct MetalDecodeScheduleTests {
     @Test("whether four rows a simdgroup still wins inside a compiled region")
     func mlxRowsPerSimdgroup() async throws {
         let name = "mlx-qwen"
-        MetalKernel.mlxFourBitRowsPerSimdgroup.withLock { $0 = 4 }
-        guard let four = try await compile(model: name, context: 800) else { return }
-        MetalKernel.mlxFourBitRowsPerSimdgroup.withLock { $0 = 1 }
-        defer { MetalKernel.mlxFourBitRowsPerSimdgroup.withLock { $0 = 1 } }
-        guard let one = try await compile(model: name, context: 800) else { return }
+        let four = try await MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(4) {
+            try await compile(model: name, context: 800)
+        }
+        guard let four else { return }
+        let one = try await MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(1) {
+            try await compile(model: name, context: 800)
+        }
+        guard let one else { return }
         let raced = try MetalCompiledGraph.race([
             (four.compiled, four.cache), (one.compiled, one.cache)
         ])

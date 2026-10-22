@@ -69,10 +69,13 @@ struct MetalGraphFusion: Sendable {
 
     let actions: [Action]
 
-    /// Mutex, not an environment variable: A/B comparisons must toggle within one process run, since consecutive runs of this machine differ by more than the effect being measured.
-    static let replicatesNormalisation = Mutex(true)
+    /// Not an environment variable: A/B comparisons must toggle within one process run, since consecutive runs of
+    /// this machine differ by more than the effect being measured. Task-local rather than a process-wide `Mutex`:
+    /// a race scopes its arm to the task compiling it, so one test's arm cannot change the plan a concurrent test is
+    /// compiling — which the shared value did, and which failed the fusion suite whenever the two overlapped.
+    @TaskLocal static var replicatesNormalisation = true
 
-    static let foldsProjectionBias = Mutex(true)
+    @TaskLocal static var foldsProjectionBias = true
 
     /// Skips validation — for tests exercising `objections(against:readers:)` on a plan it would reject. Production plans come from `init(of:readers:)`.
     init(actions: [Action]) { self.actions = actions }
@@ -98,7 +101,7 @@ struct MetalGraphFusion: Sendable {
         at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
     ) -> [Fold] {
         let normalised =
-            replicatesNormalisation.withLock { $0 }
+            replicatesNormalisation
             ? normalisedProjectionFolds(at: index, of: graph, readers: readers, spoken: spoken)
             : []
         if !normalised.isEmpty { return normalised }

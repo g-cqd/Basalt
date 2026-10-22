@@ -447,14 +447,14 @@ struct MetalAttentionSplitTests {
             "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
             "SmolLM2-135M-Instruct-Q4_K_M.gguf"
         ] {
-            MetalKernel.q4KBlockFoldPays.withLock { $0 = true }
-            guard let folded = try await compile(model: name, context: 800) else {
-                MetalKernel.q4KBlockFoldPays.withLock { $0 = false }
-                continue
+            let folded = try await MetalKernel.$q4KBlockFoldPays.withValue(true) {
+                try await compile(model: name, context: 800)
             }
-            MetalKernel.q4KBlockFoldPays.withLock { $0 = false }
-            defer { MetalKernel.q4KBlockFoldPays.withLock { $0 = false } }
-            guard let unfolded = try await compile(model: name, context: 800) else { continue }
+            guard let folded else { continue }
+            let unfolded = try await MetalKernel.$q4KBlockFoldPays.withValue(false) {
+                try await compile(model: name, context: 800)
+            }
+            guard let unfolded else { continue }
             let raced = try MetalCompiledGraph.race(
                 [
                     (folded.region, folded.cache), (unfolded.region, unfolded.cache)

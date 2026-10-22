@@ -43,14 +43,14 @@ extension MetalKernel {
             // The refusal was priced against the per-unit kernel; the super-block
             // form changed the trade, so the question is put to a compiled region
             // through this knob rather than settled by the old number.
-            case .gemvQ4_KBlock: Self.q4KBlockFoldPays.withLock { $0 }
+            case .gemvQ4_KBlock: Self.q4KBlockFoldPays
             default: true
         }
     }
 
-    /// Mutex-guarded so both fold arms can be built and raced in one process,
-    /// like `mlxFourBitRowsPerSimdgroup`.
-    static let q4KBlockFoldPays = Mutex(false)
+    /// Task-local so both fold arms can be built and raced in one process,
+    /// like `mlxFourBitRowsPerSimdgroup`, without one arm leaking into a concurrent compile.
+    @TaskLocal static var q4KBlockFoldPays = false
 
     var normalisesItsActivation: Bool {
         Self.normalisingKernels.contains(self)

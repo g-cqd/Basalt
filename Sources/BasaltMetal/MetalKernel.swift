@@ -176,8 +176,9 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
         }
     }
 
-    /// Mutex-guarded so both A/B arms (rows-per-simdgroup 1 vs 4) can be built and submitted alternately within one process.
-    static let mlxFourBitRowsPerSimdgroup = Mutex(1)
+    /// Task-local so both A/B arms (rows-per-simdgroup 1 vs 4) can be built and submitted alternately within one
+    /// process, without one arm leaking into a concurrent compile.
+    @TaskLocal static var mlxFourBitRowsPerSimdgroup = 1
 
     static let rowsPerThreadgroup = 8
 

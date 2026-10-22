@@ -190,7 +190,7 @@ extension MetalGraphBuilder {
     static func gemvKernel(for scheme: QuantisationScheme) -> MetalKernel? {
         if let packing = MetalPacking.of(scheme) {
             if packing.gemv == .gemvMLX4,
-                MetalKernel.mlxFourBitRowsPerSimdgroup.withLock({ $0 }) == 1
+                MetalKernel.mlxFourBitRowsPerSimdgroup == 1
             {
                 return .gemvMLX4OneRow
             }

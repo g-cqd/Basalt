@@ -209,14 +209,14 @@ struct MetalDecodeGraphTests {
     @Test
     func `the same region with the bias fold declined agrees too`() async throws {
         guard let backend = MetalFixtures.backend() else { return }
-        MetalGraphFusion.foldsProjectionBias.withLock { $0 = false }
-        defer { MetalGraphFusion.foldsProjectionBias.withLock { $0 = true } }
-        guard
-            let setup = try await setup(
-                backend: backend, storage: .none(.float32), prefillWidth: 5,
-                attentionBiases: true)
-        else { return }
-        _ = try compare(setup, prefill: 5, decode: 9, tolerance: 2e-3)
+        try await MetalGraphFusion.$foldsProjectionBias.withValue(false) {
+            guard
+                let setup = try await setup(
+                    backend: backend, storage: .none(.float32), prefillWidth: 5,
+                    attentionBiases: true)
+            else { return }
+            _ = try compare(setup, prefill: 5, decode: 9, tolerance: 2e-3)
+        }
     }
 
     @Test(arguments: [RotaryPairing.interleaved, .halved])

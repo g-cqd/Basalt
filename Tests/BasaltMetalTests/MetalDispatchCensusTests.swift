@@ -173,10 +173,9 @@ struct MetalDispatchCensusTests {
 
         // And the same shape with the fold switched off, which is the level the
         // fold removes rather than a number remembered from before it existed.
-        MetalGraphFusion.foldsProjectionBias.withLock { $0 = false }
-        defer { MetalGraphFusion.foldsProjectionBias.withLock { $0 = true } }
-        let apart = try coefficients(
-            backend: backend, tokenCount: 1, attentionBiases: true)
+        let apart = try MetalGraphFusion.$foldsProjectionBias.withValue(false) {
+            try coefficients(backend: backend, tokenCount: 1, attentionBiases: true)
+        }
         print("[census] decode with the bias fold declined  per-block \(apart.perBlock)")
         #expect(apart.perBlock.steps == perBlock.steps + 3)
         #expect(apart.perBlock.groups == perBlock.groups + 1)
