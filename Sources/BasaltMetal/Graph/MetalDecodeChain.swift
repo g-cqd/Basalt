@@ -47,6 +47,11 @@ extension MetalDecodeChain {
                     UInt32(index) * parameters.headCount * parameters.headDimension
                     * parameters.tokenCount
                 return .rope(parameters)
+            case .partialRope(var parameters):
+                parameters.tableOffset =
+                    UInt32(index) * parameters.headCount * parameters.headDimension
+                    * parameters.tokenCount
+                return .partialRope(parameters)
             // Separate case, not merged with `.rope`: both payloads name a `headCount` field, but append's means the key/value head count, not the same thing `.rope`'s does.
             case .append(var parameters) where parameters.hasRope != 0:
                 parameters.tableOffset =

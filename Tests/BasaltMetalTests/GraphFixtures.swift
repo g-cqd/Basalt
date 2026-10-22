@@ -21,6 +21,11 @@ struct GraphFixtures {
     let architecture: ArchitectureMetadata
     private(set) var tensors: [Tensor] = []
 
+    /// For a model whose architecture the memberwise convenience below cannot state: a hybrid one.
+    init(architecture: ArchitectureMetadata) {
+        self.architecture = architecture
+    }
+
     init(
         width: Int, heads: Int, keyValueHeads: Int, headDimension: Int, feedForward: Int,
         layers: Int, vocabulary: Int = 24, pairing: RotaryPairing = .interleaved

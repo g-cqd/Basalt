@@ -56,6 +56,7 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
                 try stage(inputs, into: chain, steps: steps)
                 suppress(forbidden, in: chain, steps: steps)
                 let plans = try plan(over: resident, steps: steps)
+                if program.cacheRequirement?.recurrent != nil { resident?.claimRecurrentStateForDevice() }
                 let cost = try submit(chain, steps: steps, plans: plans, cache: resident)
                 // Counted per token, not per submission — that keeps the averaged timings meaningful as chaining changes the per-submission mix.
                 accounting.count += steps
@@ -70,6 +71,9 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
                 if let resident {
                     for block in program.attentionLayers {
                         resident.commit(layer: block.layer, tokenCount: block.tokenCount * steps)
+                    }
+                    if let recurrent = program.cacheRequirement?.recurrent {
+                        resident.advanceRecurrentState(by: recurrent.tokenCount * steps)
                     }
                 }
                 return .success(produced)

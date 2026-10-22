@@ -4,7 +4,10 @@ import class Foundation.Thread
 
 extension MetalBackend: GraphBackend {
     public var supportedOperations: Set<GraphOperation> {
-        [.matmul, .rmsNorm, .rope, .attention, .add, .subtract, .multiply, .silu, .gelu, .identity]
+        [
+            .matmul, .rmsNorm, .rope, .attention, .add, .subtract, .multiply, .silu, .gelu, .identity,
+            .sigmoid, .convolution, .l2Norm, .deltaRule, .querySplit
+        ]
     }
 
     /// Half the device's working set — `bytesNoCopy` wires pages so they can't be evicted, and the other half must hold activations, cache, and everything else on the machine.

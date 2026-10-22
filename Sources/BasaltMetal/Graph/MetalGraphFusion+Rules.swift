@@ -28,7 +28,8 @@ extension MetalGraphFusion {
         at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
     ) -> Fold? {
         let node = graph.nodes[index]
-        guard node.operation == .silu || node.operation == .gelu else { return nil }
+        guard node.operation == .silu || node.operation == .gelu || node.operation == .sigmoid
+        else { return nil }
         guard readers.useCount(of: node.output.name) == 1 else { return nil }
         let next = index + 1
         guard next < graph.nodes.count, !spoken[next] else { return nil }
@@ -151,6 +152,8 @@ extension MetalGraphFusion {
         else { return nil }
         let rope = graph.nodes[rotation]
         guard rope.operation == .rope, rope.inputs.count == 3 else { return nil }
+        // The append evaluates a whole-head rotation as it stores; a half-turned head is its own kernel.
+        guard rope.attributes.rotaryDimension == nil else { return nil }
         // Keys are addressed [token][head][element] by both rope and append — checked against the attention node's own geometry, since that's what reads these bytes.
         guard let headDimension = rope.attributes.headDimension,
             headDimension == node.attributes.headDimension, headDimension > 0,

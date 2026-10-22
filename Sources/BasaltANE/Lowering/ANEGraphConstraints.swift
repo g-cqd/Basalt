@@ -10,13 +10,24 @@ public enum ANEGraphConstraints {
     /// Only element type a compiled-in constant may hold; quantised weights must be dequantised to fp16 first.
     public static let constantDataType: TensorDataType = .float16
 
-    /// All operations except `attention`, excluded because its key/value cache must stay resident where the arithmetic runs — not because the arithmetic itself is unreachable.
+    /// All operations except the ones that own state — `attention`'s key/value cache, and a hybrid block's convolution history and delta-rule matrices — which must stay resident where the arithmetic runs; not because the arithmetic itself is unreachable.
     public static let supportedOperations: Set<GraphOperation> =
-        Set(GraphOperation.allCases).subtracting([.attention])
+        Set(GraphOperation.allCases).subtracting(stateful)
+
+    /// The operations that read or rewrite state the arithmetic must sit beside.
+    public static let stateful: Set<GraphOperation> = [
+        .attention, .convolution, .l2Norm, .deltaRule, .querySplit
+    ]
 
     public static func unsupportedReason(for operation: GraphOperation) -> String {
-        guard operation == .attention else {
+        guard stateful.contains(operation) else {
             return "\(operation.rawValue) has no accepted MIL spelling on build \(verifiedBuild)"
+        }
+        guard operation == .attention else {
+            return
+                "\(operation.rawValue) belongs to a linear-attention block, whose recurrent state "
+                + "must stay resident where the arithmetic runs; this backend streams every "
+                + "boundary value into an fp16 surface per evaluate"
         }
         return
             "attention appends to a key/value cache and reduces over everything the cache holds, "

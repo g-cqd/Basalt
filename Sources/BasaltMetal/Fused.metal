@@ -147,6 +147,8 @@ kernel void elementwise(
     // Mode 6 must agree to the bit with the tiled GEMM's gated epilogue (a folded projection writes what this kernel would have written): both spell `silu_of(·) * ·` against the one definition in `Activation.h`, compiled in rather than selected since a selection the compiler can't fold contracts differently.
     case 6: y[gid] = silu_of(x) * b[j]; break;
     case 7: y[gid] = gelu_of(x) * b[j]; break;
+    case 8: y[gid] = sigmoid_of(x); break;
+    case 9: y[gid] = sigmoid_of(x) * b[j]; break;
     default: y[gid] = x; break;
     }
 }

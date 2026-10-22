@@ -72,7 +72,9 @@ extension MetalDecodeChain {
             throw refuse("this region has no input named \(residualInput) for the gather to write")
         }
         // Refused rather than silently given a ring plan that advances by the wrong stride: a chain assumes one token per step, which a prompt-chunk region does not have.
-        guard program.attentionLayers.allSatisfy({ $0.tokenCount == 1 }) else {
+        guard program.attentionLayers.allSatisfy({ $0.tokenCount == 1 }),
+            (program.cacheRequirement?.recurrent?.tokenCount ?? 1) == 1
+        else {
             throw refuse(
                 "this region runs \(program.attentionLayers.first?.tokenCount ?? 0) positions per "
                     + "step, and a chain joins one token to the next")

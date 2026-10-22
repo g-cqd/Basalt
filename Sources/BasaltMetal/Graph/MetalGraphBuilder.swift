@@ -24,6 +24,7 @@ struct MetalGraphBuilder {
     var inputs: [(name: String, buffer: Int, byteCount: Int)] = []
     var attentionLayers: [(layer: Int, tokenCount: Int)] = []
     var requirement: MetalCacheRequirement?
+    var recurrent: MetalRecurrentRequirement?
 
     var residentByteCount = 0
 
@@ -182,9 +183,20 @@ struct MetalGraphBuilder {
             constantOffsets: table.offsets,
             dynamicPayloads: dynamic,
             inputs: inputs, outputs: outputs,
-            attentionLayers: attentionLayers, cacheRequirement: requirement,
+            attentionLayers: attentionLayers, cacheRequirement: combinedRequirement(),
             residentByteCount: residentByteCount, activationByteCount: activationByteCount,
             groups: groups, emissionOrder: order)
+    }
+
+    /// The attention node's requirement and the recurrent one, as one: either alone, or both when a hybrid region has both kinds of block.
+    private func combinedRequirement() -> MetalCacheRequirement? {
+        guard let recurrent else { return requirement }
+        guard var combined = requirement else {
+            return MetalCacheRequirement(
+                layerCount: 0, keyValueHeadCount: 0, headDimension: 0, recurrent: recurrent)
+        }
+        combined.recurrent = recurrent
+        return combined
     }
 
     static func groups(of steps: [MetalGraphStep]) -> [Range<Int>] {

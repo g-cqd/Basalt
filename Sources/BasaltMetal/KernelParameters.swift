@@ -82,6 +82,8 @@ struct ElementwiseParams: Sendable {
         case identity = 5
         case siluGated = 6
         case geluGated = 7
+        case sigmoid = 8
+        case sigmoidGated = 9
     }
 }
 

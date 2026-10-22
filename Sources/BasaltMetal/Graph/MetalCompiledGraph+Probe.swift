@@ -193,6 +193,9 @@ extension MetalCompiledGraph {
                     case .buffer(let slot): found.append(program.buffers[slot].buffer)
                     case .cacheKeys: if let keys = residency.keys { found.append(keys) }
                     case .cacheValues: if let values = residency.values { found.append(values) }
+                    case .recurrentConvolution:
+                        if let history = residency.convolution { found.append(history) }
+                    case .recurrentDelta: if let matrices = residency.delta { found.append(matrices) }
                 }
             }
         }

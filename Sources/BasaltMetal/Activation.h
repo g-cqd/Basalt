@@ -18,6 +18,8 @@ inline float basalt_erf(float x) {
 
 inline float silu_of(float x) { return x / (1.0f + metal::exp(-x)); }
 
+inline float sigmoid_of(float x) { return 1.0f / (1.0f + metal::exp(-x)); }
+
 inline float gelu_of(float x) {
     return 0.5f * x * (1.0f + basalt_erf(x * 0.70710678f));
 }

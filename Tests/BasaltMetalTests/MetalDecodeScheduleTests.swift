@@ -237,6 +237,8 @@ struct MetalDecodeScheduleTests {
                 case .buffer(let slot): "\(slot)"
                 case .cacheKeys: "K"
                 case .cacheValues: "V"
+                case .recurrentConvolution: "C"
+                case .recurrentDelta: "D"
             }
         }
         .joined(separator: ",")

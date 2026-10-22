@@ -8,12 +8,16 @@ extension MetalCompiledGraph {
     struct Residency {
         let keys: (any MTLBuffer)?
         let values: (any MTLBuffer)?
+        let convolution: (any MTLBuffer)?
+        let delta: (any MTLBuffer)?
         let element: TensorDataType
         let capacity: UInt32
 
         init(_ cache: MetalKeyValueCache?) {
             keys = cache?.planes.keys
             values = cache?.planes.values
+            convolution = cache?.recurrentPlanes?.convolution
+            delta = cache?.recurrentPlanes?.delta
             element = cache?.elementType ?? .float32
             capacity = UInt32(cache?.shape.capacity ?? 0)
         }
@@ -37,6 +41,8 @@ extension MetalCompiledGraph {
                 case .none: buffer = binding.buffer
                 case .keys: buffer = residency.keys
                 case .values: buffer = residency.values
+                case .convolution: buffer = residency.convolution
+                case .delta: buffer = residency.delta
             }
             guard let buffer else { continue }
             encoder.setBuffer(buffer, offset: 0, index: binding.index)

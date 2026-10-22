@@ -14,6 +14,9 @@ struct MetalGraphStep: Sendable {
         case buffer(Int)
         case cacheKeys
         case cacheValues
+        /// Every linear-attention block's convolution history, and every block's delta-rule matrices: two device buffers the cache owns, which a block addresses by an element offset in its payload, not by a binding of its own.
+        case recurrentConvolution
+        case recurrentDelta
     }
 
     struct Binding: Sendable, Hashable {
@@ -49,6 +52,12 @@ struct MetalGraphStep: Sendable {
 
         case argmax(ArgmaxParams)
         case gather(GatherParams)
+
+        case convolution(ConvolutionParams)
+        case l2Norm(L2NormParams)
+        case delta(DeltaParams)
+        case split(SplitParams)
+        case partialRope(PartialRopeParams)
     }
 
     let kernel: Kernel
@@ -102,6 +111,8 @@ struct MetalGraphStep: Sendable {
         case elementwise
         case cacheAppend
         case attention
+        /// A linear-attention block's convolution, normalisation and delta rule: the work attention does for a block that keeps a matrix instead of a cache.
+        case recurrence
         /// Choosing a token and gathering its embedding — the two launches joining one chained decode step to the next; no region's own steps carry this, so a region-only attribution reports it nowhere.
         case sampling
     }
@@ -111,8 +122,9 @@ struct MetalGraphStep: Sendable {
             case .gemv: .gemv
             case .gemm: .gemm
             case .norm: .normalisation
-            case .rope: .rotation
-            case .elementwise: .elementwise
+            case .rope, .partialRope: .rotation
+            case .elementwise, .split: .elementwise
+            case .convolution, .l2Norm, .delta: .recurrence
             case .append: .cacheAppend
             case .attention: .attention
             case .argmax, .gather: .sampling
@@ -144,4 +156,25 @@ struct MetalCacheRequirement: Sendable, Hashable {
     let layerCount: Int
     let keyValueHeadCount: Int
     let headDimension: Int
+
+    /// What a hybrid model's linear-attention blocks need beside the keys and values: how many blocks, and their shape. `nil` for a region with no recurrence.
+    var recurrent: MetalRecurrentRequirement?
+
+    init(
+        layerCount: Int, keyValueHeadCount: Int, headDimension: Int,
+        recurrent: MetalRecurrentRequirement? = nil
+    ) {
+        self.layerCount = layerCount
+        self.keyValueHeadCount = keyValueHeadCount
+        self.headDimension = headDimension
+        self.recurrent = recurrent
+    }
+}
+
+struct MetalRecurrentRequirement: Sendable, Hashable {
+    /// One past the highest block slot any node of the region addresses.
+    let layerCount: Int
+    let geometry: LinearAttentionGeometry
+    /// Positions the region folds into the state per submission, which is what the host store's counter advances by.
+    let tokenCount: Int
 }

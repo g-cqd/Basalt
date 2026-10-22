@@ -32,10 +32,16 @@ extension MetalGraphBuilder {
                 }
             case .multiply: try emitElementwise(node, .multiply, operands: 2)
             case .subtract: try emitElementwise(node, .subtract, operands: 2)
+            case .convolution: try emitConvolution(node)
+            case .l2Norm: try emitL2Norm(node)
+            case .deltaRule: try emitDeltaRule(node)
+            case .querySplit: try emitQuerySplit(node)
+            case .sigmoid:
+                try emitActivation(node, .sigmoid, gated: fold == .gate ? absorbed.first : nil)
             case .silu: try emitActivation(node, .silu, gated: fold == .gate ? absorbed.first : nil)
             case .gelu: try emitActivation(node, .gelu, gated: fold == .gate ? absorbed.first : nil)
             case .identity: try emitElementwise(node, .identity, operands: 1)
-            case .softmax, .layerNorm, .reduceMean, .exponential, .absolute, .relu, .sigmoid, .tanh:
+            case .softmax, .layerNorm, .reduceMean, .exponential, .absolute, .relu, .tanh:
                 throw refusal(
                     "\(node.operation.rawValue) \(node.output.name): this backend ships no kernel for "
                         + "it, and claiming one it does not have would make the planner hand over a "
@@ -200,7 +206,11 @@ extension MetalGraphBuilder {
     }
 
     private static func gatedMode(of mode: ElementwiseParams.Mode) -> ElementwiseParams.Mode {
-        mode == .gelu ? .geluGated : .siluGated
+        switch mode {
+            case .gelu: .geluGated
+            case .sigmoid: .sigmoidGated
+            default: .siluGated
+        }
     }
 
     private mutating func emitElementwise(
@@ -284,6 +294,11 @@ extension MetalGraphBuilder {
                     expected: [node.output.shape.elementCount],
                     actual: [try elementCount(of: table)])
             }
+        }
+        if let rotaryDimension = node.attributes.rotaryDimension {
+            return try emitPartialRope(
+                node, headDimension: headDimension, rotaryDimension: rotaryDimension, heads: heads,
+                tokens: tokens)
         }
         let bindings = [
             try binding(of: node.inputs[0]).at(0), try binding(of: node.inputs[1]).at(1),

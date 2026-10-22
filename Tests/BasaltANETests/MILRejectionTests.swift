@@ -183,7 +183,7 @@ struct MILRejectionTests {
         // rather than derived from each other. Since rope gained a spelling the
         // only thing left outside is the node that owns a key/value cache, and
         // what excludes it is residency rather than any missing MIL op.
-        for operation in GraphOperation.allCases where operation != .attention {
+        for operation in GraphOperation.allCases where !ANEGraphConstraints.stateful.contains(operation) {
             #expect(
                 ANEGraphConstraints.supportedOperations.contains(operation),
                 "\(operation.rawValue) has a spelling but is not declared supported")

@@ -29,7 +29,7 @@ struct TransformerBlockLowering {
         return try emitFeedForward(into: &builder, reading: afterAttention, of: weights)
     }
 
-    private func local(_ suffix: String) -> String { "blk\(index).\(suffix)" }
+    func local(_ suffix: String) -> String { "blk\(index).\(suffix)" }
 
     /// The attention sub-block and its residual add.
     private func emitAttention(
@@ -105,7 +105,7 @@ struct TransformerBlockLowering {
     }
 
     /// The feed-forward sub-block and its residual add.
-    private func emitFeedForward(
+    func emitFeedForward(
         into builder: inout DecodeGraphBuilder, reading afterAttention: String,
         of weights: ModelWeights
     ) throws(EngineError) -> String {
@@ -161,7 +161,7 @@ struct TransformerBlockLowering {
     }
 
     /// Bias is a separate `.add`, not a third matmul operand (that would be a new contract for every backend) — it declares `GraphAttributes.rowLength` so "one bias row per position" is a stated node property at any width, not an accident of shape.
-    private func project(
+    func project(
         _ builder: inout DecodeGraphBuilder, _ input: String,
         by projection: (weight: String, bias: String?), named output: String, width: Int,
         of weights: ModelWeights
@@ -184,7 +184,7 @@ struct TransformerBlockLowering {
     /// `heads · headDimension`-long one normalises the whole projection
     /// (OLMo 2). The two must agree with the host path or the compiled region
     /// and the oracle compute different models.
-    private func normalisePerHead(
+    func normalisePerHead(
         _ builder: inout DecodeGraphBuilder, _ input: String, gain name: String?, heads: Int,
         named output: String, of weights: ModelWeights
     ) throws(EngineError) -> String {
@@ -207,7 +207,7 @@ struct TransformerBlockLowering {
             attributes: GraphAttributes(epsilon: architecture.normEpsilon))
     }
 
-    private func postNormalise(
+    func postNormalise(
         _ builder: inout DecodeGraphBuilder, _ input: String, gain name: String?,
         named output: String, of weights: ModelWeights
     ) throws(EngineError) -> String {

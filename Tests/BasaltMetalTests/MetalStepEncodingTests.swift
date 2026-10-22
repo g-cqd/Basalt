@@ -62,6 +62,8 @@ struct MetalStepEncodingTests {
         case buffer(ObjectIdentifier)
         case keys
         case values
+        case convolution
+        case delta
         /// The constant table, at this byte offset.
         ///
         /// **The offset is part of the identity and that is the whole point of
@@ -86,6 +88,8 @@ struct MetalStepEncodingTests {
                     ? .buffer(ObjectIdentifier(program.buffers[slot].buffer)) : .unresolved
             case .cacheKeys: .keys
             case .cacheValues: .values
+            case .recurrentConvolution: .convolution
+            case .recurrentDelta: .delta
         }
     }
 
@@ -94,6 +98,8 @@ struct MetalStepEncodingTests {
         switch binding.plane {
             case .keys: .keys
             case .values: .values
+            case .convolution: .convolution
+            case .delta: .delta
             case .none: binding.buffer.map { .buffer(ObjectIdentifier($0)) } ?? .unresolved
         }
     }

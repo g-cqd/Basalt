@@ -10,7 +10,6 @@ public enum DecodeGraph {
             throw EngineError.invalidShape(dimensions: [tokenCount])
         }
         let width = architecture.embeddingDimension
-        try refuseWhatARegionCannotYetCompute(architecture)
         guard !support.rotary.variesByLayer else {
             throw EngineError.unsupportedArchitecture(
                 feature: "per-layer rotary bases in a compiled region",
@@ -27,8 +26,18 @@ public enum DecodeGraph {
 
         var stream = Self.hiddenName
         for index in 0 ..< layerCount {
+            let names = try LayerTensorNames(layer: index, in: weights)
+            if HybridBlockLowering.applies(to: architecture) {
+                stream = try HybridBlockLowering(
+                    index: index, names: names, architecture: architecture,
+                    attentionScale: support.attentionScale,
+                    attentionSoftcap: support.attentionLogitSoftcap
+                )
+                .emit(into: &builder, reading: stream, rotary: tables, of: weights)
+                continue
+            }
             let lowering = TransformerBlockLowering(
-                index: index, names: try LayerTensorNames(layer: index, in: weights),
+                index: index, names: names,
                 architecture: architecture, attentionScale: support.attentionScale,
                 attentionSoftcap: support.attentionLogitSoftcap)
             stream = try lowering.emit(
@@ -63,32 +72,6 @@ public enum DecodeGraph {
             constants: builder.constants, nodes: builder.nodes)
         try graph.validate()
         return graph
-    }
-
-    /// A compiled region has no node for a recurrence, a half-turned head or a gated attention output, so a model
-    /// with one is declined by name and runs through the per-operation path, which has all three.
-    private static func refuseWhatARegionCannotYetCompute(
-        _ architecture: ArchitectureMetadata
-    ) throws(EngineError) {
-        if architecture.hybrid != nil {
-            throw EngineError.unsupportedArchitecture(
-                feature: "linear attention in a compiled region",
-                detail:
-                    "a block of this model keeps a convolution history and a delta-rule state "
-                    + "instead of keys and values, and a region has no node that rewrites state")
-        }
-        if architecture.ropeDimension != architecture.headDimension {
-            throw EngineError.unsupportedArchitecture(
-                feature: "partial RoPE in a compiled region",
-                detail:
-                    "the rotation node turns the whole head, and this model turns "
-                    + "\(architecture.ropeDimension) of \(architecture.headDimension) elements")
-        }
-        if architecture.attentionOutputGate {
-            throw EngineError.unsupportedArchitecture(
-                feature: "a gated attention output in a compiled region",
-                detail: "the query projection is twice as wide and its second half gates the output")
-        }
     }
 
     public static let hiddenName = "hidden"

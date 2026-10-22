@@ -52,6 +52,9 @@ extension MILLowering {
             // Refused for residency, not arithmetic: attention holds a key/value cache and this backend streams every boundary value per evaluate.
             case .attention:
                 throw refusal(ANEGraphConstraints.unsupportedReason(for: .attention))
+            // A recurrence rewrites state the way attention rewrites a cache, and this backend streams every boundary value per evaluate.
+            case .convolution, .l2Norm, .deltaRule, .querySplit:
+                throw refusal(ANEGraphConstraints.unsupportedReason(for: node.operation))
         }
     }
 

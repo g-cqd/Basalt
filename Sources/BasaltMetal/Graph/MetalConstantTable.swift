@@ -51,6 +51,11 @@ struct MetalConstantTable {
             case .attention: 6
             case .argmax: 7
             case .gather: 8
+            case .convolution: 9
+            case .l2Norm: 10
+            case .delta: 11
+            case .split: 12
+            case .partialRope: 13
         }
     }
 
@@ -66,6 +71,11 @@ struct MetalConstantTable {
             case .attention(let parameters): slot(parameters)
             case .argmax(let parameters): slot(parameters)
             case .gather(let parameters): slot(parameters)
+            case .convolution(let parameters): slot(parameters)
+            case .l2Norm(let parameters): slot(parameters)
+            case .delta(let parameters): slot(parameters)
+            case .split(let parameters): slot(parameters)
+            case .partialRope(let parameters): slot(parameters)
         }
     }
 

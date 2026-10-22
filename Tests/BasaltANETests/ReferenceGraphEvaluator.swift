@@ -126,6 +126,10 @@ struct ReferenceGraphEvaluator {
                 // real cache.
                 throw EngineError.unsupportedOperation(
                     backend: "reference.graph", operation: "attention holds a key/value cache")
+            case .convolution, .l2Norm, .deltaRule, .querySplit:
+                throw EngineError.unsupportedOperation(
+                    backend: "reference.graph",
+                    operation: "\(node.operation.rawValue) belongs to a block with recurrent state")
         }
     }
 

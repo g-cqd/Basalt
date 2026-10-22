@@ -75,6 +75,13 @@ public final class MetalCompiledGraph: CompiledGraph {
     public func accepts(_ cache: any KeyValueCache) -> Bool {
         guard let requirement = program.cacheRequirement else { return true }
         guard let device = cache as? MetalKeyValueCache else { return false }
+        if let recurrent = requirement.recurrent {
+            guard let shape = device.shape.recurrent, device.recurrentPlanes != nil,
+                shape.geometry == recurrent.geometry, shape.layerCount >= recurrent.layerCount
+            else { return false }
+        }
+        // A region of linear-attention blocks alone attends over nothing, and asks nothing of the keys and values.
+        guard requirement.layerCount > 0 else { return true }
         return device.shape.layerCount >= requirement.layerCount
             && device.shape.keyValueHeadCount == requirement.keyValueHeadCount
             && device.shape.headDimension == requirement.headDimension
@@ -113,6 +120,8 @@ public final class MetalCompiledGraph: CompiledGraph {
             do throws(EngineError) {
                 try stage(inputs)
                 let plans = try plan(over: resident)
+                // From here the device copy of the recurrent state is the current one; uploaded first if the host path wrote last.
+                if program.cacheRequirement?.recurrent != nil { resident?.claimRecurrentStateForDevice() }
                 let cost = try submit(plans: plans, cache: resident)
                 accounting.gpuSeconds += cost.device
                 accounting.encodeSeconds += cost.encode
@@ -127,6 +136,9 @@ public final class MetalCompiledGraph: CompiledGraph {
                 if let resident {
                     for block in program.attentionLayers {
                         resident.commit(layer: block.layer, tokenCount: block.tokenCount)
+                    }
+                    if let recurrent = program.cacheRequirement?.recurrent {
+                        resident.advanceRecurrentState(by: recurrent.tokenCount)
                     }
                 }
                 return nil

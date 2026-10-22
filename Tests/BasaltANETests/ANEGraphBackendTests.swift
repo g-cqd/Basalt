@@ -54,8 +54,11 @@ struct ANEGraphBackendTests {
     @Test(.enabled(if: ANERuntime.isAvailable))
     func `it takes every operation a transformer needs but the one that holds a cache`() throws {
         let sut = try backend()
-        for operation in GraphOperation.allCases where operation != .attention {
+        for operation in GraphOperation.allCases where !ANEGraphConstraints.stateful.contains(operation) {
             #expect(sut.supportedOperations.contains(operation))
+        }
+        for operation in ANEGraphConstraints.stateful {
+            #expect(!sut.supportedOperations.contains(operation))
         }
         // ``GraphOperation/attention`` appends to a key/value cache and reduces
         // over everything it holds, so it needs the cache resident where the

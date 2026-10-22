@@ -99,6 +99,18 @@ public enum GraphOperation: String, Sendable, Hashable, Codable, CaseIterable {
 
     /// Fused into one node because the cache is state, not a value — an SSA list can only order two nodes through a value passing between them, and splitting append-then-read would leave the ordering unchecked by `validate()`. The cache itself is never an operand; it's passed per-call to `execute`, since one compiled region serves every sequence.
     case attention
+
+    /// A short depthwise causal convolution then SiLU over a gated delta-net block's `q | k | v` channels, taking the tap weights as its second operand. State, like the attention node's cache, is not an operand: the history lives in the cache's recurrent state (`recurrentSlot`), is read and rewritten by this node, and so can't be expressed by an SSA value passing between two nodes.
+    case convolution
+
+    /// Per-head `x / sqrt(Σx² + ε)` over the query and key channels at the front of each row of a convolution's output; the query half is also scaled by `scale`. Reads a row of `rowLength` channels, writes only the `2 · keyWidth` it normalised.
+    case l2Norm
+
+    /// The gated delta-rule recurrence of one block: `S ← S·exp(g); d ← (v − S·k)·β; S ← S + d⊗k; o ← S·q`, for every value head and every token of the chunk, in token order. Rewrites the block's delta state in the cache (`recurrentSlot`), as the attention node rewrites its keys and values.
+    case deltaRule
+
+    /// One half of a gated attention block's query projection — `[query | gate]` per head, head after head — as an ordinary `[heads · headDimension, tokens]` activation; `part` says which half.
+    case querySplit
 }
 
 public struct GraphAttributes: Sendable, Hashable {
@@ -128,11 +140,24 @@ public struct GraphAttributes: Sendable, Hashable {
     /// Always set, even at one token where it looks like a no-op — a lowering that inferred broadcast from operand sizes would be silently right at one token and silently wrong at every other width.
     public var rowLength: Int?
 
+    /// On a `rope` node: how many leading elements of each head turn, paired element `i` with `i + rotaryDimension / 2`; the rest of the head passes through. Absent means the whole head, so every existing node is unchanged.
+    public var rotaryDimension: Int?
+
+    /// On a `querySplit` node: 0 for the queries, 1 for the gate.
+    public var part: Int?
+
+    /// Which linear-attention block's recurrent state a `convolution` or `deltaRule` node reads and rewrites — the block's index among the *linear* blocks, not among all blocks, as `ArchitectureMetadata.recurrentSlot(ofLayer:)` counts it.
+    public var recurrentSlot: Int?
+
+    /// The block's shape, carried whole because a convolution, a normalisation and a recurrence all need parts of it and a lowering that restated each part could disagree with itself.
+    public var linearGeometry: LinearAttentionGeometry?
+
     public init(
         epsilon: Float? = nil, axis: Int? = nil, scale: Float? = nil,
         transposeRight: Bool? = nil, theta: Float? = nil, pairing: RotaryPairing? = nil,
         headDimension: Int? = nil, headCount: Int? = nil, keyValueHeadCount: Int? = nil,
-        layerIndex: Int? = nil, rowLength: Int? = nil
+        layerIndex: Int? = nil, rowLength: Int? = nil, rotaryDimension: Int? = nil,
+        part: Int? = nil, recurrentSlot: Int? = nil, linearGeometry: LinearAttentionGeometry? = nil
     ) {
         self.epsilon = epsilon
         self.axis = axis
@@ -145,5 +170,9 @@ public struct GraphAttributes: Sendable, Hashable {
         self.keyValueHeadCount = keyValueHeadCount
         self.layerIndex = layerIndex
         self.rowLength = rowLength
+        self.rotaryDimension = rotaryDimension
+        self.part = part
+        self.recurrentSlot = recurrentSlot
+        self.linearGeometry = linearGeometry
     }
 }
