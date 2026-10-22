@@ -164,11 +164,20 @@ DEFAULT_MODELS = [
     # prefill residency is 2 x parameter count whatever the quantisation, so
     # the ceiling is a parameter count (~3.4 B) and not a file size.
     "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+    # The hybrid linear-attention family (Qwen3.5): every fourth block is gated full attention with half its head
+    # rotated, the rest are gated delta-net blocks whose state is a matrix per value head and cannot be rewound.
+    # Two quantisations of the 0.8B, a 2B K-quant, and a 9B that lives outside /tmp (a path, not a name; absent
+    # files are skipped like any other). The 9B is past the ceiling the Qwen2.5-1.5B comment above describes for
+    # prefill, so its prefill runs on the host path.
+    "Qwen3.5-0.8B-Q8_0.gguf",
+    "Qwen3.5-0.8B-Q4_0.gguf",
+    "Qwen3.5-2B-Q4_K_M.gguf",
+    str(Path.home() / ".models" / "llm" / "Ornith-1.5-9B-Q4_K_M.gguf"),
     # The first non-GGUF checkpoint in the set, and the only row with a
     # different opponent. It is here rather than behind `--models` because the
     # MLX loader spent its whole life with unit tests and no checkpoint, and a
     # format that is not in the default set is a format nobody runs. It is
-    # deliberately the LAST entry so that the eight GGUF files above stay a
+    # deliberately the LAST entry so that the GGUF files above stay a
     # readable eight -- see the per-format tally `verify` prints.
     "mlx-qwen",
 ]
