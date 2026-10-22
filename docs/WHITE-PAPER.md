@@ -4,6 +4,16 @@ The rules this package runs on. Read it at the start of every iteration. It is a
 capped at 200 lines; probe history belongs in `docs/diary/`, decisions in `docs/adr/`, open work in
 `docs/roadmap/`.
 
+## The goal
+
+State of the art in four things, each measured and none traded for another without saying so: throughput,
+latency, memory, and energy. Energy is a first-class axis, not a footnote: on a laptop the engine that
+finishes a token on the neural engine at a fraction of the joules beats the faster one that does not.
+
+Everything that can be built with is on the table: public APIs, private ones under ADR-0002, the
+ecosystem's libraries, and the hardware's undocumented instructions. A capability is considered because it
+might move one of the four numbers, and adopted only when a measurement says it did.
+
 ## The evidence rule
 
 Every claim is named, given a probe that could fail, run, and recorded in the diary before it is acted
@@ -70,8 +80,10 @@ The engine's graph is what a client resolves, so it carries only what a library 
 tools live in `Benchmarks/Package.swift`; lint tooling resolves only under `BASALT_DEV`.
 
 **Dependencies from g-cqd, Aemi-Studio, Apple and swiftlang need no justification** beyond a use: they are
-the ecosystem's own and the toolchain's. Anything else is named for one job in the manifest, with what was
-considered and rejected, because a client resolves it too. Every dependency is pinned.
+the ecosystem's own and the toolchain's. **So is swift-transformers**, a very specific one, together with the
+packages it brings (swift-jinja, swift-huggingface, eventsource, yyjson). Anything else is named for one job in
+the manifest, with what was considered and rejected, because a client resolves it too. Every dependency is
+pinned.
 
 ## Gates
 

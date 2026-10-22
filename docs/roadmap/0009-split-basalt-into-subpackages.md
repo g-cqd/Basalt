@@ -1,17 +1,15 @@
 ---
-status: pending
-blocked-by: a decision on ADR-0003
+status: done
+blocked-by:
 date: 2026-10-22
 ---
 
-# 0009 — Extract BasaltText into its own package
+# 0009 — Split Basalt into subpackages
 
-ADR-0003 measured the split: `BasaltText` is the only target with third-party dependencies, and without it
-the package resolves 0 external packages instead of 12, at no access-level cost.
+**Closed without a split.** ADR-0003 measured every seam. The text layer is clean (no access-level cost,
+12 pins fewer for a client that never reads text), but with swift-transformers accepted by the dependency
+rule that saving is resolution weight, not policy, and nothing measured it as a cost. Splitting Metal needs
+one internal and the ring types made public; MPS and MPSGraph share 26 package declarations.
 
-## What lands
-
-A package for `BasaltText` and its tests, depending on `BasaltCore` (and `BasaltFormats` in tests) by
-product; the root manifest without the three dependencies; `Benchmarks/Package.swift` pointing at it; the
-quality gate and workflow covering both. Verified by resolving a client of `BasaltCore` and `BasaltMetal`
-only and counting pins, and by the same suite, by name, before and after.
+Reopen on a client's resolution or build complaint, a platform the Hugging Face stack does not build for, or a
+second consumer of the backends that needs a different release cadence.

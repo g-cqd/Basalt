@@ -8,7 +8,7 @@ public struct JSONObjectSchema: Sendable, Hashable {
 
     let keyBytes: [[UInt8]]
 
-    let maximumDigits: Int
+    private let integer: BoundedInteger
 
     public init(
         integerProperties: [String], bounds: ClosedRange<Int>, whitespaceRun: Int = 4
@@ -36,8 +36,7 @@ public struct JSONObjectSchema: Sendable, Hashable {
         self.bounds = bounds
         self.whitespaceRun = Swift.max(whitespaceRun, 0)
         self.keyBytes = bytes
-        let widest = Swift.max(bounds.lowerBound.magnitude, bounds.upperBound.magnitude)
-        self.maximumDigits = String(widest).count
+        self.integer = BoundedInteger(bounds: bounds)
     }
 
     /// A value type (not a class): callers test "would this token be legal" by running a copy forward and discarding it.
@@ -112,42 +111,27 @@ public struct JSONObjectSchema: Sendable, Hashable {
     }
 
     private func valueStart(index: Int, _ byte: UInt8) -> State.Phase? {
-        if byte == UInt8(ascii: "-") {
-            guard bounds.lowerBound < 0 else { return nil }
-            return .inValue(index: index, magnitude: 0, digits: 0, negative: true)
-        }
-        guard let digit = Self.digit(byte), acceptsFirstDigit(digit, negative: false) else {
-            return nil
-        }
-        return .inValue(index: index, magnitude: digit, digits: 1, negative: false)
+        guard let started = integer.start(byte) else { return nil }
+        return .inValue(
+            index: index, magnitude: started.magnitude, digits: started.digits,
+            negative: started.negative)
     }
 
     /// A digit extends the number; anything else ends it, and is then read again as the first byte after the value.
     private func continueValue(
         _ next: State, index: Int, magnitude: Int, digits: Int, negative: Bool, _ byte: UInt8
     ) -> State? {
-        var next = next
-        guard let digit = Self.digit(byte) else {
-            guard digits > 0, let value = signed(magnitude, negative: negative),
-                bounds.contains(value)
-            else { return nil }
+        let progress = BoundedInteger.Progress(
+            magnitude: magnitude, digits: digits, negative: negative)
+        guard let digit = BoundedInteger.digit(byte) else {
+            guard integer.isComplete(progress) else { return nil }
             return step(State(phase: .afterValue(index), whitespace: 0), byte)
         }
-        // The digit right after a minus sign is still a "first digit" and gets the same leading-zero rule.
-        guard digits > 0 else {
-            guard acceptsFirstDigit(digit, negative: negative) else { return nil }
-            next.phase = .inValue(index: index, magnitude: digit, digits: 1, negative: negative)
-            return next
-        }
-        // JSON forbids a leading zero on anything but zero itself, so a value that opened with 0 can only end here.
-        guard !(digits == 1 && magnitude == 0) else { return nil }
-        let (scaled, overflowed) = magnitude.multipliedReportingOverflow(by: 10)
-        guard !overflowed else { return nil }
-        let extended = scaled + digit
-        guard digits < maximumDigits,
-            isExtendable(magnitude: extended, digits: digits + 1, negative: negative)
-        else { return nil }
-        next.phase = .inValue(index: index, magnitude: extended, digits: digits + 1, negative: negative)
+        guard let extended = integer.extend(progress, withDigit: digit) else { return nil }
+        var next = next
+        next.phase = .inValue(
+            index: index, magnitude: extended.magnitude, digits: extended.digits,
+            negative: extended.negative)
         return next
     }
 
@@ -171,34 +155,6 @@ public struct JSONObjectSchema: Sendable, Hashable {
         return current
     }
 
-    /// A c-digit prefix extended by k more spans [m·10^k, (m+1)·10^k - 1]; true if any k up to the room left overlaps bounds.
-    func isExtendable(magnitude: Int, digits: Int, negative: Bool) -> Bool {
-        guard magnitude >= 0 else { return false }
-        var scale = 1
-        var remaining = Swift.max(maximumDigits - digits, 0)
-        while true {
-            let (low, lowOverflowed) = magnitude.multipliedReportingOverflow(by: scale)
-            guard !lowOverflowed else { return false }
-            let (high, highOverflowed) = low.addingReportingOverflow(scale - 1)
-            guard !highOverflowed else { return false }
-            let range = negative ? (-high) ... (-low) : low ... high
-            if range.overlaps(bounds) { return true }
-            guard remaining > 0, scale <= Int.max / 10 else { return false }
-            remaining -= 1
-            scale *= 10
-        }
-    }
-
-    /// Distinct from `isExtendable`: "0" extends to 00...09 (which overlaps bounds like 1...20) but JSON forbids leading zeros, so "0" may only open a value that IS zero.
-    private func acceptsFirstDigit(_ digit: Int, negative: Bool) -> Bool {
-        guard digit != 0 else { return bounds.contains(0) }
-        return isExtendable(magnitude: digit, digits: 1, negative: negative)
-    }
-
-    private func signed(_ magnitude: Int, negative: Bool) -> Int? {
-        negative ? -magnitude : magnitude
-    }
-
     private func allowsWhitespace(_ phase: State.Phase) -> Bool {
         switch phase {
             case .start, .beforeKey, .beforeColon, .beforeValue, .afterValue: whitespaceRun > 0
@@ -208,10 +164,5 @@ public struct JSONObjectSchema: Sendable, Hashable {
 
     private static func isWhitespace(_ byte: UInt8) -> Bool {
         byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
-    }
-
-    private static func digit(_ byte: UInt8) -> Int? {
-        byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9")
-            ? Int(byte - UInt8(ascii: "0")) : nil
     }
 }

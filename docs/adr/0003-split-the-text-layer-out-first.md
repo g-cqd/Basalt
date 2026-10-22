@@ -1,9 +1,9 @@
 ---
-status: proposed
+status: accepted
 date: 2026-10-22
 ---
 
-# 0003 — Split the text layer out first, and leave the backends together
+# 0003 — Keep one package: the splits do not pay
 
 ## Context
 
@@ -50,20 +50,23 @@ module built with testing enabled.
   them because of `BasaltText`. SwiftPM resolves a dependency's whole graph whether or not the client links
   the product, so a client that wants only `BasaltCore` and `BasaltMetal` pays for all twelve today.
 
-  Under the white paper's dependency rule, seven of the twelve need no justification: swift-asn1,
-  swift-collections, swift-crypto and swift-system (Apple), swift-syntax (swiftlang), adfoundation and adjson
-  (g-cqd). **Five are outside it**: swift-transformers, swift-jinja and swift-huggingface (Hugging Face),
-  eventsource (mattt) and yyjson (ibireme). The benefit that matters is those five, not the twelve.
+  Under the white paper's dependency rule, all twelve are acceptable: seven are Apple's, swiftlang's or
+  g-cqd's, and the other five (swift-transformers, swift-jinja, swift-huggingface, eventsource, yyjson) are
+  swift-transformers and what it brings, which the rule now accepts by name. **So the 12-to-0 figure is a
+  resolution-weight saving, not a policy one.** (An earlier draft of this ADR counted five of them as the cost
+  that mattered, from a rule that had not yet accepted swift-transformers.)
 - **Private API, by checkout.** Product boundaries already keep a private framework out of a client's
   link line. A package boundary would additionally keep its source out of the client's checkout. That is
   real for compliance review and not measurable here, so it is not counted as a benefit.
 - **Release cadence.** The backends change weekly and `BasaltCore`'s contract is what clients bind to. A
   split lets them version apart. Nothing in the tree needs this yet.
 
-## Decision (proposed)
+## Decision
 
-1. **Extract `BasaltText` into its own package first.** It is the only split with a measured benefit (12
-   packages out of every client's resolution) and no measured cost. It depends on `BasaltCore` as a product.
+1. **Keep `BasaltText` in this package.** Its dependencies are all acceptable, and what a split saves is
+   resolution weight for a client that never reads text: twelve pins and the time to fetch them. Nothing
+   measured that as a cost anyone pays. Reopen if a client reports it, or if a client needs the core on a
+   platform the Hugging Face stack does not build for.
 2. **Keep the backends in one package.** The split has costs: eleven public ring declarations and one
    public function for Metal, MPS and MPSGraph inseparable, version lockstep to manage, and a CI matrix to
    maintain. Its only measured gain is checkout-level absence of private source. Revisit when a second
@@ -76,8 +79,6 @@ module built with testing enabled.
 
 ## Consequences
 
-- Step 1 changes the dependency declaration of any client that links `BasaltText`. It is a public contract
-  change, which is why this is proposed and not applied.
-- `Benchmarks/Package.swift` (BasaltRun reads the tokenizer) would add the new package by path.
-- The `BasaltTextTests` fixtures read checkpoints through `BasaltFormats`; the new package's tests would
-  depend on it as a product, as they do now.
+- The measurements stay as the reopening evidence: the text layer is a clean seam, with no access-level cost.
+- The products already isolate private API at link time, which is the property a client that must name none
+  needs.
