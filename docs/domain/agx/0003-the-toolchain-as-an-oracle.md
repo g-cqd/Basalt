@@ -1,6 +1,6 @@
 ---
 status: draft
-verified-on: macOS 27.2 (26B5112a), Metal toolchain 32023 (v27.1.266.1)
+verified-on: macOS 27.2 (26B5112a), Metal toolchain 32023 (v27.1.266.1); macOS 27.2 (26B5101f), Apple M1 (applegpu_g13g)
 ---
 
 # 0003 The toolchain as an oracle
@@ -18,4 +18,4 @@ mounted at `/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.Metal
 | 6 | The translator plugin is chosen by platform version: without `-platform_version macos 27.0 27.0` a plugin limited to AIR 2.5 refuses AIR 2.9 input. | `module AIR version (2.9) is bigger than the one of the target (2.5)`. | OBSERVED |
 | 7 | `-mllvm` reaches only the front end's LLVM (56 AIR pass dumps, no machine passes); `-mtranslator` validates against a list and rejects `-print-after-all`. | `-mllvm -print-after-all` output; `Unsupported translator option`. | OBSERVED |
 | 8 | The backend reads `AGC_*` environment variables; `AGC_ENABLE_STATUS_FILE=1` with `AGC_STATUS_LOG_DIRECTORY` crashes the offline translator, and `AGC_DEBUG_LLVM_IR`, `AGC_DUMP_MACHO`, `AGC_ENABLE_STATUS_FILE_STDERR` have no visible effect. | Segmentation fault (exit 139); empty output for the others. | OBSERVED |
-| 9 | The offline translation equals what the driver compiles at run time for the same kernel. | `axpy`'s `__text` from `MTLBinaryArchive` and from `metal-tt` are identical. | OBSERVED |
+| 9 | The offline translation equals what the driver compiles at run time. | All 118 Basalt kernels compiled by the driver into one archive each, on the M2 Pro (26B5112a) and on an M1 (26B5101f): every `__text` identical to `metal-tt`'s. | OBSERVED |

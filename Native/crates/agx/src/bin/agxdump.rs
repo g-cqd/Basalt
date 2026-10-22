@@ -30,10 +30,22 @@ fn main() -> ExitCode {
 }
 
 fn run(path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    match list(path, &mut std::io::stdout().lock()) {
+        Err(error)
+            if error.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+fn list(path: &str, out: &mut impl std::io::Write) -> Result<(), Box<dyn std::error::Error>> {
     let data = std::fs::read(path)?;
     for slice in container::slices(&data)? {
         let name = arch::named(slice.cpu_subtype).map_or("unknown", |known| known.name);
-        println!(
+        writeln!(
+            out,
             "slice {:?} type={:#010x} subtype={:#x} ({name}, {:?}) at {:#x}, {} bytes",
             slice.kind,
             slice.cpu_type,
@@ -41,30 +53,32 @@ fn run(path: &str) -> Result<(), Box<dyn std::error::Error>> {
             arch::isa(slice.cpu_subtype),
             slice.offset,
             slice.bytes.len()
-        );
+        )?;
         if slice.kind != SliceKind::Gpu {
             continue;
         }
         let image = slice.macho()?;
         for note in &image.notes {
-            println!("  note {} ({} bytes)", note.owner, note.bytes.len());
+            writeln!(out, "  note {} ({} bytes)", note.owner, note.bytes.len())?;
         }
         for (holder, object) in image.nested()? {
-            println!("  object in {holder}: filetype {}", object.file_type);
+            writeln!(out, "  object in {holder}: filetype {}", object.file_type)?;
             for section in &object.sections {
-                println!(
+                writeln!(
+                    out,
                     "    {},{} addr {:#x} {} bytes",
                     section.segment,
                     section.name,
                     section.address,
                     section.bytes.len()
-                );
+                )?;
             }
             for symbol in &object.symbols {
-                println!(
+                writeln!(
+                    out,
                     "    symbol {} type {:#x} sect {} value {:#x}",
                     symbol.name, symbol.kind, symbol.section, symbol.value
-                );
+                )?;
             }
         }
     }

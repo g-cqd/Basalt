@@ -1,6 +1,6 @@
 ---
 status: draft
-verified-on: macOS 27.2 (26B5112a), Apple M2 Pro (applegpu_g14s)
+verified-on: macOS 27.2 (26B5112a), Apple M2 Pro (applegpu_g14s); macOS 27.2 (26B5101f), Apple M1 (applegpu_g13g)
 ---
 
 # 0006 Running modified machine code
@@ -11,7 +11,7 @@ and load the pipeline from it with `.failOnBinaryArchiveMiss` so that nothing is
 
 | # | Claim | Evidence | Verdict |
 |---|---|---|---|
-| 1 | A pipeline loaded from an edited archive runs the edited instructions. | `axpy` (`y = fma(a, x, y) + 1.5`), one `fadd32` immediate changed to `3.0` at file offset `0x1E7E`: `[13.5, 25.5, 37.5, 49.5]` became `[15.0, 27.0, 39.0, 51.0]`. | HARDWARE-VERIFIED |
+| 1 | A pipeline loaded from an edited archive runs the edited instructions. | `axpy` (`y = fma(a, x, y) + 1.5`), one `fadd32` immediate changed to `3.0` at file offset `0x1E7E`: `[13.5, 25.5, 37.5, 49.5]` became `[15.0, 27.0, 39.0, 51.0]`, on the M2 Pro and on the M1, at the same file offset. | HARDWARE-VERIFIED |
 | 2 | `.failOnBinaryArchiveMiss` guarantees the archive's code is used: a lookup miss is an error rather than a silent compile from the library. | Documented option; the patched result above could not have come from a recompile. | OBSERVED |
 | 3 | No signature, entitlement or hash check rejects the edit. | Ad-hoc signed test binary; load succeeded. | HARDWARE-VERIFIED |
 | 4 | An edit must not grow the function, since offsets of the following objects and symbols are fixed. | Untested; the reference's `metallib_replacer.py` imposes the same rule. | INFERRED |
