@@ -1,0 +1,87 @@
+# Basalt — Project White Paper
+
+The rules this package runs on. Read it at the start of every iteration. It is a statement of principles,
+capped at 200 lines; probe history belongs in `docs/diary/`, decisions in `docs/adr/`, open work in
+`docs/roadmap/`.
+
+## The evidence rule
+
+Every claim is named, given a probe that could fail, run, and recorded in the diary before it is acted
+on. A probe that cannot fail is not a probe: a new gate is broken on purpose once to prove it fires. An
+unprobed claim is written as an open question, never as a fact.
+
+This package's history is mostly corrections of confident beliefs: a "host gap" that was the probe
+re-planning itself, a sampling share that was thermal drift between two windows, a 27% GEMV sag that was
+the machine throttling. Each was undone by measuring again, not by arguing.
+
+## Measurement
+
+- **Race in the same window.** Two arms are measured in alternated passes inside one process, minima
+  kept. Consecutive runs of this machine differ by more than most effects worth measuring, so a number
+  taken minutes apart from its control is not a comparison.
+- **Report median and spread, never the best run.** Percentiles, not averages.
+- **Release builds only.** Tests run with `-c release --enable-testable-imports`; a debug build measures
+  a program nobody ships.
+- **Name the machine and the OS build** beside every number. A number without them cannot be checked.
+
+## Correctness
+
+- **One oracle.** `ReferenceBackend` is the acceptance gate for every backend, and it lives with the
+  tests, never shipped beside the thing it judges.
+- **Refuse rather than approximate.** A checkpoint term the engine cannot express is refused with its
+  name, never substituted. Plausible fluent output from the wrong model is the failure this engine is
+  built to prevent.
+- **Never trade correctness for speed.** `-Ounchecked` is banned. Speed comes from doing less work.
+
+## Capabilities are bound to the OS that verified them
+
+Basalt reaches private frameworks (AppleNeuralEngine, IOReport, an MPSGraph key) and hardware that
+differs per part (AMX, SME, the neural engine). The rule, recorded in ADR-0002:
+
+1. **Probe at run time, never infer.** Presence is checked by the runtime itself: a symbol by `dlsym`, a
+   class by the Objective-C runtime, a selector by its signature, a device by the IO registry, an
+   instruction by a guarded trap. An OS version alone never establishes that something exists.
+2. **Behaviour is bound to the build that verified it.** What a capability *does* (what compiles, what
+   precision it keeps) is recorded with the OS build it was measured on, and code that relies on it
+   names that build. On another build it is reported in the backend's provenance, and a test that pins
+   the behaviour is scoped to the releases it was measured on.
+3. **The ledger is ADR-0002's table.** A capability enters it with its probe, its gate and its build, and
+   a changed behaviour is a new row, not an edit.
+
+## Private API is confined
+
+Each private surface lives in a target of its own behind `ComputeBackend`: `CBasaltANE`/`BasaltANE`,
+`CBasaltAMX`/`BasaltAMX`, `CBasaltMeter`, and `BasaltMPSGraph` for one key. A client that must name no
+private API links products that contain none, and `BasaltCore` never does.
+
+## Package strictness
+
+Swift 6 language mode plus `StrictMemorySafety`, `ExistentialAny`, `InferIsolatedConformances`,
+`InternalImportsByDefault`, `MemberImportVisibility`, and warnings as errors, on every Swift target.
+`.swift-format` and `.swiftlint.yml` are aemi's canonical files, never edited here: a change is made in
+aemi and synced. Shipped sources hold no force unwrap and no `try!`.
+
+Do not add a setting that is not here, and do not remove one without a probe showing the package is
+better without it.
+
+## Dependencies
+
+The engine's graph is what a client resolves, so it carries only what a library needs. Measurement
+tools live in `Benchmarks/Package.swift`; lint tooling resolves only under `BASALT_DEV`. Every
+dependency is pinned and named for one job in the manifest, with what was considered and rejected.
+
+## Gates
+
+`Scripts/quality.sh` is the only entry point: format, metrics, no TODO or FIXME, the three static
+analyzers, the benchmarks package build, release tests. `--check` verifies without rewriting, which is
+what the pre-push hook and CI run. A finding is fixed, or accepted where it stands with a written reason.
+Baselines exist only for duplication that predates the gate, and they shrink.
+
+## Documentation law
+
+| Path | Rule |
+|---|---|
+| `docs/WHITE-PAPER.md` | Principles, never a log. Capped at 200 lines. |
+| `docs/adr/NNNN-title.md` | One decision per file. A decision changed by evidence is superseded by a new ADR. |
+| `docs/roadmap/NNNN-title.md` | One claimable unit of work per file, declaring `status:`. |
+| `docs/diary/YYYY-MM-DD-NN.md` | The working log, where probe history lives. Capped at 256 lines. |

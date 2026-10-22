@@ -1,0 +1,59 @@
+---
+status: accepted
+date: 2026-10-22
+---
+
+# 0002 — A capability is bound to the OS build that verified it
+
+## Context
+
+Most of what Basalt can use is not promised by any SDK: private classes in AppleNeuralEngine, a private
+key on MPSGraph, IOReport, coprocessor instructions in reserved encoding space. Even the public parts
+change behaviour between releases. Two observations on one day made the point:
+
+- An fp32 identity program that the neural engine's compiler **rejected** on 26A5388g **compiles** on
+  26B5112a. A test written to prove the error path had started proving the OS.
+- MPSGraph's default fp16 routing kept an fp32 accumulator when its test was written, and on macOS 27.2
+  (26B5112a) it rounds at fp16: backward error 2.7e-4 to 4.2e-4, against 1e-5.
+
+Neither was visible from availability attributes or version numbers. Both were visible to a test.
+
+## Decision
+
+1. **Presence is probed at run time, never inferred from a version.** A framework by `dlopen`, a class
+   by `objc_getClass`, a property by `class_getProperty`, a selector by its signature, a device by the
+   IO registry, an instruction by a guarded trap, a CPU feature by `sysctl`. Absence is reported as an
+   unavailable backend with the reason, never a crash.
+2. **Behaviour is bound to the build that verified it.** What a capability does (what compiles, what
+   precision it keeps, what it costs) is recorded with the OS build and the machine it was measured on,
+   and the code relying on it names that build, as `ANEGraphConstraints.verifiedBuild` does. On any
+   other build the difference is reported in the backend's provenance rather than assumed away.
+3. **Tests that pin behaviour are scoped to the releases they measured.** A behaviour change is a
+   known issue only on the releases where it was observed (`withKnownIssue … when:` an OS check), so an
+   older system is still held to the old behaviour, and a fix on a newer one turns the test red.
+4. **New capabilities enter the ledger below** with their probe, their gate and their build. A changed
+   behaviour is a new row, and the old row stays.
+
+## The ledger
+
+Machine for every "verified" entry unless stated: Apple M2 Pro, 16 GiB.
+
+| Capability | Probe | Gate in code | Verified on | Notes |
+|---|---|---|---|---|
+| Neural engine: in-memory MIL compile and evaluate | `basalt_ane_probe`: `dlopen` the framework, four `_ANE*` classes, `H11ANEIn` in the IO registry | `ANERuntime.availability`; `ANEGraphConstraints.verifiedBuild` = 26A5388g, mismatch reported by `ANERuntime.buildWarning` | 26A5388g (M1); 26B5112a: every ANE suite passes against the oracle | Constraints were established on 26A5388g; on 26B5112a they still hold for every lowered program in the suite |
+| Neural engine: fp32 program edges | Compile of an fp32 identity | None: the engine emits fp16 edges only | Rejected on 26A5388g; **compiles** on 26B5112a | Numerics on 26B5112a unmeasured, so not used |
+| MPSGraph `allowedComputeDevices` (private key) | `class_getProperty` on `MPSGraphCompilationDescriptor` before any write | `MPSGraphPlacement.isSupported`; `.unavailable` otherwise | 26B5112a: pinned-placement suites pass | |
+| MPSGraph default fp16 routing keeps an fp32 accumulator | Backward error against the oracle | Production pins `.gpu`; test is a known issue from 27.2 | Held when written; **does not hold** on 26B5112a (2.7e-4 to 4.2e-4) | |
+| AMX coprocessor | `AMX_SET`/`AMX_CLR` under a SIGILL handler, once | `camx_available()` | 26B5112a: AMX suites pass | The manifest states AMX is absent after M3; not probed here, no such part available |
+| SME | `sysctl hw.optional.arm.FEAT_SME` | `SMEBackend.probe` | 26B5112a: 0, backend reports unavailable with the key | |
+| BNNS fp16 matrix multiply | `BNNSMatMul` of 2×3 | `basalt_bnns_available()` | 26B5112a: Accelerate suites pass | Deprecated in the SDK; roadmap 0002 |
+| IOReport energy and DRAM counters | `libIOReport` entry points | `CBasaltMeter` | Used by the traffic census | Private library, measurement only |
+
+## Consequences
+
+- A capability discovered by reverse engineering (roadmap 0001) is not adopted on the strength of a
+  symbol existing: it needs a probe that exercises it and a row here with the build that passed it.
+- Moving to a new OS build means re-running the suites and adding rows, not editing old ones.
+- `ANEGraphConstraints.verifiedBuild` stays 26A5388g until the constraints are re-derived on a new build
+  by the same refusal probes that established them; passing suites show they still hold, not that they
+  are still complete.
