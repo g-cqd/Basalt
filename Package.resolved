@@ -1,5 +1,5 @@
 {
-  "originHash" : "822263fc013e9dd18c9f0e4e7e95d88fa9f1fbe75697dd13f7e2dbc77e8a457c",
+  "originHash" : "9c0d3cff80b9ebbef6bda983c4bcb3e74a26e1fa7ff3749c6d9d2f90c4afaa61",
   "pins" : [
     {
       "identity" : "adfoundation",
@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/ADJSON",
       "state" : {
-        "revision" : "644b638147759451f90d558b7d8aefcc5426f749",
+        "revision" : "34b763ccd4e31f4a0e100efb7dad56b94c1a18bf",
         "version" : "0.1.1"
       }
     },
