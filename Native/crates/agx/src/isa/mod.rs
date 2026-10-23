@@ -4,6 +4,8 @@
 //! and every decoding is held to that reference by golden tests over Basalt's own compiled kernels.
 
 pub mod agx2;
+pub mod agx2_edit;
+pub mod agx2_immediate;
 mod agx2_table;
 pub mod table;
 

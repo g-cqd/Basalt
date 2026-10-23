@@ -72,4 +72,6 @@ for script in "$work"/scripts/*.mtlp-json; do
     target/release/agxdump text "$work/$label.bin" "$fresh/$label.text"
 done
 python3 tools/golden_agx2.py "$applegpu" "$fresh" "$fresh"/*.text
+python3 tools/golden_agx2_edits.py "$applegpu" > "$fresh/edits.tsv"
+python3 tools/golden_agx2_immediates.py "$applegpu" > "$fresh/immediates.tsv"
 rm -rf "$out" && mkdir -p "$(dirname "$out")" && mv "$fresh" "$out"

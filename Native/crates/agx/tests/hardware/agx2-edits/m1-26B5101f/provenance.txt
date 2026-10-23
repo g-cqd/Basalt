@@ -1,0 +1,4 @@
+Each variant loads in a fresh process with failOnBinaryArchiveMiss; no timings.
+source_sha256=922f73013845ab43f701aea3c392150a5cf62fdff7eabbbc5b9591f830cbf12a
+probe_sha256=5ae6ef9ded924324b85e7579bd722925656707937747e0c291515f4db188ab51
+agxword_sha256=53d590536bf843f7aeb22b7f9fe1fb6e0a13fa5e36ef4895ace8d9d441d4134e
