@@ -30,7 +30,7 @@ Additional routes: agx-map-f32 / agx-map-f16x2 remove the y load; agx-wide-f32x4
 agx-wide-f16x8 use one128-bit load/store per four words. metal-f16x8 is the compiler control.
 agx-native-f32x4 / agx-native-f16x8 additionally use the load/store instruction's native index*16
 addressing, eliminating the explicit index-multiply instruction. The address-mode validator rejects
-mixing pre-scaled and native addressing. FP32/FP16 bodies shrink to48/56 bytes (from56/64).
+mixing pre-scaled and native addressing. FP32/FP16 bodies shrink to48/72 bytes (from56/80).
 The scalar declaration remains in the captured interface carrier; no independent interface schema is claimed.
 
 Use --elements to select eight-aligned sizes through16777216 and --routes for an explicit subset.
