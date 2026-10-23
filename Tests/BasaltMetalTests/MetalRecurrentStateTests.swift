@@ -142,7 +142,7 @@ struct MetalRecurrentStateTests {
         let written = pattern(count: planes.layerCount * planes.deltaStride, seed: 5)
         let delta = unsafe planes.delta.contents().assumingMemoryBound(to: Float.self)
         for index in written.indices { unsafe delta[index] = written[index] }
-        cache.claimRecurrentStateForDevice()
+        try cache.claimRecurrentStateForDevice()
         #expect(cache.recurrentAuthority.withLock { $0 } == .device)
 
         let store = try #require(cache.recurrentState)
@@ -165,7 +165,7 @@ struct MetalRecurrentStateTests {
         // The device mirror is still zero; claiming it for a region must upload first.
         let stale = unsafe planes.delta.contents().assumingMemoryBound(to: UInt32.self)
         #expect(unsafe stale[2] == 0)
-        cache.claimRecurrentStateForDevice()
+        try cache.claimRecurrentStateForDevice()
         let expected = bits(store)
         let convolution = unsafe planes.convolution.contents().assumingMemoryBound(to: UInt32.self)
         let slotTwo = (0 ..< planes.convolutionStride)
@@ -215,7 +215,7 @@ struct MetalRecurrentStateTests {
         #expect(!cache.holdsBatchStartState)
 
         try holdBatchStart(cache)
-        cache.claimRecurrentStateForDevice()
+        try cache.claimRecurrentStateForDevice()
         #expect(!cache.holdsBatchStartState, "a region about to run moves the state on")
     }
 
@@ -229,5 +229,23 @@ struct MetalRecurrentStateTests {
         #expect(cache.residentByteCount == keysAndValues + live)
         _ = try #require(cache.recurrentSnapshotBuffers())
         #expect(cache.residentByteCount == keysAndValues + 2 * live)
+    }
+
+    @Test
+    func `a state a failed submission left is refused until a reset or an upload`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let cache = try MetalKeyValueCache(shape: try shape(), on: backend)
+        try holdBatchStart(cache)
+        cache.markRecurrentStateLost()
+        #expect(!cache.holdsBatchStartState)
+        #expect(cache.recurrentState == nil, "the host path must refuse a lost state, not read a stale one")
+        #expect(throws: EngineError.self) { try cache.claimRecurrentStateForDevice() }
+        cache.reset()
+        #expect(cache.recurrentState != nil)
+        try cache.claimRecurrentStateForDevice()
+
+        cache.markRecurrentStateLost()
+        cache.uploadRecurrentState()
+        try cache.claimRecurrentStateForDevice()
     }
 }

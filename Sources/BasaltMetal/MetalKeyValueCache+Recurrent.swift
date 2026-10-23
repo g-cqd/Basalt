@@ -11,6 +11,9 @@ enum RecurrentAuthority: Sendable, Equatable {
     case host
     /// A compiled region has rewritten the device mirror; the host copy is behind.
     case device
+    /// A submission that rewrites the state failed after it was committed: the device mirror may hold some of a token
+    /// or all of it, and neither copy is the state. Only a reset or an explicit upload ends this.
+    case lost
 }
 
 /// The two device buffers a compiled region rewrites in place: every linear-attention block's convolution history
@@ -69,12 +72,18 @@ extension MetalKeyValueCache {
     /// run and reads it again without asking here sees the state from before. This accessor reads the device back
     /// first when a region wrote last. The caller may rewrite what it is handed, so the device mirror is then
     /// treated as behind, and the next region uploads it before it runs.
+    ///
+    /// `nil` too when the state was lost to a failed submission (`RecurrentAuthority.lost`): a block that reads it then
+    /// refuses by name instead of continuing a sequence from a state that has folded a token in once, twice or not at all.
     public var recurrentState: RecurrentStateStore? {
         guard let recurrentStore else { return nil }
-        recurrentAuthority.withLock { authority in
+        let lost = recurrentAuthority.withLock { authority in
+            guard authority != .lost else { return true }
             if authority == .device { copyDeviceStateToHost() }
             authority = .host
+            return false
         }
+        guard !lost else { return nil }
         // The caller may rewrite what it is handed, and the copy a chained batch took no longer describes the state.
         invalidateBatchStart()
         return recurrentStore
@@ -89,7 +98,8 @@ extension MetalKeyValueCache {
         }
     }
 
-    /// Copies the host store onto the device unconditionally and leaves the two coherent.
+    /// Copies the host store onto the device unconditionally and leaves the two coherent. The one way, beside a reset,
+    /// out of a lost state: the caller states what the state is.
     public func uploadRecurrentState() {
         recurrentAuthority.withLock { authority in
             copyHostStateToDevice()
@@ -100,12 +110,27 @@ extension MetalKeyValueCache {
 
     /// Called before a region that rewrites the state is submitted: brings the device current, and records that from
     /// here on the host copy is the stale one.
-    func claimRecurrentStateForDevice() {
-        recurrentAuthority.withLock { authority in
+    func claimRecurrentStateForDevice() throws(EngineError) {
+        let lost = recurrentAuthority.withLock { authority in
+            guard authority != .lost else { return true }
             if authority == .host { copyHostStateToDevice() }
             authority = .device
+            return false
+        }
+        guard !lost else {
+            throw EngineError.unsupportedArchitecture(
+                feature: "continuing from a recurrent state a failed submission left",
+                detail:
+                    "a region that rewrites the state failed after it was committed, so the state may "
+                    + "hold the token once, partly or not at all. Reset the cache, or upload a state")
         }
         // Whatever runs next moves the state on from any copy taken before it.
+        invalidateBatchStart()
+    }
+
+    /// Called when a submission that rewrites the state failed after it was committed.
+    func markRecurrentStateLost() {
+        recurrentAuthority.withLock { $0 = .lost }
         invalidateBatchStart()
     }
 

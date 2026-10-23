@@ -56,7 +56,9 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
                 try stage(inputs, into: chain, steps: steps)
                 suppress(forbidden, in: chain, steps: steps)
                 let plans = try plan(over: resident, steps: steps)
-                if program.cacheRequirement?.recurrent != nil { resident?.claimRecurrentStateForDevice() }
+                if program.cacheRequirement?.recurrent != nil {
+                    try resident?.claimRecurrentStateForDevice()
+                }
                 let cost = try submit(chain, steps: steps, plans: plans, cache: resident)
                 // Counted per token, not per submission — that keeps the averaged timings meaningful as chaining changes the per-submission mix.
                 accounting.count += steps
@@ -117,6 +119,8 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
         }
         commands.waitUntilCompleted()
         if let error = commands.error {
+            // See `MetalCompiledGraph.submit`: the state may have moved, and nothing says how far.
+            if program.cacheRequirement?.recurrent != nil { cache?.markRecurrentStateLost() }
             throw refusal("the chained region failed: \(error.localizedDescription)")
         }
         return (

@@ -103,7 +103,7 @@ public enum GraphOperation: String, Sendable, Hashable, Codable, CaseIterable {
     /// A short depthwise causal convolution then SiLU over a gated delta-net block's `q | k | v` channels, taking the tap weights as its second operand. State, like the attention node's cache, is not an operand: the history lives in the cache's recurrent state (`recurrentSlot`), is read and rewritten by this node, and so can't be expressed by an SSA value passing between two nodes.
     case convolution
 
-    /// Per-head `x / sqrt(Σx² + ε)` over the query and key channels at the front of each row of a convolution's output; the query half is also scaled by `scale`. Reads a row of `rowLength` channels, writes only the `2 · keyWidth` it normalised.
+    /// Per-head `x / sqrt(Σx² + ε)` over the query and key channels at the front of each row of a convolution's output; the query half is also scaled by `scale`. Reads rows of the convolution's full width (`linearGeometry.convolutionChannels`) and writes only the `2 · keyWidth` it normalised.
     case l2Norm
 
     /// The gated delta-rule recurrence of one block: `S ← S·exp(g); d ← (v − S·k)·β; S ← S + d⊗k; o ← S·q`, for every value head and every token of the chunk, in token order. Rewrites the block's delta state in the cache (`recurrentSlot`), as the attention node rewrites its keys and values.

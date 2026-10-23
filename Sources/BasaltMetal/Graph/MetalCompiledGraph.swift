@@ -121,7 +121,9 @@ public final class MetalCompiledGraph: CompiledGraph {
                 try stage(inputs)
                 let plans = try plan(over: resident)
                 // From here the device copy of the recurrent state is the current one; uploaded first if the host path wrote last.
-                if program.cacheRequirement?.recurrent != nil { resident?.claimRecurrentStateForDevice() }
+                if program.cacheRequirement?.recurrent != nil {
+                    try resident?.claimRecurrentStateForDevice()
+                }
                 let cost = try submit(plans: plans, cache: resident)
                 accounting.gpuSeconds += cost.device
                 accounting.encodeSeconds += cost.encode
@@ -180,6 +182,9 @@ public final class MetalCompiledGraph: CompiledGraph {
         let encoded = ContinuousClock.now - encodeStart
         commands.waitUntilCompleted()
         if let error = commands.error {
+            // The keys and values have not moved and a retry finds them where they were; a recurrent state rewritten in
+            // place may have taken the token already, and a retry would fold it in twice.
+            if program.cacheRequirement?.recurrent != nil { cache?.markRecurrentStateLost() }
             throw refusal("the region failed: \(error.localizedDescription)")
         }
         return (
