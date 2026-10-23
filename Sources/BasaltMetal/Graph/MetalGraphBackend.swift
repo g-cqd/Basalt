@@ -40,18 +40,20 @@ extension MetalBackend: GraphBackend {
         let limit = capabilities.maxAllocationBytes
         let resident = maximumCompiledConstantBytes
         let coveredNodes = 0 ..< graph.nodes.count
+        // Read here, on the caller's task: the thread below inherits no task-local value, and a plan knob a caller set
+        // would otherwise reach nothing, so that an A/B race compiled one plan twice.
+        let knobs = MetalPlanKnobs.current
         let outcome: Result<MetalGraphProgram, EngineError> = await withCheckedContinuation {
             continuation in
             let thread = Thread {
-                do throws(EngineError) {
-                    continuation.resume(
-                        returning: .success(
+                continuation.resume(
+                    returning: knobs.apply {
+                        Result { () throws(EngineError) in
                             try MetalGraphProgram.build(
                                 graph, context: context, allocationLimit: limit,
-                                residentLimit: resident)))
-                } catch {
-                    continuation.resume(returning: .failure(error))
-                }
+                                residentLimit: resident)
+                        }
+                    })
             }
             thread.name = "basalt.metal.compile"
             thread.qualityOfService = .userInitiated
@@ -60,5 +62,37 @@ extension MetalBackend: GraphBackend {
         return MetalCompiledGraph(
             program: try outcome.get(), context: context, coveredNodes: coveredNodes,
             dispatchOverheadSeconds: Self.submissionSeconds)
+    }
+}
+
+/// The task-local knobs that shape a compiled plan, read on one task and re-established on another.
+struct MetalPlanKnobs: Sendable {
+    let replicatesNormalisation: Bool
+    let foldsProjectionBias: Bool
+    let q4KBlockFoldPays: Bool
+    let q6KBlockFoldPays: Bool
+    let mlxFourBitRowsPerSimdgroup: Int
+
+    static var current: MetalPlanKnobs {
+        MetalPlanKnobs(
+            replicatesNormalisation: MetalGraphFusion.replicatesNormalisation,
+            foldsProjectionBias: MetalGraphFusion.foldsProjectionBias,
+            q4KBlockFoldPays: MetalKernel.q4KBlockFoldPays,
+            q6KBlockFoldPays: MetalKernel.q6KBlockFoldPays,
+            mlxFourBitRowsPerSimdgroup: MetalKernel.mlxFourBitRowsPerSimdgroup)
+    }
+
+    /// Runs `body` with every knob bound as it was where `current` was read.
+    func apply<Result>(_ body: () -> Result) -> Result {
+        MetalGraphFusion.$replicatesNormalisation.withValue(replicatesNormalisation) {
+            MetalGraphFusion.$foldsProjectionBias.withValue(foldsProjectionBias) {
+                MetalKernel.$q4KBlockFoldPays.withValue(q4KBlockFoldPays) {
+                    MetalKernel.$q6KBlockFoldPays.withValue(q6KBlockFoldPays) {
+                        MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(
+                            mlxFourBitRowsPerSimdgroup, operation: body)
+                    }
+                }
+            }
+        }
     }
 }

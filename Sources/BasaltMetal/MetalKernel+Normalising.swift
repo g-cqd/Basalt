@@ -46,7 +46,7 @@ extension MetalKernel {
             // form changed the trade, so the question is put to a compiled region
             // through this knob rather than settled by the old number.
             case .gemvQ4_KBlock: Self.q4KBlockFoldPays
-            case .gemvQ6_KBlock: unsafe Self.q6KBlockFoldPays && rows <= Self.q6KBlockFoldRowLimit
+            case .gemvQ6_KBlock: Self.q6KBlockFoldPays && rows <= Self.q6KBlockFoldRowLimit
             default: true
         }
     }
@@ -55,8 +55,8 @@ extension MetalKernel {
     /// like `mlxFourBitRowsPerSimdgroup`, without one arm leaking into a concurrent compile.
     @TaskLocal static var q4KBlockFoldPays = false
 
-    /// The same question for the Q6_K super-block form, which the output head of a large-vocabulary model reads. Measured on Qwen3.5-2B Q4_K_M (248,320 output rows, the head alone a quarter of a decode step): folded 15.22 ms, unfolded 13.46 ms, raced pass by pass in one process on 26B5112a at load 2.4 (about 3.8% apart for two arms of the same plan, so the sign is solid and the size is not). It is the number of threadgroups, not the kernel, that costs: a layer's projection has a few hundred, the head fifteen thousand, each recomputing the normalisation. Compiled before the plan, read on the compile thread, so a plain static and not a task-local, which the thread does not inherit.
-    nonisolated(unsafe) static var q6KBlockFoldPays = true
+    /// The same question for the Q6_K super-block form, which the output head of a large-vocabulary model reads. Measured on Qwen3.5-2B Q4_K_M (248,320 output rows, the head alone a quarter of a decode step): folded 15.22 ms, unfolded 13.46 ms, raced pass by pass in one process on 26B5112a at load 2.4 (about 3.8% apart for two arms of the same plan, so the sign is solid and the size is not). It is the number of threadgroups, not the kernel, that costs: a layer's projection has a few hundred, the head fifteen thousand, each recomputing the normalisation. A task-local like the others, carried onto the compile thread by `MetalPlanKnobs`.
+    @TaskLocal static var q6KBlockFoldPays = true
 
     /// Past this many output rows a Q6_K projection is not given a folded normalisation.
     static let q6KBlockFoldRowLimit = 32768
