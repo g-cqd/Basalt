@@ -53,6 +53,18 @@ extension MetalGraphBuilder {
             inner: inner, weightOffset: Int(weightOffset), rows: padded, columns: columns,
             gating: epilogue != nil)
 
+        try appendGEMM(
+            node, kernel: kernel, weights: (weightBuffer, weightOffset),
+            extent: (inner, columns, padded), epilogue: epilogue)
+    }
+
+    /// The launch both GEMM families share: activation at 0, weights at 1, output at 2, the gate at 5, the shape and the
+    /// weights' byte offset as the two constants.
+    private mutating func appendGEMM(
+        _ node: GraphNode, kernel: MetalKernel, weights: (buffer: Int, offset: UInt32),
+        extent: (inner: Int, columns: Int, padded: Int), epilogue: (gate: String, output: GraphValue)?
+    ) throws(EngineError) {
+        let (inner, columns, padded) = extent
         let source = try binding(of: node.inputs[0]).at(0)
         // Bound before the destination is allocated, so the pool cannot hand this step's output the buffer holding the gate it is still reading.
         var extra: [MetalGraphStep.Binding] = []
@@ -75,13 +87,13 @@ extension MetalGraphBuilder {
             MetalGraphStep(
                 kernel: .fixed(kernel),
                 bindings: [
-                    source, MetalGraphStep.Binding(.buffer(weightBuffer), at: 1),
+                    source, MetalGraphStep.Binding(.buffer(weights.buffer), at: 1),
                     MetalGraphStep.Binding(.buffer(output), at: 2)
                 ] + extra,
                 payload: .gemm(
                     GEMMParams(
                         rows: UInt32(padded), columns: UInt32(columns), inner: UInt32(inner)),
-                    weightOffset: weightOffset),
+                    weightOffset: weights.offset),
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: MetalKernel.tileEdge),
@@ -104,33 +116,9 @@ extension MetalGraphBuilder {
             throw refusal("matmul \(node.output.name): no packed GEMM reads \(weights.quantisation)")
         }
         let wrapped = try wrap(weights)
-        let source = try binding(of: node.inputs[0]).at(0)
-        var extra: [MetalGraphStep.Binding] = []
-        if let gate = epilogue?.gate { extra.append(try binding(of: gate).at(5)) }
-        let written = epilogue?.output ?? node.output
-        let output = try activation(written)
-        try roomForPaddedRows(
-            source.source, rows: padded, width: inner,
-            elementBytes: elementBytes(of: node.inputs[0]), of: node.output.name)
-        try roomForPaddedRows(
-            .buffer(output), rows: padded, width: columns,
-            elementBytes: elementBytes(of: written.name), of: node.output.name)
-        steps.append(
-            MetalGraphStep(
-                kernel: .fixed(kernel),
-                bindings: [
-                    source, MetalGraphStep.Binding(.buffer(wrapped.buffer), at: 1),
-                    MetalGraphStep.Binding(.buffer(output), at: 2)
-                ] + extra,
-                payload: .gemm(
-                    GEMMParams(
-                        rows: UInt32(padded), columns: UInt32(columns), inner: UInt32(inner)),
-                    weightOffset: UInt32(wrapped.offset)),
-                payloadIndex: 3,
-                threadgroups: MTLSize(
-                    width: columns.dividedRoundingUp(by: MetalKernel.tileEdge),
-                    height: padded.dividedRoundingUp(by: MetalKernel.tileEdge), depth: 1),
-                writes: [.buffer(output)]))
+        try appendGEMM(
+            node, kernel: kernel, weights: (wrapped.buffer, UInt32(wrapped.offset)),
+            extent: (inner, columns, padded), epilogue: epilogue)
     }
 
     /// What a gated projection's epilogue multiplies its accumulator by, and what it writes instead of its own product.
