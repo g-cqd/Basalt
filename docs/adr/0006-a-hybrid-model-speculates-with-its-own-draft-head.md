@@ -30,8 +30,9 @@ guess is wrong.
 
 ## Consequences
 
-- It is not yet faster, and is not claimed to be. A round costs a two-token trunk pass, a head pass and, on rejection, a restore
-  and a replayed step. The compiled two-token chunk runs the tiled GEMM over fp16 weights, at least two decode steps' worth of
-  bytes; the head runs on the per-operation path, and its output projection is the trunk's 248k-row matrix (a third of a 0.8B
-  step, a seventh of a 9B one). Roadmap 0025 lists what would make it pay, and none of it can be measured until a quiet window.
+- It is not yet faster, and is not claimed to be. The verify pass now reads each weight once for both tokens, carries the
+  output projection, and saves the state after its first token so a rejection replays nothing; the head is compiled. A round
+  still costs about 2.2 decode steps on the 9B (indicative, INVALID), chiefly because the two-position GEMV drives the per-unit
+  K-quant decoders and a round is its own submission. Roadmap 0025 lists what is left; none of it can be measured until a quiet
+  window.
 - Acceptance on the long prompt's continuation: 28 of 36 (0.8B, 64 tokens), 13 of 18 (9B, 32 tokens).
