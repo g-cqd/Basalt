@@ -3,9 +3,9 @@
 
 Reads the Swift Testing event stream a run wrote (`swift test --event-stream-output-path FILE
 --event-stream-version 0`) and prints how many tests and test cases were cancelled, which the console summary
-folds into "passed". A cancelled test is one whose checkpoint was absent: green, and checked nothing. A skipped
-test is one whose suite is measurement only (`BASALT_MEASURE=1` runs it): it asserts nothing, and is named so that
-the exclusion stays visible.
+folds into "passed". Cancellation often means an absent fixture; consult the test's diagnostic for the reason.
+Conditional skips include unavailable capabilities and measurement-only suites (`BASALT_MEASURE=1` runs the latter).
+Both skipped suites and individually skipped tests are named so coverage exclusions stay visible.
 
     Scripts/test-report.py EVENTS.jsonl [--require-none]
 
@@ -60,13 +60,15 @@ def main() -> int:
         f"({cancelled_cases} individual cases), known issues {known}, failing {len(failed)}, "
         f"skipped {len(skipped_tests)}"
     )
-    # A skipped suite reports itself and each of its tests; the suites are the names worth reading.
+    # Collapse members of skipped suites, but keep individually skipped capability tests visible.
     if skipped:
-        print("skipped as measurement only (BASALT_MEASURE=1 runs them):")
-        for name in sorted(skipped - skipped_tests):
+        skipped_suites = skipped - skipped_tests
+        standalone = {name for name in skipped_tests if name.split("/", 1)[0] not in skipped_suites}
+        print("skipped tests/suites (measurement probes use BASALT_MEASURE=1):")
+        for name in sorted(skipped_suites | standalone):
             print(f"  {name}")
     if cancelled_tests:
-        print("cancelled for an absent fixture (run Scripts/fixtures.sh):")
+        print("cancelled tests (see diagnostics; missing fixtures: Scripts/fixtures.sh):")
         for name in sorted(cancelled_tests)[:40]:
             print(f"  {name}")
         if len(cancelled_tests) > 40:

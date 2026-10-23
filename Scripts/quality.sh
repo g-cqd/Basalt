@@ -54,6 +54,10 @@ fi
 printf '==> static analyzers (deadwood, dolly, arcleak)\n'
 Scripts/analyzers.sh || fail "static analyzer findings"
 
+printf '==> coverage report regression\n'
+need python3 "Install Python 3 to report test coverage exclusions."
+python3 Scripts/test_test_report.py || fail "coverage report regression"
+
 printf '==> native workspace (rustfmt, clippy, tests)\n'
 # Native/ is Rust: machine-code readers for the GPU and the neural engine. Its lints live in Native/Cargo.toml
 # (pedantic, no unsafe, no unchecked arithmetic or indexing outside tests) and are errors here.
@@ -79,7 +83,6 @@ swift test -c release --enable-testable-imports \
     --event-stream-output-path "$events" --event-stream-version 0
 # The console folds a cancelled test into "passed"; this says how many there were and which, so a green run
 # on a machine without the checkpoints is not mistaken for a run that checked them.
-need python3 "Install Python 3 to report cancelled tests."
 python3 Scripts/test-report.py "$events"
 
 printf '\n[OK] clean\n'
