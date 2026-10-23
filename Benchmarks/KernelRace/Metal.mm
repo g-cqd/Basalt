@@ -15,7 +15,7 @@ struct GPU final:Route {
         queue=[device newCommandQueue];if(!queue)throw std::runtime_error("Metal queue");
         bool direct=key.rfind("agx-",0)==0;
         if(matrix&&(direct||(key!="metal-f32"&&key!="metal-f16")))throw Unavailable("this route has no dense kernel; no scale substitution");
-        if(direct&&key.find("map")==std::string::npos&&key.find("wide")==std::string::npos&&elements>(half?131072:65536))throw Unavailable("legacy AGX launch bound; choose a checked map profile");
+        if(direct&&key.find("map")==std::string::npos&&key.find("wide")==std::string::npos&&key.find("native")==std::string::npos&&elements>(half?131072:65536))throw Unavailable("legacy AGX launch bound; choose a checked map profile");
         NSError *error=nil;id<MTLLibrary> library;
         MTLComputePipelineDescriptor *descriptor=[MTLComputePipelineDescriptor new];
         if(direct) {
@@ -32,7 +32,7 @@ struct GPU final:Route {
             if(!library)throw std::runtime_error(std::string("interface library: ")+detail(error));
             descriptor.computeFunction=[library newFunctionWithName:@"axpy"];
             MTLBinaryArchiveDescriptor *archiveDescriptor=[MTLBinaryArchiveDescriptor new];
-            archiveDescriptor.url=[NSURL fileURLWithPath:[directory stringByAppendingPathComponent:[NSString stringWithFormat:@"scale-%@%@.metalar",key.find("wide")!=std::string::npos?@"wide-":key.find("map")!=std::string::npos?@"map-":@"",half?@"f16":@"f32"]]];
+            archiveDescriptor.url=[NSURL fileURLWithPath:[directory stringByAppendingPathComponent:[NSString stringWithFormat:@"scale-%@%@.metalar",key.find("native")!=std::string::npos?@"native-":key.find("wide")!=std::string::npos?@"wide-":key.find("map")!=std::string::npos?@"map-":@"",half?@"f16":@"f32"]]];
             id<MTLBinaryArchive> archive=[device newBinaryArchiveWithDescriptor:archiveDescriptor error:&error];
             if(!archive)throw std::runtime_error(std::string("archive: ")+detail(error));
             descriptor.binaryArchives=@[archive];
@@ -52,7 +52,7 @@ struct GPU final:Route {
         threads=elements;
         if(key=="metal-f32x4")threads/=4;
         if(half&&(key=="metal-f16x2"||direct))threads/=2;
-        if(key.find("wide")!=std::string::npos)threads/=4;
+        if(key.find("wide")!=std::string::npos||key.find("native")!=std::string::npos)threads/=4;
         if(key=="metal-f16x8")threads/=8;
         expectedX.resize(allocation);copied.resize(data.bytes(half));
         if(matrix){size_t size=DataSet::channels*DataSet::channels*(half?2:4)+2*guardBytes;w=[device newBufferWithLength:size options:MTLResourceStorageModeShared];if(!w)throw std::runtime_error("weight buffer allocation");expectedW.resize(size);}

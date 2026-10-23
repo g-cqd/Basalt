@@ -39,6 +39,24 @@ pub enum Io {
         /// General 32-bit element index register.
         index: u16,
     },
+    /// Four-word load with hardware index*16 addressing; register index is not clobbered.
+    Load128Native {
+        /// First destination word.
+        destination: u16,
+        /// Uniform pointer pair.
+        base: u16,
+        /// Unscaled general lane index.
+        index: u16,
+    },
+    /// Four-word store with hardware index*16 addressing.
+    Store128Native {
+        /// First source word.
+        source: u16,
+        /// Uniform pointer pair.
+        base: u16,
+        /// Unscaled general lane index.
+        index: u16,
+    },
     /// Wait for the exposed group-0 load pattern. Not a general scoreboard/barrier API.
     WaitLoads,
     /// Store one raw 32-bit value using the same restricted address mode.
@@ -88,6 +106,12 @@ impl Io {
             Self::ScaleIndex4(_) => Err(error("scaled index register is out of range")),
             Self::Load128 { destination, base, index } => memory(false, destination, base, index, 15),
             Self::Store128 { source, base, index } => memory(true, source, base, index, 15),
+            Self::Load128Native { destination, base, index } => {
+                memory(false, destination, base, index, 15)?.with_fields(&[("s", 2)])
+            }
+            Self::Store128Native { source, base, index } => {
+                memory(true, source, base, index, 15)?.with_fields(&[("s", 2)])
+            }
             Self::WaitLoads => Encoding::from_fields("WaitInstructionDesc", 2, &[("i", 0)]),
             Self::Stop => Encoding::from_fields("StopInstructionDesc", 2, &[]),
             Self::Load32 { destination, base, index } => memory(false, destination, base, index, 1),

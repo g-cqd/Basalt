@@ -50,6 +50,12 @@ fn parse(line: &str) -> Result<Instruction, Error> {
     let io = match (mnemonic, operands.as_slice()) {
         ("grid_x", [destination]) => Io::GridX(register(destination)?),
         ("scale_index4", [index]) => Io::ScaleIndex4(register(index)?),
+        ("load4_f32_native", [destination, buffer, index]) => {
+            Io::Load128Native { destination: register(destination)?, base: binding(buffer)?, index: register(index)? }
+        }
+        ("store4_f32_native", [buffer, index, source]) => {
+            Io::Store128Native { source: register(source)?, base: binding(buffer)?, index: register(index)? }
+        }
         ("load4_f32", [destination, buffer, index]) => {
             Io::Load128 { destination: register(destination)?, base: binding(buffer)?, index: register(index)? }
         }

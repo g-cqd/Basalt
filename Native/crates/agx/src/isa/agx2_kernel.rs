@@ -193,6 +193,7 @@ struct State {
     phase: Phase,
     loads: u8,
     scaled: bool,
+    native: bool,
     live: u16,
     arithmetic_count: usize,
 }
@@ -208,6 +209,12 @@ impl State {
                 if profile == Profile::Map4 && self.scaled && self.loads == 0 =>
             {
                 self.loads = 1;
+            }
+            (Phase::Loads, Io::Load128Native { destination: 4, base: 0, index: 1 })
+                if profile == Profile::Map4 && !self.scaled && self.loads == 0 =>
+            {
+                self.loads = 1;
+                self.native = true;
             }
             (Phase::Loads, Io::Load32 { destination, base, index: 1 }) if profile != Profile::Map4 => {
                 let bit = match (destination, base) {
@@ -231,7 +238,18 @@ impl State {
                 self.phase = Phase::Compute;
             }
             (Phase::Compute, Io::Store128 { source: 4, base: 2, index: 1 })
-                if profile == Profile::Map4 && self.arithmetic_count > 0 && self.live & 0xff00 == 0xff00 =>
+                if profile == Profile::Map4
+                    && !self.native
+                    && self.arithmetic_count > 0
+                    && self.live & 0xff00 == 0xff00 =>
+            {
+                self.phase = Phase::Stored;
+            }
+            (Phase::Compute, Io::Store128Native { source: 4, base: 2, index: 1 })
+                if profile == Profile::Map4
+                    && self.native
+                    && self.arithmetic_count > 0
+                    && self.live & 0xff00 == 0xff00 =>
             {
                 self.phase = Phase::Stored;
             }

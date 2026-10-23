@@ -3,7 +3,7 @@
 import argparse,contextlib,datetime,hashlib,importlib.util,json,math,os,pathlib,statistics,subprocess,sys,time,select
 
 HERE=pathlib.Path(__file__).resolve().parent
-ROUTES=["cpu-f16","cpu-f32","vdsp-f32","metal-f32","metal-f32x4","metal-f16","metal-f16x2","agx-f32","agx-f16x2","agx-map-f32","agx-map-f16x2","agx-wide-f32x4","agx-wide-f16x8","metal-f16x8","ane-jit-f16","ane-conv-f16","ane-matmul-f16","blas-f32","mps-f32"]
+ROUTES=["cpu-f16","cpu-f32","vdsp-f32","metal-f32","metal-f32x4","metal-f16","metal-f16x2","agx-f32","agx-f16x2","agx-map-f32","agx-map-f16x2","agx-wide-f32x4","agx-wide-f16x8","metal-f16x8","ane-jit-f16","ane-conv-f16","ane-matmul-f16","blas-f32","mps-f32","agx-native-f32x4","agx-native-f16x8"]
 MODES={"resident-single":("resident",1),"resident-serial32":("resident",32),"resident-batch32":("batch",32),"native-copy-single":("transfer",1)}
 LEASE=pathlib.Path.home()/".basalt-coord/locks/machine-measure.lock"
 class Refusal(RuntimeError):pass

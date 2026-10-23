@@ -15,6 +15,8 @@ fn wide_io_and_index_scale_match_the_independent_reference() {
         (Io::ScaleIndex4(1), "0e05002024001000"),
         (Io::Load128 { destination: 4, base: 0, index: 1 }, "0521200e00c0f200"),
         (Io::Store128 { source: 4, base: 2, index: 1 }, "4521240e00c0f200"),
+        (Io::Load128Native { destination: 4, base: 0, index: 1 }, "0521200e00c8f200"),
+        (Io::Store128Native { source: 4, base: 2, index: 1 }, "4521240e00c8f200"),
     ] {
         let expected: Vec<_> = hex
             .as_bytes()
@@ -29,6 +31,14 @@ fn wide_io_and_index_scale_match_the_independent_reference() {
 fn map_profiles_refuse_extra_loads_implicit_scalars_missing_scale_and_uninitialized_words() {
     for name in ["scale-map-f32", "scale-map-f16", "scale-wide-f32", "scale-wide-f16"] {
         assert!(assemble(&source(name)).is_ok());
+    }
+    let native = source("scale-native-f32");
+    assert_eq!(assemble(&native).expect("native address mode").bytes().len(), 48);
+    for invalid in [
+        native.replace("store4_f32_native", "store4_f32"),
+        native.replace("load4_f32_native", "scale_index4 r1\nload4_f32_native"),
+    ] {
+        assert!(assemble(&invalid).is_err(), "mixed address modes");
     }
     let scalar = source("scale-map-f32");
     for invalid in [
