@@ -1,7 +1,5 @@
 import Synchronization
 
-import func Foundation.sqrtf
-
 /// The draft head as one compiled region: `eh_proj`, the head's block, the shared normalisation and the output projection,
 /// written by the trunk's own `TransformerBlockLowering`. The two normalisations in front of `eh_proj` and the concatenation
 /// they feed run on the host: two rows of the model's width, and a region has no concatenation node.
@@ -13,10 +11,7 @@ public final class CompiledDraftHead: Sendable {
 
     struct Staging: ~Copyable {
         var joined: MutableTensor
-        var queryCosine: MutableTensor
-        var querySine: MutableTensor
-        var keyCosine: MutableTensor
-        var keySine: MutableTensor
+        var rotary: RotaryStaging
         var outputs: [String: MutableTensor]
     }
 
@@ -27,17 +22,15 @@ public final class CompiledDraftHead: Sendable {
         self.head = head
         self.model = model
         let architecture = model.architecture
-        func buffer(_ width: Int) throws(EngineError) -> MutableTensor {
-            MutableTensor(dataType: .float32, shape: try TensorShape([width, 1]))
-        }
-        let queryWidth = architecture.headCount * architecture.headDimension
-        let keyWidth = architecture.keyValueHeadCount * architecture.headDimension
         staging = Mutex(
             Staging(
-                joined: try buffer(2 * architecture.embeddingDimension),
-                queryCosine: try buffer(queryWidth), querySine: try buffer(queryWidth),
-                keyCosine: try buffer(keyWidth), keySine: try buffer(keyWidth),
-                outputs: [DecodeGraph.logitsName: try buffer(architecture.vocabularySize)]))
+                joined: MutableTensor(
+                    dataType: .float32, shape: try TensorShape([2 * architecture.embeddingDimension, 1])),
+                rotary: try RotaryStaging(architecture, tokens: 1),
+                outputs: [
+                    DecodeGraph.logitsName: MutableTensor(
+                        dataType: .float32, shape: try TensorShape([architecture.vocabularySize, 1]))
+                ]))
     }
 
     public func accepts(_ cache: any KeyValueCache) -> Bool { compiled.accepts(cache) }
@@ -79,59 +72,22 @@ public final class CompiledDraftHead: Sendable {
         return graph
     }
 
-    /// `rmsnorm(x) · gain` on the host, the expression the trunk's normalisation evaluates.
-    private static func normalise(_ values: [Float], _ gain: [Float], epsilon: Float) -> [Float] {
-        var sum: Float = 0
-        for value in values { sum += value * value }
-        let scale = 1 / sqrtf(sum / Float(values.count) + epsilon)
-        return values.indices.map { values[$0] * scale * gain[$0] }
-    }
-
     /// The head's logits for the token after `token`, given the trunk's normalised `hidden` state before it.
     func logits(
         hidden: TensorView, token: Int, position: Int, cache: any KeyValueCache
     ) throws(EngineError) -> [Float] {
-        let architecture = model.architecture
-        let width = architecture.embeddingDimension
-        var embedded = MutableTensor(dataType: .float32, shape: try TensorShape([width, 1]))
-        var row = MutableTensor(dataType: .float32, shape: try TensorShape([width]))
-        try LanguageModel.gather(
-            token: token, from: try model.weights.view(of: model.embeddingName),
-            scale: model.support.embeddingScale, index: 0, into: &embedded, row: &row)
-        let epsilon = architecture.normEpsilon
-        let joined =
-            Self.normalise(
-                try embedded.toFloat32Array(), try head.embeddingNorm.materialisedFloat32(), epsilon: epsilon)
-            + Self.normalise(
-                try hidden.materialisedFloat32(), try head.hiddenNorm.materialisedFloat32(), epsilon: epsilon)
-        let names = DecodeGraphBuilder.RotaryTables.standard
-        let support = model.support
+        let joined = try head.joined(hidden: hidden, token: token, model: model)
         let outcome: Result<[Float], EngineError> = staging.withLock { staging in
             do throws(EngineError) {
                 staging.joined.withMutableSpan(of: Float.self) { span in
                     for index in joined.indices { span[index] = joined[index] }
                 }
-                let schedule = DecodeGraphBuilder.RotaryTables.Schedule(
-                    headDimension: architecture.headDimension, pairing: architecture.ropePairing,
-                    inverseFrequencies: support.inverseFrequencies)
-                DecodeGraphBuilder.RotaryTables.fill(
-                    cosine: &staging.queryCosine, sine: &staging.querySine, positions: [position],
-                    heads: architecture.headCount, schedule: schedule)
-                DecodeGraphBuilder.RotaryTables.fill(
-                    cosine: &staging.keyCosine, sine: &staging.keySine, positions: [position],
-                    heads: architecture.keyValueHeadCount, schedule: schedule)
-                let inputs: [String: TensorView] = [
-                    Self.joinedName: try staging.joined.view(named: Self.joinedName),
-                    names.queryCosine: try staging.queryCosine.view(named: names.queryCosine),
-                    names.querySine: try staging.querySine.view(named: names.querySine),
-                    names.keyCosine: try staging.keyCosine.view(named: names.keyCosine),
-                    names.keySine: try staging.keySine.view(named: names.keySine)
-                ]
-                try compiled.execute(inputs: inputs, outputs: &staging.outputs, cache: cache)
-                guard let produced = staging.outputs[DecodeGraph.logitsName] else {
-                    throw EngineError.missingTensor(name: DecodeGraph.logitsName)
-                }
-                return .success(try produced.toFloat32Array())
+                let inputs = try staging.rotary.inputs(
+                    at: [position], model: model,
+                    adding: [Self.joinedName: try staging.joined.view(named: Self.joinedName)])
+                let logits = try compiled.outputs(
+                    [DecodeGraph.logitsName], of: inputs, into: &staging.outputs, cache: cache)
+                return .success(try logits[0].toFloat32Array())
             } catch {
                 return .failure(error)
             }
@@ -145,29 +101,13 @@ extension HybridDraftHead {
     public func compiled(
         for model: LanguageModel, over cache: any KeyValueCache
     ) async -> (head: CompiledDraftHead?, declined: String?) {
-        let graph: ComputeGraph
         do {
-            graph = try CompiledDraftHead.lower(self, of: model)
-        } catch {
-            return (nil, "the draft head could not be lowered: \(error)")
-        }
-        let plan = model.dispatcher.plan(graph)
-        guard plan.fallbackNodes.isEmpty, plan.regions.count == 1, let region = plan.regions.first,
-            region.nodes.count == graph.nodes.count,
-            let compiler = model.dispatcher.backends.lazy
-                .compactMap({ $0 as? any GraphBackend })
-                .first(where: { $0.identifier == region.backend })
-        else {
-            return (nil, "no backend takes the whole draft head")
-        }
-        do {
-            let compiled = try await compiler.compile(graph)
-            guard compiled.accepts(cache) else {
-                return (nil, "\(region.backend) compiled the draft head and will not drive this cache")
-            }
+            let graph = try CompiledDraftHead.lower(self, of: model)
+            let built = await HybridRegions.compileWhole(graph, model: model, over: cache, named: "draft head")
+            guard let compiled = built.compiled else { return (nil, built.declined) }
             return (try CompiledDraftHead(compiled: compiled, head: self, model: model), nil)
         } catch {
-            return (nil, "\(region.backend) refused the draft head: \(error)")
+            return (nil, "the draft head could not be compiled: \(error)")
         }
     }
 }

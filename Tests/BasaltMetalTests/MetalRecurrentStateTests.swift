@@ -229,6 +229,8 @@ struct MetalRecurrentStateTests {
         #expect(cache.residentByteCount == keysAndValues + live)
         _ = try #require(cache.recurrentSnapshotBuffers())
         #expect(cache.residentByteCount == keysAndValues + 2 * live)
+        _ = try cache.checkpointBuffers()
+        #expect(cache.residentByteCount == keysAndValues + 3 * live, "the checkpoint's planes count too")
     }
 
     @Test

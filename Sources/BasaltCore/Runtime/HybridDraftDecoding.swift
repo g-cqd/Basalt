@@ -1,3 +1,5 @@
+import func Foundation.sqrtf
+
 /// A Qwen3.5 checkpoint's multi-token-prediction head, read as a draft model: from the trunk's normalised hidden state at
 /// position `p` and the token at `p + 1`, it proposes the token at `p + 2`.
 ///
@@ -45,57 +47,80 @@ public struct HybridDraftHead: Sendable {
             budgetBytes: Int.max)
     }
 
-    /// The head's logits for the token after `token`, given the trunk's normalised `hidden` state before it.
+    /// `[enorm(embedding(token)); hnorm(hidden)]`, the row `eh_proj` reads, computed on the host: two rows of the model's
+    /// width, and the one place both the per-operation head and the compiled one take it from.
+    func joined(hidden: TensorView, token: Int, model: LanguageModel) throws(EngineError) -> [Float] {
+        let halves = try self.halves(hidden: hidden, token: token, model: model)
+        return halves.embedding + halves.hidden
+    }
+
+    /// The two halves of the joined row, each normalised by its own gain; separate so that a probe can try other orders.
+    func halves(
+        hidden: TensorView, token: Int, model: LanguageModel
+    ) throws(EngineError) -> (embedding: [Float], hidden: [Float]) {
+        let epsilon = model.architecture.normEpsilon
+        return (
+            Self.normalise(
+                try Self.embedding(of: token, model: model), try embeddingNorm.materialisedFloat32(), epsilon),
+            Self.normalise(try hidden.materialisedFloat32(), try hiddenNorm.materialisedFloat32(), epsilon)
+        )
+    }
+
+    /// The token's embedding row, scaled as the trunk scales it.
+    /// The row decoded, then each element times the embedding scale: `LanguageModel.gather`'s arithmetic.
+    static func embedding(of token: Int, model: LanguageModel) throws(EngineError) -> [Float] {
+        guard token >= 0, token < model.architecture.vocabularySize else {
+            throw EngineError.shapeMismatch(expected: [model.architecture.vocabularySize], actual: [token])
+        }
+        let table = try model.weights.view(of: model.embeddingName)
+        var decoded = MutableTensor(
+            dataType: .float32, shape: try TensorShape([model.architecture.embeddingDimension]))
+        try BlockDequantiser.dequantise(try table.rows(token ..< (token + 1)), into: &decoded)
+        let scale = model.support.embeddingScale
+        return try decoded.toFloat32Array().map { $0 * scale }
+    }
+
+    /// A column of `values`, one position of a projection's input.
+    static func column(_ values: [Float]) throws(EngineError) -> MutableTensor {
+        var column = MutableTensor(dataType: .float32, shape: try TensorShape([values.count, 1]))
+        column.withMutableSpan(of: Float.self) { span in
+            for index in values.indices { span[index] = values[index] }
+        }
+        return column
+    }
+
+    /// `rmsnorm(x) · gain`, the expression the trunk's normalisation evaluates, epsilon inside the root.
+    static func normalise(_ values: [Float], _ gain: [Float], _ epsilon: Float) -> [Float] {
+        var sum: Float = 0
+        for value in values { sum += value * value }
+        let scale = 1 / sqrtf(sum / Float(values.count) + epsilon)
+        return values.indices.map { values[$0] * scale * gain[$0] }
+    }
+
+    /// The head's logits for the token after `token`, given the trunk's normalised `hidden` state before it, through the
+    /// per-operation path.
     func logits(
         hidden: TensorView, token: Int, position: Int, model: LanguageModel, cache: any KeyValueCache
     ) throws(EngineError) -> [Float] {
-        let architecture = model.architecture
-        let width = architecture.embeddingDimension
-        var embedded = MutableTensor(dataType: .float32, shape: try TensorShape([width, 1]))
-        var row = MutableTensor(dataType: .float32, shape: try TensorShape([width]))
-        try LanguageModel.gather(
-            token: token, from: try model.weights.view(of: model.embeddingName),
-            scale: model.support.embeddingScale, index: 0, into: &embedded, row: &row)
-        let carried = try Self.copy(hidden)
-        let joined =
-            try normalise(embedded, embeddingNorm, model).toFloat32Array()
-            + normalise(carried, hiddenNorm, model).toFloat32Array()
-        let state = try block.forward(
-            hidden: try project(try Self.copy(joined).view(), projection, model).view(),
-            positions: [position], cache: cache)
-        let normalised = try normalise(state, outputNorm, model)
+        try logits(
+            joined: try joined(hidden: hidden, token: token, model: model), position: position, model: model,
+            cache: cache)
+    }
+
+    /// The head's logits from a joined row already built: `eh_proj`, the block, the shared normalisation and projection.
+    func logits(
+        joined input: [Float], position: Int, model: LanguageModel, cache: any KeyValueCache
+    ) throws(EngineError) -> [Float] {
+        let row = try Self.column(input)
+        let projection = try MatrixMultiplyRequest(input: try row.view(), weights: projection)
+        var projected = MutableTensor(dataType: .float32, shape: projection.outputShape)
+        try model.dispatcher.backend(for: projection.descriptor).matrixMultiply(projection, into: &projected)
+        let state = try block.forward(hidden: try projected.view(), positions: [position], cache: cache)
+        let norm = try NormalisationRequest(
+            input: try state.view(), gain: outputNorm, epsilon: model.architecture.normEpsilon)
+        var normalised = MutableTensor(dataType: .float32, shape: state.shape)
+        try model.dispatcher.backend(for: norm.descriptor).rmsNorm(norm, into: &normalised)
         return try model.project(try normalised.view(), scratch: nil).toFloat32Array()
-    }
-
-    private static func copy(_ view: TensorView) throws(EngineError) -> MutableTensor {
-        try copy(try view.materialisedFloat32())
-    }
-
-    private static func copy(_ values: [Float]) throws(EngineError) -> MutableTensor {
-        var tensor = MutableTensor(dataType: .float32, shape: try TensorShape([values.count, 1]))
-        tensor.withMutableSpan(of: Float.self) { span in
-            for index in values.indices { span[index] = values[index] }
-        }
-        return tensor
-    }
-
-    private func normalise(
-        _ input: MutableTensor, _ gain: TensorView, _ model: LanguageModel
-    ) throws(EngineError) -> MutableTensor {
-        let request = try NormalisationRequest(
-            input: try input.view(), gain: gain, epsilon: model.architecture.normEpsilon)
-        var output = MutableTensor(dataType: .float32, shape: input.shape)
-        try model.dispatcher.backend(for: request.descriptor).rmsNorm(request, into: &output)
-        return output
-    }
-
-    private func project(
-        _ input: TensorView, _ weights: TensorView, _ model: LanguageModel
-    ) throws(EngineError) -> MutableTensor {
-        let request = try MatrixMultiplyRequest(input: input, weights: weights)
-        var output = MutableTensor(dataType: .float32, shape: request.outputShape)
-        try model.dispatcher.backend(for: request.descriptor).matrixMultiply(request, into: &output)
-        return output
     }
 }
 

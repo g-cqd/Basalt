@@ -55,6 +55,27 @@ struct RecurrentPlanes: @unchecked Sendable {
         self.delta = delta
     }
 
+    /// The two buffers held in `convolution` and `delta`, allocated the size of these planes the first time they are asked
+    /// for: a copy of the state is taken into them.
+    func copies(
+        into convolution: inout (any MTLBuffer)?, _ delta: inout (any MTLBuffer)?
+    ) -> (convolution: any MTLBuffer, delta: any MTLBuffer)? {
+        if convolution == nil || delta == nil, let fresh = copies() {
+            (convolution, delta) = (fresh.convolution, fresh.delta)
+        }
+        return convolution.flatMap { held in delta.map { (held, $0) } }
+    }
+
+    /// Two buffers the size of these planes, for a copy of the state to be taken into.
+    func copies() -> (convolution: any MTLBuffer, delta: any MTLBuffer)? {
+        guard
+            let convolution = convolution.device.makeBuffer(
+                length: convolution.length, options: .storageModeShared),
+            let delta = delta.device.makeBuffer(length: delta.length, options: .storageModeShared)
+        else { return nil }
+        return (convolution, delta)
+    }
+
     func zero() {
         unsafe memset(convolution.contents(), 0, convolution.length)
         unsafe memset(delta.contents(), 0, delta.length)
@@ -219,18 +240,7 @@ extension MetalKeyValueCache {
     /// nothing for them.
     func recurrentSnapshotBuffers() -> (convolution: any MTLBuffer, delta: any MTLBuffer)? {
         guard let planes = recurrentPlanes else { return nil }
-        return recurrentSnapshot.withLock { snapshot in
-            if snapshot.convolution == nil || snapshot.delta == nil {
-                snapshot.convolution = planes.convolution.device
-                    .makeBuffer(length: planes.convolution.length, options: .storageModeShared)
-                snapshot.delta = planes.delta.device
-                    .makeBuffer(length: planes.delta.length, options: .storageModeShared)
-            }
-            guard let convolution = snapshot.convolution, let delta = snapshot.delta else {
-                return nil
-            }
-            return (convolution, delta)
-        }
+        return recurrentSnapshot.withLock { planes.copies(into: &$0.convolution, &$0.delta) }
     }
 
     /// Records that the copy a chained submission took holds the state after `consumed` tokens. Called once the
@@ -263,12 +273,20 @@ extension MetalKeyValueCache {
                     "no chained submission has left a copy of the state to return to, or "
                     + "something has run on the cache since it did")
         }
+        restorePlanes(planes, from: (convolution, delta), consumed: consumed, store: recurrentStore)
+    }
+
+    /// Copies a saved state back into the live planes and brings the host store's counter to `consumed`. The host copy is
+    /// the stale one afterwards; only its counter moves, with the calls the store has.
+    func restorePlanes(
+        _ planes: RecurrentPlanes, from saved: (convolution: any MTLBuffer, delta: any MTLBuffer), consumed: Int,
+        store: RecurrentStateStore
+    ) {
         recurrentAuthority.withLock { authority in
-            unsafe memcpy(planes.convolution.contents(), convolution.contents(), planes.convolution.length)
-            unsafe memcpy(planes.delta.contents(), delta.contents(), planes.delta.length)
-            // The host copy is the stale one now; only its counter is brought back, with the calls the store has.
-            recurrentStore.reset()
-            recurrentStore.advance(by: consumed)
+            unsafe memcpy(planes.convolution.contents(), saved.convolution.contents(), planes.convolution.length)
+            unsafe memcpy(planes.delta.contents(), saved.delta.contents(), planes.delta.length)
+            store.reset()
+            store.advance(by: consumed)
             authority = .device
         }
     }
@@ -277,6 +295,7 @@ extension MetalKeyValueCache {
     var recurrentResidentByteCount: Int {
         let live = (recurrentPlanes?.convolution.length ?? 0) + (recurrentPlanes?.delta.length ?? 0)
         let held = recurrentSnapshot.withLock { ($0.convolution?.length ?? 0) + ($0.delta?.length ?? 0) }
-        return live + held
+        let checkpoint = recurrentCheckpoint.withLock { ($0.convolution?.length ?? 0) + ($0.delta?.length ?? 0) }
+        return live + held + checkpoint
     }
 }
