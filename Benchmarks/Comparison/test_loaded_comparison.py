@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import bench
 import loaded_comparison as loaded
@@ -91,7 +91,7 @@ class LoadedComparisonTests(unittest.TestCase):
             return SimpleNamespace(returncode=0, stderr="123 peak memory footprint", stdout="")
 
         clock = iter(range(0, 1000000, 100))
-        with patch.object(loaded.subprocess, "run", side_effect=runner), \
+        with patch.object(loaded, "execute", side_effect=runner), \
              patch.object(loaded.time, "monotonic", side_effect=lambda: next(clock)), \
              redirect_stdout(io.StringIO()):
             loaded.command_compare_loaded(args, fake)
@@ -125,6 +125,24 @@ class LoadedComparisonTests(unittest.TestCase):
             report = json.loads((Path(directory) / "result.json").read_text())
         self.assertEqual(report["status"], "failed")
         self.assertNotIn("metrics", report)
+
+    def test_timeout_stops_owned_wrapper_and_inference_group(self):
+        for stubborn in (False, True):
+            with self.subTest(stubborn=stubborn), \
+                 patch.object(loaded.subprocess, "Popen") as factory, \
+                 patch.object(loaded.os, "killpg") as kill:
+                process = factory.return_value
+                process.pid = 12345
+                expired = loaded.subprocess.TimeoutExpired("test", 1)
+                process.communicate.side_effect = ([expired, expired, ("", "")] if stubborn
+                                                   else [expired, ("", "")])
+                with self.assertRaises(loaded.subprocess.TimeoutExpired):
+                    loaded.execute(["test"], cwd="/tmp", timeout=1)
+                expected = [call(12345, loaded.signal.SIGTERM)]
+                if stubborn:
+                    expected.append(call(12345, loaded.signal.SIGKILL))
+                self.assertEqual(kill.call_args_list, expected)
+                self.assertTrue(factory.call_args.kwargs["start_new_session"])
 
     def test_existing_quiet_gate_still_refuses_high_load(self):
         state = {"load_1": 100, "thermal_state": "nominal", "low_power_mode": False,

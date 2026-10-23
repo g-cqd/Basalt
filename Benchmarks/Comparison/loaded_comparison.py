@@ -1,11 +1,13 @@
 """Paired observations under shared load, never quiet-machine absolute claims."""
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import random
 import re
 import resource
+import signal
 import statistics
 import subprocess
 import time
@@ -94,6 +96,29 @@ def time_counter(stderr, label):
     return int(matches[-1]) if matches else None
 
 
+def execute(argv, cwd, timeout):
+    process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, start_new_session=True)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except BaseException:
+        # /usr/bin/time has a child: killing only the wrapper would leave inference running.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+        raise
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
 def artifact_files(binaries, model, prompt, bench_path):
     files = {**binaries, "model": model, "prompt": prompt,
              "harness": Path(__file__), "bench": Path(bench_path)}
@@ -175,7 +200,7 @@ def command_compare_loaded(args, bench):
         cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
         started_unix = time.time()
         started = time.monotonic()
-        process = subprocess.run(argv, cwd=bench.BASALT_ROOT, capture_output=True, text=True, timeout=args.timeout)
+        process = execute(argv, cwd=bench.BASALT_ROOT, timeout=args.timeout)
         wall = time.monotonic() - started
         cpu_after = resource.getrusage(resource.RUSAGE_CHILDREN)
         destination.with_suffix(".stderr").write_text(process.stderr)
