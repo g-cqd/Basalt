@@ -1,6 +1,7 @@
 import Synchronization
 
 /// A generation, delivered one token at a time. Cancellation ends the stream (returns `nil`, records `FinishReason.cancelled`) rather than throwing, since already-delivered tokens are real. `Sendable`, but its iterator is not — two iterators would share one cache and random stream, which `KeyValueCache`'s contract forbids.
+/// Undelivered chained work is rolled back on cancellation; a backend failure during recovery is surfaced like any other execution failure.
 public struct TokenStream: AsyncSequence, Sendable {
     public typealias Element = Int
     public typealias Failure = EngineError
@@ -64,6 +65,9 @@ public struct TokenStream: AsyncSequence, Sendable {
         private var buffered: [Int] = []
         private var delivered = 0
 
+        /// Original submission width, including any suffix the stop check removed from the delivery buffer.
+        private var batchSteps = 0
+
         /// How many tokens *this* call's submission produced (0 if it returned one an earlier submission already computed) — batching breaks "one `next()` = one decode step", so a caller wanting a per-token time divides its own measurement by this.
         public private(set) var batchTokens = 0
 
@@ -96,18 +100,18 @@ public struct TokenStream: AsyncSequence, Sendable {
             if buffered.isEmpty, let pending { return conclude(pending) }
             // Unconditional yield, before any work: a decode step never suspends on its own, so without this a whole generation could starve the caller's other work and never notice a `cancel()` — one yield per token makes the non-suspending quantum exactly one token.
             await Task.yield()
-            if Task.isCancelled { return conclude(.cancelled) }
+            if Task.isCancelled { return try cancel() }
             batchTokens = 0
             // Construction and iteration may be separated by other cache use; check again before the first write.
             try validateStart()
-            if let token = dequeue() { return token }
+            if let token = try dequeue() { return token }
             guard emitted < options.maximumTokens else { return conclude(.budgetReached) }
-            if try runBatch() { return dequeue() }
+            if try runBatch() { return try dequeue() }
 
             // One loop feeds whatever the cache hasn't seen (the whole prompt in chunks, then one token at a time) — prefill/decode equivalence is a property of sharing this cache-driven loop, not of two paths agreeing.
             var logits: [Float] = []
             while covered < tokens.count {
-                if Task.isCancelled { return conclude(.cancelled) }
+                if Task.isCancelled { return try cancel() }
                 let end = Swift.min(covered + options.prefillChunk, tokens.count)
                 logits = try model.logitsOfLastPosition(
                     tokens: Array(tokens[covered ..< end]),
@@ -154,14 +158,17 @@ public struct TokenStream: AsyncSequence, Sendable {
         }
 
         /// `emitted` increments here (on hand-out), not when the batch lands, so budget and stop-sequence accounting count what the caller was actually given.
-        private mutating func dequeue() -> Int? {
+        private mutating func dequeue() throws(EngineError) -> Int? {
             guard delivered < buffered.count else { return nil }
             let token = buffered[delivered]
             delivered += 1
             emitted += 1
+            try constraint?.advance(to: token)
             if delivered == buffered.count {
+                try rollbackBatch(keeping: delivered)
                 buffered = []
                 delivered = 0
+                batchSteps = 0
             }
             return token
         }
@@ -194,14 +201,15 @@ public struct TokenStream: AsyncSequence, Sendable {
                 firstToken: tokens[covered], firstPosition: covered, steps: steps,
                 forbidding: forbidden, cache: cache)
             covered += steps
+            batchSteps = steps
             tokens.append(contentsOf: produced)
-            try trim(steps)
+            bufferBatch(steps)
             batchTokens = buffered.count
             return true
         }
 
-        /// Truncates the cache back to the first stopping token, so a mid-batch stop leaves the same cache state (and emitted tokens) the one-at-a-time path would have — a batch is generated before any of it can be checked.
-        private mutating func trim(_ steps: Int) throws(EngineError) {
+        /// Buffers only the prefix through the first stop. Cache rollback waits until delivery finishes or cancellation occurs: replaying a stop prefix immediately would consume the recurrent snapshot a cancellation inside that prefix still needs.
+        private mutating func bufferBatch(_ steps: Int) {
             let first = tokens.count - steps
             var kept = steps
             var reason: FinishReason?
@@ -223,20 +231,34 @@ public struct TokenStream: AsyncSequence, Sendable {
                 }
             }
             let dropped = steps - kept
-            if dropped > 0 {
-                tokens.removeLast(dropped)
-                covered -= dropped
-                if cache.shape.recurrent != nil {
-                    try rewindAndReplay(steps: steps, kept: kept)
-                } else {
-                    try cache.truncate(toLength: cache.length(ofLayer: 0) - dropped)
-                }
-            }
-            // Called even though this constraint was already known to be unaffected by these tokens — the protocol requires every emitted token to be advanced past, and a future constraint that isn't always invariant must not silently miss them.
-            for token in tokens[first...] { try constraint?.advance(to: token) }
+            if dropped > 0 { tokens.removeLast(dropped) }
             buffered = Array(tokens[first...])
             delivered = 0
             pending = reason
+        }
+
+        private mutating func cancel() throws(EngineError) -> Int? {
+            batchTokens = 0
+            if !buffered.isEmpty {
+                tokens.removeLast(buffered.count - delivered)
+                try rollbackBatch(keeping: delivered)
+                buffered = []
+                delivered = 0
+                batchSteps = 0
+            }
+            return conclude(.cancelled)
+        }
+
+        /// The cache still holds the whole submission, not just the stop prefix in `buffered`.
+        private mutating func rollbackBatch(keeping kept: Int) throws(EngineError) {
+            let dropped = batchSteps - kept
+            guard dropped > 0 else { return }
+            covered -= dropped
+            if cache.shape.recurrent != nil {
+                try rewindAndReplay(steps: batchSteps, kept: kept)
+            } else {
+                try cache.truncate(toLength: cache.length(ofLayer: 0) - dropped)
+            }
         }
 
         /// A recurrent state cannot be cut back by `dropped` tokens, so the batch is undone whole and its kept steps run again: the state goes back to the batch's start, the keys and values are truncated by every step the batch took, and the first `kept` steps are replayed through the single-step path. The result is the state a run that never batched would have, by construction and not by argument.
@@ -245,7 +267,7 @@ public struct TokenStream: AsyncSequence, Sendable {
                 rewinding.holdsBatchStartState, let decoder = model.compiledDecoder
             else {
                 throw EngineError.unsupportedArchitecture(
-                    feature: "a stop inside a chained batch over a recurrent state",
+                    feature: "discarding undelivered tokens from a chained recurrent batch",
                     detail:
                         "the state has folded every token of the batch into one matrix and this "
                         + "cache holds no copy of it from before the batch")
