@@ -1,5 +1,16 @@
 #include "Race.hpp"
 void DataSet::prepare(unsigned seed) {
+    if(dense) {
+        for(size_t i=0;i<weights16.size();++i){weights16[i]=static_cast<_Float16>(weight(i));weights32[i]=static_cast<float>(weight(i));}
+        for(size_t i=0;i<elements;++i){halfInput[i]=static_cast<_Float16>(inputValue(i,seed));floatInput[i]=static_cast<float>(inputValue(i,seed));}
+        const size_t width=elements/channels;
+        for(size_t o=0;o<channels;++o)for(size_t s=0;s<width;++s){
+            unsigned sum=0;for(size_t c=0;c<channels;++c)sum+=weight(o*channels+c)*inputValue(c*width+s,seed);
+            if(sum>1024)throw std::runtime_error("dense oracle exceeds exact-half domain");
+            halfExpected[o*width+s]=static_cast<_Float16>(sum);floatExpected[o*width+s]=static_cast<float>(sum);
+        }
+        return;
+    }
     for(size_t i=0;i<elements;++i) {
         const uint16_t sign=((i/256+seed)%2)?0x8000:0;
         const uint16_t mantissa=static_cast<uint16_t>(1024+4*(i%256));

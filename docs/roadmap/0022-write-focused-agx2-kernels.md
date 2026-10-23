@@ -45,6 +45,17 @@ while still loading the bootstrap ABI's unused y, the ANE costs ~180 us per resi
 an ABI without the unused load, size sweeps for crossover points, bandwidth- and compute-bound
 kernels, ANE at matmul/convolution shapes, net energy, and a valid M2 Pro run.
 
+## Unary/wide maps and heavier ANE execution
+
+Implemented: literal-only x-load maps, four-word vector I/O and checked index scaling, runtime size
+selection through16M elements, compiler half8 controls, dense256 CPU/BLAS/Metal/MPS controls and
+ordinary ANE rank-2 matmul/1x1 convolution. Both dense ANE routes agree with the integer oracle
+through1M elements locally. Exported MIL/weight bundles support the next machine-code investigation.
+The old scalar binding remains in the metadata identity carrier; only its executable use is removed.
+AGX dense matmul still requires a new ABI and is explicitly refused, never replaced by scale.
+Long-window energy diagnostics also remain zero with the current PMP mapping; energy needs channel
+mapping/unit investigation, not simply longer windows. No net-energy claim is adopted.
+
 ## Next implementation boundary
 
 Generalize pipeline metadata from the executable body, establish which descriptors are required,

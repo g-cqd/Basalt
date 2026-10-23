@@ -3,7 +3,7 @@
 import argparse,contextlib,datetime,hashlib,importlib.util,json,math,os,pathlib,statistics,subprocess,sys,time,select
 
 HERE=pathlib.Path(__file__).resolve().parent
-ROUTES=["cpu-f16","cpu-f32","vdsp-f32","metal-f32","metal-f32x4","metal-f16","metal-f16x2","agx-f32","agx-f16x2","ane-jit-f16"]
+ROUTES=["cpu-f16","cpu-f32","vdsp-f32","metal-f32","metal-f32x4","metal-f16","metal-f16x2","agx-f32","agx-f16x2","agx-map-f32","agx-map-f16x2","agx-wide-f32x4","agx-wide-f16x8","metal-f16x8","ane-jit-f16","ane-conv-f16","ane-matmul-f16","blas-f32","mps-f32"]
 MODES={"resident-single":("resident",1),"resident-serial32":("resident",32),"resident-batch32":("batch",32),"native-copy-single":("transfer",1)}
 LEASE=pathlib.Path.home()/".basalt-coord/locks/machine-measure.lock"
 class Refusal(RuntimeError):pass
@@ -19,20 +19,20 @@ def summary(values):
     def percentile(p):return ordered[min(len(ordered)-1,math.ceil(p*len(ordered))-1)]
     q=statistics.quantiles(values,n=4,method="inclusive") if len(values)>1 else [values[0]]*3
     return {"median":statistics.median(values),"iqr":q[2]-q[0],"p95":percentile(.95),"min":ordered[0],"max":ordered[-1]}
-def validate_sample(record,iterations):
-    if record.get("status")!="ok" or record.get("verified_outputs")!=4096 or record.get("iterations")!=iterations:
+def validate_sample(record,iterations,elements=4096):
+    if record.get("status")!="ok" or record.get("verified_outputs")!=elements or record.get("iterations")!=iterations:
         raise Refusal(f"correctness/iteration gate: {record}")
     if type(record.get("host_ns")) is not int or record["host_ns"]<=0:raise Refusal("nonpositive or invalid clock")
     gpu=record.get("gpu_ns")
     if gpu is not None and (not isinstance(gpu,(int,float)) or not math.isfinite(gpu) or gpu<=0):raise Refusal("invalid device clock")
 
 class Worker:
-    def __init__(self,key,directory,meter=False):
-        self.key=key;self.directory=directory
+    def __init__(self,key,directory,meter=False,elements=4096,workload='scale'):
+        self.key=key;self.directory=directory;self.elements=elements
         self.log=open(directory/f"{key}.stderr.log","a")
         argv=[str(directory/"kernel-race"),"--worker",key,str(directory)]+(["--meter"] if meter else [])
         start=time.monotonic_ns()
-        self.process=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.log,text=True,bufsize=1)
+        self.process=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.log,text=True,bufsize=1,env=os.environ|{"KERNEL_RACE_ELEMENTS":str(elements),"KERNEL_RACE_WORKLOAD":workload})
         try:self.ready=self.read()
         except BaseException:
             self.close();raise
@@ -43,9 +43,11 @@ class Worker:
         if not line:raise Refusal(f"{self.key}: worker ended; inspect stderr log")
         try:return json.loads(line)
         except json.JSONDecodeError as e:raise Refusal(f"{self.key}: invalid worker record {line[:256]}") from e
-    def sample(self,mode,count,seed):
+    def request(self,mode,count,seed):
         self.process.stdin.write(f"{mode} {count} {seed}\n");self.process.stdin.flush()
-        record=self.read();validate_sample(record,count);return record
+        return self.read()
+    def sample(self,mode,count,seed):
+        record=self.request(mode,count,seed);validate_sample(record,count,self.elements);return record
     def close(self):
         if self.process.stdin and not self.process.stdin.closed:self.process.stdin.close()
         try:self.process.wait(timeout=10)
@@ -78,6 +80,7 @@ def comparison(directory):
     module.CALIBRATION_FILE=directory/"calibration.json"
     return module
 def calibration(module,directory):
+    if (directory/"sanitized").exists():raise Refusal("sanitized builds are correctness-only")
     record=module.load_calibration()
     if record is None:raise Refusal("no calibration; run calibrate on a quiet machine")
     age=time.time()-datetime.datetime.strptime(record["recorded_at"],"%Y-%m-%dT%H:%M:%S%z").timestamp()
@@ -106,7 +109,7 @@ def calibrate(directory):
 
 def execute(args):
     directory=args.assets.resolve();smoke=args.command=="smoke"
-    report={"schema":1,"workload":{"name":"scale-1.5","elements":4096,"input_domain":"normal binary16 significands divisible by four; alternating signs","oracle":"integer exact half-product; FP32 outputs also checked bit-for-bit","native_dtypes":["fp16","fp32"],"scope":"dispatch/transport microbenchmark, not LLM inference"},
+    report={"schema":1,"workload":{"name":"scale-1.5" if args.workload=="scale" else "dense-256","elements":args.elements,"input_domain":"normal binary16 significands divisible by four; alternating signs" if args.workload=="scale" else "integer inputs and dense nonzero weights in 1...2; all partial sums <=1024","oracle":"independent integer product/accumulation; FP16 and FP32 checked bit-for-bit","native_dtypes":["fp16","fp32"],"scope":"dispatch/transport microbenchmark, not LLM inference"},
         "validity":"INVALID-correctness-only" if smoke else "pending","artifacts":artifact_hashes(directory),
         "setup_scope":"first-process runtime initialization, including ANE JIT; prebuilt Metal/AGX artifact creation and uncontrolled disk caches are not cold-compile comparisons",
         "native_copy_scope":"preallocated native-wire-format copies plus execution; no cross-dtype conversion, allocation or verification costs",
@@ -122,8 +125,11 @@ def execute(args):
             module=comparison(directory);cal=calibration(module,directory);report["preflight"]=state_gate(module,cal)
         context=contextlib.nullcontext() if smoke else lease()
         with context:
-            for key in ROUTES:
-                worker=Worker(key,directory,args.meter);workers.append(worker)
+            selected=ROUTES if args.routes is None else args.routes.split(',')
+            if not selected or len(set(selected))!=len(selected) or any(key not in ROUTES for key in selected):raise Refusal('unknown or duplicate route selection')
+            report['requested_routes']=selected
+            for key in selected:
+                worker=Worker(key,directory,args.meter,args.elements,args.workload);workers.append(worker)
                 if worker.ready.get("status") not in ("ready","unavailable"):raise Refusal(f"initialization failed: {worker.ready}")
                 ready=dict(worker.ready)
                 if smoke:ready["setup_ns"]=None;ready["spawn_to_ready_ns"]=None
@@ -155,8 +161,8 @@ def execute(args):
                 info=next(w.ready for w in available if w.key==key)
                 row={"route":key,"wire_dtype":info["wire_dtype"],"native_buffer_bytes":info["native_buffer_bytes"],
                     "latency_semantics":"single-call latency" if count==1 else "amortized block cost; p95 is not individual-call p95",
-                    "bootstrap_unused_y_read_bytes":(8192 if info["wire_dtype"]=="fp16" else 16384) if key.startswith("agx-") else 0,
-                    "mode":mode,"iterations_per_block":count,"sample_count":len(records),"verified_outputs_per_block":4096,
+                    "bootstrap_unused_y_read_bytes":args.elements*(2 if info["wire_dtype"]=="fp16" else 4) if key in ("agx-f32","agx-f16x2") else 0,
+                    "mode":mode,"iterations_per_block":count,"sample_count":len(records),"verified_outputs_per_block":args.elements,
                     "host_block_ns":None if smoke else [r["host_ns"] for r in records],
                     "host_ns_per_eval":None if smoke else summary([r["host_ns"]/count for r in records]),
                     "gpu_ns_per_eval":None if smoke or any(r["gpu_ns"] is None for r in records) else summary([r["gpu_ns"]/count for r in records]),
@@ -183,8 +189,12 @@ def execute(args):
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument("command",choices=["smoke","measure","calibrate"])
     parser.add_argument("--assets",type=pathlib.Path,required=True);parser.add_argument("--output",type=pathlib.Path)
+    parser.add_argument("--workload",choices=["scale","dense"],default="scale")
+    parser.add_argument("--elements",type=int,default=4096);parser.add_argument("--routes",help="comma-separated subset, recorded explicitly")
     parser.add_argument("--samples",type=int,default=11);parser.add_argument("--meter",action="store_true");args=parser.parse_args()
     try:
+        if args.elements<8 or args.elements>1<<24 or args.elements%8:raise Refusal("elements must be eight-aligned in 8...16777216")
+        if args.workload=="dense" and (args.elements<4096 or args.elements%4096 or args.elements>1<<20):raise Refusal("dense elements must be 4096-aligned through 1M")
         if args.command=="calibrate":print(json.dumps(calibrate(args.assets.resolve()),indent=2));return 0
         if args.output is None:parser.error("--output NEW_REPORT.json is required")
         if args.output.exists():raise Refusal("output must not exist")

@@ -24,6 +24,27 @@ separately. Each route has its own persistent process, because AGX bodies share 
 that a same-process cache can mask. All route/mode cells are interleaved in rotating, alternating
 order inside one run, after a 90-second soak.
 
+## Implemented next steps
+
+Additional routes: agx-map-f32 / agx-map-f16x2 remove the y load; agx-wide-f32x4 /
+agx-wide-f16x8 use one128-bit load/store per four words. metal-f16x8 is the compiler control.
+The scalar declaration remains in the captured interface carrier; no independent interface schema is claimed.
+
+Use --elements to select eight-aligned sizes through16777216 and --routes for an explicit subset.
+Legacy AGX routes retain their old bounds. For large sizes, use a subset to avoid unnecessary resident
+worker memory. Example: --elements1048576 --routes cpu-f16,metal-f16x8,agx-wide-f16x8.
+
+Use --workload dense for W[256,256] times X[256,S]. Inputs/weights are integers1...2, so every
+partial sum is an exactly representable integer <=1024. CPU scalar, BLAS, Metal, MPS and ANE
+ane-matmul-f16 / ane-conv-f16 implement this same work. Dense sizes are4096-aligned through1M.
+AGX dense is not implemented and is explicitly unavailable. KERNEL_RACE_EXPORT=NEW_DIRECTORY on
+an ANE worker exports the actual MIL and weights for offline instruction-format investigation.
+
+energy.py collects longer idle/active windows and refuses net-energy claims when counters or their
+calibration cannot support them. One-second windows still read zero with the existing PMP mapping;
+this is not evidence of zero consumption and is not explained merely by short kernel duration.
+KERNEL_RACE_ASAN=1 builds a correctness-only sanitizer variant; calibrated measurement refuses it.
+
 ## Running
 
     bash build.sh /tmp/NEW_DIRECTORY

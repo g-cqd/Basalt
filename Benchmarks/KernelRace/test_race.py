@@ -1,6 +1,7 @@
 """Host policy tests plus live-worker acceptance. Run with KERNEL_RACE_ASSETS pointing at a release build."""
 import json,math,os,pathlib,struct,subprocess,tempfile,unittest
 import race
+import energy
 
 class PolicyTests(unittest.TestCase):
     def test_statistics_report_median_iqr_and_tail_not_only_best(self):
@@ -14,6 +15,12 @@ class PolicyTests(unittest.TestCase):
         race.validate_sample(record,32)
         for key,value in [("verified_outputs",4095),("iterations",31),("status","error"),("host_ns",0),("gpu_ns",float("nan"))]:
             with self.assertRaises(race.Refusal):race.validate_sample(record|{key:value},32)
+    def test_zero_or_noisy_idle_energy_cannot_be_published(self):
+        zero={'seconds':1,'cpu_j':0,'gpu_j':0,'ane_j':0,'dram_j':0}
+        with self.assertRaises(race.Refusal):energy.idle_power([zero]*7)
+        with self.assertRaises(race.Refusal):energy.idle_power([zero|{'cpu_j':x} for x in [1,1,1,1,1,1,3]])
+        self.assertEqual(energy.idle_power([zero|{'cpu_j':1}]*7),1)
+        with self.assertRaises(race.Refusal):energy.net_per_eval(zero|{'cpu_j':.5},1,100)
     def test_output_reports_never_overwrite_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             path=pathlib.Path(directory)/"report.json";race.dump(path,{"status":"original"})
@@ -23,9 +30,9 @@ class PolicyTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("KERNEL_RACE_ASSETS"),"set KERNEL_RACE_ASSETS for live release workers")
 class WorkerTests(unittest.TestCase):
     def setUp(self):self.directory=pathlib.Path(os.environ["KERNEL_RACE_ASSETS"]).resolve()
-    def worker(self,key,commands):
+    def worker(self,key,commands,elements=4096,workload='scale'):
         result=subprocess.run([str(self.directory/"kernel-race"),"--worker",key,str(self.directory)],
-            input=commands,text=True,capture_output=True,timeout=60)
+            input=commands,text=True,capture_output=True,timeout=60,env=os.environ|{'KERNEL_RACE_ELEMENTS':str(elements),'KERNEL_RACE_WORKLOAD':workload})
         return result,[json.loads(line) for line in result.stdout.splitlines()]
     def test_integer_oracle_matches_all_independent_half_goldens(self):
         result,records=self.worker("cpu-f16","resident 1 0\n")
@@ -54,6 +61,33 @@ class WorkerTests(unittest.TestCase):
                     if record["status"]=="unsupported":
                         self.assertFalse(records[0]["batch_supported"]);continue
                     race.validate_sample(record,record["iterations"])
+    def test_wide_map_boundaries_and_unaligned_ane_rows(self):
+        for n in [8,248,256,264,65536]:
+            for key in ['agx-map-f32','agx-wide-f32x4','agx-wide-f16x8','metal-f16x8']:
+                result,records=self.worker(key,'resident 1 0\ntransfer 1 1\n',n)
+                if records[0]['status']=='unavailable':self.assertEqual(result.returncode,3);continue
+                self.assertEqual(result.returncode,0,result.stderr)
+                for record in records[1:]:race.validate_sample(record,1,n)
+        result,records=self.worker('ane-jit-f16','resident 1 0\ntransfer 1 1\n',64)
+        if records[0]['status']!='unavailable':
+            self.assertEqual(result.returncode,0,result.stderr)
+            for record in records[1:]:race.validate_sample(record,1,64)
+    def test_dense_integer_oracle_and_all_implemented_routes(self):
+        result,records=self.worker('cpu-f16','resident 1 0\n',4096,'dense');self.assertEqual(result.returncode,0)
+        def weight(i):return 1+(((i*2654435761)&0xffffffff)>>31)
+        def inp(i):return 1+(((i*2246822519)&0xffffffff)>>31)
+        digest=0xcbf29ce484222325
+        for o in range(256):
+            for s in range(16):
+                total=sum(weight(o*256+c)*inp(c*16+s) for c in range(256))
+                self.assertLessEqual(total,1024)
+                for byte in struct.pack('<e',total):digest=((digest^byte)*0x100000001b3)&((1<<64)-1)
+        self.assertEqual(records[0]['oracle_expected_fnv64'],digest)
+        for key in ['cpu-f32','blas-f32','mps-f32','metal-f32','metal-f16','ane-conv-f16','ane-matmul-f16']:
+            result,records=self.worker(key,'resident 1 0\ntransfer 1 1\n',4096,'dense')
+            if records[0]['status']=='unavailable':self.assertEqual(result.returncode,3);continue
+            self.assertEqual(result.returncode,0,result.stderr)
+            for record in records[1:]:race.validate_sample(record,1)
     def test_unknown_routes_do_not_silently_choose_a_kernel(self):
         result,records=self.worker("metal-unknown","")
         self.assertNotEqual(result.returncode,0);self.assertEqual(records[-1]["status"],"error")

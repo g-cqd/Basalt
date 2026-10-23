@@ -12,13 +12,20 @@ extern "C" {
 #include "CBasaltANE.h"
 #include "CBasaltMeter.h"
 }
-constexpr size_t elements=4096, guardBytes=256;
+constexpr size_t defaultElements=4096, guardBytes=256;
 struct Unavailable:std::runtime_error {using std::runtime_error::runtime_error;};
 struct DataSet {
+    size_t elements;
+    bool dense;
+    static constexpr size_t channels=256;
+    std::vector<_Float16> weights16;
+    std::vector<float> weights32;
     std::vector<_Float16> halfInput,halfExpected;
     std::vector<float> floatInput,floatExpected;
-    DataSet():halfInput(elements),halfExpected(elements),floatInput(elements),floatExpected(elements) {}
+    explicit DataSet(size_t n,bool matrix):elements(n),dense(matrix),weights16(matrix?channels*channels:0),weights32(matrix?channels*channels:0),halfInput(elements),halfExpected(elements),floatInput(elements),floatExpected(elements) {}
     void prepare(unsigned seed);
+    static unsigned weight(size_t i) {return 1+((static_cast<uint32_t>(i)*2654435761u)>>31);}
+    static unsigned inputValue(size_t i,unsigned seed) {return 1+((static_cast<uint32_t>(i)*2246822519u+seed*3266489917u)>>31);}
     const void *input(bool half)const {return half?static_cast<const void*>(halfInput.data()):floatInput.data();}
     size_t bytes(bool half)const {return elements*(half?2:4);}
     void verify(const void *output,bool half)const;
@@ -32,7 +39,7 @@ struct Route {
     DataSet data;
     std::string name;
     bool half;
-    explicit Route(std::string key,bool fp16):name(std::move(key)),half(fp16){}
+    explicit Route(std::string key,bool fp16,size_t n,bool matrix):data(n,matrix),name(std::move(key)),half(fp16){}
     virtual ~Route()=default;
     virtual void prepare(unsigned seed)=0;
     // batch means one submission, not parallel requests; unsupported routes explicitly refuse it.
@@ -42,9 +49,10 @@ struct Route {
     virtual bool supportsBatch()const {return false;}
     virtual void corrupt() {throw std::runtime_error("fault injection is CPU-only");}
 };
-std::unique_ptr<Route> cpuRoute(const std::string&);
-std::unique_ptr<Route> metalRoute(const std::string&,NSString*);
-std::unique_ptr<Route> aneRoute();
+std::unique_ptr<Route> cpuRoute(const std::string&,size_t,bool);
+std::unique_ptr<Route> metalRoute(const std::string&,NSString*,size_t,bool);
+std::unique_ptr<Route> aneRoute(const std::string&,size_t,bool);
+std::unique_ptr<Route> mpsRoute(size_t,bool);
 inline uint64_t ticks() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }

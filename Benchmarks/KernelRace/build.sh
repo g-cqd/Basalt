@@ -6,12 +6,15 @@ out="${1:?usage: build.sh NEW_OUTPUT_DIRECTORY}"
 [[ ! -e "$out" ]] || { echo "output must not exist" >&2; exit 2; }
 mkdir -p "$out";out="$(cd "$out" && pwd)"
 flags=(-O3 -Wall -Wextra -Werror -fobjc-arc)
+san=()
+if [[ "${KERNEL_RACE_ASAN:-0}" == 1 ]];then san=(-fsanitize=address,undefined);printf "address,undefined\n" > "$out/sanitized";fi
+flags+=("${san[@]}")
 clang "${flags[@]}" -I "$root/Sources/CBasaltANE/include" -c "$root/Sources/CBasaltANE/CBasaltANE.m" -o "$out/ane.o"
-clang -O3 -Wall -Wextra -Werror -I "$root/Sources/CBasaltMeter/include" -c "$root/Sources/CBasaltMeter/CBasaltMeter.c" -o "$out/meter.o"
+clang -O3 -Wall -Wextra -Werror "${san[@]}" -I "$root/Sources/CBasaltMeter/include" -c "$root/Sources/CBasaltMeter/CBasaltMeter.c" -o "$out/meter.o"
 clang++ "${flags[@]}" -std=c++20 -fno-fast-math -ffp-contract=off \
   -I "$root/Sources/CBasaltANE/include" -I "$root/Sources/CBasaltMeter/include" \
-  "$here/Worker.mm" "$here/Data.mm" "$here/CPU.mm" "$here/Metal.mm" "$here/ANE.mm" "$out/ane.o" "$out/meter.o" \
-  -framework Foundation -framework Metal -framework Accelerate -framework IOSurface -framework IOKit -lIOReport \
+  "$here/Worker.mm" "$here/Data.mm" "$here/CPU.mm" "$here/Metal.mm" "$here/ANE.mm" "$here/MPS.mm" "$out/ane.o" "$out/meter.o" \
+  -framework Foundation -framework Metal -framework MetalPerformanceShaders -framework Accelerate -framework IOSurface -framework IOKit -lIOReport \
   -o "$out/kernel-race"
 clang -O3 -Wall -Wextra -Werror "$root/Benchmarks/Comparison/diestate.m" -framework Foundation -framework IOKit -o "$out/diestate"
 xcrun metal -std=metal3.2 -O3 -c "$here/kernels.metal" -o "$out/compiled.air"
@@ -28,10 +31,12 @@ if [[ -n "$target" ]];then
   "$asm" library "$target" "$out/interface.metallib"
   "$asm" launch-check "$here/scale-f32.agx" 4096 16384 16384 4096
   "$asm" launch-check "$here/scale-f16.agx" 2048 8192 8192 2048
-  for mode in f32 f16;do "$asm" pack "$target" "$here/scale-$mode.agx" "$out/scale-$mode.metalar";done
+  for mode in f32 f16 map-f32 map-f16 wide-f32 wide-f16;do "$asm" pack "$target" "$here/scale-$mode.agx" "$out/scale-$mode.metalar";done
 fi
 sw_vers > "$out/platform.txt"
 xcrun metal --version >> "$out/platform.txt"
 clang++ --version >> "$out/platform.txt"
-(cd "$out";shasum -a 256 kernel-race compiled.metallib *.metalar 2>/dev/null > SHA256SUMS) || [[ -z "$target" ]]
+files=(kernel-race diestate compiled.metallib)
+if [[ -n "$target" ]];then files+=(agx-target interface.metallib scale-f32.metalar scale-f16.metalar scale-map-f32.metalar scale-map-f16.metalar scale-wide-f32.metalar scale-wide-f16.metalar);fi
+(cd "$out";shasum -a 256 "${files[@]}" > SHA256SUMS)
 printf 'built %s\n' "$out"

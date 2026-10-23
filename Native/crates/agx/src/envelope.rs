@@ -87,7 +87,7 @@ impl Envelope {
     pub fn emit(self, kernel: &Kernel) -> Result<Vec<u8>, Error> {
         let original = self.template();
         let text_length = ENTRY_OFFSET.checked_add(kernel.bytes().len()).ok_or_else(overflow)?;
-        let allocation = text_length.checked_add(15).ok_or_else(overflow)? & !15;
+        let allocation = (text_length.checked_add(15).ok_or_else(overflow)? & !15).max(layout::OLD_ALLOCATION);
         let delta = allocation.checked_sub(layout::OLD_ALLOCATION).ok_or_else(overflow)?;
         let mut header = original.to_vec();
         // Observed resource-table field 0 tracks four-word-rounded general-register usage in the

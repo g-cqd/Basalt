@@ -20,6 +20,10 @@ pub enum Profile {
     Sized,
     /// Sized body with r3...r7 scratch and an eight-word resource declaration.
     Scratch,
+    /// Literal-only unary map; only x is loaded.
+    Map,
+    /// Literal-only four-word map, index scaled by four, eight-word register budget.
+    Map4,
 }
 
 impl Profile {
@@ -30,6 +34,8 @@ impl Profile {
             Self::Fixed => "xy_a_v1",
             Self::Sized => "xy_a_v2",
             Self::Scratch => "xy_a_v3",
+            Self::Map => "xy_map_v1",
+            Self::Map4 => "xy_map4_v1",
         }
     }
 }
@@ -37,6 +43,8 @@ impl Profile {
 pub const ENTRY_OFFSET: usize = 64;
 /// The initial profile's maximum one-dimensional dispatch count.
 pub const MAX_ELEMENTS: usize = 65_536;
+/// Maximum words of one map buffer: 64 MiB, below unsigned 32-bit offset/index limits.
+pub const MAX_MAP_WORDS: usize = 1 << 24;
 
 /// A typed complete-kernel instruction. Memory and completion are explicit, not injected opaque bytes.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,7 +88,7 @@ impl Kernel {
         for instruction in instructions {
             match instruction {
                 Instruction::Io(io) => {
-                    state.io(*io)?;
+                    state.io(*io, profile)?;
                     bytes.extend(io.encode()?.to_bytes());
                 }
                 Instruction::Arithmetic(arithmetic) => {
@@ -101,7 +109,7 @@ impl Kernel {
     /// General-register words declared by this profile, including the protected index word.
     #[must_use]
     pub fn register_word_budget(&self) -> u32 {
-        if self.profile == Profile::Scratch { 8 } else { 4 }
+        if matches!(self.profile, Profile::Scratch | Profile::Map4) { 8 } else { 4 }
     }
 
     /// The code/resource policy selected by the source ABI declaration.
@@ -151,8 +159,17 @@ impl Kernel {
         y_bytes: usize,
         grid_width: usize,
     ) -> Result<(), Error> {
-        let bytes = elements.checked_mul(4).ok_or_else(|| error("launch byte count overflow"))?;
-        if elements == 0 || elements > MAX_ELEMENTS || elements != grid_width || x_bytes != bytes || y_bytes != bytes {
+        let words = if self.profile == Profile::Map4 { 4 } else { 1 };
+        let bytes = elements
+            .checked_mul(words)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| error("launch byte count overflow"))?;
+        let maximum = match self.profile {
+            Profile::Map => MAX_MAP_WORDS,
+            Profile::Map4 => MAX_MAP_WORDS / 4,
+            _ => MAX_ELEMENTS,
+        };
+        if elements == 0 || elements > maximum || elements != grid_width || x_bytes != bytes || y_bytes != bytes {
             return Err(error(
                 "x/y/a profiles require equal exact float32 buffers and a matching 1D grid of 1...65536",
             ));
@@ -175,18 +192,27 @@ enum Phase {
 struct State {
     phase: Phase,
     loads: u8,
+    scaled: bool,
     live: u16,
     arithmetic_count: usize,
 }
 
 impl State {
-    fn io(&mut self, io: Io) -> Result<(), Error> {
+    fn io(&mut self, io: Io, profile: Profile) -> Result<(), Error> {
         match (self.phase, io) {
             (Phase::Index, Io::GridX(1)) => self.phase = Phase::Loads,
-            (Phase::Loads, Io::Load32 { destination, base, index: 1 }) => {
+            (Phase::Loads, Io::ScaleIndex4(1)) if profile == Profile::Map4 && self.loads == 0 && !self.scaled => {
+                self.scaled = true;
+            }
+            (Phase::Loads, Io::Load128 { destination: 4, base: 0, index: 1 })
+                if profile == Profile::Map4 && self.scaled && self.loads == 0 =>
+            {
+                self.loads = 1;
+            }
+            (Phase::Loads, Io::Load32 { destination, base, index: 1 }) if profile != Profile::Map4 => {
                 let bit = match (destination, base) {
                     (0, 0) => 1,
-                    (2, 2) => 2,
+                    (2, 2) if profile != Profile::Map => 2,
                     _ => return Err(error("load violates x/y/a register/buffer bindings")),
                 };
                 if self.loads & bit != 0 {
@@ -194,12 +220,23 @@ impl State {
                 }
                 self.loads |= bit;
             }
-            (Phase::Loads, Io::WaitLoads) if self.loads == 3 => {
-                self.live = 0b11_0011; // r0l/r0h and r2l/r2h, now available after wait.
+            (Phase::Loads, Io::WaitLoads)
+                if self.loads == if matches!(profile, Profile::Map | Profile::Map4) { 1 } else { 3 } =>
+            {
+                self.live = match profile {
+                    Profile::Map => 3,
+                    Profile::Map4 => 0xff00,
+                    _ => 0b11_0011,
+                }; // r0l/r0h and r2l/r2h, now available after wait.
                 self.phase = Phase::Compute;
             }
+            (Phase::Compute, Io::Store128 { source: 4, base: 2, index: 1 })
+                if profile == Profile::Map4 && self.arithmetic_count > 0 && self.live & 0xff00 == 0xff00 =>
+            {
+                self.phase = Phase::Stored;
+            }
             (Phase::Compute, Io::Store32 { source: 0, base: 2, index: 1 })
-                if self.arithmetic_count > 0 && self.live & 3 == 3 =>
+                if profile != Profile::Map4 && self.arithmetic_count > 0 && self.live & 3 == 3 =>
             {
                 self.phase = Phase::Stored;
             }
@@ -217,7 +254,8 @@ impl State {
         let (mut reads, mut discarded) = (0_u16, 0_u16);
         for source in &instruction.sources {
             let (mask, discard_scope) = match source.value {
-                Value::Literal(_) | Value::Register(Register::Uniform32(6)) => (0, 0),
+                Value::Literal(_) => (0, 0),
+                Value::Register(Register::Uniform32(6)) if !matches!(profile, Profile::Map | Profile::Map4) => (0, 0),
                 Value::Register(register) => general_masks(register, profile)?,
             };
             if self.live & mask != mask {
@@ -241,7 +279,13 @@ impl State {
 }
 
 fn general_masks(register: Register, profile: Profile) -> Result<(u16, u16), Error> {
-    let allowed = |word| matches!(word, 0 | 2) || (profile == Profile::Scratch && (3..=7).contains(&word));
+    let allowed = |word| {
+        if profile == Profile::Map4 {
+            (4..=7).contains(&word)
+        } else {
+            matches!(word, 0 | 2) || (profile == Profile::Scratch && (3..=7).contains(&word))
+        }
+    };
     let (index, full) = match register {
         Register::General32(word) if allowed(word) => (word.saturating_mul(2), true),
         Register::General16(index) if allowed(index / 2) => (index, false),

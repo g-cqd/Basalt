@@ -10,6 +10,26 @@ use crate::Error;
 pub enum Io {
     /// Read `thread_position_in_grid.x` (special register 80) into a general 32-bit register.
     GridX(u16),
+    /// Multiply a grid index by four without signed overflow under the vector launch bound.
+    ScaleIndex4(u16),
+    /// Four consecutive raw words; same unsigned index*4 addressing as Load32.
+    Load128 {
+        /// First of four consecutive destination words.
+        destination: u16,
+        /// Uniform pointer-pair base.
+        base: u16,
+        /// General word-index register.
+        index: u16,
+    },
+    /// Store four consecutive raw words.
+    Store128 {
+        /// First of four consecutive source words.
+        source: u16,
+        /// Uniform pointer-pair base.
+        base: u16,
+        /// General word-index register.
+        index: u16,
+    },
     /// Load one raw 32-bit value from uniform pointer pair plus unsigned index * 4.
     Load32 {
         /// General destination register.
@@ -48,22 +68,42 @@ impl Io {
                 &[("D", u128::from(register) << 1), ("Dt", 2), ("SR", 80)],
             ),
             Self::GridX(_) => Err(error("grid-index destination is out of range")),
+            Self::ScaleIndex4(register) if register < 128 => Encoding::from_fields(
+                "IAddInstructionDesc",
+                8,
+                &[
+                    ("S", 0),
+                    ("N", 0),
+                    ("Dt", 2),
+                    ("D", u128::from(register) << 1),
+                    ("At", 0),
+                    ("As", 0),
+                    ("A", 0),
+                    ("Bt", 9),
+                    ("Bs", 0),
+                    ("B", u128::from(register) << 1),
+                    ("s", 2),
+                ],
+            ),
+            Self::ScaleIndex4(_) => Err(error("scaled index register is out of range")),
+            Self::Load128 { destination, base, index } => memory(false, destination, base, index, 15),
+            Self::Store128 { source, base, index } => memory(true, source, base, index, 15),
             Self::WaitLoads => Encoding::from_fields("WaitInstructionDesc", 2, &[("i", 0)]),
             Self::Stop => Encoding::from_fields("StopInstructionDesc", 2, &[]),
-            Self::Load32 { destination, base, index } => memory(false, destination, base, index),
-            Self::Store32 { source, base, index } => memory(true, source, base, index),
+            Self::Load32 { destination, base, index } => memory(false, destination, base, index, 1),
+            Self::Store32 { source, base, index } => memory(true, source, base, index, 1),
         }
     }
 }
 
-fn memory(store: bool, register: u16, base: u16, index: u16) -> Result<Encoding, Error> {
-    if register >= 128 || base >= 128 || index >= 128 {
+fn memory(store: bool, register: u16, base: u16, index: u16, mask: u128) -> Result<Encoding, Error> {
+    if register >= 128 || base >= 128 || index >= 128 || (mask == 15 && register > 124) {
         return Err(error("device-I/O register or uniform-pointer pair is out of range"));
     }
     let mut fields = vec![
         ("g", 0),
         ("F", 2),
-        ("mask", 1),
+        ("mask", mask),
         ("Rt", 1),
         ("R", u128::from(register) << 1),
         ("At", 1),

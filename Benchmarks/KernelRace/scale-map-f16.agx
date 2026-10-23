@@ -1,0 +1,9 @@
+// Literal-only map: no y load; the metadata identity carrier still declares its old scalar argument.
+.abi xy_map_v1
+grid_x r1
+load_f32 r0, x, r1
+wait_loads
+fmul16 r0l, r0l, 1.5
+fmul16 r0h, r0h, 1.5
+store_f32 y, r1, r0
+stop

@@ -27,6 +27,8 @@ pub fn assemble(source: &str) -> Result<Kernel, Error> {
         Some("xy_a_v1") => Profile::Fixed,
         Some("xy_a_v2") => Profile::Sized,
         Some("xy_a_v3") => Profile::Scratch,
+        Some("xy_map_v1") => Profile::Map,
+        Some("xy_map4_v1") => Profile::Map4,
         _ => return Err(error("unsupported complete-kernel ABI")),
     };
     if words.next().is_some() {
@@ -47,6 +49,13 @@ fn parse(line: &str) -> Result<Instruction, Error> {
     let operands: Vec<_> = rest.splitn(4, ',').map(str::trim).collect();
     let io = match (mnemonic, operands.as_slice()) {
         ("grid_x", [destination]) => Io::GridX(register(destination)?),
+        ("scale_index4", [index]) => Io::ScaleIndex4(register(index)?),
+        ("load4_f32", [destination, buffer, index]) => {
+            Io::Load128 { destination: register(destination)?, base: binding(buffer)?, index: register(index)? }
+        }
+        ("store4_f32", [buffer, index, source]) => {
+            Io::Store128 { source: register(source)?, base: binding(buffer)?, index: register(index)? }
+        }
         ("load_f32", [destination, buffer, index]) => {
             Io::Load32 { destination: register(destination)?, base: binding(buffer)?, index: register(index)? }
         }
