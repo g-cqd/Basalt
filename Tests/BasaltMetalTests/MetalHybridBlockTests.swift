@@ -191,7 +191,8 @@ private struct DeviceBlock {
         try harness.run(
             .deltaRule,
             threadgroups: MTLSize(
-                width: (geometry.valueHeadDimension + 7) / 8, height: heads, depth: 1),
+                width: (geometry.valueHeadDimension + DeltaParams.rowsPerThreadgroup - 1)
+                    / DeltaParams.rowsPerThreadgroup, height: heads, depth: 1),
             buffers: [normalised, convolved, beta, alpha, bias, rate, delta, raw],
             parameters: DeltaParams(geometry: geometry, slot: 0, tokens: count))
         // The gated normalisation is two kernels that already existed: a per-head RMS norm with a gain, then

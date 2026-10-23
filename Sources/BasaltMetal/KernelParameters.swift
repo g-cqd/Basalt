@@ -158,6 +158,9 @@ struct DeltaParams: Sendable {
 }
 
 extension DeltaParams {
+    /// Rows of a head's matrix one threadgroup covers: eight simdgroups of `DELTA_SIMDGROUP_ROWS` in `Hybrid.metal`.
+    static let rowsPerThreadgroup = 8
+
     /// The parameters of block `slot` over `tokens` positions, in a delta plane that holds one block's matrices after another.
     init(geometry: LinearAttentionGeometry, slot: Int, tokens: Int) {
         self.init(

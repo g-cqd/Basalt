@@ -8,7 +8,7 @@ extension TransformerBlockLowering {
     // MARK: - Gated delta-net
 
     /// The widest key row the delta-rule kernel holds in registers, and the taps the convolution kernel unrolls.
-    static let maximumKeyHeadDimension = 512
+    static let maximumKeyHeadDimension = 128
     static let maximumConvolutionWidth = 8
 
     func emitLinearAttention(

@@ -151,7 +151,10 @@ struct MetalHybridKernelTests {
         DeltaCase(
             shape: .init(keyHeads: 4, valueHeads: 8, keyDimension: 128, valueDimension: 128, grouped: true), tokens: 33),
         DeltaCase(
-            shape: .init(keyHeads: 1, valueHeads: 3, keyDimension: 256, valueDimension: 10, grouped: false), tokens: 4)
+            shape: .init(keyHeads: 1, valueHeads: 3, keyDimension: 100, valueDimension: 10, grouped: false), tokens: 4),
+        // Past the 1024 tokens whose gates a threadgroup holds at once: the kernel walks it in two segments.
+        DeltaCase(
+            shape: .init(keyHeads: 2, valueHeads: 4, keyDimension: 8, valueDimension: 5, grouped: false), tokens: 1500)
     ]
 
     /// What a test may say about one run of the delta kernel: the inputs, and how to bend them.
@@ -203,7 +206,9 @@ struct MetalHybridKernelTests {
         let output = harness.buffer([Float](repeating: .nan, count: expected.count))
         try harness.run(
             .deltaRule,
-            threadgroups: MTLSize(width: (shape.valueDimension + 7) / 8, height: shape.valueHeads, depth: 1),
+            threadgroups: MTLSize(
+                width: (shape.valueDimension + DeltaParams.rowsPerThreadgroup - 1) / DeltaParams.rowsPerThreadgroup,
+                height: shape.valueHeads, depth: 1),
             buffers: [
                 harness.buffer(inputs.qk), harness.buffer(inputs.conv), harness.buffer(inputs.beta),
                 harness.buffer(inputs.alpha), harness.buffer(inputs.timeStepBias),

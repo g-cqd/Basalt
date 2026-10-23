@@ -161,7 +161,7 @@ extension MetalGraphBuilder {
             payload: .delta(DeltaParams(geometry: geometry, slot: slot, tokens: tokens)),
             over: MTLSize(
                 width: geometry.valueHeadDimension.dividedRoundingUp(
-                    by: Self.simdgroupsPerThreadgroup),
+                    by: DeltaParams.rowsPerThreadgroup),
                 height: heads, depth: 1))
     }
 

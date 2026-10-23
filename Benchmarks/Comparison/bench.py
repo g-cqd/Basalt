@@ -166,13 +166,15 @@ DEFAULT_MODELS = [
     "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
     # The hybrid linear-attention family (Qwen3.5): every fourth block is gated full attention with half its head
     # rotated, the rest are gated delta-net blocks whose state is a matrix per value head and cannot be rewound.
-    # Two quantisations of the 0.8B, a 2B K-quant, and a 9B that lives outside /tmp (a path, not a name; absent
+    # Two quantisations of the 0.8B, a 2B K-quant, and a 9B that lives outside /tmp (absent
     # files are skipped like any other). The 9B is past the ceiling the Qwen2.5-1.5B comment above describes for
-    # prefill, so its prefill runs on the host path.
+    # prefill, so its prefill runs on the host path. It lives in ~/.models/llm and is read-only there: symlink it
+    # into /tmp/basalt-models (`ln -s ~/.models/llm/Ornith-1.5-9B-Q4_K_M.gguf /tmp/basalt-models/`), because the
+    # correctness record is keyed by file name and a model named by absolute path would never match it.
     "Qwen3.5-0.8B-Q8_0.gguf",
     "Qwen3.5-0.8B-Q4_0.gguf",
     "Qwen3.5-2B-Q4_K_M.gguf",
-    str(Path.home() / ".models" / "llm" / "Ornith-1.5-9B-Q4_K_M.gguf"),
+    "Ornith-1.5-9B-Q4_K_M.gguf",
     # The first non-GGUF checkpoint in the set, and the only row with a
     # different opponent. It is here rather than behind `--models` because the
     # MLX loader spent its whole life with unit tests and no checkpoint, and a
