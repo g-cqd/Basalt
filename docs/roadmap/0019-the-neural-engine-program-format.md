@@ -30,5 +30,9 @@ refuses edited programs.
 - Ordinary-JIT scalar multiply: 73,728 outputs captured on M1/M2 Pro/M3, all bit-equal to an independently
   checked nearest-away model over the tested normal domain. This is not an instruction-level semantics
   result and does not change the frozen host oracle (domain/ane 0004).
+- Dense operand layout (domain/ane 0006) and dense task text (domain/ane 0007): a Rust generator reproduces the
+  408-byte task text of 266 compiled 1x1-convolution shapes byte for byte (rules held out 48/48 on fresh shapes;
+  the cost-estimate word 0x14 and the meaning of every word remain unknown; I/O-name order is an input).
+  Nothing generated is executed, because the system refuses edited programs.
 - JIT lifecycle/capture limits and complete REA evidence recorded in domain/ane 0005. JIT executable
   capture, opcode boundaries and edited-code execution remain open.

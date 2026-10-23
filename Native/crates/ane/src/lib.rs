@@ -4,6 +4,7 @@
 //! unknown load commands and executable bytes remain opaque. Parsing never executes the input.
 
 mod container;
+pub mod descriptor;
 mod segment;
 mod symbols;
 pub mod weights;
