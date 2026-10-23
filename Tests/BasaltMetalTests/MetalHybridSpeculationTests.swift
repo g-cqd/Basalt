@@ -1,0 +1,94 @@
+import BasaltBackends
+import BasaltFormats
+import Foundation
+import Testing
+
+@testable import BasaltCore
+@testable import BasaltMetal
+
+/// Greedy decoding with the draft head proposing, against greedy decoding without it.
+///
+/// The tokens must be identical, by construction: what this suite can catch is a construction that is not what it claims,
+/// such as a rejected guess whose state was not fully undone (the next token is then chosen from a context that holds a
+/// token it should not) or a verify pass at the wrong positions. The acceptance it reports says the head is doing work.
+@Suite("Hybrid speculative decoding", .serialized)
+struct MetalHybridSpeculationTests {
+    /// `stopAt`: the latest index at or before it in the plain run's continuation whose token appears there first, so that
+    /// the stop lands deep in a run, inside whatever round speculation happens to be in.
+    private func run(_ name: String, tokens: Int, stopAt: Int? = nil) async throws {
+        let url = MetalFixtures.models.appendingPathComponent(name)
+        try MetalFixtures.requireCheckpoint(url)
+        guard let backend = MetalFixtures.backend() else { return }
+        let weights = try ModelLoader(formats: [GGUFFormat.self]).load(at: url)
+        let model = try LanguageModel(
+            weights: weights, dispatcher: BackendDispatcher(backends: [ReferenceBackend(), backend]))
+        let prompt = MetalHybridCheckpointTests.prompt
+        let shape = try KeyValueCacheShape(
+            architecture: weights.architecture, capacity: 256, storage: .none(.float16),
+            budgetBytes: 1 << 31)
+        let probe = try MetalKeyValueCache(shape: shape, on: backend)
+        let decoding = await model.preparingDecode(over: probe, chaining: 1)
+        let prepared = await decoding.model.preparingPrefill(widths: [2, prompt.count], over: probe)
+        #expect(prepared.declined.isEmpty, "\(prepared.declined)")
+        let compiled = prepared.model
+
+        func greedy(stop: Int?) async throws -> [Int] {
+            let plainCache = try MetalKeyValueCache(shape: shape, on: backend)
+            var options = GenerationOptions(maximumTokens: tokens, stopTokens: stop.map { [$0] } ?? [])
+            options.decodeBatch = 1
+            options.prefillChunk = prompt.count
+            var produced: [Int] = []
+            for try await token in try compiled.stream(prompt: prompt, options: options, cache: plainCache) {
+                produced.append(token)
+            }
+            return produced
+        }
+        var stop: Int?
+        if let stopAt {
+            let free = try await greedy(stop: nil)
+            let index = try #require((1 ... stopAt).reversed().first { !free[..<$0].contains(free[$0]) })
+            print("SPECULATE stop at index \(index)")
+            stop = free[index]
+        }
+        let plain = try await greedy(stop: stop)
+
+        let head = try #require(try HybridDraftHead(of: compiled))
+        let speculation = HybridSpeculativeDecoding(model: compiled, head: head)
+        let cache = try MetalKeyValueCache(shape: shape, on: backend)
+        let headCache = try InMemoryKeyValueCache(shape: try head.cacheShape(of: compiled, capacity: 256))
+        let outcome = try speculation.generate(
+            prompt: prompt, maximumTokens: tokens, stopTokens: stop.map { [$0] } ?? [], cache: cache,
+            headCache: headCache)
+        #expect(outcome.tokens == plain, "\(name): speculation changed the greedy text")
+        #expect(outcome.accepted > 0, "\(name): the head had nothing accepted")
+        print(
+            "SPECULATE \(name): \(outcome.accepted) of \(outcome.proposed) accepted over \(outcome.tokens.count) tokens"
+        )
+    }
+
+    @Test
+    func `speculating with the draft head emits greedy decoding's tokens`() async throws {
+        try await run("Qwen3.5-0.8B-Q8_0.gguf", tokens: 64)
+    }
+
+    @Test
+    func `a stop token ends speculation where greedy decoding ends`() async throws {
+        try await run("Qwen3.5-0.8B-Q8_0.gguf", tokens: 64, stopAt: 21)
+    }
+
+    /// The 9B's verify pass is a packed-weight GEMM chunk (its unpacked weights would not fit), so this also holds that
+    /// path to greedy decoding. Read through the `/tmp/basalt-models` link `bench.py`'s default set asks for.
+    @Test
+    func `the 9B speculates to greedy decoding's tokens too`() async throws {
+        try await run("Ornith-1.5-9B-Q4_K_M.gguf", tokens: 32)
+    }
+
+    @Test
+    func `a checkpoint without a draft head is declined by name`() throws {
+        var fixture = GraphFixtures(width: 24, heads: 4, keyValueHeads: 2, headDimension: 6, feedForward: 14, layers: 1)
+        fixture.fill()
+        let weights = try fixture.build()
+        let model = try LanguageModel(weights: weights, dispatcher: BackendDispatcher(backends: [ReferenceBackend()]))
+        #expect(try HybridDraftHead(of: model) == nil)
+    }
+}
