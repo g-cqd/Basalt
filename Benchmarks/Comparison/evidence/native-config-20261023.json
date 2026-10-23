@@ -1,0 +1,236 @@
+{
+  "valid_for_performance": false,
+  "reason": "No quiet/calibrated/soaked leased window; diagnostic only",
+  "binary_sha256": {
+    "before": "c45948ac3718ec16d2cb5f6fed6a74a622511f617052932afa8446a96b3dc89d",
+    "after": "7ad8c16240e6402b6d642bed7382ee442e7d41da2c175d300f7d1f28a5d6e79a"
+  },
+  "token_equality": true,
+  "records": [
+    {
+      "arm": "before",
+      "round": 0,
+      "load": [
+        6.70556640625,
+        16.7021484375,
+        13.75537109375
+      ],
+      "wall_seconds": 2.8191879160003737,
+      "cpu_seconds": 1.590496,
+      "process_seconds": 2.729604458,
+      "tokens": [
+        1049,
+        369,
+        6821,
+        310,
+        77058,
+        449,
+        1157,
+        37652,
+        5883,
+        11,
+        26410,
+        290,
+        440,
+        1599,
+        10462,
+        314
+      ]
+    },
+    {
+      "arm": "after",
+      "round": 0,
+      "load": [
+        6.56884765625,
+        16.5078125,
+        13.70361328125
+      ],
+      "wall_seconds": 2.0522030839929357,
+      "cpu_seconds": 1.313593,
+      "process_seconds": 1.97959375,
+      "tokens": [
+        1049,
+        369,
+        6821,
+        310,
+        77058,
+        449,
+        1157,
+        37652,
+        5883,
+        11,
+        26410,
+        290,
+        440,
+        1599,
+        10462,
+        314
+      ]
+    },
+    {
+      "arm": "after",
+      "round": 1,
+      "load": [
+        6.56884765625,
+        16.5078125,
+        13.70361328125
+      ],
+      "wall_seconds": 2.0263762909453362,
+      "cpu_seconds": 1.3014600000000005,
+      "process_seconds": 1.961396167,
+      "tokens": [
+        1049,
+        369,
+        6821,
+        310,
+        77058,
+        449,
+        1157,
+        37652,
+        5883,
+        11,
+        26410,
+        290,
+        440,
+        1599,
+        10462,
+        314
+      ]
+    },
+    {
+      "arm": "before",
+      "round": 1,
+      "load": [
+        6.56884765625,
+        16.5078125,
+        13.70361328125
+      ],
+      "wall_seconds": 2.1553422499564476,
+      "cpu_seconds": 1.4416870000000004,
+      "process_seconds": 2.089264,
+      "tokens": [
+        1049,
+        369,
+        6821,
+        310,
+        77058,
+        449,
+        1157,
+        37652,
+        5883,
+        11,
+        26410,
+        290,
+        440,
+        1599,
+        10462,
+        314
+      ]
+    },
+    {
+      "arm": "before",
+      "round": 2,
+      "load": [
+        6.20263671875,
+        16.2666015625,
+        13.634765625
+      ],
+      "wall_seconds": 2.173945290967822,
+      "cpu_seconds": 1.4638330000000004,
+      "process_seconds": 2.108997833,
+      "tokens": [
+        1049,
+        369,
+        6821,
+        310,
+        77058,
+        449,
+        1157,
+        37652,
+        5883,
+        11,
+        26410,
+        290,
+        440,
+        1599,
+        10462,
+        314
+      ]
+    },
+    {
+      "arm": "after",
+      "round": 2,
+      "load": [
+        6.20263671875,
+        16.2666015625,
+        13.634765625
+      ],
+      "wall_seconds": 1.9648441669996828,
+      "cpu_seconds": 1.2515020000000008,
+      "process_seconds": 1.899293666,
+      "tokens": [
+        1049,
+        369,
+        6821,
+        310,
+        77058,
+        449,
+        1157,
+        37652,
+        5883,
+        11,
+        26410,
+        290,
+        440,
+        1599,
+        10462,
+        314
+      ]
+    }
+  ],
+  "before": {
+    "median_cpu_seconds": 1.4638330000000004,
+    "median_wall_seconds": 2.173945290967822,
+    "cpu_range": [
+      1.4416870000000004,
+      1.590496
+    ]
+  },
+  "after": {
+    "median_cpu_seconds": 1.3014600000000005,
+    "median_wall_seconds": 2.0263762909453362,
+    "cpu_range": [
+      1.2515020000000008,
+      1.313593
+    ]
+  },
+  "workload": {
+    "model": "Qwen3.5-0.8B-Q8_0.gguf",
+    "prompt_tokens": 810,
+    "generated_tokens": 16,
+    "prefill_chunk": 512,
+    "decode_batch": 8,
+    "scope": "whole fresh-process request, including tokenizer construction; not steady-state decode"
+  },
+  "environment": {
+    "machine": "M2 Pro / Mac14,9",
+    "os_build": "26B5112a",
+    "source_commit": "6a45cc0",
+    "quiet_window_attempt": "90-second bounded wait failed; lease released; no calibration or soak started"
+  },
+  "single_pair_resources_diagnostic_only": {
+    "before": {
+      "generated_tokens": 64,
+      "instructions_retired": 18539839351,
+      "peak_memory_footprint": 2402863048,
+      "maximum_resident_set_size": 291602432
+    },
+    "after": {
+      "generated_tokens": 64,
+      "instructions_retired": 14925574030,
+      "peak_memory_footprint": 2400323696,
+      "maximum_resident_set_size": 382451712
+    }
+  },
+  "resource_pair_token_equality": {"prompt_tokens":810,"generated_tokens":64,"exact_prompt_ids":true,"exact_generated_ids":true}
+}
