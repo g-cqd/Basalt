@@ -211,10 +211,14 @@ struct MetalHybridAttributionTests {
 
     @Test("where a hybrid prompt chunk's device time goes")
     func prefillAttribution() async throws {
-        for name in try MetalFixtures.present(["Qwen3.5-0.8B-Q8_0.gguf", "Qwen3.5-2B-Q4_K_M.gguf"]) {
+        for name in try MetalFixtures.present([
+            "Qwen3.5-0.8B-Q8_0.gguf", "Qwen3.5-2B-Q4_K_M.gguf", "Ornith-1.5-9B-Q4_K_M.gguf"
+        ]) {
+            // The 9B at the width its comparison prompt runs at: its prefill is the packed-weight GEMM.
+            let width = name.hasPrefix("Ornith") ? 143 : 512
             guard
                 let text = try await report(
-                    model: name, directory: MetalFixtures.models, context: 0, prefillWidth: 512)
+                    model: name, directory: MetalFixtures.models, context: 0, prefillWidth: width)
             else { continue }
             print("[hybrid attribution]\n\(text)")
         }
