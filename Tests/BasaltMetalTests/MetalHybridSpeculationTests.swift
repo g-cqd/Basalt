@@ -16,7 +16,8 @@ struct MetalHybridSpeculationTests {
     /// `stopAt`: the latest index at or before it in the plain run's continuation whose token appears there first, so that
     /// the stop lands deep in a run, inside whatever round speculation happens to be in.
     private func run(
-        _ name: String, tokens: Int, stopAt: Int? = nil, verifySaves: Bool = false
+        _ name: String, tokens: Int, stopAt: Int? = nil, verifySaves: Bool = false,
+        compiledHead: Bool = false
     ) async throws {
         let url = MetalFixtures.models.appendingPathComponent(name)
         try MetalFixtures.requireCheckpoint(url)
@@ -67,9 +68,20 @@ struct MetalHybridSpeculationTests {
         let plain = try await greedy(stop: stop)
 
         let head = try #require(try HybridDraftHead(of: compiled))
-        let speculation = HybridSpeculativeDecoding(model: compiled, head: head)
         let cache = try MetalKeyValueCache(shape: shape, on: backend)
-        let headCache = try InMemoryKeyValueCache(shape: try head.cacheShape(of: compiled, capacity: 256))
+        let headShape = try head.cacheShape(of: compiled, capacity: 256)
+        let headCache: any KeyValueCache
+        var region: CompiledDraftHead?
+        if compiledHead {
+            let device = try MetalKeyValueCache(shape: headShape, on: backend)
+            let built = await head.compiled(for: compiled, over: device)
+            let required: CompiledDraftHead = try #require(built.head, "\(built.declined ?? "no reason")")
+            region = required
+            headCache = device
+        } else {
+            headCache = try InMemoryKeyValueCache(shape: headShape)
+        }
+        let speculation = HybridSpeculativeDecoding(model: compiled, head: head, compiledHead: region)
         let outcome = try speculation.generate(
             prompt: prompt, maximumTokens: tokens, stopTokens: stop.map { [$0] } ?? [], cache: cache,
             headCache: headCache)
@@ -79,8 +91,12 @@ struct MetalHybridSpeculationTests {
         #expect(
             outcome.restoredWithoutReplay == (verifySaves ? rejected : 0),
             "\(outcome.restoredWithoutReplay) of \(rejected) rejections restored without a replay")
+        if let region {
+            // One head call per proposal, and one more per accepted guess to fill the position it skipped.
+            #expect(region.compiled.submissionCount == outcome.proposed + outcome.accepted)
+        }
         print(
-            "SPECULATE \(name): \(outcome.accepted) of \(outcome.proposed) accepted over \(outcome.tokens.count) tokens"
+            "SPECULATE \(name)\(region == nil ? "" : " (compiled head)"): \(outcome.accepted) of \(outcome.proposed) accepted over \(outcome.tokens.count) tokens"
         )
     }
 
@@ -102,11 +118,18 @@ struct MetalHybridSpeculationTests {
         try await run("Qwen3.5-0.8B-Q8_0.gguf", tokens: 64, stopAt: 21, verifySaves: true)
     }
 
+    /// The head as one compiled region instead of the per-operation path: the same tokens, and an acceptance that says the
+    /// region proposes what the host head proposes.
+    @Test
+    func `a compiled draft head speculates to the same tokens`() async throws {
+        try await run("Qwen3.5-0.8B-Q8_0.gguf", tokens: 64, verifySaves: true, compiledHead: true)
+    }
+
     /// The 9B's verify pass is a packed-weight GEMM chunk (its unpacked weights would not fit), so this also holds that
     /// path to greedy decoding. Read through the `/tmp/basalt-models` link `bench.py`'s default set asks for.
     @Test
     func `the 9B speculates to greedy decoding's tokens too`() async throws {
-        try await run("Ornith-1.5-9B-Q4_K_M.gguf", tokens: 32, verifySaves: true)
+        try await run("Ornith-1.5-9B-Q4_K_M.gguf", tokens: 32, verifySaves: true, compiledHead: true)
     }
 
     @Test

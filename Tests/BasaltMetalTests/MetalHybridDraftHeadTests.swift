@@ -166,4 +166,41 @@ struct MetalHybridDraftHeadTests {
         #expect(rate > 0.5, "\(right.accepted) of \(right.proposed) accepted")
         #expect(chance < 0.1, "the halves swapped still predicted \(swapped.accepted) of \(swapped.proposed)")
     }
+
+    /// The head compiled into one region proposes what the host oracle's per-operation head proposes, position by position,
+    /// with logits within the bound the compiled decode step is held to (2e-3 relative, `MetalDecodeGraphTests`).
+    @Test
+    func `the compiled head proposes what the host head proposes`() async throws {
+        let url = MetalFixtures.models.appendingPathComponent("Qwen3.5-0.8B-Q8_0.gguf")
+        try MetalFixtures.requireCheckpoint(url)
+        guard let backend = MetalFixtures.backend() else { return }
+        let weights = try ModelLoader(formats: [GGUFFormat.self]).load(at: url)
+        let model = try LanguageModel(
+            weights: weights, dispatcher: BackendDispatcher(backends: [ReferenceBackend(), backend]))
+        let head = try #require(try HybridDraftHead(of: model))
+        let shape = try head.cacheShape(of: model, capacity: 64)
+        let device = try MetalKeyValueCache(shape: shape, on: backend)
+        let host = try InMemoryKeyValueCache(shape: shape)
+        let built = await head.compiled(for: model, over: device)
+        let region = try #require(built.head, "\(built.declined ?? "no reason")")
+        let width = model.architecture.embeddingDimension
+        var worst: Float = 0
+        for position in 0 ..< 12 {
+            let values = GraphFixtures.values(count: width, seed: UInt64(position) + 100, scale: 2)
+            var hidden = MutableTensor(dataType: .float32, shape: try TensorShape([width, 1]))
+            hidden.withMutableSpan(of: Float.self) { span in
+                for index in values.indices { span[index] = values[index] }
+            }
+            let token = (position * 977) % model.architecture.vocabularySize
+            let expected = try head.logits(
+                hidden: try hidden.view(), token: token, position: position, model: model, cache: host)
+            let produced = try region.logits(
+                hidden: try hidden.view(), token: token, position: position, cache: device)
+            for index in expected.indices {
+                worst = max(worst, abs(expected[index] - produced[index]) / max(abs(expected[index]), 1))
+            }
+            #expect(SamplingPolicy.argmax(expected) == SamplingPolicy.argmax(produced), "position \(position)")
+        }
+        #expect(worst < 2e-3, "worst relative logit difference \(worst)")
+    }
 }

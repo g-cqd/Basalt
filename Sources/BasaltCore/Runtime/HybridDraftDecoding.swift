@@ -14,6 +14,9 @@ public struct HybridDraftHead: Sendable {
     /// The block's key/value slot, past every slot of the trunk.
     public let cacheSlot: Int
 
+    /// The block's index among the checkpoint's blocks: the first past the trunk.
+    let blockIndex: Int
+
     /// `nil` for a checkpoint that carries no head: the trunk's blocks are `architecture.layerCount`, and the head is the
     /// block after them, with its `nextn` tensors.
     public init?(of model: LanguageModel) throws(EngineError) {
@@ -30,6 +33,7 @@ public struct HybridDraftHead: Sendable {
         hiddenNorm = try weights.view(of: prefix + "hnorm.weight")
         outputNorm = try weights.view(of: prefix + "shared_head_norm.weight")
         cacheSlot = slot
+        blockIndex = index
     }
 
     /// The shape of the cache the head's block keeps its keys and values in: its own, beside the trunk's.
@@ -103,7 +107,8 @@ public struct HybridDraftHead: Sendable {
 /// round took before it ran and replays the one kept token. The tokens are exactly greedy decoding's, by construction: every
 /// token emitted is the trunk's argmax over the context before it; the head only decides how many are computed at once.
 ///
-/// The head runs on the host's per-operation path, and the trunk's verify pass is a compiled two-token prompt chunk when the
+/// The head runs as one compiled region when it is given one (`HybridDraftHead.compiled(for:over:)`, over a device cache shaped
+/// by `cacheShape(of:capacity:)`), and on the host's per-operation path otherwise. The trunk's verify pass is a compiled two-token prompt chunk when the
 /// model has one (`preparingPrefill(widths: [2])`). On the GPU, compile that chunk under the Metal backend's
 /// `MetalKernel.projectsTwoPositionsByGEMV` so its projections read each weight once for both tokens, as a decode step does. Neither is yet what would make this faster than chained decoding; see
 /// roadmap 0025. The cache's final state is not promised to match a plain run's: a round that accepts its guess has folded
@@ -111,6 +116,9 @@ public struct HybridDraftHead: Sendable {
 public struct HybridSpeculativeDecoding: Sendable {
     public let model: LanguageModel
     public let head: HybridDraftHead
+
+    /// The head as one region, used whenever it accepts the head's cache; the per-operation path otherwise.
+    public let compiledHead: CompiledDraftHead?
 
     public struct Outcome: Sendable {
         public let tokens: [Int]
@@ -120,9 +128,19 @@ public struct HybridSpeculativeDecoding: Sendable {
         public let restoredWithoutReplay: Int
     }
 
-    public init(model: LanguageModel, head: HybridDraftHead) {
+    public init(model: LanguageModel, head: HybridDraftHead, compiledHead: CompiledDraftHead? = nil) {
         self.model = model
         self.head = head
+        self.compiledHead = compiledHead
+    }
+
+    private func draft(
+        hidden: TensorView, token: Int, position: Int, cache: any KeyValueCache
+    ) throws(EngineError) -> [Float] {
+        if let compiledHead, compiledHead.accepts(cache) {
+            return try compiledHead.logits(hidden: hidden, token: token, position: position, cache: cache)
+        }
+        return try head.logits(hidden: hidden, token: token, position: position, model: model, cache: cache)
     }
 
     /// The trunk's normalised states for `tokens` at `positions`: a compiled chunk of exactly that width if there is one.
@@ -169,8 +187,7 @@ public struct HybridSpeculativeDecoding: Sendable {
         }
         while !finished() {
             let guess = SamplingPolicy.argmax(
-                try head.logits(
-                    hidden: hidden, token: next, position: headPosition, model: model, cache: headCache))
+                try draft(hidden: hidden, token: next, position: headPosition, cache: headCache))
             headPosition += 1
             proposed += 1
             let before = cache.statePosition
@@ -187,9 +204,8 @@ public struct HybridSpeculativeDecoding: Sendable {
             if first == guess {
                 accepted += 1
                 // The head's own cache gets the position it skipped, so its next proposal attends over all of them.
-                _ = try head.logits(
-                    hidden: try row(verified, 0), token: guess, position: headPosition, model: model,
-                    cache: headCache)
+                _ = try draft(
+                    hidden: try row(verified, 0), token: guess, position: headPosition, cache: headCache)
                 headPosition += 1
                 emitted.append(guess)
                 if finished() { break }
