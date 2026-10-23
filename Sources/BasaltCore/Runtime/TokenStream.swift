@@ -98,6 +98,8 @@ public struct TokenStream: AsyncSequence, Sendable {
             await Task.yield()
             if Task.isCancelled { return conclude(.cancelled) }
             batchTokens = 0
+            // Construction and iteration may be separated by other cache use; check again before the first write.
+            try validateStart()
             if let token = dequeue() { return token }
             guard emitted < options.maximumTokens else { return conclude(.budgetReached) }
             if try runBatch() { return dequeue() }
@@ -136,6 +138,10 @@ public struct TokenStream: AsyncSequence, Sendable {
                 pending = .budgetReached
             }
             return token
+        }
+
+        private func validateStart() throws(EngineError) {
+            if covered == 0 { try cache.requireEmptyForGeneration() }
         }
 
         /// `emitted` counts only the model's own tokens, not the prompt's, so a prompt that happens to end with a stop sequence doesn't stop the generation before it starts.

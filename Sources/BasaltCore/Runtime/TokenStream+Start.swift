@@ -16,7 +16,8 @@ public final class GenerationOutcome: Sendable {
 }
 
 extension LanguageModel {
-    /// Starts a generation, delivered as tokens arrive. `arena` defaults to a fresh pool per call; pass a shared `ScratchArena` to pool buffers across generations too.
+    /// Starts a new sequence, delivered as tokens arrive. `cache` must be empty and exclusively used by this generation; call `reset()` before reusing it. A non-empty cache throws `EngineError.cacheNotEmpty` without resetting the caller's context.
+    /// `arena` defaults to a fresh pool per call; pass a shared `ScratchArena` to pool buffers across generations too.
     public func stream(
         prompt: [Int],
         options: GenerationOptions,
@@ -32,6 +33,7 @@ extension LanguageModel {
             throw EngineError.shapeMismatch(
                 expected: [slots], actual: [cache.shape.layerCount])
         }
+        try cache.requireEmptyForGeneration()
         if cache.shape.eviction == .refuse, prompt.count > cache.shape.capacity {
             throw EngineError.cacheCapacityExceeded(
                 requested: prompt.count, capacity: cache.shape.capacity)

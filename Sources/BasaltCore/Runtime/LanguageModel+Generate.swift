@@ -26,6 +26,7 @@ public struct Generation: Sendable {
 
 extension LanguageModel {
     /// The reference implementation every speculation claim is measured against — written to be obviously right rather than fast, sharing no code with ``SpeculativeDecoder`` beyond the sampler, which is what makes agreeing with it evidence. `cache` is reused across steps, which is the whole reason decode is bandwidth-bound rather than quadratic.
+    /// `cache` must be empty and exclusively used by this generation. A non-empty cache throws `EngineError.cacheNotEmpty`; call `reset()` before starting another sequence.
     public func generate(
         prompt: [Int],
         maximumTokens: Int,
@@ -37,6 +38,7 @@ extension LanguageModel {
         guard !prompt.isEmpty else {
             throw EngineError.shapeMismatch(expected: [1], actual: [0])
         }
+        try cache.requireEmptyForGeneration()
         var generator = SeededGenerator(seed: seed)
         var tokens = prompt
         var emitted: [Int] = []

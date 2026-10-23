@@ -27,12 +27,32 @@ fixtures is not acceptance for that combination.
 | ID | Priority | Outcome | Current evidence / next check |
 |---|---|---|---|
 | R1 | First | Malformed file offsets and derived byte counts throw instead of terminating the client. | Fixed unchecked arithmetic in GGUFFormat.load, SafetensorsFile.init and QuantisationScheme.byteCount. All three tiny-file reproducers trapped before the fix; seven focused tests (13 cases) now pass in release. Invalid block geometry is also refused. Remaining review: other shape/stride calculations, duplicate/sharded names and allocation budgets; this is not a claim that every loader field is hardened. |
-| R2 | First | Record the supported model/backend matrix and close production generation/state blockers. | Hybrid changes merged at 6d893dc. MetalHybridChainTests and MetalHybridCheckpointTests cover stops, state restore and real checkpoints; the agent's M5 report remains partial. Audit cancellation, failed submissions and cache reuse before adding optimizations. |
+| R2 | First | Record the supported model/backend matrix and close production generation/state blockers. | Hybrid changes merged at 6d893dc. Fixed new-sequence cache reuse in LanguageModel.generate and stream, including a stream whose cache changes before first iteration; reset is explicit. GenerationCacheLifecycleTests covers 11 cases. The remaining failure/cancellation/truncation findings below still need reproduction and fixes. M5 acceptance remains partial. |
 | R3 | Next | Supported tokenizer/constraint combinations emit the bytes the schema actually validates. | ModelTokenizer+Alphabet.swift and TokenAlphabetTests already exist (roadmap 0015 is partly stale). Confirm the end-to-end space/non-ASCII acceptance case. JSONGrammar+Compile explicitly refuses optional properties/unions/references; document the supported subset, or implement each needed extension separately (0014), never silently approximate. |
 | R4 | Next | Reproduce correctness from a clean checkout with named fixture coverage. | Scripts/fixtures.sh pins the core tier; 0008 tracks missing extra fixtures. Scripts/test-report.py identifies cancellations. Pin missing provenance before accepting new fixture bytes; never adjust frozen expected tokens to a different export. Separate measurement-only attribution suites from the default correctness gate: the initial full-run attempt spent minutes there under shared load and was stopped, not counted as green. |
 | R5 | Release gate | Execute the canonical gate on a runner with the declared SDK and report failures/cancellations by name. | Scripts/quality.sh is the entry point. Hosted/owned macOS 27 runner remains externally blocked (0007). Confirm runner configuration rather than assuming the workflow executes. |
 | R6 | After correctness | Improve production TTFT, prefill/decode throughput and peak memory against a stable baseline. | Use representative 0.8B/2B/9B checkpoints in Comparison and existing Metal attribution tools. Record prefill chunk size, decode batch size, model hash and memory budget. Packed GEMM (0023), recurrent prefill (0024), submission overhead and buffer reuse are candidates, not preselected bottlenecks. Profile first, then land one measured improvement. |
 | R7 | Release gate | Give library users a minimal working loading/generation example and honest limitations. | README lists products and requirements; check the public usage path and publish the supported matrix, setup, failure behavior and optional-backend caveats. Energy must be reported as unavailable when counters/calibration are insufficient, not as zero. |
+
+## R2: remaining state boundaries and coverage
+
+The read-only hybrid audit identified these next probes, not runtime-confirmed failures:
+
+- Per-operation forward failure: normalisedStates updates early blocks before a later block can throw;
+  test capacity preflight and injected late failure without weakening the frozen host arithmetic.
+- Chained cancellation: next() can conclude cancelled with undelivered batch tokens still in the cache;
+  compare final attention/recurrent state against single-step decoding at each delivery offset.
+- Per-layer truncate: concrete caches bypass the protocol extension's recurrent guard; test both host
+  and Metal, including no-op truncation and absolute versus resident positions after eviction.
+- Shared-cache concurrency is still forbidden, not atomically leased by the new freshness checks.
+  Optional speculative entry points need a separate ownership/freshness audit.
+
+Existing acceptance is scoped, not a blanket support claim. Diary 2026-10-23-11 G8/G13 records the
+0.8B Q8_0/Q4_0 and 2B Q4_K_M checks (including the 810-token llama.cpp comparison). G9/G10/G21 records
+the 9B matching at 143 tokens but an unresolved long-prompt cross-runtime divergence; disagreement
+between llama.cpp's own CPU/Metal paths does not settle the exact answer. Hybrid MLX, sampled or
+grammar-constrained hybrid runs, real-checkpoint reset/regenerate, and injected GPU submission
+failure remain coverage gaps. Do not present missing coverage as either correctness or a confirmed bug.
 
 ## Work parked off the critical path
 

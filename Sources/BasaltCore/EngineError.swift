@@ -37,4 +37,7 @@ public enum EngineError: Error, Sendable, Hashable {
 
     /// Distinct from `allocationTooLarge`: this is about ring positions at run time, after the cache already refused to reallocate, not bytes at construction.
     case cacheCapacityExceeded(requested: Int, capacity: Int)
+
+    /// A new generation starts at position zero. Reset the cache before reusing it for another sequence.
+    case cacheNotEmpty
 }
