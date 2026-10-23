@@ -195,7 +195,8 @@ struct MetalHybridAttributionTests {
     func attribution() async throws {
         var reported = false
         for name in try MetalFixtures.present([
-            "Qwen3.5-0.8B-Q8_0.gguf", "Qwen3.5-0.8B-Q4_0.gguf", "Qwen3.5-2B-Q4_K_M.gguf"
+            "Qwen3.5-0.8B-Q8_0.gguf", "Qwen3.5-0.8B-Q4_0.gguf", "Qwen3.5-2B-Q4_K_M.gguf",
+            "Ornith-1.5-9B-Q4_K_M.gguf"
         ]) {
             for context in [64, 800] {
                 guard
