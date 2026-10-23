@@ -38,6 +38,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// The super-block decomposition; what a q4_K projection actually dispatches.
     case gemvQ4_KBlock = "gemv_q4_K_blk"
     case gemvQ5_K = "gemv_q5_K"
+    /// The super-block decomposition; what a q5_K projection actually dispatches.
+    case gemvQ5_KBlock = "gemv_q5_K_blk"
     case gemvQ6_K = "gemv_q6_K"
     /// The super-block decomposition; what a q6_K projection actually dispatches.
     case gemvQ6_KBlock = "gemv_q6_K_blk"
@@ -56,6 +58,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvQ4_KNormalising = "gemv_q4_K_norm"
     case gemvQ4_KBlockNormalising = "gemv_q4_K_blk_norm"
     case gemvQ5_KNormalising = "gemv_q5_K_norm"
+    case gemvQ5_KBlockNormalising = "gemv_q5_K_blk_norm"
     case gemvQ6_KNormalising = "gemv_q6_K_norm"
     case gemvQ6_KBlockNormalising = "gemv_q6_K_blk_norm"
     case gemvMLX4Normalising = "gemv_mlx4_norm"
@@ -176,7 +179,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     var rowsPerSimdgroup: Int {
         switch self {
             case .gemvMLX4, .gemvMLX4Normalising: 4
-            case .gemvQ4_KBlock, .gemvQ4_KBlockNormalising: 2
+            case .gemvQ4_KBlock, .gemvQ4_KBlockNormalising, .gemvQ5_KBlock, .gemvQ5_KBlockNormalising: 2
             default: 1
         }
     }

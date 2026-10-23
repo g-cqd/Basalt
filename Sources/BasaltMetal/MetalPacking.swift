@@ -57,7 +57,7 @@ struct MetalPacking: Sendable {
                     hasSiblingPlanes: false)
             case .q5_K:
                 MetalPacking(
-                    gemv: .gemvQ5_K, dequantise: .dequantiseQ5_K,
+                    gemv: .gemvQ5_KBlock, dequantise: .dequantiseQ5_K,
                     dequantiseHalf: .dequantiseHalfQ5_K, gather: .gatherQ5_K, weightsPerUnit: 8,
                     hasSiblingPlanes: false)
             // Two bits a weight, so one byte holds four weights at four shifts and a unit's four outputs are contiguous, sharing one scale byte.

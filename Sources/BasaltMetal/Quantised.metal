@@ -512,6 +512,132 @@ kernel void gemv_q4_K_blk_norm(
 
 #undef LOAD_ACTIVATION
 
+/// `q5_K` in the `q4_K` super-block shape: the same lane geometry and scale decoding (a 176-byte block is the 144-byte one with a 32-byte fifth-bit plane after the scales), the nibbles read where the plane has moved them to, and sixteen added to a weight whose plane bit is set. Measured in the Qwen3.5-2B decode step, the per-unit `gemv_q5_K` it replaces reached 81 GB/s of a 186 GB/s streaming roof over its 36 launches (2.56 ms of 16.4), where the `q4_K` and `q6_K` super-block kernels beside it reach 126 and 147.
+/// The plane byte for weight `o` of a 32-weight half is byte `o`, and pair `p`'s low and high halves use bits `2p` and `2p + 1`; a lane covers pairs `iq` and `iq + 2`.
+inline float4 fifthBit(uchar4 plane, uchar mask) {
+    return select(float4(0.0f), float4(16.0f), (plane & mask) != 0);
+}
+
+#define LOAD_ACTIVATION(at)                                                         \
+    const float4 yl0 = *(device const float4 *)(x + (at) + 0);                      \
+    const float4 yl1 = *(device const float4 *)(x + (at) + 4);                      \
+    const float4 yl2 = *(device const float4 *)(x + (at) + 32);                     \
+    const float4 yl3 = *(device const float4 *)(x + (at) + 36);                     \
+    const float4 yh0 = *(device const float4 *)(x + (at) + 128);                    \
+    const float4 yh1 = *(device const float4 *)(x + (at) + 132);                    \
+    const float4 yh2 = *(device const float4 *)(x + (at) + 160);                    \
+    const float4 yh3 = *(device const float4 *)(x + (at) + 164);
+
+#define GEMV_Q5K_BLOCK_BODY \
+    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 2; \
+    if (base >= p.rowCount) { return; } \
+    const uint spare = p.rowCount - 1 - base; \
+    const ushort stream = lane / 8; \
+    const ushort it = lane % 8, iq = it / 4, ir = it % 4; \
+    const uint blocks = p.unitsPerRow / 32; \
+    device const uchar *rows[2]; \
+    for (short r = 0; r < 2; ++r) { \
+        rows[r] = weightBytes + p.weightOffset + (ulong)(base + min((uint)r, spare)) * p.rowStride; \
+    } \
+    const uchar lowA = (uchar)(1u << (2 * iq)), highA = (uchar)(2u << (2 * iq)); \
+    const uchar lowB = (uchar)(1u << (2 * iq + 4)), highB = (uchar)(2u << (2 * iq + 4)); \
+    float sumf[2] = {0.0f, 0.0f}; \
+    for (uint ib = stream; ib < blocks; ib += 4) { \
+        const uint at = ib * 256 + 64 * iq + 8 * ir; \
+        LOAD_ACTIVATION(at) \
+        const float sumy0 = dot(yl0, 1.0f) + dot(yl1, 1.0f); \
+        const float sumy1 = dot(yl2, 1.0f) + dot(yl3, 1.0f); \
+        const float sumy2 = dot(yh0, 1.0f) + dot(yh1, 1.0f); \
+        const float sumy3 = dot(yh2, 1.0f) + dot(yh3, 1.0f); \
+        for (short r = 0; r < 2; ++r) { \
+            device const uchar *b = rows[r] + (ulong)ib * 176; \
+            const float d = loadHalf(b), dmin = loadHalf(b + 2); \
+            device const uchar *sc = b + 4 + 2 * iq; \
+            const uchar s0 = sc[0], s1 = sc[1], s4 = sc[4]; \
+            const uchar s5 = sc[5], s8 = sc[8], s9 = sc[9]; \
+            const float scale0 = (float)(s0 & 0x3F), scale1 = (float)(s1 & 0x3F); \
+            const float min0 = (float)(s4 & 0x3F), min1 = (float)(s5 & 0x3F); \
+            const float scale2 = (float)((s8 & 0x0F) | ((s0 & 0xC0) >> 2)); \
+            const float scale3 = (float)((s9 & 0x0F) | ((s1 & 0xC0) >> 2)); \
+            const float min2 = (float)((s8 >> 4) | ((s4 & 0xC0) >> 2)); \
+            const float min3 = (float)((s9 >> 4) | ((s5 & 0xC0) >> 2)); \
+            device const uchar *q = b + 48 + 32 * iq + 8 * ir; \
+            const uchar4 a0 = load4(q), a1 = load4(q + 4); \
+            const uchar4 c0 = load4(q + 64), c1 = load4(q + 68); \
+            const uchar4 h0 = load4(b + 16 + 8 * ir), h1 = load4(b + 20 + 8 * ir); \
+            float4 lo = (float4(a0 & 0x0F) + fifthBit(h0, lowA)) * yl0; \
+            lo = fma(float4(a1 & 0x0F) + fifthBit(h1, lowA), yl1, lo); \
+            float4 hi = (float4(a0 >> 4) + fifthBit(h0, highA)) * yl2; \
+            hi = fma(float4(a1 >> 4) + fifthBit(h1, highA), yl3, hi); \
+            float4 lo2 = (float4(c0 & 0x0F) + fifthBit(h0, lowB)) * yh0; \
+            lo2 = fma(float4(c1 & 0x0F) + fifthBit(h1, lowB), yh1, lo2); \
+            float4 hi2 = (float4(c0 >> 4) + fifthBit(h0, highB)) * yh2; \
+            hi2 = fma(float4(c1 >> 4) + fifthBit(h1, highB), yh3, hi2); \
+            sumf[r] += d * (dot(lo, 1.0f) * scale0 + dot(hi, 1.0f) * scale1 \
+                            + dot(lo2, 1.0f) * scale2 + dot(hi2, 1.0f) * scale3) \
+                - dmin * (sumy0 * min0 + sumy1 * min1 + sumy2 * min2 + sumy3 * min3); \
+        } \
+    } \
+    for (short r = 0; r < 2; ++r) { \
+        const float total = simd_sum(sumf[r]); \
+        const uint row = base + (uint)r; \
+        if (lane == 0 && row < p.rowCount) { \
+            y[row] = add_residual(total, residual, row, p.hasResidual); \
+        } \
+    }
+
+kernel void gemv_q5_K_blk(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    GEMV_Q5K_BLOCK_BODY
+}
+
+#undef LOAD_ACTIVATION
+
+#define LOAD_ACTIVATION(at)                                                         \
+    const float4 yl0 = rms_apply4(*(device const float4 *)(x + (at) + 0),           \
+        scale, rms_gain4(gain, (at) + 0, p.hasGain));                               \
+    const float4 yl1 = rms_apply4(*(device const float4 *)(x + (at) + 4),           \
+        scale, rms_gain4(gain, (at) + 4, p.hasGain));                               \
+    const float4 yl2 = rms_apply4(*(device const float4 *)(x + (at) + 32),          \
+        scale, rms_gain4(gain, (at) + 32, p.hasGain));                              \
+    const float4 yl3 = rms_apply4(*(device const float4 *)(x + (at) + 36),          \
+        scale, rms_gain4(gain, (at) + 36, p.hasGain));                              \
+    const float4 yh0 = rms_apply4(*(device const float4 *)(x + (at) + 128),         \
+        scale, rms_gain4(gain, (at) + 128, p.hasGain));                             \
+    const float4 yh1 = rms_apply4(*(device const float4 *)(x + (at) + 132),         \
+        scale, rms_gain4(gain, (at) + 132, p.hasGain));                             \
+    const float4 yh2 = rms_apply4(*(device const float4 *)(x + (at) + 160),         \
+        scale, rms_gain4(gain, (at) + 160, p.hasGain));                             \
+    const float4 yh3 = rms_apply4(*(device const float4 *)(x + (at) + 164),         \
+        scale, rms_gain4(gain, (at) + 164, p.hasGain));
+
+kernel void gemv_q5_K_blk_norm(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    device const float *gain [[buffer(7)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),
+        p.columns, p.epsilon);
+    GEMV_Q5K_BLOCK_BODY
+}
+
+#undef LOAD_ACTIVATION
+
 /// `q6_K` in the same super-block shape as `gemv_q4_K_blk`, and for the same
 /// reason: the per-unit contract makes a lane re-read its block's scale and
 /// `d` for every four bytes, and no amount of tuning inside that contract

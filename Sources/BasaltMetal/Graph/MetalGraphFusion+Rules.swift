@@ -203,7 +203,8 @@ extension MetalGraphFusion {
             else { return [] }
             guard let weights = graph.constants[projection.inputs[1]],
                 let gemv = MetalGraphBuilder.gemvKernel(for: weights.quantisation),
-                gemv.normalising != nil, gemv.normalisingFoldPays
+                gemv.normalising != nil,
+                gemv.normalisingFoldPays(rows: weights.shape.dimensions.dropFirst().reduce(1, *))
             else { return [] }
             guard residualFold(at: consumer, of: graph, readers: readers, spoken: spoken) == nil
             else { return [] }

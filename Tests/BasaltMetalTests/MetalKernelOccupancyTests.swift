@@ -26,7 +26,11 @@ struct MetalKernelOccupancyTests {
         let chosen: [MetalKernel: Int] = [
             .gemvMLX4Normalising: 832,
             .gemvQ4_KBlock: 640,
+            // The `q5_K` super-block form is the `q4_K` one with a fifth-bit plane read beside the nibbles, and sits
+            // where it does: two row streams a lane, 640 threads resident.
+            .gemvQ5_KBlock: 640,
             .gemvQ4_KBlockNormalising: 512,
+            .gemvQ5_KBlockNormalising: 576,
             .gemvQ6_KBlockNormalising: 832
         ]
         var below: [MetalKernel: Int] = [:]
