@@ -7,6 +7,7 @@ extension MetalKeyValueCache {
         keys: TensorView, values: TensorView, layer: Int, tokenCount: Int
     ) throws(EngineError) {
         try validate(layer: layer, head: 0)
+        try requireRecurrentStateIntact()
         let width = shape.keyValueHeadCount * shape.headDimension
         let expected = tokenCount * width
         guard keys.elementCount == expected, values.elementCount == expected else {

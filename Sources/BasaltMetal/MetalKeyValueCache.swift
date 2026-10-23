@@ -136,6 +136,7 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
     /// prior: positions this submission already planned into the ring but not yet committed — a chained decode encodes N steps before any of them runs.
     func plan(layer: Int, tokenCount: Int, after prior: Int = 0) throws(EngineError) -> AppendPlan {
         try validate(layer: layer, head: 0)
+        try requireRecurrentStateIntact()
         guard tokenCount > 0, tokenCount <= shape.capacity, prior >= 0 else {
             throw EngineError.cacheCapacityExceeded(
                 requested: tokenCount + Swift.max(prior, 0), capacity: shape.capacity)

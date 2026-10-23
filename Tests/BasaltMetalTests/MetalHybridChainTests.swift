@@ -178,4 +178,29 @@ struct MetalHybridChainTests {
             }
         }
     }
+
+    /// A state a failed submission left is refused by both paths, without the protocol's accessor answering `nil`: the
+    /// compiled decode refuses to claim it, and the per-operation path refuses at its first attention block.
+    @Test
+    func `a lost state is refused by the compiled and the per-operation path alike`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        guard let setup = try await setup(backend: backend, hybrid: .init(), prompt: 7) else { return }
+        let cache = try MetalKeyValueCache(shape: setup.shape, on: backend)
+        let prompt = prompt(7, seed: 3, vocabulary: setup.vocabulary)
+        _ = try setup.model.logitsOfLastPosition(
+            tokens: prompt, positions: Array(0 ..< 7), cache: cache)
+        cache.markRecurrentStateLost()
+        #expect(cache.recurrentState != nil)
+        #expect(throws: EngineError.self) {
+            _ = try setup.model.logitsOfLastPosition(tokens: [1], positions: [7], cache: cache)
+        }
+        // Three tokens: no region was compiled for that width, so this is the per-operation path.
+        #expect(throws: EngineError.self) {
+            _ = try setup.model.logitsOfLastPosition(
+                tokens: [1, 2, 3], positions: [7, 8, 9], cache: cache)
+        }
+        cache.reset()
+        _ = try setup.model.logitsOfLastPosition(
+            tokens: prompt, positions: Array(0 ..< 7), cache: cache)
+    }
 }

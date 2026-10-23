@@ -73,17 +73,17 @@ extension MetalKeyValueCache {
     /// first when a region wrote last. The caller may rewrite what it is handed, so the device mirror is then
     /// treated as behind, and the next region uploads it before it runs.
     ///
-    /// `nil` too when the state was lost to a failed submission (`RecurrentAuthority.lost`): a block that reads it then
-    /// refuses by name instead of continuing a sequence from a state that has folded a token in once, twice or not at all.
+    /// `nil` only for a model without recurrent state, as the protocol says. A state lost to a failed submission
+    /// (`RecurrentAuthority.lost`) is still handed out, unchanged, and the cache refuses elsewhere: a region will not claim
+    /// it, and the key/value half refuses to plan or append (`requireRecurrentStateIntact()`), which every forward pass of a
+    /// hybrid model reaches at its first attention block.
     public var recurrentState: RecurrentStateStore? {
         guard let recurrentStore else { return nil }
-        let lost = recurrentAuthority.withLock { authority in
-            guard authority != .lost else { return true }
+        recurrentAuthority.withLock { authority in
+            guard authority != .lost else { return }
             if authority == .device { copyDeviceStateToHost() }
             authority = .host
-            return false
         }
-        guard !lost else { return nil }
         // The caller may rewrite what it is handed, and the copy a chained batch took no longer describes the state.
         invalidateBatchStart()
         return recurrentStore
@@ -117,16 +117,23 @@ extension MetalKeyValueCache {
             authority = .device
             return false
         }
-        guard !lost else {
-            throw EngineError.unsupportedArchitecture(
-                feature: "continuing from a recurrent state a failed submission left",
-                detail:
-                    "a region that rewrites the state failed after it was committed, so the state may "
-                    + "hold the token once, partly or not at all. Reset the cache, or upload a state")
-        }
+        guard !lost else { throw Self.lostState }
         // Whatever runs next moves the state on from any copy taken before it.
         invalidateBatchStart()
     }
+
+    /// Refuses when a failed submission has left the state lost: called wherever a forward pass touches the cache, so that
+    /// neither path continues a sequence from a state that holds a token once, partly or not at all.
+    func requireRecurrentStateIntact() throws(EngineError) {
+        guard recurrentStore != nil else { return }
+        if recurrentAuthority.withLock({ $0 == .lost }) { throw Self.lostState }
+    }
+
+    static let lostState = EngineError.unsupportedArchitecture(
+        feature: "continuing from a recurrent state a failed submission left",
+        detail:
+            "a region that rewrites the state failed after it was committed, so the state may hold the "
+            + "token once, partly or not at all. Reset the cache, or upload a state")
 
     /// Called when a submission that rewrites the state failed after it was committed.
     func markRecurrentStateLost() {

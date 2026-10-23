@@ -238,8 +238,15 @@ struct MetalRecurrentStateTests {
         try holdBatchStart(cache)
         cache.markRecurrentStateLost()
         #expect(!cache.holdsBatchStartState)
-        #expect(cache.recurrentState == nil, "the host path must refuse a lost state, not read a stale one")
+        #expect(cache.recurrentState != nil, "the protocol's nil means a model without state, and nothing else")
         #expect(throws: EngineError.self) { try cache.claimRecurrentStateForDevice() }
+        // The host path's first attention block appends, and is refused there.
+        let width = cache.shape.keyValueHeadCount * cache.shape.headDimension
+        let row = try MetalFixtures.tensor(shape: [width, 1], scheme: .none(.float32), seed: 1, name: "row")
+        #expect(throws: EngineError.self) {
+            try cache.append(keys: row, values: row, layer: 0, tokenCount: 1)
+        }
+        #expect(throws: EngineError.self) { _ = try cache.plan(layer: 0, tokenCount: 1) }
         cache.reset()
         #expect(cache.recurrentState != nil)
         try cache.claimRecurrentStateForDevice()
