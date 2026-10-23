@@ -1,7 +1,7 @@
 # Native code research tools
 
-Offline, bounds-checked Rust readers. No third-party Rust dependencies or unsafe Rust. These tools are
-not wired into Basalt's inference backend and do not execute their input.
+Offline, bounds-checked Rust readers and bounded AGX2 assembly tools. No third-party Rust dependencies
+or unsafe Rust. These tools are not wired into Basalt's inference backend and do not execute their input.
 
 ```sh
 cargo fmt --all --check
@@ -10,11 +10,14 @@ cargo test --release
 cargo run --release --bin agxdump -- FILE.metalar
 cargo run --release --bin anedump -- FILE.hwx
 cargo run --release --bin agxword -- 2a81c0820300 B=0x48
+cargo run --release --bin agxasm -- kernels/agx2/abs-affine-clip.agx /tmp/clip.bin
 ```
 
 - `crates/agx`: Metal archive/GPU Mach-O reader, reference-checked AGX2 boundaries/forms, checked
   fixed-length field construction/editing and an exact floating literal codec. Not a complete semantic
-  assembler, operand renderer or optimiser. `agxword` inspects/encodes one word; it never executes it.
+  assembler, operand renderer or optimiser. `agxword` inspects/encodes one word; `agxasm` assembles six
+  typed float arithmetic forms and splices checked equal-size regions in raw code. Neither executes input.
+  `kernels/agx2` has hand-written examples verified on M1/M2, behind a compiler-generated I/O/metadata shell.
 - `crates/ane`: captured HWX header, command, segment/section, note and symbol reader. Executable
   payloads remain opaque; not an ANE disassembler.
 - `crates/binary`: shared checked byte views and parse errors. AGX's existing public imports are

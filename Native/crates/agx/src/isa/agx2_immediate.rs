@@ -29,3 +29,53 @@ pub fn float_value(bits: u8) -> f32 {
 pub fn float_bits(value: f32) -> Option<u8> {
     (0..=u8::MAX).find(|&bits| float_value(bits).to_bits() == value.to_bits())
 }
+
+/// Parses a decimal literal without first rounding the source through a host float parser.
+///
+/// Only plain decimal notation is accepted, with an optional minus sign. Trailing fractional zeros
+/// are harmless; scientific/hex notation is intentionally outside this initial assembly grammar.
+/// Every AGX2 literal is an integer multiple of 1/64, hence has at most six decimal fractional places.
+///
+/// # Errors
+/// Refuses malformed or inexact literals, including decimal values that merely round to a literal.
+pub fn parse_float(text: &str) -> Result<f32, crate::Error> {
+    let fail = || crate::Error::Malformed {
+        what: "AGX2 literal",
+        detail: "expected an exact plain-decimal AGX2 literal".into(),
+    };
+    let (negative, magnitude) = text.strip_prefix('-').map_or((false, text), |rest| (true, rest));
+    let mut parts = magnitude.split('.');
+    let whole = parts.next().unwrap_or("");
+    let fraction = parts.next().unwrap_or("");
+    if parts.next().is_some()
+        || whole.is_empty()
+        || !whole.bytes().chain(fraction.bytes()).all(|byte| byte.is_ascii_digit())
+    {
+        return Err(fail());
+    }
+    let whole = whole.trim_start_matches('0');
+    let fraction = fraction.trim_end_matches('0');
+    if whole.len() > 2 || fraction.len() > 6 {
+        return Err(fail());
+    }
+    let integral = if whole.is_empty() { 0 } else { whole.parse::<u32>().map_err(|_| fail())? };
+    let mut units = integral.checked_mul(1_000_000).ok_or_else(fail)?;
+    let mut place = 100_000_u32;
+    for digit in fraction.bytes() {
+        let term = u32::from(digit.saturating_sub(b'0')).checked_mul(place).ok_or_else(fail)?;
+        units = units.checked_add(term).ok_or_else(fail)?;
+        place /= 10;
+    }
+    for bits in 0..128_u8 {
+        let exponent = (bits >> 4) & 7;
+        let numerator = if exponent == 0 {
+            u32::from(bits & 15)
+        } else {
+            u32::from(16 | (bits & 15)) << exponent.saturating_sub(1)
+        };
+        if numerator.checked_mul(15_625) == Some(units) {
+            return Ok(float_value(bits | if negative { 128 } else { 0 }));
+        }
+    }
+    Err(fail())
+}

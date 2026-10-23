@@ -1,7 +1,5 @@
-// Compile an owned axpy archive, or execute one fixed-length edit in a fresh process.
-// swiftc -O -warnings-as-errors agx-word-probe.swift -o /tmp/agx-word-probe
-// --capture SOURCE NEW_ARCHIVE | --run SOURCE ARCHIVE ORIGINAL_HEX REPLACEMENT_HEX
-// No timing claim; never run multiple variants in one process (the pipeline cache masks later edits).
+// Compile an owned axpy archive, or execute one equal-size word/arithmetic-block edit per process.
+// Build with swiftc -O -warnings-as-errors. No timing claim; a fresh process avoids pipeline-cache reuse.
 import Foundation
 import Metal
 
@@ -10,10 +8,32 @@ struct ProbeError: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
+struct Workload {
+    let input: Data
+    let initial: Data
+    let scale: Float
+
+    init(input: Data, initial: Data, scale: Float) throws {
+        guard !input.isEmpty, input.count == initial.count, input.count.isMultiple(of: 4),
+            input.count <= 262_144, scale.isFinite
+        else { throw ProbeError("expected equal nonempty float32 buffers, at most 65536 values, and finite scale") }
+        self.input = input
+        self.initial = initial
+        self.scale = scale
+    }
+
+    static func literals() throws -> Self {
+        let input: [Float] = [0, 0, 0, 0]
+        let initial: [Float] = [0, -0.5, 0.25, -100]
+        return try Self(
+            input: input.withUnsafeBytes { Data($0) }, initial: initial.withUnsafeBytes { Data($0) }, scale: 0)
+    }
+}
+
 func hexBytes(_ text: String) throws -> Data {
     let characters = Array(text.utf8)
-    guard !characters.isEmpty, characters.count <= 24, characters.count.isMultiple(of: 2) else {
-        throw ProbeError("expected 1...12 bytes of hexadecimal")
+    guard !characters.isEmpty, characters.count <= 8192, characters.count.isMultiple(of: 2) else {
+        throw ProbeError("expected 1...4096 bytes of hexadecimal")
     }
     var data = Data()
     for offset in stride(from: 0, to: characters.count, by: 2) {
@@ -42,13 +62,44 @@ func capture(_ device: any MTLDevice, source: String, output: String) throws {
     print("captured\t\(device.name)\t\(output)")
 }
 
-func run(_ device: any MTLDevice, source: String, archive: String, original: String, replacement: String) throws {
+func execute(_ device: any MTLDevice, pipeline: any MTLComputePipelineState, workload: Workload) throws -> Data {
+    func buffer(_ data: Data) -> (any MTLBuffer)? {
+        data.withUnsafeBytes { raw in raw.baseAddress.flatMap { device.makeBuffer(bytes: $0, length: raw.count) } }
+    }
+    guard let x = buffer(workload.input), let y = buffer(workload.initial),
+        let queue = device.makeCommandQueue(), let command = queue.makeCommandBuffer(),
+        let encoder = command.makeComputeCommandEncoder()
+    else { throw ProbeError("buffer/queue/encoder allocation failed") }
+    var scale = workload.scale
+    let count = workload.input.count / 4
+    let width = min(count, 64, pipeline.maxTotalThreadsPerThreadgroup)
+    guard width > 0 else { throw ProbeError("invalid threadgroup limit") }
+    encoder.setComputePipelineState(pipeline)
+    encoder.setBuffer(x, offset: 0, index: 0)
+    encoder.setBuffer(y, offset: 0, index: 1)
+    encoder.setBytes(&scale, length: MemoryLayout<Float>.size, index: 2)
+    encoder.dispatchThreads(
+        MTLSize(width: count, height: 1, depth: 1),
+        threadsPerThreadgroup: MTLSize(width: width, height: 1, depth: 1))
+    encoder.endEncoding()
+    command.commit()
+    command.waitUntilCompleted()
+    guard command.status == .completed else {
+        throw ProbeError("GPU command failed: \(String(describing: command.error))")
+    }
+    return Data(bytes: y.contents(), count: workload.initial.count)
+}
+
+func run(
+    _ device: any MTLDevice, source: String, archive: String, original: String, replacement: String,
+    workload: Workload
+) throws -> Data {
     var bytes = try Data(contentsOf: URL(fileURLWithPath: archive))
     let old = try hexBytes(original)
     let new = try hexBytes(replacement)
     guard old.count == new.count, let range = bytes.range(of: old),
         bytes.range(of: old, in: range.upperBound ..< bytes.endIndex) == nil
-    else { throw ProbeError("replacement must have the same length and original word must occur exactly once") }
+    else { throw ProbeError("same-length replacement and exactly one preimage required") }
     bytes.replaceSubrange(range, with: new)
     let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("basalt-agx-\(UUID()).metalar")
     try bytes.write(to: temporary, options: .withoutOverwriting)
@@ -60,50 +111,45 @@ func run(_ device: any MTLDevice, source: String, archive: String, original: Str
     descriptor.binaryArchives = [binaryArchive]
     let pipeline = try device.makeComputePipelineState(
         descriptor: descriptor, options: .failOnBinaryArchiveMiss, reflection: nil)
-    let input: [Float] = [0, 0, 0, 0]
-    let initial: [Float] = [0, -0.5, 0.25, -100]
-    var scale: Float = 0
-    guard
-        let x = input.withUnsafeBytes({ raw in
-            raw.baseAddress.flatMap { device.makeBuffer(bytes: $0, length: raw.count) }
-        }),
-        let y = initial.withUnsafeBytes({ raw in
-            raw.baseAddress.flatMap { device.makeBuffer(bytes: $0, length: raw.count) }
-        }),
-        let queue = device.makeCommandQueue(), let command = queue.makeCommandBuffer(),
-        let encoder = command.makeComputeCommandEncoder()
-    else { throw ProbeError("buffer/queue/encoder allocation failed") }
-    encoder.setComputePipelineState(pipeline)
-    encoder.setBuffer(x, offset: 0, index: 0)
-    encoder.setBuffer(y, offset: 0, index: 1)
-    encoder.setBytes(&scale, length: MemoryLayout<Float>.size, index: 2)
-    let size = MTLSize(width: 4, height: 1, depth: 1)
-    encoder.dispatchThreads(size, threadsPerThreadgroup: size)
-    encoder.endEncoding()
-    command.commit()
-    command.waitUntilCompleted()
-    guard command.status == .completed else {
-        throw ProbeError("GPU command failed: \(String(describing: command.error))")
-    }
-    let outputs = (0 ..< 4)
-        .map { index in
-            String(format: "%08x", y.contents().load(fromByteOffset: index * 4, as: UInt32.self))
-        }
-    print("\(replacement)\tok\t\(outputs.joined(separator: "\t"))")
+    return try execute(device, pipeline: pipeline, workload: workload)
 }
 
-do {
-    guard let device = MTLCreateSystemDefaultDevice() else { throw ProbeError("no Metal device") }
-    let arguments = Array(CommandLine.arguments.dropFirst())
+func runArguments(_ device: any MTLDevice, _ arguments: [String]) throws {
     switch arguments.first {
         case "--capture" where arguments.count == 3:
             try capture(device, source: arguments[1], output: arguments[2])
         case "--run" where arguments.count == 5:
-            try run(
-                device, source: arguments[1], archive: arguments[2], original: arguments[3], replacement: arguments[4])
+            let output = try run(
+                device, source: arguments[1], archive: arguments[2], original: arguments[3],
+                replacement: arguments[4], workload: .literals())
+            let words = output.withUnsafeBytes { raw in
+                (0 ..< 4).map { String(format: "%08x", raw.loadUnaligned(fromByteOffset: $0 * 4, as: UInt32.self)) }
+            }
+            print("\(arguments[4])\tok\t\(words.joined(separator: "\t"))")
+        case "--kernel" where arguments.count == 9:
+            guard let scale = Float(arguments[7]) else { throw ProbeError("invalid scale") }
+            let workload = try Workload(
+                input: Data(contentsOf: URL(fileURLWithPath: arguments[5])),
+                initial: Data(contentsOf: URL(fileURLWithPath: arguments[6])), scale: scale)
+            let output = try run(
+                device, source: arguments[1], archive: arguments[2], original: arguments[3],
+                replacement: arguments[4], workload: workload)
+            try output.write(to: URL(fileURLWithPath: arguments[8]), options: .withoutOverwriting)
+            print("kernel\tok\t\(output.count / 4) outputs")
         default:
-            throw ProbeError("usage: --capture SOURCE NEW_ARCHIVE | --run SOURCE ARCHIVE ORIGINAL_HEX REPLACEMENT_HEX")
+            throw ProbeError(
+                "usage: --capture SOURCE NEW_ARCHIVE | --run SOURCE ARCHIVE OLD_HEX NEW_HEX | "
+                    + "--kernel SOURCE ARCHIVE OLD_HEX NEW_HEX X.bin Y.bin SCALE NEW_OUTPUT.bin")
     }
+}
+
+do {
+    guard let device = MTLCreateSystemDefaultDevice(), device.supportsFamily(.apple7),
+        !device.supportsFamily(.apple9)
+    else {
+        throw ProbeError("this probe requires a pre-AGX3 Apple GPU")
+    }
+    try runArguments(device, Array(CommandLine.arguments.dropFirst()))
 } catch {
     fputs("agx-word-probe: \(error)\n", stderr)
     exit(1)

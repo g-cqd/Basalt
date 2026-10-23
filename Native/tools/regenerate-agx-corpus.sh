@@ -74,4 +74,5 @@ done
 python3 tools/golden_agx2.py "$applegpu" "$fresh" "$fresh"/*.text
 python3 tools/golden_agx2_edits.py "$applegpu" > "$fresh/edits.tsv"
 python3 tools/golden_agx2_immediates.py "$applegpu" > "$fresh/immediates.tsv"
+python3 tools/golden_agx2_assembly.py "$applegpu" > "$fresh/assembly.tsv"
 rm -rf "$out" && mkdir -p "$(dirname "$out")" && mv "$fresh" "$out"

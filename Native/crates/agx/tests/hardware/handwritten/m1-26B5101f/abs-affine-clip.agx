@@ -1,0 +1,5 @@
+// Hand-written AGX2 arithmetic block, 14 bytes; explicit allocation and lifetime hints.
+// Template inputs after wait 0: r0 = x[i], r2 = y[i], u6 = a. Output: r0.
+// r0 = clamp(0.5 * (a * abs(x[i]) - y[i]), 0, 1).
+fmadd32.long r0.cache, r0.discard.abs, u6, r2.discard.neg
+fmul32.sat.long r0, r0.discard, 0.5

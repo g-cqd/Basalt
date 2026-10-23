@@ -1,0 +1,8 @@
+text_offset=0x56
+archive_offset=0x1e76
+scale=1.5
+Only the arithmetic block is hand-written. Loads/stores/wait/bindings/metadata remain compiler-generated.
+source_sha256=922f73013845ab43f701aea3c392150a5cf62fdff7eabbbc5b9591f830cbf12a
+assembler_sha256=3935ca472f1908f58c48fd5f7f7b17a514472ee3b055304212d15e875b49ff28
+dumper_sha256=c0bb9253644920f0121ac707c1092ace219f715791c78d182e9960df9adff20c
+probe_sha256=71ce5b1ca7177f334d4fb93d3f0d50c8af6c9663082f43a63f38e68601015710

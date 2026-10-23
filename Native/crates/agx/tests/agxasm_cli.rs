@@ -1,0 +1,81 @@
+//! File-output and checked-splice CLI tests. Each test owns and removes only its unique scratch directory.
+#![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "basalt-agxasm-{}-{nonce}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&directory).expect("new owned scratch");
+        Self(directory)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn the_cli_emits_code_refuses_overwrite_and_never_creates_output_for_invalid_source() {
+    let scratch = Scratch::new();
+    let source = scratch.0.join("kernel.agx");
+    let output = scratch.0.join("kernel.bin");
+    std::fs::write(&source, "fadd32.long r0, r0.discard, 3.0\n").expect("source");
+    let run = || Command::new(env!("CARGO_BIN_EXE_agxasm")).arg(&source).arg(&output).output().expect("assembler");
+    assert!(run().status.success());
+    assert_eq!(std::fs::read(&output).expect("code"), [0x2a, 0x81, 0xc0, 0x82, 0, 1]);
+    assert!(!run().status.success());
+    assert_eq!(std::fs::read(&output).expect("unchanged code"), [0x2a, 0x81, 0xc0, 0x82, 0, 1]);
+    std::fs::remove_file(&output).expect("remove owned output");
+    for invalid in [b"fadd32 r0, r0, 1.000000001".as_slice(), b"\xff", b"stop"] {
+        std::fs::write(&source, invalid).expect("invalid source");
+        let failed = run();
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(!output.exists());
+        assert_eq!(failed.stdout, [] as [u8; 0]);
+        assert!(!String::from_utf8_lossy(&failed.stderr).contains("panicked"));
+    }
+}
+
+#[test]
+fn the_cli_splices_only_the_requested_complete_arithmetic_region() {
+    let scratch = Scratch::new();
+    let code = scratch.0.join("kernel.text");
+    let expected = scratch.0.join("expected.bin");
+    let source = scratch.0.join("replacement.agx");
+    let output = scratch.0.join("new.text");
+    let old = [0x2a, 0x81, 0xc0, 0x82, 3, 0];
+    let mut original = vec![0; 64];
+    original.extend(old);
+    original.extend([0x88, 0]);
+    std::fs::write(&code, &original).expect("original code");
+    std::fs::write(&expected, old).expect("preimage");
+    std::fs::write(&source, "fmul32.long r0, r0.discard, 0.5").expect("assembly");
+    let result = Command::new(env!("CARGO_BIN_EXE_agxasm"))
+        .arg("splice")
+        .arg(&code)
+        .arg("0x40")
+        .arg(&expected)
+        .arg(&source)
+        .arg(&output)
+        .output()
+        .expect("splice");
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let new = std::fs::read(output).expect("patched code");
+    assert_eq!(new.len(), original.len());
+    assert_eq!(&new[..64], &original[..64]);
+    assert_eq!(&new[70..], &original[70..]);
+    assert_ne!(&new[64..70], old);
+    assert_eq!(std::fs::read(code).expect("original untouched"), original);
+}
