@@ -24,5 +24,11 @@ refuses edited programs.
   Rust regression tests; formatting, Clippy and release tests on all three machines.
 - `docs/domain/ane/0002` and `0003` specify the evidence and unknowns.
 - The explicit precompiled route refuses even the original program on every tested machine. This is NOT
-  evidence of edited-code rejection through every route; normal JIT execution and controlled payload
-  differential/semantics experiments remain to investigate. No execution-setting changes are proposed.
+  evidence of edited-code rejection through every route. No execution-setting changes are proposed.
+- First controlled scalar-field differential: 21 offline captures, three targets, binary16 fields on
+  h13g/h14g and expanded binary32 on h15g. Unit-scalar controls prevent treating fixed offsets as a decoder.
+- Ordinary-JIT scalar multiply: 73,728 outputs captured on M1/M2 Pro/M3, all bit-equal to an independently
+  checked nearest-away model over the tested normal domain. This is not an instruction-level semantics
+  result and does not change the frozen host oracle (domain/ane 0004).
+- JIT lifecycle/capture limits and complete REA evidence recorded in domain/ane 0005. JIT executable
+  capture, opcode boundaries and edited-code execution remain open.

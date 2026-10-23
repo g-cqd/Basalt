@@ -20,4 +20,6 @@ cargo run --release --bin anedump -- FILE.hwx
 
 Evidence-classified specifications: `../docs/domain/agx` and `../docs/domain/ane`.
 Reproduction scripts: `tools/`; hardware/compiler probes: `../Scripts/probes/`.
-See each crate's fixture documentation before interpreting a green run as hardware evidence.
+See each crate's fixture documentation before interpreting a green run as hardware evidence. The ANE
+scalar suite compares retained hardware outputs with an independent integer rounding oracle; fresh
+execution is performed only by the explicit capture scripts, not by `cargo test`.

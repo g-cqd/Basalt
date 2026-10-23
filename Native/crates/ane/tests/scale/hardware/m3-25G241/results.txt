@@ -1,0 +1,6 @@
+os=Version 26.7.1 (Build 25G241) device=h15g scalar=3 scalar16=4200 status=0 rne16_mismatches=684 rne32_mismatches=684 discriminating=0 error=
+os=Version 26.7.1 (Build 25G241) device=h15g scalar=3.1 scalar16=4233 status=0 rne16_mismatches=0 rne32_mismatches=748 discriminating=748 error=
+os=Version 26.7.1 (Build 25G241) device=h15g scalar=1.1 scalar16=3c66 status=0 rne16_mismatches=4 rne32_mismatches=2184 discriminating=2188 error=
+os=Version 26.7.1 (Build 25G241) device=h15g scalar=1.0005 scalar16=3c01 status=0 rne16_mismatches=0 rne32_mismatches=2044 discriminating=2044 error=
+os=Version 26.7.1 (Build 25G241) device=h15g scalar=-3.1 scalar16=c233 status=0 rne16_mismatches=0 rne32_mismatches=748 discriminating=748 error=
+os=Version 26.7.1 (Build 25G241) device=h15g scalar=-3 scalar16=c200 status=0 rne16_mismatches=684 rne32_mismatches=684 discriminating=0 error=

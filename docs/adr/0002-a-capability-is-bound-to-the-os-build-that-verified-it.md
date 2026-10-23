@@ -51,6 +51,7 @@ Machine for every "verified" entry unless stated: Apple M2 Pro, 16 GiB.
 | Neural engine: real-time task (`beginRealTimeTask`) | Decompiled gate in `aned` | None: not adoptable | 26B5112a: `_ANEXPCServiceHelper allowRestrictedAccessFor:` reads an entitlement | Refused without the restricted-access entitlement |
 | Neural engine: direct `ANECCompile` capture | `Scripts/probes/ane-compile.m`, status and nonempty HWX | Standalone probe only; no backend adoption | 26B5112a (M2 Pro), 26B5101f (M1), 25G241 (M3) | Directory-prefix keys require trailing slashes; HWX reader/spec in domain/ane 0002–0003 |
 | Neural engine: explicit precompiled HWX load | `Scripts/probes/ane-run-hwx.m` on the original add program | None: route unavailable in these runs | 26B5112a/26B5101f: code 57, underlying 23, stage 4; 25G241: code 6 / 0x170004 | No hardware evaluation reached; not evidence about edited-code acceptance through JIT |
+| Neural engine: scalar-multiply rounding over the tested normal domain | `Scripts/probes/ane-scale-semantics.m`, 4096 outputs × six coefficients × three machines | Research capture/oracle only; no backend tolerance or host-oracle changes | 26B5112a (M2 Pro), 26B5101f (M1), 25G241 (M3): bit-exact nearest-away match for every captured output | Ties-to-even differs at 684 inputs for ±3, four for 1.1; not a universal ANE rounding claim (domain/ane 0004) |
 | IOReport energy and DRAM counters | `libIOReport` entry points | `CBasaltMeter` | Used by the traffic census | Private library, measurement only |
 
 ## Consequences
