@@ -70,6 +70,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemv2Q4_K = "gemv2_q4_K"
     case gemv2Q5_K = "gemv2_q5_K"
     case gemv2Q6_K = "gemv2_q6_K"
+    case gemv2Q4_KBlock = "gemv2_q4_K_blk"
+    case gemv2Q6_KBlock = "gemv2_q6_K_blk"
 
     case gemvQ4_0Normalising = "gemv_q4_0_norm"
     case gemvQ4_1Normalising = "gemv_q4_1_norm"
@@ -232,9 +234,10 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
         switch scheme {
             case .q4_0: .gemv2Q4_0
             case .q8_0: .gemv2Q8_0
-            case .q4_K: .gemv2Q4_K
+            // The super-block forms a decode step uses; `q5_K` keeps the per-unit decoder for now.
+            case .q4_K: .gemv2Q4_KBlock
             case .q5_K: .gemv2Q5_K
-            case .q6_K: .gemv2Q6_K
+            case .q6_K: .gemv2Q6_KBlock
             default: nil
         }
     }

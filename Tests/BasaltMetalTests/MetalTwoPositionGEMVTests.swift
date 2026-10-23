@@ -7,8 +7,9 @@ import Testing
 /// The GEMV that multiplies two positions per weight read, against the one-position GEMV a decode step runs.
 ///
 /// **Bit for bit where the kernels share a decoder.** Each position's total is `DotSink`'s sum over that position's row, term
-/// for term: identical to the decode step's GEMV for `q4_0` and `q8_0`. A decode step reads the K-quants with super-block kernels
-/// that add the same products in another order, so there the bound is the branch's 1e-5 for a reassociated fp32 sum. A projection before a normalisation is included because
+/// for term: identical to the decode step's GEMV for `q4_0` and `q8_0`. For `q4_K` and `q6_K` each position runs the decode
+/// step's super-block expressions in another kernel, which fast math contracts differently; `q5_K` keeps the per-unit decoder.
+/// There the bound is the branch's 1e-5 for a reassociated fp32 sum. A projection before a normalisation is included because
 /// the knob also has to keep that normalisation's output in fp32 (a narrowed one would be read as fp16 by a kernel that
 /// expects fp32); a gated feed-forward because the gate must stay its own launch.
 @Suite("Two-position GEMV")
@@ -90,11 +91,12 @@ struct MetalTwoPositionGEMVTests {
         let worst = HybridKernelHarness.worstRelativeError(produced, reference)
         switch scheme {
             case .q4_0, .q8_0:
-                // The decode step runs the same per-unit decoder: the same terms in the same order.
+                // The decode step runs the same per-unit decoder, compiled from the same macro: the same terms in the same order.
                 #expect(differing == 0, "\(differing) of \(expected.count) outputs differ from the decode step's")
             default:
-                // The decode step runs a super-block form that adds the same products in another order; measured worst
-                // 6.5e-7 (q6_K), against the 1e-5 every reassociated fp32 sum on this branch is held to.
+                // `q4_K` and `q6_K` run the decode step's super-block decomposition, its expressions copied into another
+                // kernel, which Metal's fast math contracts differently (worst 1.4e-7 and 6.5e-8); `q5_K` keeps the
+                // per-unit decoder (worst 1.1e-7). The bound is the 1e-5 every reassociated fp32 sum here is held to.
                 #expect(worst < MetalHybridKernelTests.tolerance, "worst relative difference \(worst)")
         }
     }
