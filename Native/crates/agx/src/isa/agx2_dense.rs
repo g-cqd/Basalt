@@ -1,5 +1,6 @@
-//! A sealed, fully unrolled C256/S16 dense plan using packed [X,W] input and eight general words.
-//! No arbitrary instructions, branches, pointer operands or shapes enter this constructor.
+//! Sealed C256/S16 dense plans using packed [X,W] input. Two are fully unrolled; two run the channel
+//! loop in hardware with the compiler's `if`/`while` execution-mask protocol. No arbitrary
+//! instructions, branch targets, pointer operands or shapes enter these constructors.
 use super::agx2_arithmetic::{Arithmetic, Opcode};
 use super::agx2_edit::Encoding;
 use super::agx2_io::Io;
@@ -101,6 +102,88 @@ impl DenseKernel {
         Ok(Self { bytes: code, register_words: 12 })
     }
 
+    /// Scalar plan whose 256 channel steps run as one hardware loop (body about 160 bytes, not 12 KiB).
+    /// Same launch contract as [`Self::c256s16`]; the loop bound is the raw u6 word 4096 compared with
+    /// the running activation index, which first reaches it after exactly 256 steps.
+    ///
+    /// # Errors
+    /// Refuses any encoding inconsistency.
+    pub fn c256s16_loop() -> Result<Self, Error> {
+        let mut head = Vec::new();
+        emit(&mut head, &Io::GridX(2).encode()?);
+        emit(&mut head, &Encoding::from_fields("MovFromSrInstructionDesc", 4, &[("D", 12), ("Dt", 2), ("SR", 81)])?);
+        emit(&mut head, &add(7, IntSource::General(2), IntSource::General(6), 4)?);
+        emit(&mut head, &add(6, IntSource::Immediate(0), IntSource::General(6), 4)?);
+        emit(&mut head, &add(3, IntSource::Uniform(6), IntSource::General(6), 4)?);
+        emit(&mut head, &float_to(1, false, Opcode::FAdd32, vec![literal(0.0), literal(0.0)])?);
+        let mut body = Vec::new();
+        emit(&mut body, &Io::Load32 { destination: 4, base: 0, index: 2 }.encode()?);
+        emit(&mut body, &Io::Load32 { destination: 5, base: 0, index: 3 }.encode()?);
+        emit(&mut body, &Io::WaitLoads.encode()?);
+        emit(
+            &mut body,
+            &float_to(
+                1,
+                false,
+                Opcode::FMAdd32,
+                vec![general(4, Hint::Discard), general(5, Hint::Discard), general(1, Hint::None)],
+            )?,
+        );
+        emit(&mut body, &add(2, IntSource::General(2), IntSource::Immediate(16), 0)?);
+        emit(&mut body, &add(3, IntSource::General(3), IntSource::Immediate(1), 0)?);
+        let mut tail = Vec::new();
+        emit(&mut tail, &Io::GridX(4).encode()?);
+        emit(&mut tail, &Encoding::from_fields("MovFromSrInstructionDesc", 4, &[("D", 10), ("Dt", 2), ("SR", 81)])?);
+        emit(&mut tail, &add(4, IntSource::General(4), IntSource::General(5), 4)?);
+        emit(&mut tail, &Io::Store32 { source: 1, base: 2, index: 4 }.encode()?);
+        emit(&mut tail, &Io::Stop.encode()?);
+        let code = looped(&head, &body, &tail)?;
+        Ok(Self { bytes: code, register_words: 8 })
+    }
+
+    /// Four-channel blocked plan with its 64 block steps run as one hardware loop.
+    ///
+    /// # Errors
+    /// Refuses any encoding inconsistency. Twelve general words are declared.
+    pub fn c256s16_four_loop() -> Result<Self, Error> {
+        let mut head = Vec::new();
+        emit(&mut head, &Io::GridX(2).encode()?);
+        emit(&mut head, &Encoding::from_fields("MovFromSrInstructionDesc", 4, &[("D", 12), ("Dt", 2), ("SR", 81)])?);
+        emit(&mut head, &add(7, IntSource::Immediate(0), IntSource::General(6), 4)?);
+        emit(&mut head, &add(3, IntSource::Uniform(6), IntSource::General(7), 4)?);
+        emit(&mut head, &add(2, IntSource::Immediate(0), IntSource::General(2), 2)?);
+        emit(&mut head, &float_to(1, false, Opcode::FAdd32, vec![literal(0.0), literal(0.0)])?);
+        let mut body = Vec::new();
+        emit(&mut body, &Io::Load128 { destination: 4, base: 0, index: 2 }.encode()?);
+        emit(&mut body, &Io::Load128 { destination: 8, base: 0, index: 3 }.encode()?);
+        emit(&mut body, &Io::WaitLoads.encode()?);
+        for lane in 0_u16..4 {
+            emit(
+                &mut body,
+                &float_to(
+                    1,
+                    false,
+                    Opcode::FMAdd32,
+                    vec![
+                        general(4_u16.saturating_add(lane), Hint::Discard),
+                        general(8_u16.saturating_add(lane), Hint::Discard),
+                        general(1, Hint::None),
+                    ],
+                )?,
+            );
+        }
+        emit(&mut body, &add(2, IntSource::General(2), IntSource::Immediate(64), 0)?);
+        emit(&mut body, &add(3, IntSource::General(3), IntSource::Immediate(4), 0)?);
+        let mut tail = Vec::new();
+        emit(&mut tail, &Io::GridX(4).encode()?);
+        emit(&mut tail, &Encoding::from_fields("MovFromSrInstructionDesc", 4, &[("D", 10), ("Dt", 2), ("SR", 81)])?);
+        emit(&mut tail, &add(4, IntSource::General(4), IntSource::General(5), 4)?);
+        emit(&mut tail, &Io::Store32 { source: 1, base: 2, index: 4 }.encode()?);
+        emit(&mut tail, &Io::Stop.encode()?);
+        let code = looped(&head, &body, &tail)?;
+        Ok(Self { bytes: code, register_words: 12 })
+    }
+
     /// Explicit general-register word budget for the generated plan.
     #[must_use]
     pub fn register_word_budget(&self) -> u32 {
@@ -132,6 +215,78 @@ impl DenseKernel {
         }
         Ok(())
     }
+}
+
+/// Integer condition encodings (cc, ccn) from the pinned disassembler table: unsigned less-than and
+/// signed not-equal. Metal's own counted loop uses not-equal because its index steps by one from
+/// zero; these loops start at a per-thread offset and step by more, so they must compare with less-than.
+const UNSIGNED_BELOW: (u128, u128) = (1, 0);
+const NOT_EQUAL: (u128, u128) = (4, 1);
+
+fn mask_compare(
+    class: &str,
+    condition: (u128, u128),
+    a: IntSource,
+    b: IntSource,
+    push: u128,
+) -> Result<Encoding, Error> {
+    let (a, at) = a.fields();
+    let (b, bt) = b.fields();
+    Encoding::from_fields(
+        class,
+        6,
+        &[
+            ("Dt", 0),
+            ("cc", condition.0),
+            ("ccn", condition.1),
+            ("At", at),
+            ("A", a),
+            ("Bt", bt),
+            ("B", b),
+            ("n", push),
+        ],
+    )
+}
+
+/// `if (u6 != 0) { ... }` wraps `while (index < u6)`, the shape Metal emits for a counted loop: the
+/// condition mask lives in r0l, `if` pushes one level and the loop pushes two.
+fn looped(head: &[u8], body: &[u8], tail: &[u8]) -> Result<Vec<u8>, Error> {
+    let enter = mask_compare("IfICmpInstructionDesc", NOT_EQUAL, IntSource::Uniform(6), IntSource::Immediate(0), 1)?;
+    let push = Encoding::from_fields(
+        "IfFCmpInstructionDesc",
+        6,
+        &[("Dt", 0), ("cc", 0), ("ccn", 0), ("At", 0), ("Am", 0), ("A", 0), ("Bt", 0), ("Bm", 0), ("B", 0), ("n", 2)],
+    )?;
+    let repeat =
+        mask_compare("WhileICmpInstructionDesc", UNSIGNED_BELOW, IntSource::General(2), IntSource::Uniform(6), 2)?;
+    let pop_loop = Encoding::from_fields("PopExecInstructionDesc", 6, &[("Dt", 1), ("n", 2)])?;
+    let pop_if = Encoding::from_fields("PopExecInstructionDesc", 6, &[("Dt", 0), ("n", 1)])?;
+    let clear = Encoding::from_fields("MovImm16InstructionDesc", 4, &[("Dt", 1), ("D", 0), ("imm16", 0)])?;
+    // Branch offsets are signed byte distances from the start of the jump itself.
+    let mut before_jump = Vec::new();
+    before_jump.extend(body);
+    emit(&mut before_jump, &repeat);
+    let back = u32::try_from(before_jump.len()).map_err(|_| error("loop body exceeds branch range"))?;
+    let again = Encoding::from_fields("JmpAnyInstructionDesc", 6, &[("off", u128::from(back.wrapping_neg()))])?;
+    let mut loop_bytes = Vec::new();
+    emit(&mut loop_bytes, &push);
+    loop_bytes.extend(&before_jump);
+    emit(&mut loop_bytes, &again);
+    emit(&mut loop_bytes, &pop_loop);
+    let skip = loop_bytes.len().checked_add(6).ok_or_else(|| error("loop exceeds branch range"))?;
+    let skip = u32::try_from(skip).map_err(|_| error("loop exceeds branch range"))?;
+    let leave = Encoding::from_fields("JmpNoneInstructionDesc", 6, &[("off", u128::from(skip))])?;
+    let mut code = head.to_vec();
+    emit(&mut code, &clear);
+    emit(&mut code, &enter);
+    emit(&mut code, &leave);
+    code.extend(loop_bytes);
+    emit(&mut code, &pop_if);
+    code.extend(tail);
+    if code.len() > 12 * 1024 {
+        return Err(error("looped dense plan exceeds its 12 KiB bound"));
+    }
+    Ok(code)
 }
 
 #[derive(Clone, Copy)]
@@ -183,9 +338,12 @@ fn general(register: u16, hint: Hint) -> Source {
     Source { value: Value::Register(Register::General32(register)), hint, absolute: false, negate: false }
 }
 fn float(opcode: Opcode, sources: Vec<Source>) -> Result<Encoding, Error> {
+    float_to(0, true, opcode, sources)
+}
+fn float_to(destination: u16, cache: bool, opcode: Opcode, sources: Vec<Source>) -> Result<Encoding, Error> {
     Arithmetic {
         opcode,
-        destination: Destination { register: Register::General32(0), cache: true },
+        destination: Destination { register: Register::General32(destination), cache },
         sources,
         saturate: false,
         long: false,

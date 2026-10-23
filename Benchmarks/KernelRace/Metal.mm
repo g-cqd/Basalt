@@ -10,7 +10,7 @@ struct GPU final:Route {
     size_t threads;
     bool lastTransfer=false;
     bool packedDense=false;
-    bool blockedDense=false;
+    bool blockedDense=false,looped=false;
     std::vector<float> blockedInput;
     size_t inputBytes=0;
     std::vector<unsigned char> expectedX,expectedW,copied;
@@ -18,8 +18,8 @@ struct GPU final:Route {
         device=MTLCreateSystemDefaultDevice();if(!device)throw Unavailable("no Metal device");
         queue=[device newCommandQueue];if(!queue)throw std::runtime_error("Metal queue");
         bool direct=key.rfind("agx-",0)==0;
-        blockedDense=key=="agx-dense4-f32";
-        packedDense=key=="agx-dense-f32"||blockedDense;
+        blockedDense=key=="agx-dense4-f32"||key=="agx-dense4-loop-f32";looped=key.find("loop")!=std::string::npos;
+        packedDense=key=="agx-dense-f32"||key=="agx-dense-loop-f32"||blockedDense;
         if(blockedDense)blockedInput.resize(elements);
         if(packedDense&&(!matrix||elements!=4096))throw Unavailable("authored dense plan is fixed at C256/S16");
         if(matrix&&!packedDense&&(direct||(key!="metal-f32"&&key!="metal-f16")))throw Unavailable("this route has no dense kernel; no scale substitution");
@@ -40,7 +40,7 @@ struct GPU final:Route {
             if(!library)throw std::runtime_error(std::string("interface library: ")+detail(error));
             descriptor.computeFunction=[library newFunctionWithName:@"axpy"];
             MTLBinaryArchiveDescriptor *archiveDescriptor=[MTLBinaryArchiveDescriptor new];
-            archiveDescriptor.url=[NSURL fileURLWithPath:[directory stringByAppendingPathComponent:packedDense?(blockedDense?@"dense256s16-four.metalar":@"dense256s16.metalar"):[NSString stringWithFormat:@"scale-%@%@.metalar",key.find("native")!=std::string::npos?@"native-":key.find("wide")!=std::string::npos?@"wide-":key.find("map")!=std::string::npos?@"map-":@"",half?@"f16":@"f32"]]];
+            archiveDescriptor.url=[NSURL fileURLWithPath:[directory stringByAppendingPathComponent:packedDense?(blockedDense?(looped?@"dense256s16-four-loop.metalar":@"dense256s16-four.metalar"):(looped?@"dense256s16-loop.metalar":@"dense256s16.metalar")):[NSString stringWithFormat:@"scale-%@%@.metalar",key.find("native")!=std::string::npos?@"native-":key.find("wide")!=std::string::npos?@"wide-":key.find("map")!=std::string::npos?@"map-":@"",half?@"f16":@"f32"]]];
             id<MTLBinaryArchive> archive=[device newBinaryArchiveWithDescriptor:archiveDescriptor error:&error];
             if(!archive)throw std::runtime_error(std::string("archive: ")+detail(error));
             descriptor.binaryArchives=@[archive];

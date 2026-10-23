@@ -26,6 +26,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let envelope = Envelope::named(target).ok_or("unsupported captured envelope")?;
             (output, envelope.emit_dense(&agx::isa::agx2_dense::DenseKernel::c256s16_four()?)?)
         }
+        [command, target, output] if command == "dense-loop-pack" => {
+            let envelope = Envelope::named(target).ok_or("unsupported captured envelope")?;
+            (output, envelope.emit_dense(&agx::isa::agx2_dense::DenseKernel::c256s16_loop()?)?)
+        }
+        [command, target, output] if command == "dense4-loop-pack" => {
+            let envelope = Envelope::named(target).ok_or("unsupported captured envelope")?;
+            (output, envelope.emit_dense(&agx::isa::agx2_dense::DenseKernel::c256s16_four_loop()?)?)
+        }
         [command, output] if command == "dense4-body" => {
             (output, agx::isa::agx2_dense::DenseKernel::c256s16_four()?.bytes().to_vec())
         }
@@ -85,6 +93,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "       agxasm library CAPTURED_ENVELOPE NEW_LIBRARY.metallib\n",
                 "       agxasm dense-pack CAPTURED_ENVELOPE NEW_ARCHIVE.metalar\n",
                 "       agxasm dense4-pack CAPTURED_ENVELOPE NEW_ARCHIVE.metalar\n",
+                "       agxasm dense-loop-pack CAPTURED_ENVELOPE NEW_ARCHIVE.metalar\n",
+                "       agxasm dense4-loop-pack CAPTURED_ENVELOPE NEW_ARCHIVE.metalar\n",
                 "       agxasm dense4-body NEW_BODY.bin\n",
                 "       agxasm dense-body NEW_BODY.bin\n",
                 "       agxasm dense-check X_BYTES Y_BYTES WIDTH HEIGHT OFFSET_WORD\n",

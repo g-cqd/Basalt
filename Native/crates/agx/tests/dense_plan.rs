@@ -7,6 +7,8 @@ fn generated_dense_bodies_match_independent_reference_and_relocate_without_touch
     for (name, kernel, words) in [
         ("scalar", DenseKernel::c256s16().expect("scalar"), 8),
         ("blocked4", DenseKernel::c256s16_four().expect("blocked"), 12),
+        ("scalar-loop", DenseKernel::c256s16_loop().expect("scalar loop"), 8),
+        ("blocked4-loop", DenseKernel::c256s16_four_loop().expect("blocked loop"), 12),
     ] {
         let golden = std::fs::read(
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/corpus/dense-plan/{name}.bin")),

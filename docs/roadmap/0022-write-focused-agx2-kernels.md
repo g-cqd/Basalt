@@ -72,3 +72,7 @@ measurement rules, including energy; correctness alone does not establish an opt
 
 AGX3 remains roadmap 0018. ANE instruction/configuration decoding and executable loading remain 0019;
 the explicit precompiled route's refusal is not worked around with privilege or security changes.
+
+Hardware loops (domain/agx 0014): the sealed dense plans now have looped forms using the compiler's
+`if`/`while` execution-mask frame, 150 and 174 bytes against 10.8 and 4.3 KiB, verified on the M2 Pro
+against the integer oracle. Not yet run on M1 or M3; the performance comparison awaits a quiet window.
