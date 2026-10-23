@@ -2170,7 +2170,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     loaded = sub.add_parser("compare-loaded", help="balanced A/B observations under shared load; not quiet absolute claims")
     add_common(loaded, opponents=False)
-    loaded.add_argument("--before", required=True, help="preserved release BasaltRun executable")
+    loaded.add_argument("--before", required=True, help="preserved release BasaltRun executable with its adjacent .bundle resources")
     loaded.add_argument("--after", default=str(BASALT_RUN), help="candidate release BasaltRun executable")
     loaded.add_argument("--output", help="unused JSON output path; raw runs are retained beside it")
     loaded.add_argument("--repetitions", type=int, default=8, help="even pairs per arm, minimum 6")

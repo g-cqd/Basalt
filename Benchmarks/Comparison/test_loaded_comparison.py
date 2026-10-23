@@ -17,7 +17,8 @@ class LoadedComparisonTests(unittest.TestCase):
     def record(self):
         return {
             "prompt": {"tokens": [1, 2]},
-            "generated": {"tokens": [3, 4], "token_count": 2, "finish_reason": "budget_reached"},
+            "generated": {"tokens": [3, 4], "text": "ok", "byte_count": 2,
+                          "token_count": 2, "finish_reason": "budget_reached"},
             "config": {"context_capacity": 32, "prefill_chunk": 2, "requested_backends": "metal,reference"},
         }
 
@@ -30,7 +31,8 @@ class LoadedComparisonTests(unittest.TestCase):
     def test_correctness_is_not_replaced_by_matching_counts(self):
         baseline = self.record()
         self.assertTrue(loaded.same_work(baseline, copy.deepcopy(baseline), 2))
-        for field, value in [("tokens", [3, 5]), ("finish_reason", "cancelled"), ("token_count", 1)]:
+        for field, value in [("tokens", [3, 5]), ("text", "wrong"), ("byte_count", 3),
+                             ("finish_reason", "cancelled"), ("token_count", 1)]:
             candidate = copy.deepcopy(baseline)
             candidate["generated"][field] = value
             self.assertFalse(loaded.same_work(baseline, candidate, 2), field)
@@ -58,10 +60,14 @@ class LoadedComparisonTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 loaded.validate_policy(repetitions, soak)
 
-    def exercise_command(self, directory, mismatch=False):
+    def exercise_command(self, directory, mismatch=False, change_resource=False):
         root = Path(directory)
         for name in ("before", "after", "model.gguf", "prompt.txt"):
             (root / name).write_text(name)
+        bundle = root / "Test.bundle"
+        bundle.mkdir()
+        shader = bundle / "shader.metal"
+        shader.write_text("original")
         args = SimpleNamespace(
             before=str(root / "before"), after=str(root / "after"), models=[str(root / "model.gguf")],
             prompt=str(root / "prompt.txt"), output=str(root / "result.json"), repetitions=6,
@@ -74,8 +80,11 @@ class LoadedComparisonTests(unittest.TestCase):
 
         def runner(argv, **kwargs):
             record = self.record()
-            if mismatch and Path(argv[2]) == Path(args.after).resolve():
-                record["generated"]["tokens"] = [3, 5]
+            if Path(argv[2]) == Path(args.after).resolve():
+                if mismatch:
+                    record["generated"]["tokens"] = [3, 5]
+                if change_resource:
+                    shader.write_text("changed")
             record["timing"] = {"process_seconds": 1, "generation_seconds": .5,
                                  "decode_step_seconds": [.2], "time_to_first_token_seconds": .3}
             Path(argv[argv.index("--json") + 1]).write_text(json.dumps(record))
@@ -97,12 +106,22 @@ class LoadedComparisonTests(unittest.TestCase):
         self.assertTrue(report["artifacts_stable"])
         self.assertEqual(len(report["warmup_runs"]), 2)
         self.assertEqual(len(report["pairs"]), 6)
+        self.assertEqual(report["metrics"]["gpu_decode_seconds"]["n"], 0)
+        self.assertEqual(report["metrics"]["gpu_decode_seconds"]["before"], {"n": 0})
         self.assertEqual(report["pairs"][0]["before"]["state_before"]["load_1"], 100)
 
     def test_command_refuses_wrong_tokens_before_publishing_comparison(self):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(RuntimeError, "identical"):
                 self.exercise_command(directory, mismatch=True)
+            report = json.loads((Path(directory) / "result.json").read_text())
+        self.assertEqual(report["status"], "failed")
+        self.assertNotIn("metrics", report)
+
+    def test_resource_change_refuses_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(RuntimeError, "artifact changed"):
+                self.exercise_command(directory, change_resource=True)
             report = json.loads((Path(directory) / "result.json").read_text())
         self.assertEqual(report["status"], "failed")
         self.assertNotIn("metrics", report)

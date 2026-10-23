@@ -40,10 +40,14 @@ def same_work(before, after, requested):
                 return False
             if generated["finish_reason"] != "budget_reached":
                 return False
+            if not isinstance(generated["text"], str) or type(generated["byte_count"]) is not int:
+                return False
         keys = ("context_capacity", "prefill_chunk", "requested_backends", "add_bos", "ignore_eos",
                 "layer_count", "embedding_dimension", "head_count", "vocabulary_size")
         return (before["prompt"]["tokens"] == after["prompt"]["tokens"]
                 and before["generated"]["tokens"] == after["generated"]["tokens"]
+                and before["generated"]["text"] == after["generated"]["text"]
+                and before["generated"]["byte_count"] == after["generated"]["byte_count"]
                 and before.get("architecture") == after.get("architecture")
                 and all(before["config"].get(k) == after["config"].get(k) for k in keys))
     except (KeyError, TypeError, AttributeError):
@@ -90,6 +94,24 @@ def time_counter(stderr, label):
     return int(matches[-1]) if matches else None
 
 
+def artifact_files(binaries, model, prompt, bench_path):
+    files = {**binaries, "model": model, "prompt": prompt,
+             "harness": Path(__file__), "bench": Path(bench_path)}
+    for arm, binary in binaries.items():
+        bundles = sorted(path for path in binary.parent.glob("*.bundle") if path.is_dir())
+        if not bundles:
+            raise ValueError(f"preserve adjacent release .bundle resources beside {binary}")
+        for bundle in bundles:
+            for path in sorted(bundle.rglob("*")):
+                if path.is_file() and path.name != ".DS_Store":
+                    files[f"{arm}_resource:{path.relative_to(binary.parent)}"] = path
+        for path in sorted(binary.parent.glob("*.dylib")):
+            if not path.is_file():
+                continue
+            files[f"{arm}_library:{path.name}"] = path
+    return files
+
+
 def command_compare_loaded(args, bench):
     validate_policy(args.repetitions, args.soak)
     if len(args.models) != 1:
@@ -109,10 +131,11 @@ def command_compare_loaded(args, bench):
     if output.exists() or directory.exists():
         raise bench.Refusal("choose an unused output path; existing evidence is never overwritten")
     directory.mkdir(parents=True)
-    artifacts = {**binaries, "model": model, "prompt": prompt,
-                 "harness": Path(__file__), "bench": Path(bench.__file__)}
+    artifacts = artifact_files(binaries, model, prompt, bench.__file__)
     hashes = {name: bench.sha256(path) for name, path in artifacts.items()}
     report = {"protocol": "under-load-paired-v1", "status": "incomplete",
+              "started_at_unix_seconds": time.time(),
+              "resource_binding": "adjacent release bundles/dylibs; system frameworks bound by OS build",
               "valid_for_quiet_absolute_claims": False, "exclusive_machine_lease": False,
               "claim_scope": "paired observations under recorded shared load, not an idle hardware floor",
               "calibration": "quiet calibration is not used by this distinct protocol",
@@ -126,6 +149,11 @@ def command_compare_loaded(args, bench):
                            "decode_batch": args.decode_batch, "profile_steps": 1},
               "scope_note": "fresh process with warmed files/GPU, driver warm-up and one post-generation host-profile step",
               "percentile_note": "empirical process/batch-amortized samples, not service-level tail guarantees",
+              "metric_definitions": {
+                  "wall_seconds": "whole fresh-process invocation, including driver warm-up/profile instrumentation",
+                  "generation_ttft_seconds": "from generation start, excludes model/tokenizer initialization",
+                  "decode_batch_amortized_seconds": "median per-token batch service time, not individual token tails",
+                  "gpu_decode_seconds": "generation-window mean per decoded step from device counter deltas"},
               "warmup_runs": [], "pairs": []}
 
     def save():
@@ -145,6 +173,7 @@ def command_compare_loaded(args, bench):
                 "--json", str(destination)]
         state_before = bench.read_die_state()
         cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        started_unix = time.time()
         started = time.monotonic()
         process = subprocess.run(argv, cwd=bench.BASALT_ROOT, capture_output=True, text=True, timeout=args.timeout)
         wall = time.monotonic() - started
@@ -174,7 +203,8 @@ def command_compare_loaded(args, bench):
             "max_rss_bytes": time_counter(process.stderr, "maximum resident set size"),
             "instructions_retired": time_counter(process.stderr, "instructions retired"),
         }
-        return {"arm": arm, "driver_record": str(destination), "measurements": measurements,
+        return {"arm": arm, "started_at_unix_seconds": started_unix,
+                "driver_record": str(destination), "measurements": measurements,
                 "state_before": state_before, "state_after": bench.read_die_state(),
                 "selected_backends": driver["config"].get("selected_backends"),
                 "region": driver.get("region")}
@@ -197,7 +227,8 @@ def command_compare_loaded(args, bench):
             report["pairs"].append(pair)
             save()
             print(f"pair {index + 1}/{args.repetitions}: {'/'.join(order)}", flush=True)
-        if hashes != {name: bench.sha256(path) for name, path in artifacts.items()}:
+        final_artifacts = artifact_files(binaries, model, prompt, bench.__file__)
+        if hashes != {name: bench.sha256(path) for name, path in final_artifacts.items()}:
             raise bench.Refusal("an artifact changed during the comparison")
         report["work_equivalent"] = True
         report["artifacts_stable"] = True
@@ -218,9 +249,11 @@ def command_compare_loaded(args, bench):
                  for where in ("state_before", "state_after")}) > 1 for key in regime)]
         report["interval_note"] = "95% percentile bootstrap of observed paired medians, seed 0; not proof of causality"
         report["status"] = "complete"
+        report["finished_at_unix_seconds"] = time.time()
         save()
     except Exception as error:
         report["status"] = "failed"
+        report["finished_at_unix_seconds"] = time.time()
         report["failure"] = str(error)
         save()
         raise
