@@ -35,7 +35,7 @@ struct MetalDecodeChainTests {
     /// steps, one not prepared to chain at all.
     private func setup(
         backend: MetalBackend, steps: Int, capacity: Int = 96,
-        pairing: RotaryPairing = .interleaved
+        pairing: RotaryPairing = .interleaved, eviction: KeyValueCacheEviction = .refuse
     ) async throws -> Setup? {
         var fixture = GraphFixtures(
             width: 36, heads: 6, keyValueHeads: 2, headDimension: 6, feedForward: 14,
@@ -45,7 +45,7 @@ struct MetalDecodeChainTests {
         let dispatcher = BackendDispatcher(backends: [ReferenceBackend(), backend])
         let shape = try KeyValueCacheShape(
             architecture: fixture.architecture, capacity: capacity,
-            storage: .none(.float32), eviction: .refuse, budgetBytes: 1 << 24)
+            storage: .none(.float32), eviction: eviction, budgetBytes: 1 << 24)
 
         func model(chaining: Int) async throws -> LanguageModel? {
             let cache = try MetalKeyValueCache(shape: shape, on: backend)
@@ -269,5 +269,37 @@ struct MetalDecodeChainTests {
             setup.chained, prompt: prompt, tokens: 11, batch: 8, on: backend,
             shape: setup.shape)
         #expect(produced == expected)
+    }
+
+    /// **A stop inside a batch on a full sliding window.** A batch that ran past capacity evicted the oldest positions to
+    /// make room, and dropping the positions after the stop cannot bring those back: the cache would end shorter than the
+    /// unbatched run's, and a conversation continued on it would attend over less. A batch is therefore sized to the
+    /// slots still free, so once the window is full the run decodes one step at a time.
+    @Test
+    func `a stop inside a batch on a sliding window leaves the unbatched run's window`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        guard let setup = try await setup(backend: backend, steps: 8, capacity: 10, eviction: .slidingWindow)
+        else { return }
+        let prompt = prompt(5, vocabulary: setup.vocabulary)
+        let free = try await generate(
+            setup.unchained, prompt: prompt, tokens: 24, batch: 1, on: backend, shape: setup.shape)
+        for index in [3, 6, 9, 14] where !free[..<index].contains(free[index]) {
+            func run(batch: Int) async throws -> (tokens: [Int], length: Int, evicted: Int) {
+                let cache = try MetalKeyValueCache(shape: setup.shape, on: backend)
+                var options = GenerationOptions(maximumTokens: 24, stopTokens: [free[index]])
+                options.decodeBatch = batch
+                options.prefillChunk = prompt.count
+                let model = batch > 1 ? setup.chained : setup.unchained
+                let stream = try model.stream(prompt: prompt, options: options, cache: cache)
+                var produced: [Int] = []
+                for try await token in stream { produced.append(token) }
+                return (produced, cache.length(ofLayer: 0), cache.evictedCount(ofLayer: 0))
+            }
+            let one = try await run(batch: 1)
+            let eight = try await run(batch: 8)
+            #expect(eight.tokens == one.tokens, "stop at \(index)")
+            #expect(eight.length == one.length, "stop at \(index): the window")
+            #expect(eight.evicted == one.evicted, "stop at \(index): what was evicted")
+        }
     }
 }
