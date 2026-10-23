@@ -1,6 +1,6 @@
 ---
 status: blocked
-blocked-by: a quiet machine to measure on, which the user's priority for kernel research does not currently leave
+blocked-by: a quiet, calibrated, lease-held end-to-end measurement window
 date: 2026-10-23
 ---
 

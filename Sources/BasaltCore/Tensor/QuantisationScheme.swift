@@ -76,12 +76,35 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
     }
 
     /// Every producer pads to a whole block, so a partial one means the shape and scheme disagree — must surface at load time, not as drift in the output.
+    /// Negative counts, invalid block geometry and storage-size overflow are refused before use as allocation lengths.
     public func byteCount(forElements count: Int) throws(EngineError) -> Int {
+        guard count >= 0 else { throw EngineError.invalidShape(dimensions: [count]) }
         let elementsPerBlock = blockElementCount
+        guard elementsPerBlock > 0 else {
+            throw EngineError.unsupportedQuantisation("block element count must be positive")
+        }
+        let bytesPerBlock = try checkedBlockByteCount()
         guard count % elementsPerBlock == 0 else {
             throw EngineError.misalignedTensor(elements: count, blockSize: elementsPerBlock)
         }
-        return (count / elementsPerBlock) * blockByteCount
+        let (bytes, overflow) = (count / elementsPerBlock).multipliedReportingOverflow(by: bytesPerBlock)
+        guard !overflow else { throw EngineError.malformedField("tensor byte count overflows Int") }
+        return bytes
+    }
+
+    private func checkedBlockByteCount() throws(EngineError) -> Int {
+        if case .mlxAffine(let bits, let groupSize) = self {
+            let (packedBits, overflow) = groupSize.multipliedReportingOverflow(by: bits)
+            guard bits > 0, !overflow, packedBits > 0, packedBits % 8 == 0 else {
+                throw EngineError.unsupportedQuantisation("MLX block size is not a representable whole byte count")
+            }
+            return packedBits / 8
+        }
+        let bytes = blockByteCount
+        guard bytes > 0 else {
+            throw EngineError.unsupportedQuantisation("block byte count must be positive")
+        }
+        return bytes
     }
 
     public var dequantisedType: TensorDataType {

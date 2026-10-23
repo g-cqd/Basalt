@@ -78,9 +78,10 @@ struct SafetensorsFile: Sendable {
             let start = offsets[0]
             let end = offsets[1]
             // Bounds checked before use as an offset: untrusted input, and a negative/reversed range would become an out-of-range slice of the mapping.
-            guard start >= 0, end >= start, dataOffset + end <= file.byteCount else {
+            let (required, overflow) = dataOffset.addingReportingOverflow(end)
+            guard start >= 0, end >= start, !overflow, required <= file.byteCount else {
                 throw EngineError.truncatedFile(
-                    path: url.path, needed: dataOffset &+ end, available: file.byteCount)
+                    path: url.path, needed: overflow ? Int.max : required, available: file.byteCount)
             }
             parsed.append(
                 Entry(

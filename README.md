@@ -35,4 +35,6 @@ macOS 27, Swift 6.4. Apple silicon.
 
 See [AGENTS.md](AGENTS.md) for the commands and gates, and [docs/WHITE-PAPER.md](docs/WHITE-PAPER.md) for
 the rules. `Scripts/quality.sh` is the single gate. Measurement tools live in `Benchmarks/`, a package of
-their own.
+their own. The [production release checklist](docs/roadmap/0026-production-release-readiness.md)
+tracks remaining correctness, hardening, coverage and end-to-end performance work; ISA research is
+not a release dependency.

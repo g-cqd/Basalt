@@ -68,10 +68,12 @@ public enum GGUFFormat: ModelFormat {
 
         // Checked against the real file length now, not when first read, so a truncated download fails at load naming the tensor that doesn't fit.
         for descriptor in descriptors {
-            let end = dataOffset + descriptor.dataOffset + descriptor.byteCount
-            guard end <= file.byteCount else {
+            let (start, startOverflow) = dataOffset.addingReportingOverflow(descriptor.dataOffset)
+            let (end, endOverflow) = start.addingReportingOverflow(descriptor.byteCount)
+            guard !startOverflow, !endOverflow, end <= file.byteCount else {
                 throw EngineError.truncatedFile(
-                    path: url.path, needed: end, available: file.byteCount)
+                    path: url.path, needed: startOverflow || endOverflow ? Int.max : end,
+                    available: file.byteCount)
             }
         }
 
