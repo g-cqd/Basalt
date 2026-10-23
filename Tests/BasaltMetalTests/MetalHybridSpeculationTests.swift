@@ -81,7 +81,19 @@ struct MetalHybridSpeculationTests {
         } else {
             headCache = try InMemoryKeyValueCache(shape: headShape)
         }
-        let speculation = HybridSpeculativeDecoding(model: compiled, head: head, compiledHead: region)
+        // With the head compiled, the verify pass is compiled whole too: logits inside the region, read once for both rows.
+        var verifier: CompiledHybridVerify?
+        if compiledHead {
+            let built = await MetalKernel.$projectsTwoPositionsByGEMV.withValue(true) {
+                await MetalKernel.$savesStateAfterFirstToken.withValue(verifySaves) {
+                    await CompiledHybridVerify.compiled(for: compiled, over: probe)
+                }
+            }
+            let required: CompiledHybridVerify = try #require(built.verify, "\(built.declined ?? "no reason")")
+            verifier = required
+        }
+        let speculation = HybridSpeculativeDecoding(
+            model: compiled, head: head, compiledHead: region, verifier: verifier)
         let outcome = try speculation.generate(
             prompt: prompt, maximumTokens: tokens, stopTokens: stop.map { [$0] } ?? [], cache: cache,
             headCache: headCache)
@@ -94,6 +106,9 @@ struct MetalHybridSpeculationTests {
         if let region {
             // One head call per proposal, and one more per accepted guess to fill the position it skipped.
             #expect(region.compiled.submissionCount == outcome.proposed + outcome.accepted)
+        }
+        if let verifier {
+            #expect(verifier.compiled.submissionCount == outcome.proposed, "one verify pass a round")
         }
         print(
             "SPECULATE \(name)\(region == nil ? "" : " (compiled head)"): \(outcome.accepted) of \(outcome.proposed) accepted over \(outcome.tokens.count) tokens"

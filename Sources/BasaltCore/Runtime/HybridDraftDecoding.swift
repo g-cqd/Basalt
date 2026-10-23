@@ -120,6 +120,9 @@ public struct HybridSpeculativeDecoding: Sendable {
     /// The head as one region, used whenever it accepts the head's cache; the per-operation path otherwise.
     public let compiledHead: CompiledDraftHead?
 
+    /// The trunk's verify pass with its output projection inside, used whenever it accepts the cache.
+    public let verifier: CompiledHybridVerify?
+
     public struct Outcome: Sendable {
         public let tokens: [Int]
         public let proposed: Int
@@ -128,10 +131,28 @@ public struct HybridSpeculativeDecoding: Sendable {
         public let restoredWithoutReplay: Int
     }
 
-    public init(model: LanguageModel, head: HybridDraftHead, compiledHead: CompiledDraftHead? = nil) {
+    public init(
+        model: LanguageModel, head: HybridDraftHead, compiledHead: CompiledDraftHead? = nil,
+        verifier: CompiledHybridVerify? = nil
+    ) {
         self.model = model
         self.head = head
         self.compiledHead = compiledHead
+        self.verifier = verifier
+    }
+
+    /// Both rows' greedy tokens and normalised states for a verify pass over `tokens` at `position`.
+    private func verify(
+        _ tokens: [Int], from position: Int, cache: any KeyValueCache
+    ) throws(EngineError) -> (choices: [Int], states: MutableTensor) {
+        if let verifier, verifier.accepts(cache) {
+            let (logits, states) = try verifier.verify(tokens, from: position, cache: cache)
+            return (logits.map(SamplingPolicy.argmax), states)
+        }
+        let states = try states(tokens, from: position, cache: cache)
+        return (
+            try (0 ..< tokens.count).map { (index) throws(EngineError) in try greedy(try row(states, index)) }, states
+        )
     }
 
     private func draft(
@@ -192,7 +213,7 @@ public struct HybridSpeculativeDecoding: Sendable {
             proposed += 1
             let before = cache.statePosition
             if verifySaves != true { try cache.saveCheckpoint() }
-            let verified = try states([next, guess], from: position, cache: cache)
+            let (choices, verified) = try verify([next, guess], from: position, cache: cache)
             let saved = cache.checkpointPosition == before + 1
             if verifySaves == nil { verifySaves = saved }
             guard saved || verifySaves == false else {
@@ -200,7 +221,7 @@ public struct HybridSpeculativeDecoding: Sendable {
                     feature: "a speculative round with nothing to return to",
                     detail: "the verify pass saved the state after its first token before, and this time did not")
             }
-            let first = try greedy(try row(verified, 0))
+            let first = choices[0]
             if first == guess {
                 accepted += 1
                 // The head's own cache gets the position it skipped, so its next proposal attends over all of them.
@@ -210,7 +231,7 @@ public struct HybridSpeculativeDecoding: Sendable {
                 emitted.append(guess)
                 if finished() { break }
                 hidden = try row(verified, 1)
-                next = try greedy(hidden)
+                next = choices[1]
                 emitted.append(next)
                 position += 2
             } else if saved {
