@@ -1,0 +1,8 @@
+envelope=g14s-26B5112a
+abi=xy_a_v2 except legacy control
+interface_library=precompiled
+source_compile_api=not_called
+Metadata payloads remain captured; known container/span fields relocated. No general metadata schema.
+assembler_sha256=094f87cb0d258a74b55baa8c0b1b8ea33df8632435e5603d746f687b00f88b24
+dumper_sha256=4c55bc88fd2a355145751b889c3bac7aa5dee1ef2c1d3957faa669e9c68b2a29
+probe_sha256=83bb48af7f89133b06dc49a9d6a8109c9f0f0b98e2d3aef1096ecc68d054335a

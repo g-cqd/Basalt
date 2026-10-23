@@ -19,7 +19,9 @@ cargo run --release --bin agxasm -- kernels/agx2/abs-affine-clip.agx /tmp/clip.b
   typed float arithmetic forms and splices checked equal-size regions in raw code. Neither executes input.
   `kernels/agx2` has arithmetic-block examples; `kernels/agx2/complete` now authors every executable
   instruction, with a scoped ABI, liveness and exact launch checks. Only the pipeline metadata/container
-  envelope remains compiler-generated. Both paths have retained M1/M2 correctness captures.
+  envelope remains captured. `kernels/agx2/sized` adds variable bodies, a checked emitter over two pinned
+  envelopes and precompiled interface-library loading, without a caller-side MSL source-compile step.
+  All three paths retain M1/M2 correctness captures; this is not a general metadata compiler.
 - `crates/ane`: captured HWX header, command, segment/section, note and symbol reader. Executable
   payloads remain opaque; not an ANE disassembler.
 - `crates/binary`: shared checked byte views and parse errors. AGX's existing public imports are

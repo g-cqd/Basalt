@@ -10,5 +10,6 @@
 pub mod arch;
 pub use basalt_binary::{Error, bytes};
 pub mod container;
+pub mod envelope;
 pub mod isa;
 pub mod macho;

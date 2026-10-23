@@ -1,12 +1,12 @@
-//! Textual complete-kernel assembly for the explicit `xy_a_v1` profile.
+//! Textual complete-kernel assembly for the explicit `xy_a_v1`/`xy_a_v2` profiles.
 
 use super::agx2_assembly::{MAX_SOURCE_BYTES, parse_line, parse_register};
 use super::agx2_io::Io;
-use super::agx2_kernel::{Instruction, Kernel};
+use super::agx2_kernel::{Instruction, Kernel, Profile};
 use super::agx2_operand::{Register, error};
 use crate::Error;
 
-/// Parse, mechanically validate and encode a complete `.abi xy_a_v1` kernel body.
+/// Parse, mechanically validate and encode a complete, explicitly profiled kernel body.
 ///
 /// # Errors
 /// Refuses unsupported ABIs, malformed I/O syntax, limits and every complete-kernel validation error.
@@ -20,8 +20,16 @@ pub fn assemble(source: &str) -> Result<Kernel, Error> {
     });
     let (_, declaration) = lines.next().ok_or_else(|| error("missing ABI declaration"))?;
     let mut words = declaration.split_whitespace();
-    if words.next() != Some(".abi") || words.next() != Some("xy_a_v1") || words.next().is_some() {
-        return Err(error("complete kernels must explicitly declare .abi xy_a_v1"));
+    if words.next() != Some(".abi") {
+        return Err(error("missing complete-kernel ABI declaration"));
+    }
+    let profile = match words.next() {
+        Some("xy_a_v1") => Profile::Fixed,
+        Some("xy_a_v2") => Profile::Sized,
+        _ => return Err(error("unsupported complete-kernel ABI")),
+    };
+    if words.next().is_some() {
+        return Err(error("extra ABI declaration fields"));
     }
     let mut instructions = Vec::new();
     for (number, line) in lines {
@@ -30,7 +38,7 @@ pub fn assemble(source: &str) -> Result<Kernel, Error> {
         }
         instructions.push(parse(line).map_err(|detail| error(format!("line {number}: {detail}")))?);
     }
-    Kernel::new(&instructions)
+    Kernel::with_profile(profile, &instructions)
 }
 
 fn parse(line: &str) -> Result<Instruction, Error> {

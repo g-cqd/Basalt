@@ -21,9 +21,17 @@ including controls, plus actual controlled-negative GPU writes that the live che
 This remains one fixed envelope, not arbitrary resource/scheduling validation. Exceptional numerics,
 new address modes and expanded register declarations still need their own evidence.
 
+## Sized-body increment
+
+The xy_a_v2 profile now allows 64 instructions/512 body bytes with the same resource checks. A bounded
+emitter owns the necessary container/range updates over two immutable captured envelopes. Shorter and
+40...496-byte bodies pass guarded M1/M2 execution; a retained precompiled identity/interface library
+removes caller-side MSL source compilation and add-pipeline/serialize archive generation from this path.
+Opaque metadata/hash payloads remain captured, and compiler statistics may be stale (domain/agx 0011).
+
 ## Next implementation boundary
 
-Separate pipeline metadata from the executable body, establish which descriptors are required,
+Generalize pipeline metadata from the executable body, establish which descriptors are required,
 and grow code safely with symbol/offset/resource updates rather than relying on a fixed 14-byte slot.
 Only after those boundaries are verified should this become a production runtime compilation path.
 

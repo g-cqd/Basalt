@@ -1,9 +1,10 @@
-//! Assemble AGX2 arithmetic, or splice an equal-size arithmetic region in a raw code buffer.
-//! Does not load or execute its input, infer an ABI, or rewrite a Metal archive.
+//! Assemble AGX2 code, perform checked legacy splices, or emit a resized pinned-envelope archive.
+//! Does not execute input or infer a general metadata/ABI schema.
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
+use agx::envelope::Envelope;
 use agx::isa::agx2_assembly::{MAX_SOURCE_BYTES, assemble};
 use agx::isa::agx2_block::{MAX_CODE_BYTES, replace};
 use agx::isa::agx2_kernel_assembly;
@@ -22,15 +23,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let (output, bytes) = match arguments.as_slice() {
         [source, output] => (output, source_bytes(source)?),
+        [command, target, source, output] if command == "pack" => {
+            let envelope = Envelope::named(target).ok_or("unsupported captured envelope")?;
+            (output, envelope.emit(&kernel(source)?)?)
+        }
+        [command, target, output] if command == "library" => {
+            let envelope = Envelope::named(target).ok_or("unsupported captured envelope")?;
+            (output, envelope.library()?.to_vec())
+        }
         [command, source, output] if command == "kernel" => (output, kernel(source)?.bytes().to_vec()),
         [command, source, elements, x_bytes, y_bytes, grid_width] if command == "launch-check" => {
-            kernel(source)?.validate_launch(
-                elements.parse()?,
-                x_bytes.parse()?,
-                y_bytes.parse()?,
-                grid_width.parse()?,
-            )?;
-            writeln!(std::io::stdout().lock(), "xy_a_v1\tok\t{elements} elements")?;
+            let kernel = kernel(source)?;
+            kernel.validate_launch(elements.parse()?, x_bytes.parse()?, y_bytes.parse()?, grid_width.parse()?)?;
+            writeln!(std::io::stdout().lock(), "{}\tok\t{elements} elements", kernel.profile().name())?;
             return Ok(());
         }
         [command, code, control, source, output] if command == "kernel-splice" => {
@@ -51,6 +56,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "usage: agxasm SOURCE.agx NEW_OUTPUT.bin\n",
                 "       agxasm splice CODE.text OFFSET EXPECTED.bin SOURCE.agx NEW_CODE.text\n",
                 "       agxasm kernel SOURCE.agx NEW_BODY.bin\n",
+                "       agxasm pack CAPTURED_ENVELOPE SOURCE.agx NEW_ARCHIVE.metalar\n",
+                "       agxasm library CAPTURED_ENVELOPE NEW_LIBRARY.metallib\n",
                 "       agxasm kernel-splice CODE.text CONTROL.agx SOURCE.agx NEW_CODE.text\n",
                 "       agxasm launch-check SOURCE.agx ELEMENTS X_BYTES Y_BYTES GRID_WIDTH"
             )

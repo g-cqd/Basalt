@@ -1,0 +1,67 @@
+// 64 instructions / 496 body bytes: exercises the instruction cap and crosses a 512-byte text boundary.
+// Captured at a=1, so 58 FMAs compute x+29 exactly on the bounded dyadic input grid.
+.abi xy_a_v2
+grid_x r1
+load_f32 r0, x, r1
+load_f32 r2, y, r1
+wait_loads
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+fmadd32.long r0, r0.discard, u6, 0.5
+store_f32 y, r1, r0
+stop

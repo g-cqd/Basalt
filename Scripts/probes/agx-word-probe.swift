@@ -70,8 +70,13 @@ func hexBytes(_ text: String) throws -> Data {
 }
 
 func pipelineDescriptor(_ device: any MTLDevice, _ sourcePath: String) throws -> MTLComputePipelineDescriptor {
-    let source = try String(contentsOfFile: sourcePath, encoding: .utf8)
-    let library = try device.makeLibrary(source: source, options: nil)
+    let library: any MTLLibrary
+    if sourcePath.hasSuffix(".metallib") {
+        library = try device.makeLibrary(URL: URL(fileURLWithPath: sourcePath))
+    } else {
+        let source = try String(contentsOfFile: sourcePath, encoding: .utf8)
+        library = try device.makeLibrary(source: source, options: nil)
+    }
     guard let function = library.makeFunction(name: "axpy") else { throw ProbeError("missing axpy function") }
     let descriptor = MTLComputePipelineDescriptor()
     descriptor.computeFunction = function

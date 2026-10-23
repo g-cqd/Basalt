@@ -1,0 +1,9 @@
+// A 40-byte complete body, shorter than the original 46-byte entry.
+.abi xy_a_v2
+grid_x r1
+load_f32 r0, x, r1
+load_f32 r2, y, r1
+wait_loads
+fmadd32.long r0, r0.discard, u6, 1.5
+store_f32 y, r1, r0
+stop

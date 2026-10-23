@@ -6,8 +6,30 @@ use super::agx2_io::Io;
 use super::agx2_operand::{Hint, Register, Value, error};
 use crate::Error;
 
-/// Exact executable-body budget of the verified `xy_a_v1` metadata envelope. No relocation is attempted.
+/// Exact executable-body budget of the legacy `xy_a_v1` code splice.
 pub const BODY_BYTES: usize = 46;
+/// Bounded executable-body limit for the variable-size profile; resources remain unchanged.
+pub const MAX_BODY_BYTES: usize = 512;
+
+/// Code-size policy. Both profiles share the same explicitly validated register/buffer ABI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    /// Legacy fixed-size, equal-length code splice.
+    Fixed,
+    /// Variable-size body for the pinned-envelope emitter, not arbitrary metadata.
+    Sized,
+}
+
+impl Profile {
+    /// Assembly ABI identifier.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fixed => "xy_a_v1",
+            Self::Sized => "xy_a_v2",
+        }
+    }
+}
 /// Entry offset in this profile's single-function, all-zero-padded code section.
 pub const ENTRY_OFFSET: usize = 64;
 /// The initial profile's maximum one-dimensional dispatch count.
@@ -22,10 +44,11 @@ pub enum Instruction {
     Arithmetic(Arithmetic),
 }
 
-/// A validated `xy_a_v1` executable body: x pointer u0/u1, y pointer u2/u3, scalar u6; r1 is the index.
+/// A validated body with the shared x/y/a resource ABI: pointers u0/u1 and u2/u3, scalar u6, index r1.
 #[derive(Debug, Clone)]
 pub struct Kernel {
     bytes: Vec<u8>,
+    profile: Profile,
 }
 
 impl Kernel {
@@ -36,9 +59,18 @@ impl Kernel {
     /// Refuses resource/phase violations, uninitialized/pending/discarded reads (including half-register
     /// aliases), index-register clobbering, ambiguous discarded aliases, unsafe stores or body growth.
     pub fn new(instructions: &[Instruction]) -> Result<Self, Error> {
+        Self::with_profile(Profile::Fixed, instructions)
+    }
+
+    /// Validate a complete body under an explicit code-size policy, without changing its resource ABI.
+    ///
+    /// # Errors
+    /// The same resource/liveness errors as `new`; sized bodies are limited to 512 bytes/64 instructions.
+    pub fn with_profile(profile: Profile, instructions: &[Instruction]) -> Result<Self, Error> {
         if instructions.len() > 64 {
             return Err(error("too many instructions for the focused kernel profile"));
         }
+        let limit = if profile == Profile::Fixed { BODY_BYTES } else { MAX_BODY_BYTES };
         let mut state = State::default();
         let mut bytes = Vec::new();
         for instruction in instructions {
@@ -52,14 +84,20 @@ impl Kernel {
                     bytes.extend(arithmetic.encode()?.to_bytes());
                 }
             }
-            if bytes.len() > BODY_BYTES {
+            if bytes.len() > limit {
                 return Err(error("kernel exceeds the metadata envelope's code budget"));
             }
         }
-        if state.phase != Phase::Stopped || bytes.len() != BODY_BYTES {
-            return Err(error("kernel must stop and fill exactly the verified 46-byte body; no hidden padding"));
+        if state.phase != Phase::Stopped || (profile == Profile::Fixed && bytes.len() != BODY_BYTES) {
+            return Err(error("kernel must stop and meet its declared code-size policy; no hidden padding"));
         }
-        Ok(Self { bytes })
+        Ok(Self { bytes, profile })
+    }
+
+    /// The code-size policy selected by the source ABI declaration.
+    #[must_use]
+    pub fn profile(&self) -> Profile {
+        self.profile
     }
 
     /// Complete executable body, excluding any section padding or pipeline metadata.
@@ -76,7 +114,9 @@ impl Kernel {
     /// operates on an extracted code section, not metadata or a general Metal archive.
     pub fn replace_entry(&self, code: &[u8], control: &Self) -> Result<Vec<u8>, Error> {
         let end = ENTRY_OFFSET.saturating_add(BODY_BYTES);
-        if code.len() != end
+        if self.bytes.len() != BODY_BYTES
+            || control.bytes.len() != BODY_BYTES
+            || code.len() != end
             || code.get(..ENTRY_OFFSET).is_none_or(|prefix| prefix.iter().any(|&byte| byte != 0))
             || code.get(ENTRY_OFFSET..end) != Some(control.bytes())
         {
@@ -101,7 +141,9 @@ impl Kernel {
     ) -> Result<(), Error> {
         let bytes = elements.checked_mul(4).ok_or_else(|| error("launch byte count overflow"))?;
         if elements == 0 || elements > MAX_ELEMENTS || elements != grid_width || x_bytes != bytes || y_bytes != bytes {
-            return Err(error("xy_a_v1 requires equal exact float32 buffers and a matching 1D grid of 1...65536"));
+            return Err(error(
+                "x/y/a profiles require equal exact float32 buffers and a matching 1D grid of 1...65536",
+            ));
         }
         Ok(())
     }
@@ -133,7 +175,7 @@ impl State {
                 let bit = match (destination, base) {
                     (0, 0) => 1,
                     (2, 2) => 2,
-                    _ => return Err(error("load violates xy_a_v1 register/buffer bindings")),
+                    _ => return Err(error("load violates x/y/a register/buffer bindings")),
                 };
                 if self.loads & bit != 0 {
                     return Err(error("duplicate or overlapping load"));

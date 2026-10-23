@@ -3,7 +3,9 @@
 **Complete kernel bodies are now available in [`complete/`](complete/README.md)**: typed index,
 loads/wait, arithmetic, store/stop plus ABI/liveness and guarded-launch checks. Only their metadata
 container envelope still comes from the compiler. The original arithmetic-only examples below remain
-as the earlier, independently captured bootstrap path.
+as the earlier, independently captured bootstrap path. [`sized/`](sized/README.md) now removes the fixed
+body budget using checked emission from two pinned envelopes and a retained precompiled interface
+library; unknown metadata semantics are still not claimed.
 
 These are real, typed assembly sources, not decimal constants substituted into compiler output:
 

@@ -90,6 +90,52 @@ fn complete_kernel_cli_enforces_body_abi_launch_and_exact_entry_preimage() {
 }
 
 #[test]
+fn pinned_archive_and_library_cli_support_sized_bodies_without_accepting_unknown_targets() {
+    let scratch = Scratch::new();
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = manifest.join("../../kernels/agx2/sized/product-chain.agx");
+    let output = scratch.0.join("image.metalar");
+    let library = scratch.0.join("interface.metallib");
+    let result = Command::new(env!("CARGO_BIN_EXE_agxasm"))
+        .args(["pack", "g14s-26B5112a"])
+        .arg(&source)
+        .arg(&output)
+        .output()
+        .expect("pack");
+    assert!(result.status.success());
+    let kernel =
+        agx::isa::agx2_kernel_assembly::assemble(&std::fs::read_to_string(&source).expect("source")).expect("kernel");
+    assert_eq!(
+        std::fs::read(&output).expect("image"),
+        agx::envelope::Envelope::G14s26B5112a.emit(&kernel).expect("expected image")
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_agxasm"))
+        .args(["library", "g14s-26B5112a"])
+        .arg(&library)
+        .output()
+        .expect("library");
+    assert!(result.status.success());
+    assert!(std::fs::read(&library).expect("library").starts_with(b"MTLB"));
+    let invalid = scratch.0.join("unknown.metalar");
+    let result = Command::new(env!("CARGO_BIN_EXE_agxasm"))
+        .args(["pack", "g15g-25G241"])
+        .arg(&source)
+        .arg(&invalid)
+        .output()
+        .expect("unknown target");
+    assert!(!result.status.success());
+    assert!(!invalid.exists());
+    let result = Command::new(env!("CARGO_BIN_EXE_agxasm"))
+        .arg("launch-check")
+        .arg(&source)
+        .args(["33", "132", "132", "33"])
+        .output()
+        .expect("sized launch");
+    assert!(result.status.success());
+    assert_eq!(String::from_utf8(result.stdout).expect("launch output").split_whitespace().next(), Some("xy_a_v2"));
+}
+
+#[test]
 fn the_cli_splices_only_the_requested_complete_arithmetic_region() {
     let scratch = Scratch::new();
     let code = scratch.0.join("kernel.text");
