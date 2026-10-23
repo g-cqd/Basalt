@@ -1,0 +1,2 @@
+exit=1
+agxasm: AGX2 assembly: invalid I/O order, pending load, unsafe store or instruction after stop

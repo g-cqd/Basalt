@@ -1,0 +1,2 @@
+exit=1
+agx-word-probe: GPU buffer/guard corruption; snapshots retained

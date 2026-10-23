@@ -10,14 +10,20 @@ The goal is to author Basalt's focused compute kernels directly, not merely insp
 edit constants. The first bounded step works: typed arithmetic assembly, two `.agx` examples, exact
 code-region replacement, and complete M1/M2 Pro correctness captures (domain/agx 0009).
 
+## Complete-body increment
+
+The complete small elementwise body is now authored through typed thread-index, device-I/O, wait,
+arithmetic and completion instructions (domain/agx 0010). The scoped xy_a_v1 profile checks bindings,
+protected registers, pending loads, conservative half-alias liveness, stores, exact code size and launch
+lengths. Guarded M1/M2 captures cover 19 boundary counts and four scalar values: 587998 exact outputs
+including controls, plus actual controlled-negative GPU writes that the live checker catches.
+
+This remains one fixed envelope, not arbitrary resource/scheduling validation. Exceptional numerics,
+new address modes and expanded register declarations still need their own evidence.
+
 ## Next implementation boundary
 
-Own a complete small elementwise kernel body: typed thread-index reads, loads/stores and completion,
-with explicit waits and verified resource bindings, followed by register-liveness/hazard validation.
-Keep an independently checked host oracle, exact-size buffers, and original compiler code as a control.
-A copied opaque I/O prologue is not an owned memory ISA and must not be presented as one.
-
-Then separate pipeline metadata from the executable body, establish which descriptors are required,
+Separate pipeline metadata from the executable body, establish which descriptors are required,
 and grow code safely with symbol/offset/resource updates rather than relying on a fixed 14-byte slot.
 Only after those boundaries are verified should this become a production runtime compilation path.
 

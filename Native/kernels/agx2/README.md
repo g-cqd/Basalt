@@ -1,5 +1,10 @@
 # Focused AGX2 arithmetic blocks
 
+**Complete kernel bodies are now available in [`complete/`](complete/README.md)**: typed index,
+loads/wait, arithmetic, store/stop plus ABI/liveness and guarded-launch checks. Only their metadata
+container envelope still comes from the compiler. The original arithmetic-only examples below remain
+as the earlier, independently captured bootstrap path.
+
 These are real, typed assembly sources, not decimal constants substituted into compiler output:
 
 - `abs-affine-clip.agx`: `clamp(0.5 * (a * abs(x) - y), 0, 1)`.

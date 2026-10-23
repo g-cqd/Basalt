@@ -17,7 +17,9 @@ cargo run --release --bin agxasm -- kernels/agx2/abs-affine-clip.agx /tmp/clip.b
   fixed-length field construction/editing and an exact floating literal codec. Not a complete semantic
   assembler, operand renderer or optimiser. `agxword` inspects/encodes one word; `agxasm` assembles six
   typed float arithmetic forms and splices checked equal-size regions in raw code. Neither executes input.
-  `kernels/agx2` has hand-written examples verified on M1/M2, behind a compiler-generated I/O/metadata shell.
+  `kernels/agx2` has arithmetic-block examples; `kernels/agx2/complete` now authors every executable
+  instruction, with a scoped ABI, liveness and exact launch checks. Only the pipeline metadata/container
+  envelope remains compiler-generated. Both paths have retained M1/M2 correctness captures.
 - `crates/ane`: captured HWX header, command, segment/section, note and symbol reader. Executable
   payloads remain opaque; not an ANE disassembler.
 - `crates/binary`: shared checked byte views and parse errors. AGX's existing public imports are

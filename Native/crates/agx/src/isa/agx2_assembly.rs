@@ -114,7 +114,7 @@ fn parse_source(text: &str) -> Result<Source, Error> {
     Ok(source)
 }
 
-fn parse_register(text: &str) -> Result<Register, Error> {
+pub(super) fn parse_register(text: &str) -> Result<Register, Error> {
     let (uniform, number) = if let Some(rest) = text.strip_prefix('r') {
         (false, rest)
     } else if let Some(rest) = text.strip_prefix('u') {

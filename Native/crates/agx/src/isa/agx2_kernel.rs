@@ -1,0 +1,199 @@
+//! Complete machine-code bodies for one explicit, compiler-envelope-scoped AGX2 ABI.
+//! The body is authored through typed instructions; pipeline metadata is still supplied by Metal.
+
+use super::agx2_arithmetic::Arithmetic;
+use super::agx2_io::Io;
+use super::agx2_operand::{Hint, Register, Value, error};
+use crate::Error;
+
+/// Exact executable-body budget of the verified `xy_a_v1` metadata envelope. No relocation is attempted.
+pub const BODY_BYTES: usize = 46;
+/// Entry offset in this profile's single-function, all-zero-padded code section.
+pub const ENTRY_OFFSET: usize = 64;
+/// The initial profile's maximum one-dimensional dispatch count.
+pub const MAX_ELEMENTS: usize = 65_536;
+
+/// A typed complete-kernel instruction. Memory and completion are explicit, not injected opaque bytes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Instruction {
+    /// Device I/O, index, wait or completion.
+    Io(Io),
+    /// Typed floating-point arithmetic.
+    Arithmetic(Arithmetic),
+}
+
+/// A validated `xy_a_v1` executable body: x pointer u0/u1, y pointer u2/u3, scalar u6; r1 is the index.
+#[derive(Debug, Clone)]
+pub struct Kernel {
+    bytes: Vec<u8>,
+}
+
+impl Kernel {
+    /// Validate and encode the complete body. Source order must explicitly include index, both loads,
+    /// load wait, arithmetic, one y store and stop. No instructions may follow stop.
+    ///
+    /// # Errors
+    /// Refuses resource/phase violations, uninitialized/pending/discarded reads (including half-register
+    /// aliases), index-register clobbering, ambiguous discarded aliases, unsafe stores or body growth.
+    pub fn new(instructions: &[Instruction]) -> Result<Self, Error> {
+        if instructions.len() > 64 {
+            return Err(error("too many instructions for the focused kernel profile"));
+        }
+        let mut state = State::default();
+        let mut bytes = Vec::new();
+        for instruction in instructions {
+            match instruction {
+                Instruction::Io(io) => {
+                    state.io(*io)?;
+                    bytes.extend(io.encode()?.to_bytes());
+                }
+                Instruction::Arithmetic(arithmetic) => {
+                    state.arithmetic(arithmetic)?;
+                    bytes.extend(arithmetic.encode()?.to_bytes());
+                }
+            }
+            if bytes.len() > BODY_BYTES {
+                return Err(error("kernel exceeds the metadata envelope's code budget"));
+            }
+        }
+        if state.phase != Phase::Stopped || bytes.len() != BODY_BYTES {
+            return Err(error("kernel must stop and fill exactly the verified 46-byte body; no hidden padding"));
+        }
+        Ok(Self { bytes })
+    }
+
+    /// Complete executable body, excluding any section padding or pipeline metadata.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Replace this profile's complete executable entry, retaining neither opaque prologue nor epilogue.
+    /// The caller supplies a separately assembled control as an exact compiler-code precondition.
+    ///
+    /// # Errors
+    /// Refuses a different section layout, nonzero prefix, changed preimage or any code growth. This
+    /// operates on an extracted code section, not metadata or a general Metal archive.
+    pub fn replace_entry(&self, code: &[u8], control: &Self) -> Result<Vec<u8>, Error> {
+        let end = ENTRY_OFFSET.saturating_add(BODY_BYTES);
+        if code.len() != end
+            || code.get(..ENTRY_OFFSET).is_none_or(|prefix| prefix.iter().any(|&byte| byte != 0))
+            || code.get(ENTRY_OFFSET..end) != Some(control.bytes())
+        {
+            return Err(error("code does not match the scoped xy_a_v1 control entry/layout"));
+        }
+        let mut output = vec![0; ENTRY_OFFSET];
+        output.extend(self.bytes());
+        Ok(output)
+    }
+
+    /// Check an exact one-dimensional launch against the two independently sized float32 buffers.
+    /// No rounding up of thread counts and no empty submissions are allowed by this initial profile.
+    ///
+    /// # Errors
+    /// Refuses overflow, mismatched/undersized buffers, zero/oversized dispatches and grid/count mismatch.
+    pub fn validate_launch(
+        &self,
+        elements: usize,
+        x_bytes: usize,
+        y_bytes: usize,
+        grid_width: usize,
+    ) -> Result<(), Error> {
+        let bytes = elements.checked_mul(4).ok_or_else(|| error("launch byte count overflow"))?;
+        if elements == 0 || elements > MAX_ELEMENTS || elements != grid_width || x_bytes != bytes || y_bytes != bytes {
+            return Err(error("xy_a_v1 requires equal exact float32 buffers and a matching 1D grid of 1...65536"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Phase {
+    #[default]
+    Index,
+    Loads,
+    Compute,
+    Stored,
+    Stopped,
+}
+
+#[derive(Default)]
+struct State {
+    phase: Phase,
+    loads: u8,
+    live: u8,
+    arithmetic_count: usize,
+}
+
+impl State {
+    fn io(&mut self, io: Io) -> Result<(), Error> {
+        match (self.phase, io) {
+            (Phase::Index, Io::GridX(1)) => self.phase = Phase::Loads,
+            (Phase::Loads, Io::Load32 { destination, base, index: 1 }) => {
+                let bit = match (destination, base) {
+                    (0, 0) => 1,
+                    (2, 2) => 2,
+                    _ => return Err(error("load violates xy_a_v1 register/buffer bindings")),
+                };
+                if self.loads & bit != 0 {
+                    return Err(error("duplicate or overlapping load"));
+                }
+                self.loads |= bit;
+            }
+            (Phase::Loads, Io::WaitLoads) if self.loads == 3 => {
+                self.live = 0b11_0011; // r0l/r0h and r2l/r2h, now available after wait.
+                self.phase = Phase::Compute;
+            }
+            (Phase::Compute, Io::Store32 { source: 0, base: 2, index: 1 })
+                if self.arithmetic_count > 0 && self.live & 3 == 3 =>
+            {
+                self.phase = Phase::Stored;
+            }
+            (Phase::Stored, Io::Stop) => self.phase = Phase::Stopped,
+            _ => return Err(error("invalid I/O order, pending load, unsafe store or instruction after stop")),
+        }
+        Ok(())
+    }
+
+    fn arithmetic(&mut self, instruction: &Arithmetic) -> Result<(), Error> {
+        if self.phase != Phase::Compute {
+            return Err(error("arithmetic requires the explicit completed load wait"));
+        }
+        let destination = general_masks(instruction.destination.register)?.0;
+        let (mut reads, mut discarded) = (0_u8, 0_u8);
+        for source in &instruction.sources {
+            let (mask, discard_scope) = match source.value {
+                Value::Literal(_) | Value::Register(Register::Uniform32(6)) => (0, 0),
+                Value::Register(register) => general_masks(register)?,
+            };
+            if self.live & mask != mask {
+                return Err(error("read from an uninitialized or discarded register alias"));
+            }
+            if discarded & mask != 0 || (source.hint == Hint::Discard && reads & discard_scope != 0) {
+                return Err(error("overlapping source aliases with discard hints are outside this profile"));
+            }
+            reads |= mask;
+            if source.hint == Hint::Discard {
+                // Half-register discard granularity is not established: conservatively kill both
+                // halves of the containing 32-bit register, not merely the explicitly read half.
+                discarded |= discard_scope;
+            }
+        }
+        // All source reads precede destination writes. A discarded source may be overwritten here.
+        self.live = (self.live & !discarded) | destination;
+        self.arithmetic_count = self.arithmetic_count.saturating_add(1);
+        Ok(())
+    }
+}
+
+fn general_masks(register: Register) -> Result<(u8, u8), Error> {
+    match register {
+        Register::General32(0) => Ok((0b11, 0b11)),
+        Register::General32(2) => Ok((0b11_0000, 0b11_0000)),
+        Register::General16(index @ (0 | 1)) => Ok((1_u8 << index, 0b11)),
+        Register::General16(index @ (4 | 5)) => Ok((1_u8 << index, 0b11_0000)),
+        _ => Err(error(
+            "kernel arithmetic may use only r0/r2 aliases and scalar u6; r1 and address uniforms are protected",
+        )),
+    }
+}

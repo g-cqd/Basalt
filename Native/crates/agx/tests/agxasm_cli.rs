@@ -49,6 +49,47 @@ fn the_cli_emits_code_refuses_overwrite_and_never_creates_output_for_invalid_sou
 }
 
 #[test]
+fn complete_kernel_cli_enforces_body_abi_launch_and_exact_entry_preimage() {
+    let scratch = Scratch::new();
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = manifest.join("../../kernels/agx2/complete/product-affine.agx");
+    let control = manifest.join("../../kernels/agx2/complete/control/axpy.agx");
+    let original = manifest.join("tests/hardware/complete/m2pro-26B5112a/compiler.text");
+    let body = scratch.0.join("body.bin");
+    let result =
+        Command::new(env!("CARGO_BIN_EXE_agxasm")).arg("kernel").arg(&source).arg(&body).output().expect("body");
+    assert!(result.status.success());
+    assert_eq!(std::fs::read(&body).expect("complete body").len(), 46);
+    let patched = scratch.0.join("patched.text");
+    let result = Command::new(env!("CARGO_BIN_EXE_agxasm"))
+        .arg("kernel-splice")
+        .arg(&original)
+        .arg(control)
+        .arg(&source)
+        .arg(&patched)
+        .output()
+        .expect("whole entry splice");
+    assert!(result.status.success());
+    let bytes = std::fs::read(patched).expect("new code");
+    assert_eq!(&bytes[64..], std::fs::read(body).expect("all typed instructions"));
+    for (n, x, y, grid, valid) in [
+        (33, 132, 132, 33, true),
+        (33, 132, 132, 64, false),
+        (33, 132, 128, 33, false),
+        (0, 0, 0, 0, false),
+        (65_537, 262_148, 262_148, 65_537, false),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_agxasm"))
+            .arg("launch-check")
+            .arg(&source)
+            .args([n.to_string(), x.to_string(), y.to_string(), grid.to_string()])
+            .output()
+            .expect("launch check");
+        assert_eq!(result.status.success(), valid);
+    }
+}
+
+#[test]
 fn the_cli_splices_only_the_requested_complete_arithmetic_region() {
     let scratch = Scratch::new();
     let code = scratch.0.join("kernel.text");
