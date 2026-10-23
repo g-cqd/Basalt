@@ -7,10 +7,6 @@ import func Foundation.expf
 extension TransformerBlockLowering {
     // MARK: - Gated delta-net
 
-    /// The widest key row the delta-rule kernel holds in registers, and the taps the convolution kernel unrolls.
-    static let maximumKeyHeadDimension = 128
-    static let maximumConvolutionWidth = 8
-
     func emitLinearAttention(
         into builder: inout DecodeGraphBuilder, reading input: String, of weights: ModelWeights
     ) throws(EngineError) -> String {
@@ -94,22 +90,8 @@ extension TransformerBlockLowering {
     }
 
     private static func require(_ geometry: LinearAttentionGeometry) throws(EngineError) {
-        guard geometry.convolutionWidth >= 2, geometry.convolutionWidth <= maximumConvolutionWidth
-        else {
-            throw EngineError.unsupportedArchitecture(
-                feature: "a \(geometry.convolutionWidth)-tap convolution in a compiled region",
-                detail:
-                    "the kernel unrolls between 2 and \(maximumConvolutionWidth) taps, which is "
-                    + "every checkpoint this engine reads")
-        }
-        guard geometry.keyHeadDimension % 4 == 0,
-            geometry.keyHeadDimension <= maximumKeyHeadDimension
-        else {
-            throw EngineError.unsupportedArchitecture(
-                feature: "a key head of \(geometry.keyHeadDimension) elements in a compiled region",
-                detail:
-                    "the delta-rule kernel keeps a row of the state in registers as float4 lanes: "
-                    + "a multiple of four, at most \(maximumKeyHeadDimension)")
+        if let (feature, detail) = RecurrentKernelLimits.refusal(of: geometry) {
+            throw EngineError.unsupportedArchitecture(feature: feature, detail: detail)
         }
     }
 

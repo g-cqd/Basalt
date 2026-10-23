@@ -75,6 +75,8 @@ extension MetalKeyValueCache {
             if authority == .device { copyDeviceStateToHost() }
             authority = .host
         }
+        // The caller may rewrite what it is handed, and the copy a chained batch took no longer describes the state.
+        invalidateBatchStart()
         return recurrentStore
     }
 
@@ -93,6 +95,7 @@ extension MetalKeyValueCache {
             copyHostStateToDevice()
             authority = .coherent
         }
+        invalidateBatchStart()
     }
 
     /// Called before a region that rewrites the state is submitted: brings the device current, and records that from
@@ -103,6 +106,11 @@ extension MetalKeyValueCache {
             authority = .device
         }
         // Whatever runs next moves the state on from any copy taken before it.
+        invalidateBatchStart()
+    }
+
+    /// Never called with the authority lock held, so the two locks are never nested in either order.
+    func invalidateBatchStart() {
         recurrentSnapshot.withLock { $0.consumed = nil }
     }
 
@@ -118,6 +126,8 @@ extension MetalKeyValueCache {
             recurrentPlanes?.zero()
             authority = .coherent
         }
+        // A fresh sequence has no batch to return to; the copy held would put the last sequence's state back.
+        invalidateBatchStart()
     }
 
     private func copyDeviceStateToHost() { copyState(toDevice: false) }
@@ -205,26 +215,35 @@ extension MetalKeyValueCache {
             throw EngineError.unsupportedArchitecture(
                 feature: "rewinding a recurrent state", detail: "this cache holds none")
         }
-        let restored: EngineError? = recurrentSnapshot.withLock { snapshot in
-            guard let consumed = snapshot.consumed, let convolution = snapshot.convolution,
-                let delta = snapshot.delta
-            else {
-                return EngineError.unsupportedArchitecture(
-                    feature: "rewinding a recurrent state",
-                    detail:
-                        "no chained submission has left a copy of the state to return to, or "
-                        + "something has run on the cache since it did")
+        // Read under one lock and used under the other, never both at once.
+        let saved = recurrentSnapshot.withLock { snapshot in
+            snapshot.consumed.flatMap { consumed in
+                snapshot.convolution.flatMap { convolution in
+                    snapshot.delta.map { (consumed, convolution, $0) }
+                }
             }
-            recurrentAuthority.withLock { authority in
-                unsafe memcpy(planes.convolution.contents(), convolution.contents(), planes.convolution.length)
-                unsafe memcpy(planes.delta.contents(), delta.contents(), planes.delta.length)
-                // The host copy is the stale one now; only its counter is brought back, with the calls the store has.
-                recurrentStore.reset()
-                recurrentStore.advance(by: consumed)
-                authority = .device
-            }
-            return nil
         }
-        if let restored { throw restored }
+        guard let (consumed, convolution, delta) = saved else {
+            throw EngineError.unsupportedArchitecture(
+                feature: "rewinding a recurrent state",
+                detail:
+                    "no chained submission has left a copy of the state to return to, or "
+                    + "something has run on the cache since it did")
+        }
+        recurrentAuthority.withLock { authority in
+            unsafe memcpy(planes.convolution.contents(), convolution.contents(), planes.convolution.length)
+            unsafe memcpy(planes.delta.contents(), delta.contents(), planes.delta.length)
+            // The host copy is the stale one now; only its counter is brought back, with the calls the store has.
+            recurrentStore.reset()
+            recurrentStore.advance(by: consumed)
+            authority = .device
+        }
+    }
+
+    /// Bytes of device memory the recurrent state and the copy a chained submission takes of it occupy.
+    var recurrentResidentByteCount: Int {
+        let live = (recurrentPlanes?.convolution.length ?? 0) + (recurrentPlanes?.delta.length ?? 0)
+        let held = recurrentSnapshot.withLock { ($0.convolution?.length ?? 0) + ($0.delta?.length ?? 0) }
+        return live + held
     }
 }

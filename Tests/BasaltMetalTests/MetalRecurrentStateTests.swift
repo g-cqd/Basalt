@@ -189,4 +189,45 @@ struct MetalRecurrentStateTests {
         #expect((0 ..< planes.deltaStride).allSatisfy { unsafe raw[$0] == 0 })
         #expect(cache.recurrentAuthority.withLock { $0 } == .coherent)
     }
+
+    /// A copy of the state taken for a chained batch, stood in for here by the two calls a submission makes.
+    private func holdBatchStart(_ cache: MetalKeyValueCache) throws {
+        _ = try #require(cache.recurrentSnapshotBuffers())
+        cache.noteBatchStart(consumed: 3)
+        #expect(cache.holdsBatchStartState)
+    }
+
+    @Test
+    func `a reset, a host write and an upload each end the claim to a batch's start`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let cache = try MetalKeyValueCache(shape: try shape(), on: backend)
+        try holdBatchStart(cache)
+        cache.reset()
+        #expect(!cache.holdsBatchStartState, "a reset must not leave the last sequence's state to return to")
+        #expect(throws: EngineError.self) { try cache.rewindRecurrentStateToBatchStart() }
+
+        try holdBatchStart(cache)
+        _ = cache.recurrentState
+        #expect(!cache.holdsBatchStartState, "a caller handed the host store may rewrite it")
+
+        try holdBatchStart(cache)
+        cache.uploadRecurrentState()
+        #expect(!cache.holdsBatchStartState)
+
+        try holdBatchStart(cache)
+        cache.claimRecurrentStateForDevice()
+        #expect(!cache.holdsBatchStartState, "a region about to run moves the state on")
+    }
+
+    @Test
+    func `the cache reports the recurrent state and its saved copy among its resident bytes`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let cache = try MetalKeyValueCache(shape: try shape(), on: backend)
+        let planes = try #require(cache.recurrentPlanes)
+        let live = planes.convolution.length + planes.delta.length
+        let keysAndValues = cache.planes.keys.length + cache.planes.values.length
+        #expect(cache.residentByteCount == keysAndValues + live)
+        _ = try #require(cache.recurrentSnapshotBuffers())
+        #expect(cache.residentByteCount == keysAndValues + 2 * live)
+    }
 }

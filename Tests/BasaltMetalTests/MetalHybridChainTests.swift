@@ -21,14 +21,15 @@ struct MetalHybridChainTests {
     }
 
     private func setup(
-        backend: MetalBackend, hybrid: GraphFixtures.HybridShape, prompt: Int
+        backend: MetalBackend, hybrid: GraphFixtures.HybridShape, prompt: Int, capacity: Int = 96,
+        eviction: KeyValueCacheEviction = .refuse
     ) async throws -> Setup? {
         let fixture = try GraphFixtures.hybrid(hybrid)
         let weights = try fixture.build()
         let dispatcher = BackendDispatcher(backends: [ReferenceBackend(), backend])
         let shape = try KeyValueCacheShape(
-            architecture: fixture.architecture, capacity: 96, storage: .none(.float32),
-            budgetBytes: 1 << 26)
+            architecture: fixture.architecture, capacity: capacity, storage: .none(.float32),
+            eviction: eviction, budgetBytes: 1 << 26)
         let cache = try MetalKeyValueCache(shape: shape, on: backend)
         let model = try LanguageModel(weights: weights, dispatcher: dispatcher)
         let decoding = await model.preparingDecode(over: cache, chaining: 8)
@@ -58,6 +59,7 @@ struct MetalHybridChainTests {
         let tokens: [Int]
         let length: Int
         let consumed: Int
+        let evicted: Int
         let state: [[UInt32]]
         let reason: FinishReason?
     }
@@ -89,7 +91,8 @@ struct MetalHybridChainTests {
         }
         return Outcome(
             tokens: produced, length: cache.length(ofLayer: 0),
-            consumed: store.consumedTokenCount, state: state, reason: stream.outcome.reason)
+            consumed: store.consumedTokenCount, evicted: cache.evictedCount(ofLayer: 0), state: state,
+            reason: stream.outcome.reason)
     }
 
     @Test
@@ -141,5 +144,38 @@ struct MetalHybridChainTests {
             }
         }
         #expect(offsets == Set(0 ..< 8), "offsets not exercised: \(Set(0 ..< 8).subtracting(offsets))")
+    }
+
+    /// A window that has to evict. A batch that evicted to make room would have overwritten what a stop token inside it
+    /// needs back, so a batch is sized to the slots still free and the run falls to single steps once the window is
+    /// full: tokens, resident length, evicted count and state all equal the unbatched run's.
+    @Test
+    func `a sliding window, full or filling, gives the unbatched run's tokens, window and state`()
+        async throws
+    {
+        guard let backend = MetalFixtures.backend() else { return }
+        guard
+            let setup = try await setup(
+                backend: backend, hybrid: .init(), prompt: 7, capacity: 12, eviction: .slidingWindow)
+        else { return }
+        for seed in UInt64(1) ... 4 {
+            let prompt = prompt(7, seed: seed, vocabulary: setup.vocabulary)
+            let free = try await run(
+                setup, backend: backend, prompt: prompt, batch: 1, budget: 30, stop: nil)
+            for stopIndex in [nil, 2, 5, 11, 20] as [Int?] {
+                let stop = stopIndex.flatMap { index in
+                    index < free.tokens.count && !free.tokens[..<index].contains(free.tokens[index])
+                        ? free.tokens[index] : nil
+                }
+                let one = try await run(
+                    setup, backend: backend, prompt: prompt, batch: 1, budget: 30, stop: stop)
+                let eight = try await run(
+                    setup, backend: backend, prompt: prompt, batch: 8, budget: 30, stop: stop)
+                #expect(eight.tokens == one.tokens, "seed \(seed), stop \(stopIndex ?? -1)")
+                #expect(eight.length == one.length, "seed \(seed), stop \(stopIndex ?? -1): window")
+                #expect(eight.evicted == one.evicted, "seed \(seed), stop \(stopIndex ?? -1): evictions")
+                #expect(eight.state == one.state, "seed \(seed), stop \(stopIndex ?? -1): state")
+            }
+        }
     }
 }

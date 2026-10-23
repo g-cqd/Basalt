@@ -174,9 +174,15 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
     private func copyRecurrentState(
         for cache: MetalKeyValueCache?, on commands: any MTLCommandBuffer
     ) throws(EngineError) {
-        guard program.cacheRequirement?.recurrent != nil, let cache,
-            let planes = cache.recurrentPlanes, let snapshot = cache.recurrentSnapshotBuffers()
-        else { return }
+        guard program.cacheRequirement?.recurrent != nil, let cache else { return }
+        // Refused before anything is submitted: a chain that advanced the state with nowhere to return it to would
+        // answer a stop token inside its batch by failing after the state had moved.
+        guard let planes = cache.recurrentPlanes, let snapshot = cache.recurrentSnapshotBuffers() else {
+            throw EngineError.allocationTooLarge(
+                requested: (cache.recurrentPlanes?.convolution.length ?? 0)
+                    + (cache.recurrentPlanes?.delta.length ?? 0),
+                limit: context.allocationBytes)
+        }
         guard let blit = commands.makeBlitCommandEncoder() else {
             throw refusal("the queue refused a blit encoder to copy the recurrent state aside")
         }

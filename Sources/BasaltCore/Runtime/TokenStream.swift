@@ -175,11 +175,10 @@ public struct TokenStream: AsyncSequence, Sendable {
             } else {
                 forbidden = []
             }
-            // Sized to fit under `.refuse` eviction — a batch can't be wound back past what it wrote, so it must not write past capacity.
-            let room =
-                cache.shape.eviction == .refuse
-                ? cache.shape.capacity - cache.length(ofLayer: 0)
-                : Int.max
+            // Sized to the slots still free under every eviction policy: a batch that evicted the oldest positions to
+            // make room has overwritten what a stop token inside it would need back, and cannot be wound back past
+            // what it wrote.
+            let room = cache.shape.capacity - cache.length(ofLayer: 0)
             let steps = Swift.min(
                 decoder.chainedSteps, options.decodeBatch, options.maximumTokens - emitted,
                 room)

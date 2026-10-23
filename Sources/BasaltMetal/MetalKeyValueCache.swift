@@ -76,7 +76,10 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
         return (FlashAttentionLayout.keysPerBlock - 2) * shape.headDimension + width
     }
 
-    public var residentByteCount: Int { planes.keys.length + planes.values.length }
+    /// Every device byte this cache holds: the key and value planes, a hybrid model's recurrent state, and the copy of it a chained submission takes (allocated on first chain).
+    public var residentByteCount: Int {
+        planes.keys.length + planes.values.length + recurrentResidentByteCount
+    }
 
     public func length(ofLayer layer: Int) -> Int {
         guard layer >= 0, layer < shape.layerCount else { return 0 }

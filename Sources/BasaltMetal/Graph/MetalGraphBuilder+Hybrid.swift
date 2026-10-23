@@ -34,6 +34,10 @@ extension MetalGraphBuilder {
                 "\(node.operation.rawValue) \(node.output.name) names no linear-attention geometry "
                     + "or no recurrent slot; without them the state it rewrites cannot be addressed")
         }
+        // A graph can arrive here without passing through the lowering that knows the kernels' limits.
+        if let (feature, detail) = RecurrentKernelLimits.refusal(of: geometry) {
+            throw refusal("\(node.operation.rawValue) \(node.output.name): \(feature); \(detail)")
+        }
         return (geometry, slot)
     }
 
