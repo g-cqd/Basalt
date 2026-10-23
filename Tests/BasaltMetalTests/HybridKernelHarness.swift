@@ -47,6 +47,14 @@ struct HybridKernelHarness {
         var copy = parameters
         unsafe encoder.setBytes(&copy, length: MemoryLayout<Parameters>.stride, index: buffers.count)
         for (buffer, index) in extra { encoder.setBuffer(buffer, offset: 0, index: index) }
+        // The recurrent kernels declare where they save the state after a chosen token; with no token chosen they never
+        // write it, and it is bound to the state itself so that no declared argument is left unbound.
+        if extra.isEmpty, kernel == .convolution, buffers.count > 2 {
+            encoder.setBuffer(buffers[2], offset: 0, index: 5)
+        }
+        if extra.isEmpty, kernel == .deltaRule, buffers.count > 6 {
+            encoder.setBuffer(buffers[6], offset: 0, index: 9)
+        }
         encoder.dispatchThreadgroups(
             threadgroups,
             threadsPerThreadgroup: MTLSize(width: kernel.threadsPerThreadgroup, height: 1, depth: 1))

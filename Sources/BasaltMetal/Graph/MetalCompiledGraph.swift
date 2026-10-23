@@ -120,6 +120,13 @@ public final class MetalCompiledGraph: CompiledGraph {
             do throws(EngineError) {
                 try stage(inputs)
                 let plans = try plan(over: resident)
+                // A region that saves the state after its first token needs the checkpoint's planes bound, and what the
+                // cache held before it, to say afterwards what the checkpoint holds.
+                var baseline: RecurrentCheckpoint.Saved?
+                if program.savesCheckpoint, let resident {
+                    _ = try resident.checkpointBuffers()
+                    baseline = resident.checkpointBaseline()
+                }
                 // From here the device copy of the recurrent state is the current one; uploaded first if the host path wrote last.
                 if program.cacheRequirement?.recurrent != nil {
                     try resident?.claimRecurrentStateForDevice()
@@ -141,6 +148,10 @@ public final class MetalCompiledGraph: CompiledGraph {
                     }
                     if let recurrent = program.cacheRequirement?.recurrent {
                         resident.advanceRecurrentState(by: recurrent.tokenCount)
+                    }
+                    if let baseline {
+                        resident.noteCheckpointAfterFirstToken(
+                            from: baseline, layers: Set(program.attentionLayers.map(\.layer)))
                     }
                 }
                 return nil

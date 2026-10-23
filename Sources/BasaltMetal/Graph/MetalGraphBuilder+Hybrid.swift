@@ -10,17 +10,31 @@ import Metal
 extension MetalGraphBuilder {
     /// One launch: `bindings` at indices 0 upward, then the node's output at the next, its payload after that.
     /// `state` is the recurrent buffer the kernel rewrites, listed among its writes.
+    /// `saving`: where a recurrent kernel writes the state after the chunk's first token, and the argument index it binds
+    /// it at; the state's own plane when nothing is saved, since an argument a kernel declares must be bound.
     private mutating func append(
         _ kernel: MetalKernel, reading bindings: [MetalGraphStep.Binding], writing node: GraphNode,
-        state: MetalGraphStep.Source? = nil, payload: MetalGraphStep.Payload, over grid: MTLSize
+        state: MetalGraphStep.Source? = nil, payload: MetalGraphStep.Payload, over grid: MTLSize,
+        saving: (source: MetalGraphStep.Source, index: Int)? = nil
     ) throws(EngineError) {
         let output = try activation(node.output)
+        var all = bindings + [MetalGraphStep.Binding(.buffer(output), at: bindings.count)]
+        var writes: [MetalGraphStep.Source] = [.buffer(output)] + (state.map { [$0] } ?? [])
+        if let saving {
+            all.append(MetalGraphStep.Binding(saving.source, at: saving.index))
+            if saving.source != state { writes.append(saving.source) }
+        }
         steps.append(
             MetalGraphStep(
-                kernel: .fixed(kernel),
-                bindings: bindings + [MetalGraphStep.Binding(.buffer(output), at: bindings.count)],
-                payload: payload, payloadIndex: bindings.count + 1, threadgroups: grid,
-                writes: [.buffer(output)] + (state.map { [$0] } ?? [])))
+                kernel: .fixed(kernel), bindings: all, payload: payload,
+                payloadIndex: bindings.count + 1, threadgroups: grid, writes: writes))
+    }
+
+    /// Whether this chunk writes the state after its first token into the cache's checkpoint, and records that it does.
+    private mutating func savesFirstToken(of tokens: Int) -> Bool {
+        guard MetalKernel.savesStateAfterFirstToken, tokens >= 2 else { return false }
+        savesCheckpoint = true
+        return true
     }
 
     /// A node's linear-attention geometry and the block it belongs to, refused by name when either is missing.
@@ -95,6 +109,7 @@ extension MetalGraphBuilder {
         }
         let tokens = try rows(of: node, width: channels, operands: [(0, channels)])
         try requireRecurrentState(for: node, geometry: geometry, slot: slot, tokens: tokens)
+        let saving = savesFirstToken(of: tokens)
         try append(
             .convolution,
             reading: [
@@ -106,8 +121,10 @@ extension MetalGraphBuilder {
             payload: .convolution(
                 ConvolutionParams(
                     channels: UInt32(channels), tokens: UInt32(tokens), width: UInt32(width),
-                    stateOffset: UInt32(slot * geometry.convolutionStateCount))),
-            over: grid(channels, per: Self.threadsPerThreadgroup))
+                    stateOffset: UInt32(slot * geometry.convolutionStateCount),
+                    saveAfter: saving ? 0 : ConvolutionParams.none)),
+            over: grid(channels, per: Self.threadsPerThreadgroup),
+            saving: (saving ? .checkpointConvolution : .recurrentConvolution, 5))
     }
 
     mutating func emitL2Norm(_ node: GraphNode) throws(EngineError) {
@@ -160,13 +177,17 @@ extension MetalGraphBuilder {
             MetalGraphStep.Binding(.buffer(try materialise(rate)), at: 5),
             MetalGraphStep.Binding(.recurrentDelta, at: 6)
         ]
+        let saving = savesFirstToken(of: tokens)
         try append(
             .deltaRule, reading: bindings, writing: node, state: .recurrentDelta,
-            payload: .delta(DeltaParams(geometry: geometry, slot: slot, tokens: tokens)),
+            payload: .delta(
+                DeltaParams(
+                    geometry: geometry, slot: slot, tokens: tokens,
+                    saveAfter: saving ? 0 : ConvolutionParams.none)),
             over: MTLSize(
-                width: geometry.valueHeadDimension.dividedRoundingUp(
-                    by: DeltaParams.rowsPerThreadgroup),
-                height: heads, depth: 1))
+                width: geometry.valueHeadDimension.dividedRoundingUp(by: DeltaParams.rowsPerThreadgroup),
+                height: heads, depth: 1),
+            saving: (saving ? .checkpointDelta : .recurrentDelta, 9))
     }
 
     mutating func emitQuerySplit(_ node: GraphNode) throws(EngineError) {

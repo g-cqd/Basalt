@@ -116,6 +116,8 @@ public struct HybridSpeculativeDecoding: Sendable {
         public let tokens: [Int]
         public let proposed: Int
         public let accepted: Int
+        /// Rejections undone from a state the verify pass saved itself, with no step replayed.
+        public let restoredWithoutReplay: Int
     }
 
     public init(model: LanguageModel, head: HybridDraftHead) {
@@ -158,6 +160,10 @@ public struct HybridSpeculativeDecoding: Sendable {
         var headPosition = prompt.count - 1
         var proposed = 0
         var accepted = 0
+        var restoredWithoutReplay = 0
+        // Learned from the first round: whether the verify pass leaves the state after its first token in the checkpoint
+        // (a region compiled under the backend's saving knob), so that no round copies the state beforehand.
+        var verifySaves: Bool?
         func finished() -> Bool {
             emitted.count >= maximumTokens || stopTokens.contains(emitted[emitted.count - 1])
         }
@@ -167,8 +173,16 @@ public struct HybridSpeculativeDecoding: Sendable {
                     hidden: hidden, token: next, position: headPosition, model: model, cache: headCache))
             headPosition += 1
             proposed += 1
-            try cache.saveCheckpoint()
+            let before = cache.statePosition
+            if verifySaves != true { try cache.saveCheckpoint() }
             let verified = try states([next, guess], from: position, cache: cache)
+            let saved = cache.checkpointPosition == before + 1
+            if verifySaves == nil { verifySaves = saved }
+            guard saved || verifySaves == false else {
+                throw EngineError.unsupportedArchitecture(
+                    feature: "a speculative round with nothing to return to",
+                    detail: "the verify pass saved the state after its first token before, and this time did not")
+            }
             let first = try greedy(try row(verified, 0))
             if first == guess {
                 accepted += 1
@@ -183,6 +197,14 @@ public struct HybridSpeculativeDecoding: Sendable {
                 next = try greedy(hidden)
                 emitted.append(next)
                 position += 2
+            } else if saved {
+                // The verify pass left the state after the kept token: return to it, nothing to replay.
+                try cache.restoreCheckpoint()
+                restoredWithoutReplay += 1
+                hidden = try row(verified, 0)
+                next = first
+                emitted.append(next)
+                position += 1
             } else {
                 try cache.restoreCheckpoint()
                 // The kept token alone, through the compiled decode step when there is one; its result is already known.
@@ -193,6 +215,8 @@ public struct HybridSpeculativeDecoding: Sendable {
                 position += 1
             }
         }
-        return Outcome(tokens: emitted, proposed: proposed, accepted: accepted)
+        return Outcome(
+            tokens: emitted, proposed: proposed, accepted: accepted,
+            restoredWithoutReplay: restoredWithoutReplay)
     }
 }

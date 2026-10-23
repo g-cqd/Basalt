@@ -128,6 +128,10 @@ struct ConvolutionParams: Sendable {
     var width: UInt32
     /// Floats into the history plane at which this block's history starts.
     var stateOffset: UInt32
+    /// The token after which the history is also written to the save buffer; `none` for no token.
+    var saveAfter: UInt32 = ConvolutionParams.none
+
+    static let none = UInt32.max
 }
 
 struct L2NormParams: Sendable {
@@ -155,6 +159,8 @@ struct DeltaParams: Sendable {
     var stateOffset: UInt32
     /// Floats between one token's row and the next in the convolution output.
     var valueStride: UInt32
+    /// The token after which the matrices are also written to the save buffer; `ConvolutionParams.none` for no token.
+    var saveAfter: UInt32 = ConvolutionParams.none
 }
 
 extension DeltaParams {
@@ -162,7 +168,7 @@ extension DeltaParams {
     static let rowsPerThreadgroup = 8
 
     /// The parameters of block `slot` over `tokens` positions, in a delta plane that holds one block's matrices after another.
-    init(geometry: LinearAttentionGeometry, slot: Int, tokens: Int) {
+    init(geometry: LinearAttentionGeometry, slot: Int, tokens: Int, saveAfter: UInt32 = ConvolutionParams.none) {
         self.init(
             keyHeadCount: UInt32(geometry.keyHeadCount),
             valueHeadCount: UInt32(geometry.valueHeadCount),
@@ -170,7 +176,7 @@ extension DeltaParams {
             valueHeadDimension: UInt32(geometry.valueHeadDimension), tokens: UInt32(tokens),
             grouped: geometry.valueHeadOrder == .grouped ? 1 : 0,
             stateOffset: UInt32(slot * geometry.deltaStateCount),
-            valueStride: UInt32(geometry.convolutionChannels))
+            valueStride: UInt32(geometry.convolutionChannels), saveAfter: saveAfter)
     }
 }
 

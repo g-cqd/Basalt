@@ -11,7 +11,7 @@ struct MetalStepEncoding: @unchecked Sendable {
         let plane: Plane
         let index: Int
 
-        enum Plane { case none, keys, values, convolution, delta }
+        enum Plane { case none, keys, values, convolution, delta, savedConvolution, savedDelta }
     }
 
     /// What stands at one argument-table index: a buffer or the constant table at an offset, unified because the two evict each other in the same table — modelled apart, a constant could wrongly survive a buffer bound over it.
@@ -119,6 +119,10 @@ struct MetalStepEncoding: @unchecked Sendable {
                 return Binding(buffer: nil, plane: .convolution, index: binding.index)
             case .recurrentDelta:
                 return Binding(buffer: nil, plane: .delta, index: binding.index)
+            case .checkpointConvolution:
+                return Binding(buffer: nil, plane: .savedConvolution, index: binding.index)
+            case .checkpointDelta:
+                return Binding(buffer: nil, plane: .savedDelta, index: binding.index)
         }
     }
 

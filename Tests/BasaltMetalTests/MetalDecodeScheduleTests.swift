@@ -239,6 +239,8 @@ struct MetalDecodeScheduleTests {
                 case .cacheValues: "V"
                 case .recurrentConvolution: "C"
                 case .recurrentDelta: "D"
+                case .checkpointConvolution: "c"
+                case .checkpointDelta: "d"
             }
         }
         .joined(separator: ",")

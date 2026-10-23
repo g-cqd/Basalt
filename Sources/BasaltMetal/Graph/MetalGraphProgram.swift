@@ -20,6 +20,9 @@ struct MetalGraphProgram: Sendable {
 
     let emissionOrder: [Int]
 
+    /// Whether running this region leaves the state after its first token in the cache's checkpoint.
+    var savesCheckpoint = false
+
     /// What unpacking every quantised projection over a chunk to fp16 would hold resident: two bytes a weight, once a
     /// matrix however many projections read it.
     static func unpackedBytes(of graph: ComputeGraph) -> Int {

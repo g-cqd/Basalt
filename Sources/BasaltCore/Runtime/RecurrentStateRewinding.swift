@@ -23,4 +23,11 @@ public protocol RecurrentStateRewinding: KeyValueCache {
     /// `saveCheckpoint()` found them. Refused when nothing was saved since the last reset, or when the key/value
     /// window evicted positions since, which a truncation cannot bring back.
     func restoreCheckpoint() throws(EngineError)
+
+    /// Tokens the recurrent state had consumed where the held checkpoint was taken, or `nil` when none is held. A region that
+    /// saves the state after its first token leaves one here without a `saveCheckpoint()` call.
+    var checkpointPosition: Int? { get }
+
+    /// Tokens the recurrent state has consumed, read without bringing the host copy current.
+    var statePosition: Int { get }
 }

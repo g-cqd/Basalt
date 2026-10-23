@@ -1,3 +1,4 @@
+import BasaltCore
 import Foundation
 import Metal
 import Testing
@@ -374,5 +375,78 @@ struct MetalHybridKernelTests {
                 Array(produced[(base + shape.rotary) ..< (base + shape.dimension)])
                     == Array(input[(base + shape.rotary) ..< (base + shape.dimension)]))
         }
+    }
+
+    // MARK: - The state after the first token
+
+    @Test
+    func `the convolution saves its history after the chosen token, and still ends where it would`() throws {
+        guard let harness = HybridKernelHarness() else { return }
+        let (channels, width, tokens) = (40, 4, 3)
+        let input = random(tokens * channels, seed: 81)
+        let taps = random(channels * width, seed: 82)
+        let history = random((width - 1) * channels, seed: 83)
+        var afterFirst = history
+        _ = HybridReference.convolve(
+            input: Array(input[..<channels]), taps: taps, history: &afterFirst, channels: channels,
+            width: width, tokens: 1)
+        var atEnd = history
+        _ = HybridReference.convolve(
+            input: input, taps: taps, history: &atEnd, channels: channels, width: width, tokens: tokens)
+        let state = harness.buffer(history)
+        let saved = harness.buffer([Float](repeating: .nan, count: history.count))
+        try harness.run(
+            .convolution, threadgroups: MTLSize(width: 1, height: 1, depth: 1),
+            buffers: [
+                harness.buffer(input), harness.buffer(taps), state,
+                harness.buffer([Float](repeating: 0, count: tokens * channels))
+            ],
+            parameters: ConvolutionParams(
+                channels: UInt32(channels), tokens: UInt32(tokens), width: UInt32(width), stateOffset: 0,
+                saveAfter: 0),
+            extra: [(saved, 5)])
+        #expect(harness.floats(saved, count: history.count) == afterFirst)
+        #expect(harness.floats(state, count: history.count) == atEnd)
+    }
+
+    @Test
+    func `the delta rule saves its matrices after the chosen token, and still ends where it would`() throws {
+        guard let harness = HybridKernelHarness() else { return }
+        let shape = HybridReference.Delta(
+            keyHeads: 2, valueHeads: 4, keyDimension: 128, valueDimension: 20, grouped: false)
+        let inputs = deltaInputs(shape, tokens: 3, seed: 90)
+        var afterFirst = inputs.state
+        _ = HybridReference.delta(
+            shape, qk: inputs.qk, conv: inputs.conv, convStride: inputs.convStride, beta: inputs.beta,
+            alpha: inputs.alpha, timeStepBias: inputs.timeStepBias, decayRate: inputs.decayRate,
+            state: &afterFirst, tokens: 1)
+        var atEnd = inputs.state
+        _ = HybridReference.delta(
+            shape, qk: inputs.qk, conv: inputs.conv, convStride: inputs.convStride, beta: inputs.beta,
+            alpha: inputs.alpha, timeStepBias: inputs.timeStepBias, decayRate: inputs.decayRate,
+            state: &atEnd, tokens: 3)
+        let state = harness.buffer(inputs.state)
+        let saved = harness.buffer([Float](repeating: .nan, count: inputs.state.count))
+        let geometry = try LinearAttentionGeometry(
+            convolutionWidth: 4, keyHeadCount: 2, valueHeadCount: 4, keyHeadDimension: 128,
+            valueHeadDimension: 20, valueHeadOrder: .tiled)
+        try harness.run(
+            .deltaRule,
+            threadgroups: MTLSize(
+                width: (20 + DeltaParams.rowsPerThreadgroup - 1) / DeltaParams.rowsPerThreadgroup, height: 4,
+                depth: 1),
+            buffers: [
+                harness.buffer(inputs.qk), harness.buffer(inputs.conv), harness.buffer(inputs.beta),
+                harness.buffer(inputs.alpha), harness.buffer(inputs.timeStepBias),
+                harness.buffer(inputs.decayRate), state,
+                harness.buffer([Float](repeating: 0, count: 3 * 4 * 20))
+            ],
+            parameters: DeltaParams(geometry: geometry, slot: 0, tokens: 3, saveAfter: 0),
+            extra: [(saved, 9)])
+        let savedValues = harness.floats(saved, count: inputs.state.count)
+        #expect(HybridKernelHarness.worstRelativeError(savedValues, afterFirst) < Self.tolerance)
+        #expect(
+            HybridKernelHarness.worstRelativeError(
+                harness.floats(state, count: inputs.state.count), atEnd) < Self.tolerance)
     }
 }

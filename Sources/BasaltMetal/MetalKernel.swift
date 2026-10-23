@@ -223,6 +223,10 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// default, so every region compiled before keeps the kernel it was measured with; a speculative verify pass turns it on.
     @TaskLocal static var projectsTwoPositionsByGEMV = false
 
+    /// Whether a chunk's convolution and delta rule also write the state after the chunk's first token into the cache's
+    /// checkpoint, which a speculative verify pass returns to when its second token is rejected. Off by default.
+    @TaskLocal static var savesStateAfterFirstToken = false
+
     /// The two-position GEMV for `scheme`, or `nil` for a packing that has none.
     static func twoPositionGEMV(for scheme: QuantisationScheme) -> MetalKernel? {
         switch scheme {

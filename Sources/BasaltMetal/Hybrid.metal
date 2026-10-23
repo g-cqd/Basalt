@@ -10,6 +10,7 @@ struct ConvolutionParams {
     uint tokens;
     uint width;         // taps, the newest input included
     uint stateOffset;   // floats into the history plane at which this block's history starts
+    uint saveAfter;     // the token after which the history is also written to `saved`; none when past the chunk
 };
 
 struct L2NormParams {
@@ -32,6 +33,7 @@ struct DeltaParams {
     uint grouped;       // value head h reads key head h / ratio, not h % keyHeads
     uint stateOffset;   // floats into the delta plane at which this block's matrices start
     uint valueStride;   // floats between one token's row and the next in the convolution output
+    uint saveAfter;     // the token after which the matrices are also written to `saved`; none when past the chunk
 };
 
 struct SplitParams {
@@ -59,6 +61,7 @@ kernel void conv1d_silu(
     device float *history [[buffer(2)]],
     device float *out [[buffer(3)]],
     constant ConvolutionParams &p [[buffer(4)]],
+    device float *saved [[buffer(5)]],
     uint gid [[thread_position_in_grid]]) {
     if (gid >= p.channels) { return; }
     const uint channel = gid;
@@ -84,6 +87,10 @@ kernel void conv1d_silu(
         for (uint k = 0; k + 1 < CONV_MAX_TAPS; ++k) {
             if (k + 1 < older) { window[k] = window[k + 1]; }
             if (k + 1 == older) { window[k] = input; }
+        }
+        // The history as it stands after this token, for a speculative verify pass to return to.
+        if (t == p.saveAfter) {
+            for (uint k = 0; k < older; ++k) { saved[p.stateOffset + k * p.channels + channel] = window[k]; }
         }
     }
     for (uint k = 0; k < older; ++k) {
@@ -139,6 +146,7 @@ kernel void delta_rule(
     device float *state [[buffer(6)]],
     device float *out [[buffer(7)]],
     constant DeltaParams &p [[buffer(8)]],
+    device float *saved [[buffer(9)]],
     uint2 group [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
@@ -232,6 +240,18 @@ kernel void delta_rule(
                     const float read = simd_sum(partial[r]);
                     if (lane == 0) {
                         slab[i * DELTA_GROUP_ROWS + sg * DELTA_SIMDGROUP_ROWS + r] = read;
+                    }
+                }
+                // The matrices as they stand after this token, for a speculative verify pass to return to.
+                if (first + i == p.saveAfter) {
+                    for (uint r = 0; r < DELTA_SIMDGROUP_ROWS; ++r) {
+                        const uint row = rowBase + sg * DELTA_SIMDGROUP_ROWS + r;
+                        device float4 *copy = (device float4 *)(saved + p.stateOffset
+                            + ((ulong)head * p.valueHeadDimension + row) * keyDimension);
+                        for (uint m = 0; m < DELTA_MAX_VECTORS; ++m) {
+                            const uint index = lane + 32 * m;
+                            if (live[r] && index < vectors) { copy[index] = s[r][m]; }
+                        }
                     }
                 }
             }

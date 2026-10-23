@@ -196,6 +196,10 @@ extension MetalCompiledGraph {
                     case .recurrentConvolution:
                         if let history = residency.convolution { found.append(history) }
                     case .recurrentDelta: if let matrices = residency.delta { found.append(matrices) }
+                    case .checkpointConvolution:
+                        if let history = residency.savedConvolution { found.append(history) }
+                    case .checkpointDelta:
+                        if let matrices = residency.savedDelta { found.append(matrices) }
                 }
             }
         }

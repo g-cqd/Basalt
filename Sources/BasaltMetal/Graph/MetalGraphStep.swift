@@ -17,6 +17,9 @@ struct MetalGraphStep: Sendable {
         /// Every linear-attention block's convolution history, and every block's delta-rule matrices: two device buffers the cache owns, which a block addresses by an element offset in its payload, not by a binding of its own.
         case recurrentConvolution
         case recurrentDelta
+        /// The cache's checkpoint planes, which a speculative verify pass writes the state after its first token into.
+        case checkpointConvolution
+        case checkpointDelta
     }
 
     struct Binding: Sendable, Hashable {

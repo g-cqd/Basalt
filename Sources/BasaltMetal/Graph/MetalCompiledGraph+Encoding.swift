@@ -1,6 +1,7 @@
 import BasaltCore
 import Foundation
 import Metal
+import Synchronization
 
 /// The per-step encoding, and the two copies at the region's boundary.
 extension MetalCompiledGraph {
@@ -10,6 +11,8 @@ extension MetalCompiledGraph {
         let values: (any MTLBuffer)?
         let convolution: (any MTLBuffer)?
         let delta: (any MTLBuffer)?
+        let savedConvolution: (any MTLBuffer)?
+        let savedDelta: (any MTLBuffer)?
         let element: TensorDataType
         let capacity: UInt32
 
@@ -18,6 +21,9 @@ extension MetalCompiledGraph {
             values = cache?.planes.values
             convolution = cache?.recurrentPlanes?.convolution
             delta = cache?.recurrentPlanes?.delta
+            let saved = cache?.recurrentCheckpoint.withLock { ($0.convolution, $0.delta) }
+            savedConvolution = saved?.0
+            savedDelta = saved?.1
             element = cache?.elementType ?? .float32
             capacity = UInt32(cache?.shape.capacity ?? 0)
         }
@@ -43,6 +49,8 @@ extension MetalCompiledGraph {
                 case .values: buffer = residency.values
                 case .convolution: buffer = residency.convolution
                 case .delta: buffer = residency.delta
+                case .savedConvolution: buffer = residency.savedConvolution
+                case .savedDelta: buffer = residency.savedDelta
             }
             guard let buffer else { continue }
             encoder.setBuffer(buffer, offset: 0, index: binding.index)

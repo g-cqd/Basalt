@@ -17,6 +17,9 @@ struct MetalGraphBuilder {
     /// Whether a projection over a chunk reads a packing's own blocks when it has a kernel that can (see `PackedGEMM.metal`).
     var readsPackedWeights = false
 
+    /// Whether some recurrent step of this region writes the state after the chunk's first token into the cache's checkpoint.
+    var savesCheckpoint = false
+
     var buffers: [MetalBufferBox] = []
     var steps: [MetalGraphStep] = []
     var slots: [String: Int] = [:]
@@ -188,7 +191,7 @@ struct MetalGraphBuilder {
             inputs: inputs, outputs: outputs,
             attentionLayers: attentionLayers, cacheRequirement: combinedRequirement(),
             residentByteCount: residentByteCount, activationByteCount: activationByteCount,
-            groups: groups, emissionOrder: order)
+            groups: groups, emissionOrder: order, savesCheckpoint: savesCheckpoint)
     }
 
     /// The attention node's requirement and the recurrent one, as one: either alone, or both when a hybrid region has both kinds of block.

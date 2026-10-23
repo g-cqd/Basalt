@@ -15,7 +15,9 @@ import Testing
 struct MetalHybridSpeculationTests {
     /// `stopAt`: the latest index at or before it in the plain run's continuation whose token appears there first, so that
     /// the stop lands deep in a run, inside whatever round speculation happens to be in.
-    private func run(_ name: String, tokens: Int, stopAt: Int? = nil) async throws {
+    private func run(
+        _ name: String, tokens: Int, stopAt: Int? = nil, verifySaves: Bool = false
+    ) async throws {
         let url = MetalFixtures.models.appendingPathComponent(name)
         try MetalFixtures.requireCheckpoint(url)
         guard let backend = MetalFixtures.backend() else { return }
@@ -30,7 +32,9 @@ struct MetalHybridSpeculationTests {
         let decoding = await model.preparingDecode(over: probe, chaining: 1)
         // The verify pass reads each weight once for both positions; the prompt's own chunk keeps the tiled GEMM.
         let verifying = await MetalKernel.$projectsTwoPositionsByGEMV.withValue(true) {
-            await decoding.model.preparingPrefill(widths: [2], over: probe)
+            await MetalKernel.$savesStateAfterFirstToken.withValue(verifySaves) {
+                await decoding.model.preparingPrefill(widths: [2], over: probe)
+            }
         }
         let prepared = await verifying.model.preparingPrefill(widths: [prompt.count], over: probe)
         #expect(verifying.declined.isEmpty && prepared.declined.isEmpty, "\(verifying.declined) \(prepared.declined)")
@@ -71,6 +75,10 @@ struct MetalHybridSpeculationTests {
             headCache: headCache)
         #expect(outcome.tokens == plain, "\(name): speculation changed the greedy text")
         #expect(outcome.accepted > 0, "\(name): the head had nothing accepted")
+        let rejected = outcome.proposed - outcome.accepted
+        #expect(
+            outcome.restoredWithoutReplay == (verifySaves ? rejected : 0),
+            "\(outcome.restoredWithoutReplay) of \(rejected) rejections restored without a replay")
         print(
             "SPECULATE \(name): \(outcome.accepted) of \(outcome.proposed) accepted over \(outcome.tokens.count) tokens"
         )
@@ -86,11 +94,19 @@ struct MetalHybridSpeculationTests {
         try await run("Qwen3.5-0.8B-Q8_0.gguf", tokens: 64, stopAt: 21)
     }
 
+    /// The verify pass writes the state after its first token into the checkpoint as it runs, so a rejection restores it
+    /// with nothing replayed and no round copies the state beforehand.
+    @Test
+    func `a verify pass that saves its own checkpoint gives the same tokens with no replay`() async throws {
+        try await run("Qwen3.5-0.8B-Q8_0.gguf", tokens: 64, verifySaves: true)
+        try await run("Qwen3.5-0.8B-Q8_0.gguf", tokens: 64, stopAt: 21, verifySaves: true)
+    }
+
     /// The 9B's verify pass is a packed-weight GEMM chunk (its unpacked weights would not fit), so this also holds that
     /// path to greedy decoding. Read through the `/tmp/basalt-models` link `bench.py`'s default set asks for.
     @Test
     func `the 9B speculates to greedy decoding's tokens too`() async throws {
-        try await run("Ornith-1.5-9B-Q4_K_M.gguf", tokens: 32)
+        try await run("Ornith-1.5-9B-Q4_K_M.gguf", tokens: 32, verifySaves: true)
     }
 
     @Test

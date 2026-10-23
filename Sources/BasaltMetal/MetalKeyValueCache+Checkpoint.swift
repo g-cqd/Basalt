@@ -33,26 +33,64 @@ extension MetalKeyValueCache {
         }
         // Brings the device copy current (an upload, if the host path wrote last); the copy below reads it.
         try claimRecurrentStateForDevice()
-        let failure: EngineError? = recurrentCheckpoint.withLock { checkpoint in
+        let (convolution, delta) = try checkpointBuffers()
+        recurrentCheckpoint.withLock { checkpoint in
+            unsafe memcpy(convolution.contents(), planes.convolution.contents(), planes.convolution.length)
+            unsafe memcpy(delta.contents(), planes.delta.contents(), planes.delta.length)
+            checkpoint.saved = RecurrentCheckpoint.Saved(
+                consumed: store.consumedTokenCount, lengths: lengths, evicted: evicted)
+        }
+    }
+
+    /// The checkpoint's two planes, allocated on first use.
+    func checkpointBuffers() throws(EngineError) -> (convolution: any MTLBuffer, delta: any MTLBuffer) {
+        guard let planes = recurrentPlanes else {
+            throw EngineError.unsupportedArchitecture(
+                feature: "a recurrent checkpoint", detail: "this cache holds no recurrent state")
+        }
+        let buffers = recurrentCheckpoint.withLock { checkpoint in
             if checkpoint.convolution == nil || checkpoint.delta == nil {
                 checkpoint.convolution = planes.convolution.device.makeBuffer(
                     length: planes.convolution.length, options: .storageModeShared)
                 checkpoint.delta = planes.delta.device.makeBuffer(
                     length: planes.delta.length, options: .storageModeShared)
             }
-            guard let convolution = checkpoint.convolution, let delta = checkpoint.delta else {
-                return EngineError.allocationTooLarge(
-                    requested: planes.convolution.length + planes.delta.length,
-                    limit: planes.convolution.device.maxBufferLength)
-            }
-            unsafe memcpy(convolution.contents(), planes.convolution.contents(), planes.convolution.length)
-            unsafe memcpy(delta.contents(), planes.delta.contents(), planes.delta.length)
-            checkpoint.saved = RecurrentCheckpoint.Saved(
-                consumed: store.consumedTokenCount, lengths: lengths, evicted: evicted)
-            return nil
+            return checkpoint.convolution.flatMap { convolution in checkpoint.delta.map { (convolution, $0) } }
         }
-        if let failure { throw failure }
+        guard let buffers else {
+            throw EngineError.allocationTooLarge(
+                requested: planes.convolution.length + planes.delta.length,
+                limit: planes.convolution.device.maxBufferLength)
+        }
+        return buffers
     }
+
+    /// What the cache holds before a region that saves the state after its first token runs.
+    func checkpointBaseline() -> RecurrentCheckpoint.Saved {
+        let layers = 0 ..< shape.layerCount
+        return RecurrentCheckpoint.Saved(
+            consumed: recurrentStore?.consumedTokenCount ?? 0, lengths: layers.map { length(ofLayer: $0) },
+            evicted: layers.map { evictedCount(ofLayer: $0) })
+    }
+
+    /// Records that a region wrote the state after its first token into the checkpoint: one token past `baseline`, every
+    /// layer it appended to one position longer. A region that evicted holds no checkpoint, since a restore could not
+    /// bring the evicted position back.
+    func noteCheckpointAfterFirstToken(from baseline: RecurrentCheckpoint.Saved, layers: Set<Int>) {
+        let evicted = (0 ..< shape.layerCount).map { evictedCount(ofLayer: $0) }
+        let saved =
+            evicted == baseline.evicted
+            ? RecurrentCheckpoint.Saved(
+                consumed: baseline.consumed + 1,
+                lengths: baseline.lengths.enumerated().map { layers.contains($0.offset) ? $0.element + 1 : $0.element },
+                evicted: evicted)
+            : nil
+        recurrentCheckpoint.withLock { $0.saved = saved }
+    }
+
+    public var checkpointPosition: Int? { recurrentCheckpoint.withLock { $0.saved?.consumed } }
+
+    public var statePosition: Int { recurrentStore?.consumedTokenCount ?? 0 }
 
     public func restoreCheckpoint() throws(EngineError) {
         try requireRecurrentStateIntact()
