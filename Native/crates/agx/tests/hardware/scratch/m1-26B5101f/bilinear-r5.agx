@@ -1,0 +1,14 @@
+// 58-byte body; r5 holds the live sum while r0 is overwritten with the product.
+// xy_a_v3 explicitly declares eight general-register words; r1 stays protected.
+// y := fma(a, x*y, x+y), with separate float32 sum/product and a final fused operation.
+.abi xy_a_v3
+grid_x r1
+load_f32 r0, x, r1
+load_f32 r2, y, r1
+wait_loads
+fadd32.long r5, r0, r2
+fadd32.long r5, r5.discard, 1.5
+fmul32.long r0, r0.discard, r2.discard
+fmadd32.long r0, u6, r0.discard, r5.discard
+store_f32 y, r1, r0
+stop

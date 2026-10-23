@@ -11,13 +11,15 @@ pub const BODY_BYTES: usize = 46;
 /// Bounded executable-body limit for the variable-size profile; resources remain unchanged.
 pub const MAX_BODY_BYTES: usize = 512;
 
-/// Code-size policy. Both profiles share the same explicitly validated register/buffer ABI.
+/// Focused code/resource policy. Pointer bindings stay fixed; scratch capacity is explicit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
     /// Legacy fixed-size, equal-length code splice.
     Fixed,
     /// Variable-size body for the pinned-envelope emitter, not arbitrary metadata.
     Sized,
+    /// Sized body with r3...r7 scratch and an eight-word resource declaration.
+    Scratch,
 }
 
 impl Profile {
@@ -27,6 +29,7 @@ impl Profile {
         match self {
             Self::Fixed => "xy_a_v1",
             Self::Sized => "xy_a_v2",
+            Self::Scratch => "xy_a_v3",
         }
     }
 }
@@ -62,10 +65,11 @@ impl Kernel {
         Self::with_profile(Profile::Fixed, instructions)
     }
 
-    /// Validate a complete body under an explicit code-size policy, without changing its resource ABI.
+    /// Validate a complete body under an explicit code/resource policy with fixed pointer bindings.
     ///
     /// # Errors
-    /// The same resource/liveness errors as `new`; sized bodies are limited to 512 bytes/64 instructions.
+    /// The same liveness errors as `new`; sized bodies have 512-byte/64-instruction caps. Only Scratch
+    /// permits r3...r7, with a matching eight-word resource declaration.
     pub fn with_profile(profile: Profile, instructions: &[Instruction]) -> Result<Self, Error> {
         if instructions.len() > 64 {
             return Err(error("too many instructions for the focused kernel profile"));
@@ -80,7 +84,7 @@ impl Kernel {
                     bytes.extend(io.encode()?.to_bytes());
                 }
                 Instruction::Arithmetic(arithmetic) => {
-                    state.arithmetic(arithmetic)?;
+                    state.arithmetic(arithmetic, profile)?;
                     bytes.extend(arithmetic.encode()?.to_bytes());
                 }
             }
@@ -94,7 +98,13 @@ impl Kernel {
         Ok(Self { bytes, profile })
     }
 
-    /// The code-size policy selected by the source ABI declaration.
+    /// General-register words declared by this profile, including the protected index word.
+    #[must_use]
+    pub fn register_word_budget(&self) -> u32 {
+        if self.profile == Profile::Scratch { 8 } else { 4 }
+    }
+
+    /// The code/resource policy selected by the source ABI declaration.
     #[must_use]
     pub fn profile(&self) -> Profile {
         self.profile
@@ -114,7 +124,9 @@ impl Kernel {
     /// operates on an extracted code section, not metadata or a general Metal archive.
     pub fn replace_entry(&self, code: &[u8], control: &Self) -> Result<Vec<u8>, Error> {
         let end = ENTRY_OFFSET.saturating_add(BODY_BYTES);
-        if self.bytes.len() != BODY_BYTES
+        if self.register_word_budget() != 4
+            || control.register_word_budget() != 4
+            || self.bytes.len() != BODY_BYTES
             || control.bytes.len() != BODY_BYTES
             || code.len() != end
             || code.get(..ENTRY_OFFSET).is_none_or(|prefix| prefix.iter().any(|&byte| byte != 0))
@@ -163,7 +175,7 @@ enum Phase {
 struct State {
     phase: Phase,
     loads: u8,
-    live: u8,
+    live: u16,
     arithmetic_count: usize,
 }
 
@@ -197,16 +209,16 @@ impl State {
         Ok(())
     }
 
-    fn arithmetic(&mut self, instruction: &Arithmetic) -> Result<(), Error> {
+    fn arithmetic(&mut self, instruction: &Arithmetic, profile: Profile) -> Result<(), Error> {
         if self.phase != Phase::Compute {
             return Err(error("arithmetic requires the explicit completed load wait"));
         }
-        let destination = general_masks(instruction.destination.register)?.0;
-        let (mut reads, mut discarded) = (0_u8, 0_u8);
+        let destination = general_masks(instruction.destination.register, profile)?.0;
+        let (mut reads, mut discarded) = (0_u16, 0_u16);
         for source in &instruction.sources {
             let (mask, discard_scope) = match source.value {
                 Value::Literal(_) | Value::Register(Register::Uniform32(6)) => (0, 0),
-                Value::Register(register) => general_masks(register)?,
+                Value::Register(register) => general_masks(register, profile)?,
             };
             if self.live & mask != mask {
                 return Err(error("read from an uninitialized or discarded register alias"));
@@ -228,14 +240,22 @@ impl State {
     }
 }
 
-fn general_masks(register: Register) -> Result<(u8, u8), Error> {
-    match register {
-        Register::General32(0) => Ok((0b11, 0b11)),
-        Register::General32(2) => Ok((0b11_0000, 0b11_0000)),
-        Register::General16(index @ (0 | 1)) => Ok((1_u8 << index, 0b11)),
-        Register::General16(index @ (4 | 5)) => Ok((1_u8 << index, 0b11_0000)),
-        _ => Err(error(
-            "kernel arithmetic may use only r0/r2 aliases and scalar u6; r1 and address uniforms are protected",
-        )),
-    }
+fn general_masks(register: Register, profile: Profile) -> Result<(u16, u16), Error> {
+    let allowed = |word| matches!(word, 0 | 2) || (profile == Profile::Scratch && (3..=7).contains(&word));
+    let (index, full) = match register {
+        Register::General32(word) if allowed(word) => (word.saturating_mul(2), true),
+        Register::General16(index) if allowed(index / 2) => (index, false),
+        _ => {
+            return Err(error(
+                "arithmetic register is outside the declared profile; r1 and address uniforms are protected",
+            ));
+        }
+    };
+    let scope = 3_u16.checked_shl(u32::from(index & !1)).ok_or_else(|| error("register mask overflow"))?;
+    let reads = if full {
+        scope
+    } else {
+        1_u16.checked_shl(u32::from(index)).ok_or_else(|| error("register mask overflow"))?
+    };
+    Ok((reads, scope))
 }

@@ -1,0 +1,8 @@
+envelope=g13g-26B5101f
+abi=xy_a_v3; general-register words=8
+interface_library=precompiled
+source_compile_api=not_called
+Metadata otherwise remains captured; container/span fields relocated; scratch mode sets resource field 0 to 8. No general schema.
+assembler_sha256=6c71721f7ff9fe31c245acf709290d68ef9ea2c85639e283b399e6e601791826
+dumper_sha256=c0bb9253644920f0121ac707c1092ace219f715791c78d182e9960df9adff20c
+probe_sha256=8d8f40cbebe0f3473e656721cd3446dea87fb77f9879d80a5bf17c679a47d26c

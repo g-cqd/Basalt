@@ -1,0 +1,7 @@
+0040 get_sr           r1, sr80 (thread_position_in_grid.x)
+0044 device_load      0, i32, x, r0, u0_u1, r1, unsigned
+004c device_load      0, i32, x, r2, u2_u3, r1, unsigned
+0054 wait             0
+0056 fmadd32          r0, u6, r0.discard, r2.discard
+005e device_store     0, i32, x, r0, u2_u3, r1, unsigned, 0
+0066 stop

@@ -1,0 +1,16 @@
+0040 get_sr           r1.cache, sr80 (thread_position_in_grid.x)
+0044 iadd             r3, r1.cache, u7l, lsl 4
+004c iadd             r2, r1.cache, u7h, lsl 4
+0054 iadd             r0, r1, u8l, lsl 4
+005c device_load      0, i32, x, r5, u2_u3, r1, unsigned
+0064 device_load      0, i32, x, r3, u0_u1, r3, unsigned
+006c device_load      0, i32, x, r2, u0_u1, r2, unsigned
+0074 device_load      0, i32, x, r4, u0_u1, r1, unsigned
+007c device_load      0, i32, x, r0, u0_u1, r0, unsigned
+0084 wait             0
+0086 fmadd32          r4.cache, u6, r4.discard, r5.discard
+008e fmadd32          r3.cache, u6, r3.discard, r4.discard
+0096 fmadd32          r2.cache, u6, r2.discard, r3.discard
+009e fmadd32          r0, u6, r0.discard, r2.discard
+00a6 device_store     0, i32, x, r0, u2_u3, r1, unsigned, 0
+00ae stop

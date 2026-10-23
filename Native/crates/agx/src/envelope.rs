@@ -2,7 +2,8 @@
 //!
 //! This is not a general Mach-O writer or a metadata compiler. Only the immutable captures below are
 //! accepted; every changed scalar is checked against its captured preimage. Except for the listed
-//! location/span fields, opaque metadata and hash bytes are preserved, not interpreted or recomputed. See domain/agx 0011 for the evidence scope.
+//! location/span fields and the explicit scratch register budget, opaque metadata and hash bytes are
+//! preserved, not interpreted or recomputed. See domain/agx 0011 and 0012 for the evidence scope.
 
 use crate::Error;
 use crate::bytes::Bytes;
@@ -77,8 +78,9 @@ impl Envelope {
     /// Emit a complete Metal archive with a validated, possibly larger or smaller executable body.
     ///
     /// Updates section/segment/container ranges, moved symbol-table offsets and the two observed AIR
-    /// object-span lengths. The function entry stays at 0x40; resources, symbols and opaque metadata
-    /// payloads stay identical. This relies on this exact captured layout, not a general AIR schema.
+    /// object-span lengths. The scratch profile changes the observed register-word budget from 4 to 8.
+    /// The entry stays at 0x40; symbols and all other metadata payloads stay identical. This relies on
+    /// this exact captured layout, not a general AIR schema.
     ///
     /// # Errors
     /// Refuses inconsistent shipped preimages, overflow or an incompatible allocation boundary.
@@ -88,6 +90,9 @@ impl Envelope {
         let allocation = text_length.checked_add(15).ok_or_else(overflow)? & !15;
         let delta = allocation.checked_sub(layout::OLD_ALLOCATION).ok_or_else(overflow)?;
         let mut header = original.to_vec();
+        // Observed resource-table field 0 tracks four-word-rounded general-register usage in the
+        // controlled compiler corpus. Only the explicit scratch profile changes 4 to 8 here.
+        layout::RESOURCE_FIELD0.write(&mut header, u64::from(kernel.register_word_budget()))?;
         for patch in layout::GROWTH_FIELDS {
             let value =
                 patch.expected.checked_add(u64::try_from(delta).map_err(|_| overflow())?).ok_or_else(overflow)?;

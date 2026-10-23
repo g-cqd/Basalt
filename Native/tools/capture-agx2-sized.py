@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Emit resized archives and a precompiled interface library; evaluate with guards in fresh processes.
 
-usage: capture-agx2-sized.py AGXASM AGXDUMP PROBE CAPTURED_ENVELOPE NEW_OUTPUT_DIRECTORY
+usage: capture-agx2-sized.py AGXASM AGXDUMP PROBE CAPTURED_ENVELOPE NEW_OUTPUT_DIRECTORY [scratch]
 This route loads a precompiled library and an emitted archive; it does not call makeLibrary(source:),
 addComputePipelineFunctions or serialize. Loading still uses makeBinaryArchive with a file URL;
 driver/compiler internals are not traced.
@@ -16,6 +16,8 @@ import tempfile
 
 assembler, dumper, probe = [pathlib.Path(arg).resolve() for arg in sys.argv[1:4]]
 target = sys.argv[4]
+assert sys.argv[6:] in ([], ["scratch"]), "unknown capture mode"
+scratch_mode = bool(sys.argv[6:])
 output = pathlib.Path(sys.argv[5]).resolve()
 expected = {"g13g-26B5101f": ("Apple M1", "26B5101f", "m1-26B5101f"),
             "g14s-26B5112a": ("Apple M2 Pro", "26B5112a", "m2pro-26B5112a")}
@@ -36,6 +38,8 @@ counts = [1, 3, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 4095, 4096
 variants = []
 for program in sorted(programs.glob("*.agx")):
     name = program.stem
+    if (name == "bilinear-residual") != scratch_mode:
+        continue
     shutil.copyfile(program, output / program.name)
     cases = [(n, 1.0 if name == "fma-chain-max" else 1.5) for n in counts]
     if name != "fma-chain-max":
@@ -45,16 +49,26 @@ for program in sorted(programs.glob("*.agx")):
 product = (programs / "product-chain.agx").read_text()
 start = product.index("fadd32.long")
 end = product.index("store_f32")
-for steps in (1, 3, 4, 30):
+for steps in (() if scratch_mode else (1, 3, 4, 30)):
     name = f"product-chain-{steps}"
     program = output / f"{name}.agx"
     prefix = product[:start].splitlines(keepends=True)
     prefix[0] = f"// Alignment probe: {steps} additions, {46 + 6*steps} complete body bytes.\n"
     program.write_text("".join(prefix) + "fadd32.long r0, r0.discard, 0.5\n" * steps + product[end:])
     variants.append((name, program, [(65, 1.5)]))
-control = output / "control.agx"
-shutil.copyfile(native / "kernels/agx2/complete/control/axpy.agx", control)
-variants.append(("control", control, [(65, 1.5)]))
+if scratch_mode:
+    source = (programs / "bilinear-residual.agx").read_text()
+    for register in (3,4,5,6):
+        name = f"bilinear-r{register}"
+        program = output / f"{name}.agx"
+        variant = source.replace("r7",f"r{register}").replace("// 52-byte body", "// 58-byte body")
+        variant = variant.replace("fmul32.long",f"fadd32.long r{register}, r{register}.discard, {(register-2)*0.5}\nfmul32.long")
+        program.write_text(variant)
+        variants.append((name,program,[(65,value) for value in (0.0,1.5,-1.5,3.0)]))
+else:
+    control = output / "control.agx"
+    shutil.copyfile(native / "kernels/agx2/complete/control/axpy.agx", control)
+    variants.append(("control", control, [(65, 1.5)]))
 results = []
 with tempfile.TemporaryDirectory(prefix="basalt-agx-sized-inputs-") as scratch, (output / "cases.tsv").open("x") as table:
     table.write("# id\tprogram\telements\tscale\tcompletion\n")
@@ -80,8 +94,9 @@ with tempfile.TemporaryDirectory(prefix="basalt-agx-sized-inputs-") as scratch, 
             table.write(f"{label}\t{name}\t{count}\t{scale}\t{completion}\n"); table.flush()
 (output / "images.tsv").write_text("# program\tbody_bytes\tarchive_bytes\n" + "\n".join(results) + "\n")
 (output / "platform.txt").write_text(subprocess.check_output(["sw_vers"], text=True) + cpu + "\n")
-provenance = f"envelope={target}\nabi=xy_a_v2 except legacy control\ninterface_library=precompiled\nsource_compile_api=not_called\n"
-provenance += "Metadata payloads remain captured; known container/span fields relocated. No general metadata schema.\n"
+abi = "xy_a_v3; general-register words=8" if scratch_mode else "xy_a_v2 except legacy control"
+provenance = f"envelope={target}\nabi={abi}\ninterface_library=precompiled\nsource_compile_api=not_called\n"
+provenance += "Metadata otherwise remains captured; container/span fields relocated; scratch mode sets resource field 0 to 8. No general schema.\n"
 for label, path in [("assembler", assembler), ("dumper", dumper), ("probe", probe)]:
     provenance += f"{label}_sha256={hashlib.sha256(path.read_bytes()).hexdigest()}\n"
 (output / "provenance.txt").write_text(provenance)

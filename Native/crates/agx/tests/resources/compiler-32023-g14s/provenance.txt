@@ -1,0 +1,9 @@
+OFFLINE ONLY; extended x spans; no GPU execution
+arch=applegpu_g14s
+compiler=Apple metal version 32023.921 (metalfe-32023.921.6)
+Target: air64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v27.1.266.1.pSJwbx/Metal.xctoolchain/usr/metal/current/bin
+
+reference=28dd80468d4a6c94fa4dac34ed488196f5fedc5f
+resource field role remains inferred from these controlled variants

@@ -29,6 +29,13 @@ emitter owns the necessary container/range updates over two immutable captured e
 removes caller-side MSL source compilation and add-pipeline/serialize archive generation from this path.
 Opaque metadata/hash payloads remain captured, and compiler statistics may be stale (domain/agx 0011).
 
+## Explicit scratch-resource increment
+
+The xy_a_v3 profile now owns one further resource scalar (4 to 8 general words) and permits scratch
+r3...r7 without widening v1/v2. Compiler-pressure captures support the field role; guarded M1/M2
+execution validates the bounded profile, not a general schema (domain/agx 0012). A legacy same-size
+splice cannot silently adopt the larger requirement.
+
 ## Next implementation boundary
 
 Generalize pipeline metadata from the executable body, establish which descriptors are required,

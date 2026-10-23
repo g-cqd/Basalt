@@ -26,6 +26,7 @@ pub fn assemble(source: &str) -> Result<Kernel, Error> {
     let profile = match words.next() {
         Some("xy_a_v1") => Profile::Fixed,
         Some("xy_a_v2") => Profile::Sized,
+        Some("xy_a_v3") => Profile::Scratch,
         _ => return Err(error("unsupported complete-kernel ABI")),
     };
     if words.next().is_some() {

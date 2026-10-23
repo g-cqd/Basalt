@@ -8,6 +8,8 @@ const GPU: usize = 0x13f0;
 const OBJECT: usize = GPU + 0x780;
 pub(super) const TEXT_START: usize = OBJECT + 0x2b0;
 pub(super) const OLD_ALLOCATION: usize = 112;
+// Original __GPU_METADATA payload + resource-table field 0, before any allocation shift.
+pub(super) const RESOURCE_FIELD0: Patch = Patch { offset: OBJECT + 0x320 + 0xb4, width: Width::Le32, expected: 4 };
 
 #[derive(Clone, Copy)]
 pub(super) enum Width {
@@ -89,7 +91,7 @@ mod tests {
 
     #[test]
     fn every_relocation_requires_its_captured_preimage_before_writing() {
-        for patch in GROWTH_FIELDS.iter().chain(std::iter::once(&TEXT_SIZE)) {
+        for patch in GROWTH_FIELDS.iter().chain([&TEXT_SIZE, &RESOURCE_FIELD0]) {
             let mut bytes = super::super::M2.to_vec();
             bytes[patch.offset] ^= 1;
             let before = bytes.clone();

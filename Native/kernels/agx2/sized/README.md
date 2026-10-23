@@ -25,6 +25,18 @@ and uses `failOnBinaryArchiveMiss`. This path calls neither the MSL source-compi
 add-pipeline/serialize archive-generation APIs. Driver internals have not been traced, so this is not a
 claim that no compilation happens anywhere inside the frameworks.
 
+## Explicit eight-word scratch profile
+
+`bilinear-residual.agx` uses `xy_a_v3`: the same pointer/launch contract, but an explicit eight-word
+general-register declaration and scratch r3...r7. The emitter changes one observed resource-table
+word from 4 to 8 and otherwise preserves the payload. v1/v2 do not gain these registers, and the
+legacy raw-entry splice refuses an eight-word requirement even if its body fits in 46 bytes.
+The register-budget role is inferred from a controlled compiler corpus; accepted r3...r7 execution
+is verified only on the two named builds. See domain/agx 0012 and `tests/resources/README.md`.
+
+Capture this profile separately by appending `scratch` to the command below. Distinct constants in
+its r3...r6 variants make their outputs distinguishable; r7 is exercised at all 19 boundary counts.
+
 ## Reproduction
 
 On the exact selected part/build, using a fresh output directory:

@@ -1,0 +1,29 @@
+0040 get_sr           r1.cache, sr80 (thread_position_in_grid.x)
+0044 iadd             r7, r1.cache, u7l, lsl 4
+004c iadd             r6, r1.cache, u7h, lsl 4
+0054 iadd             r5, r1.cache, u8l, lsl 4
+005c iadd             r4, r1.cache, u8h, lsl 4
+0064 iadd             r3, r1.cache, u9l, lsl 4
+006c iadd             r2, r1.cache, u9h, lsl 4
+0074 iadd             r0, r1, u10l, lsl 4
+007c device_load      0, i32, x, r9, u2_u3, r1, unsigned
+0084 device_load      0, i32, x, r7, u0_u1, r7, unsigned
+008c device_load      0, i32, x, r6, u0_u1, r6, unsigned
+0094 device_load      0, i32, x, r5, u0_u1, r5, unsigned
+009c device_load      0, i32, x, r4, u0_u1, r4, unsigned
+00a4 device_load      0, i32, x, r3, u0_u1, r3, unsigned
+00ac device_load      0, i32, x, r8, u0_u1, r1, unsigned
+00b4 device_load      0, i32, x, r2, u0_u1, r2, unsigned
+00bc device_load      1, i32, x, r0, u0_u1, r0, unsigned
+00c4 wait             0
+00c6 wait             1
+00c8 fmadd32          r8.cache, u6, r8.discard, r9.discard
+00d0 fmadd32          r7.cache, u6, r7.discard, r8.discard
+00d8 fmadd32          r6.cache, u6, r6.discard, r7.discard
+00e0 fmadd32          r5.cache, u6, r5.discard, r6.discard
+00e8 fmadd32          r4.cache, u6, r4.discard, r5.discard
+00f0 fmadd32          r3.cache, u6, r3.discard, r4.discard
+00f8 fmadd32          r2.cache, u6, r2.discard, r3.discard
+0100 fmadd32          r0, u6, r0.discard, r2.discard
+0108 device_store     0, i32, x, r0, u2_u3, r1, unsigned, 0
+0110 stop
