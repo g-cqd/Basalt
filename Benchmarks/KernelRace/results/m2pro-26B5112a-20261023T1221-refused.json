@@ -1,0 +1,167 @@
+{
+  "schema": 1,
+  "workload": {
+    "name": "scale-1.5",
+    "elements": 4096,
+    "input_domain": "normal binary16 significands divisible by four; alternating signs",
+    "oracle": "integer exact half-product; FP32 outputs also checked bit-for-bit",
+    "native_dtypes": [
+      "fp16",
+      "fp32"
+    ],
+    "scope": "dispatch/transport microbenchmark, not LLM inference"
+  },
+  "validity": "REFUSED",
+  "artifacts": {
+    "agx-target": "c661ecf97221088997d66cc4d92ac4a266700e56645461e4d6d19c0e0c300f58",
+    "compiled.metallib": "8f638aa7c7191c377a72a9902e8429e1472450db3351cc64bb276087ffa7c049",
+    "diestate": "66fb60fff1bccb80165df44e07cf5732fff5b4b2f8f617fda8f755ae5155a1df",
+    "interface.metallib": "169b07bb079fff7e924a0d701d1526523c0c1cd05b2257b2205c71f424ef970e",
+    "kernel-race": "85aee223c736f597e18ac71d6b0b5e544818c9d8fcc0edcaece1982f48c32ebe",
+    "scale-f16.metalar": "73c5472b00f15a2206588a6692fcfe0bdad6b471c83422f58a66a45438ab497a",
+    "scale-f32.metalar": "6e7025e8f50ab72ba23cd634d2de734b7196d64090efd55e80d3c4fce941ede5"
+  },
+  "setup_scope": "first-process runtime initialization, including ANE JIT; prebuilt Metal/AGX artifact creation and uncontrolled disk caches are not cold-compile comparisons",
+  "native_copy_scope": "preallocated native-wire-format copies plus execution; no cross-dtype conversion, allocation or verification costs",
+  "workers": [
+    {
+      "batch_supported": false,
+      "native_buffer_bytes": 16384,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "cpu-f16",
+      "setup_ns": 33208,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp16",
+      "spawn_to_ready_ns": 8486166
+    },
+    {
+      "batch_supported": false,
+      "native_buffer_bytes": 32768,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "cpu-f32",
+      "setup_ns": 34125,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp32",
+      "spawn_to_ready_ns": 6713917
+    },
+    {
+      "batch_supported": false,
+      "native_buffer_bytes": 32768,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "vdsp-f32",
+      "setup_ns": 32833,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp32",
+      "spawn_to_ready_ns": 6287792
+    },
+    {
+      "batch_supported": true,
+      "native_buffer_bytes": 33792,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "metal-f32",
+      "setup_ns": 46319250,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp32",
+      "spawn_to_ready_ns": 51015250
+    },
+    {
+      "batch_supported": true,
+      "native_buffer_bytes": 33792,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "metal-f32x4",
+      "setup_ns": 44425875,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp32",
+      "spawn_to_ready_ns": 49912458
+    },
+    {
+      "batch_supported": true,
+      "native_buffer_bytes": 17408,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "metal-f16",
+      "setup_ns": 44071917,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp16",
+      "spawn_to_ready_ns": 49159958
+    },
+    {
+      "batch_supported": true,
+      "native_buffer_bytes": 17408,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "metal-f16x2",
+      "setup_ns": 43377333,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp16",
+      "spawn_to_ready_ns": 49006750
+    },
+    {
+      "batch_supported": true,
+      "native_buffer_bytes": 33792,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "agx-f32",
+      "setup_ns": 48936042,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp32",
+      "spawn_to_ready_ns": 54501334
+    },
+    {
+      "batch_supported": true,
+      "native_buffer_bytes": 17408,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "agx-f16x2",
+      "setup_ns": 45005125,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp16",
+      "spawn_to_ready_ns": 50804583
+    },
+    {
+      "batch_supported": false,
+      "native_buffer_bytes": null,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "ane-jit-f16",
+      "setup_ns": 49360541,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp16",
+      "spawn_to_ready_ns": 55235208
+    }
+  ],
+  "results": [],
+  "fastest_observed": {},
+  "net_energy": null,
+  "energy_reason": "No stable idle subtraction; optional raw counters are diagnostic, never net energy or a ranking",
+  "harness_sha256": "043bdd0e0ef611116863cec9fa13dd5599baed5c5b099304bb20b0b960c0f443",
+  "meter_enabled": false,
+  "load_before": [
+    2.02734375,
+    2.4384765625,
+    3.2421875
+  ],
+  "recorded_at": "2026-10-23T12:19:39.336091+02:00",
+  "preflight": {
+    "thermal_state": "nominal",
+    "low_power_mode": false,
+    "power_source": "ac",
+    "cpu_speed_limit": "not_recorded",
+    "load_1": 2.027,
+    "load_5": 2.438,
+    "load_15": 3.242,
+    "probe_ns": 16454417,
+    "probe_iterations": 8000000,
+    "probe_reference_ns": 16170583,
+    "probe_ratio": 1.0176,
+    "active_processors": 10,
+    "physical_memory": 17179869184
+  },
+  "failure": "1-minute load average is 3.09, needs to be under 2.5. Earlier Basalt numbers were taken at 3.5-5.5 and are upper bounds because of it.",
+  "invalid_diagnostic_samples": []
+}

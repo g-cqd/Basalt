@@ -36,6 +36,15 @@ r3...r7 without widening v1/v2. Compiler-pressure captures support the field rol
 execution validates the bounded profile, not a general schema (domain/agx 0012). A legacy same-size
 splice cannot silently adopt the larger requirement.
 
+## Racing the routes
+
+Benchmarks/KernelRace runs one exact kernel through CPU, vDSP, compiled Metal, direct AGX2 and the
+ordinary ANE JIT, correctness-gated and interleaved under bench.py's gates. First valid result (M1
+26B5101f, one 16 KiB scale): the CPU wins, batching is the GPU's ~23x lever, AGX ties compiled Metal
+while still loading the bootstrap ABI's unused y, the ANE costs ~180 us per resident call. Next:
+an ABI without the unused load, size sweeps for crossover points, bandwidth- and compute-bound
+kernels, ANE at matmul/convolution shapes, net energy, and a valid M2 Pro run.
+
 ## Next implementation boundary
 
 Generalize pipeline metadata from the executable body, establish which descriptors are required,

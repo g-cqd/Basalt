@@ -1,0 +1,10 @@
+// 1.5*x. fp16 mode packs two exact-domain halves per raw 32-bit I/O word.
+// The bootstrap ABI retains an unused y load and unused scalar binding; report this overhead.
+.abi xy_a_v2
+grid_x r1
+load_f32 r0, x, r1
+load_f32 r2, y, r1
+wait_loads
+fmul32.long r0, r0, 1.5
+store_f32 y, r1, r0
+stop

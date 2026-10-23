@@ -1,0 +1,1530 @@
+{
+  "schema": 1,
+  "workload": {
+    "name": "scale-1.5",
+    "elements": 4096,
+    "input_domain": "normal binary16 significands divisible by four; alternating signs",
+    "oracle": "integer exact half-product; FP32 outputs also checked bit-for-bit",
+    "native_dtypes": [
+      "fp16",
+      "fp32"
+    ],
+    "scope": "dispatch/transport microbenchmark, not LLM inference"
+  },
+  "validity": "VALID-scoped-microbenchmark",
+  "artifacts": {
+    "agx-target": "d3d7277dfb3dc19a2dcbf833949d1f662a6c78f0c831af5eb5774264083ca8b3",
+    "compiled.metallib": "8f638aa7c7191c377a72a9902e8429e1472450db3351cc64bb276087ffa7c049",
+    "diestate": "66fb60fff1bccb80165df44e07cf5732fff5b4b2f8f617fda8f755ae5155a1df",
+    "interface.metallib": "0426c2be19e39d5547edb2be4d67f218305e8d4066134f8a4f31233ce8146ec0",
+    "kernel-race": "85aee223c736f597e18ac71d6b0b5e544818c9d8fcc0edcaece1982f48c32ebe",
+    "scale-f16.metalar": "9dd14ad0695c0ce3dab5198dec3891fe31efc4e7b655154480dcbdd99a294c5a",
+    "scale-f32.metalar": "3cc27be6741e6dec92fdbfff05ae3328251ea929ae419b08520ef3a9c60bdc3e"
+  },
+  "setup_scope": "first-process runtime initialization, including ANE JIT; prebuilt Metal/AGX artifact creation and uncontrolled disk caches are not cold-compile comparisons",
+  "native_copy_scope": "preallocated native-wire-format copies plus execution; no cross-dtype conversion, allocation or verification costs",
+  "workers": [
+    {
+      "batch_supported": false,
+      "native_buffer_bytes": 16384,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "cpu-f16",
+      "setup_ns": 36791,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp16",
+      "spawn_to_ready_ns": 8009375
+    },
+    {
+      "batch_supported": false,
+      "native_buffer_bytes": 32768,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "cpu-f32",
+      "setup_ns": 39250,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp32",
+      "spawn_to_ready_ns": 7465333
+    },
+    {
+      "batch_supported": false,
+      "native_buffer_bytes": 32768,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "vdsp-f32",
+      "setup_ns": 35958,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp32",
+      "spawn_to_ready_ns": 7212125
+    },
+    {
+      "batch_supported": true,
+      "native_buffer_bytes": 33792,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "metal-f32",
+      "setup_ns": 22572084,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp32",
+      "spawn_to_ready_ns": 27343542
+    },
+    {
+      "batch_supported": true,
+      "native_buffer_bytes": 33792,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "metal-f32x4",
+      "setup_ns": 22931250,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp32",
+      "spawn_to_ready_ns": 28126250
+    },
+    {
+      "batch_supported": true,
+      "native_buffer_bytes": 17408,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "metal-f16",
+      "setup_ns": 22811709,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp16",
+      "spawn_to_ready_ns": 27940791
+    },
+    {
+      "batch_supported": true,
+      "native_buffer_bytes": 17408,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "metal-f16x2",
+      "setup_ns": 23232917,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp16",
+      "spawn_to_ready_ns": 28467541
+    },
+    {
+      "batch_supported": true,
+      "native_buffer_bytes": 33792,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "agx-f32",
+      "setup_ns": 22554833,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp32",
+      "spawn_to_ready_ns": 27759125
+    },
+    {
+      "batch_supported": true,
+      "native_buffer_bytes": 17408,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "agx-f16x2",
+      "setup_ns": 22349750,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp16",
+      "spawn_to_ready_ns": 27480750
+    },
+    {
+      "batch_supported": false,
+      "native_buffer_bytes": null,
+      "oracle_expected_fnv64": 13269306930277217637,
+      "route": "ane-jit-f16",
+      "setup_ns": 49925000,
+      "status": "ready",
+      "thermal_state": 0,
+      "wire_dtype": "fp16",
+      "spawn_to_ready_ns": 55155458
+    }
+  ],
+  "results": [
+    {
+      "route": "cpu-f16",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 16384,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        292,
+        291,
+        292,
+        167,
+        167,
+        167,
+        208,
+        167,
+        250,
+        167,
+        375
+      ],
+      "host_ns_per_eval": {
+        "median": 208.0,
+        "iqr": 124.5,
+        "p95": 375.0,
+        "min": 167.0,
+        "max": 375.0
+      },
+      "gpu_ns_per_eval": null,
+      "raw_energy": null
+    },
+    {
+      "route": "cpu-f16",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 16384,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-serial32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        3291,
+        3458,
+        5208,
+        3292,
+        4000,
+        3709,
+        3916,
+        3959,
+        3916,
+        3500,
+        3875
+      ],
+      "host_ns_per_eval": {
+        "median": 121.09375,
+        "iqr": 14.328125,
+        "p95": 162.75,
+        "min": 102.84375,
+        "max": 162.75
+      },
+      "gpu_ns_per_eval": null,
+      "raw_energy": null
+    },
+    {
+      "route": "cpu-f16",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 16384,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "native-copy-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        458,
+        583,
+        750,
+        792,
+        500,
+        541,
+        500,
+        875,
+        500,
+        584,
+        500
+      ],
+      "host_ns_per_eval": {
+        "median": 541.0,
+        "iqr": 167.0,
+        "p95": 875.0,
+        "min": 458.0,
+        "max": 875.0
+      },
+      "gpu_ns_per_eval": null,
+      "raw_energy": null
+    },
+    {
+      "route": "cpu-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 32768,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        417,
+        333,
+        375,
+        333,
+        584,
+        375,
+        459,
+        375,
+        500,
+        375,
+        417
+      ],
+      "host_ns_per_eval": {
+        "median": 375.0,
+        "iqr": 63.0,
+        "p95": 584.0,
+        "min": 333.0,
+        "max": 584.0
+      },
+      "gpu_ns_per_eval": null,
+      "raw_energy": null
+    },
+    {
+      "route": "cpu-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 32768,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-serial32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        6792,
+        6458,
+        6833,
+        6625,
+        7875,
+        7833,
+        12959,
+        7208,
+        8750,
+        6708,
+        12792
+      ],
+      "host_ns_per_eval": {
+        "median": 225.25,
+        "iqr": 48.828125,
+        "p95": 404.96875,
+        "min": 201.8125,
+        "max": 404.96875
+      },
+      "gpu_ns_per_eval": null,
+      "raw_energy": null
+    },
+    {
+      "route": "cpu-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 32768,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "native-copy-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        1000,
+        1000,
+        1000,
+        1292,
+        958,
+        958,
+        1542,
+        1083,
+        1000,
+        1666,
+        1417
+      ],
+      "host_ns_per_eval": {
+        "median": 1000.0,
+        "iqr": 354.5,
+        "p95": 1666.0,
+        "min": 958.0,
+        "max": 1666.0
+      },
+      "gpu_ns_per_eval": null,
+      "raw_energy": null
+    },
+    {
+      "route": "vdsp-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 32768,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        1125,
+        416,
+        1208,
+        416,
+        1417,
+        416,
+        1833,
+        1542,
+        792,
+        416,
+        1458
+      ],
+      "host_ns_per_eval": {
+        "median": 1125.0,
+        "iqr": 1021.5,
+        "p95": 1833.0,
+        "min": 416.0,
+        "max": 1833.0
+      },
+      "gpu_ns_per_eval": null,
+      "raw_energy": null
+    },
+    {
+      "route": "vdsp-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 32768,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-serial32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        7333,
+        7000,
+        7208,
+        6875,
+        7375,
+        6917,
+        7000,
+        6917,
+        8958,
+        6916,
+        7750
+      ],
+      "host_ns_per_eval": {
+        "median": 218.75,
+        "iqr": 13.65625,
+        "p95": 279.9375,
+        "min": 214.84375,
+        "max": 279.9375
+      },
+      "gpu_ns_per_eval": null,
+      "raw_energy": null
+    },
+    {
+      "route": "vdsp-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 32768,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "native-copy-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        875,
+        2792,
+        916,
+        2542,
+        959,
+        2042,
+        875,
+        5541,
+        2125,
+        2208,
+        1084
+      ],
+      "host_ns_per_eval": {
+        "median": 2042.0,
+        "iqr": 1437.5,
+        "p95": 5541.0,
+        "min": 875.0,
+        "max": 5541.0
+      },
+      "gpu_ns_per_eval": null,
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 33792,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        761167,
+        245667,
+        702458,
+        256875,
+        743458,
+        254375,
+        753875,
+        253292,
+        796667,
+        249458,
+        512625
+      ],
+      "host_ns_per_eval": {
+        "median": 512625.0,
+        "iqr": 494833.0,
+        "p95": 796667.0,
+        "min": 245667.0,
+        "max": 796667.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 6458.329153247178,
+        "iqr": 708.3290256559849,
+        "p95": 18666.672986000776,
+        "min": 5083.333235234022,
+        "max": 18666.672986000776
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 33792,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-serial32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        7885291,
+        7780500,
+        7957042,
+        7729250,
+        7713042,
+        7770167,
+        7729541,
+        7816250,
+        7834708,
+        8034291,
+        8514917
+      ],
+      "host_ns_per_eval": {
+        "median": 244257.8125,
+        "iqr": 5353.515625,
+        "p95": 266091.15625,
+        "min": 241032.5625,
+        "max": 266091.15625
+      },
+      "gpu_ns_per_eval": {
+        "median": 5738.283107348252,
+        "iqr": 167.31792129576206,
+        "p95": 6026.039955031592,
+        "min": 5490.884632308735,
+        "max": 6026.039955031592
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 33792,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-batch32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        373667,
+        326250,
+        312167,
+        364917,
+        344500,
+        344541,
+        287959,
+        345875,
+        361333,
+        355417,
+        338958
+      ],
+      "host_ns_per_eval": {
+        "median": 10766.90625,
+        "iqr": 805.34375,
+        "p95": 11677.09375,
+        "min": 8998.71875,
+        "max": 11677.09375
+      },
+      "gpu_ns_per_eval": {
+        "median": 2152.3433133552317,
+        "iqr": 39.06211532012094,
+        "p95": 2269.5312509313226,
+        "min": 2080.7287910429295,
+        "max": 2269.5312509313226
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 33792,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "native-copy-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        226000,
+        261167,
+        215416,
+        251625,
+        239625,
+        260666,
+        193208,
+        261666,
+        302625,
+        271541,
+        238167
+      ],
+      "host_ns_per_eval": {
+        "median": 251625.0,
+        "iqr": 29333.0,
+        "p95": 302625.0,
+        "min": 193208.0,
+        "max": 302625.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 6583.330105058849,
+        "iqr": 708.3290256559849,
+        "p95": 7124.996045604348,
+        "min": 4999.994416721165,
+        "max": 7124.996045604348
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f32x4",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 33792,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        271583,
+        251708,
+        221375,
+        231625,
+        256708,
+        233541,
+        234500,
+        251208,
+        255208,
+        269709,
+        242125
+      ],
+      "host_ns_per_eval": {
+        "median": 251208.0,
+        "iqr": 21937.5,
+        "p95": 271583.0,
+        "min": 221375.0,
+        "max": 271583.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 6374.990334734321,
+        "iqr": 1250.0022421590984,
+        "p95": 7000.009645707905,
+        "min": 4916.655598208308,
+        "max": 7000.009645707905
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f32x4",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 33792,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-serial32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        7804375,
+        7928667,
+        7645375,
+        7776834,
+        7712000,
+        7930958,
+        7560792,
+        8021083,
+        7738750,
+        7853084,
+        7678583
+      ],
+      "host_ns_per_eval": {
+        "median": 243026.0625,
+        "iqr": 6112.0,
+        "p95": 250658.84375,
+        "min": 236274.75,
+        "max": 250658.84375
+      },
+      "gpu_ns_per_eval": {
+        "median": 5696.6141528391745,
+        "iqr": 108.07139005919453,
+        "p95": 5934.896762482822,
+        "min": 5627.6026043633465,
+        "max": 5934.896762482822
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f32x4",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 33792,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-batch32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        350250,
+        362584,
+        295916,
+        312167,
+        352084,
+        352500,
+        329417,
+        380417,
+        377500,
+        371500,
+        335792
+      ],
+      "host_ns_per_eval": {
+        "median": 11002.625,
+        "iqr": 1076.171875,
+        "p95": 11888.03125,
+        "min": 9247.375,
+        "max": 11888.03125
+      },
+      "gpu_ns_per_eval": {
+        "median": 2147.135091945529,
+        "iqr": 31.25001057924237,
+        "p95": 2234.37473323429,
+        "min": 2115.885308739962,
+        "max": 2234.37473323429
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f32x4",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 33792,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "native-copy-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        246500,
+        256125,
+        216708,
+        267750,
+        225708,
+        319542,
+        245792,
+        223584,
+        249416,
+        285125,
+        253875
+      ],
+      "host_ns_per_eval": {
+        "median": 249416.0,
+        "iqr": 26187.5,
+        "p95": 319542.0,
+        "min": 216708.0,
+        "max": 319542.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 6208.327249623835,
+        "iqr": 1020.831405185163,
+        "p95": 18749.997252598405,
+        "min": 5083.333235234022,
+        "max": 18749.997252598405
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f16",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 17408,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        237167,
+        250333,
+        345208,
+        230166,
+        262709,
+        244166,
+        260542,
+        205541,
+        271375,
+        247541,
+        265541
+      ],
+      "host_ns_per_eval": {
+        "median": 250333.0,
+        "iqr": 23458.5,
+        "p95": 345208.0,
+        "min": 205541.0,
+        "max": 345208.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 5583.337042480707,
+        "iqr": 1125.0012903474271,
+        "p95": 11874.98855870217,
+        "min": 4291.66539106518,
+        "max": 11874.98855870217
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f16",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 17408,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-serial32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        7907208,
+        7958417,
+        7510875,
+        7499125,
+        8013042,
+        7918708,
+        7713583,
+        7961500,
+        7929917,
+        8031959,
+        7933625
+      ],
+      "host_ns_per_eval": {
+        "median": 247809.90625,
+        "iqr": 4673.84375,
+        "p95": 250998.71875,
+        "min": 234347.65625,
+        "max": 250998.71875
+      },
+      "gpu_ns_per_eval": {
+        "median": 5028.644864069065,
+        "iqr": 64.4531610305421,
+        "p95": 5266.92610947066,
+        "min": 4893.229288427392,
+        "max": 5266.92610947066
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f16",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 17408,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-batch32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        450208,
+        343041,
+        366500,
+        357958,
+        351542,
+        352542,
+        347417,
+        347167,
+        375833,
+        340417,
+        358291
+      ],
+      "host_ns_per_eval": {
+        "median": 11016.9375,
+        "iqr": 471.984375,
+        "p95": 14069.0,
+        "min": 10638.03125,
+        "max": 14069.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 2070.312348223524,
+        "iqr": 20.182142179692164,
+        "p95": 2098.958248097915,
+        "min": 2054.687683994416,
+        "max": 2098.958248097915
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f16",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 17408,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "native-copy-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        246083,
+        248542,
+        207500,
+        262250,
+        341916,
+        266167,
+        252542,
+        271458,
+        258042,
+        256625,
+        256459
+      ],
+      "host_ns_per_eval": {
+        "median": 256625.0,
+        "iqr": 13666.5,
+        "p95": 341916.0,
+        "min": 207500.0,
+        "max": 341916.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 4625.00611320138,
+        "iqr": 812.498910818249,
+        "p95": 6125.0029830262065,
+        "min": 4374.989657662809,
+        "max": 6125.0029830262065
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f16x2",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 17408,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        251667,
+        267042,
+        287958,
+        258250,
+        259542,
+        221292,
+        279500,
+        215834,
+        286667,
+        246167,
+        290208
+      ],
+      "host_ns_per_eval": {
+        "median": 259542.0,
+        "iqr": 34166.5,
+        "p95": 290208.0,
+        "min": 215834.0,
+        "max": 290208.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 5874.986527487636,
+        "iqr": 770.8367775194347,
+        "p95": 6250.003934837878,
+        "min": 4375.004209578037,
+        "max": 6250.003934837878
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f16x2",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 17408,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-serial32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        7946583,
+        7930167,
+        7943167,
+        8007500,
+        7883958,
+        7914250,
+        7948875,
+        7980083,
+        7909333,
+        7683333,
+        7890417
+      ],
+      "host_ns_per_eval": {
+        "median": 247817.71875,
+        "iqr": 1495.4375,
+        "p95": 250234.375,
+        "min": 240104.15625,
+        "max": 250234.375
+      },
+      "gpu_ns_per_eval": {
+        "median": 5277.345735521521,
+        "iqr": 271.48348635819275,
+        "p95": 5561.197212955449,
+        "min": 4985.677151125856,
+        "max": 5561.197212955449
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f16x2",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 17408,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-batch32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        345083,
+        368875,
+        344917,
+        348291,
+        369041,
+        367584,
+        343916,
+        366750,
+        372416,
+        366792,
+        362500
+      ],
+      "host_ns_per_eval": {
+        "median": 11460.9375,
+        "iqr": 673.203125,
+        "p95": 11638.0,
+        "min": 10747.375,
+        "max": 11638.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 2083.333583868807,
+        "iqr": 20.182142179692164,
+        "p95": 2117.187705152901,
+        "min": 2053.385742328828,
+        "max": 2117.187705152901
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "metal-f16x2",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 17408,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "native-copy-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        268000,
+        259416,
+        254334,
+        249042,
+        274291,
+        288542,
+        241917,
+        230917,
+        260459,
+        249584,
+        247500
+      ],
+      "host_ns_per_eval": {
+        "median": 254334.0,
+        "iqr": 15958.5,
+        "p95": 288542.0,
+        "min": 230917.0,
+        "max": 288542.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 5875.001079402864,
+        "iqr": 1104.17022369802,
+        "p95": 11124.997399747372,
+        "min": 4541.667294688523,
+        "max": 11124.997399747372
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "agx-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 33792,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 16384,
+      "mode": "resident-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        297083,
+        246709,
+        297500,
+        255250,
+        268417,
+        250208,
+        288833,
+        247750,
+        280500,
+        259125,
+        285500
+      ],
+      "host_ns_per_eval": {
+        "median": 268417.0,
+        "iqr": 34437.5,
+        "p95": 297500.0,
+        "min": 246709.0,
+        "max": 297500.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 7041.657227091491,
+        "iqr": 874.9993867240846,
+        "p95": 10625.008144415915,
+        "min": 5666.661309078336,
+        "max": 10625.008144415915
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "agx-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 33792,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 16384,
+      "mode": "resident-serial32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        7435125,
+        7905083,
+        7449667,
+        7934708,
+        7957708,
+        7974292,
+        7945084,
+        7918875,
+        7947416,
+        8042541,
+        7965000
+      ],
+      "host_ns_per_eval": {
+        "median": 248283.875,
+        "iqr": 1542.96875,
+        "p95": 251329.40625,
+        "min": 232347.65625,
+        "max": 251329.40625
+      },
+      "gpu_ns_per_eval": {
+        "median": 5748.698185925605,
+        "iqr": 126.95431905740406,
+        "p95": 5950.521881459281,
+        "min": 5592.447450908367,
+        "max": 5950.521881459281
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "agx-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 33792,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 16384,
+      "mode": "resident-batch32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        323000,
+        375000,
+        299208,
+        358125,
+        390500,
+        354500,
+        367917,
+        370166,
+        392708,
+        349500,
+        385208
+      ],
+      "host_ns_per_eval": {
+        "median": 11497.40625,
+        "iqr": 878.25,
+        "p95": 12272.125,
+        "min": 9350.25,
+        "max": 12272.125
+      },
+      "gpu_ns_per_eval": {
+        "median": 2408.854015811812,
+        "iqr": 104.1667019308079,
+        "p95": 2477.8646547929384,
+        "min": 2259.1148081119172,
+        "max": 2477.8646547929384
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "agx-f32",
+      "wire_dtype": "fp32",
+      "native_buffer_bytes": 33792,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 16384,
+      "mode": "native-copy-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        223833,
+        273292,
+        248625,
+        284042,
+        241042,
+        277708,
+        250167,
+        269458,
+        252125,
+        277209,
+        266500
+      ],
+      "host_ns_per_eval": {
+        "median": 266500.0,
+        "iqr": 25854.5,
+        "p95": 284042.0,
+        "min": 223833.0,
+        "max": 284042.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 7249.996997416019,
+        "iqr": 708.3290256559849,
+        "p95": 8166.680345311761,
+        "min": 5875.001079402864,
+        "max": 8166.680345311761
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "agx-f16x2",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 17408,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 8192,
+      "mode": "resident-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        219750,
+        234875,
+        269708,
+        257875,
+        264708,
+        218791,
+        262875,
+        248958,
+        275458,
+        254125,
+        267583
+      ],
+      "host_ns_per_eval": {
+        "median": 257875.0,
+        "iqr": 24229.0,
+        "p95": 275458.0,
+        "min": 218791.0,
+        "max": 275458.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 6208.327249623835,
+        "iqr": 1624.9905456788838,
+        "p95": 7124.996045604348,
+        "min": 5000.008968636394,
+        "max": 7124.996045604348
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "agx-f16x2",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 17408,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 8192,
+      "mode": "resident-serial32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        7227458,
+        7811042,
+        7959667,
+        7576333,
+        7858625,
+        7994958,
+        7963417,
+        7602000,
+        7189042,
+        7831541,
+        7883125
+      ],
+      "host_ns_per_eval": {
+        "median": 244735.65625,
+        "iqr": 10382.171875,
+        "p95": 249842.4375,
+        "min": 224657.5625,
+        "max": 249842.4375
+      },
+      "gpu_ns_per_eval": {
+        "median": 5343.750217434717,
+        "iqr": 290.3648237406742,
+        "p95": 6009.113803884247,
+        "min": 4984.37611895497,
+        "max": 6009.113803884247
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "agx-f16x2",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 17408,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 8192,
+      "mode": "resident-batch32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        298334,
+        368541,
+        350625,
+        377917,
+        345125,
+        345666,
+        372208,
+        369833,
+        336833,
+        363500,
+        351875
+      ],
+      "host_ns_per_eval": {
+        "median": 10996.09375,
+        "iqr": 743.484375,
+        "p95": 11809.90625,
+        "min": 9322.9375,
+        "max": 11809.90625
+      },
+      "gpu_ns_per_eval": {
+        "median": 2113.281425408786,
+        "iqr": 37.760401028208435,
+        "p95": 2158.854385925224,
+        "min": 2091.1456886096857,
+        "max": 2158.854385925224
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "agx-f16x2",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": 17408,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 8192,
+      "mode": "native-copy-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        209416,
+        726125,
+        229709,
+        744667,
+        219625,
+        754166,
+        261917,
+        751917,
+        270708,
+        800708,
+        239458
+      ],
+      "host_ns_per_eval": {
+        "median": 270708.0,
+        "iqr": 513708.5,
+        "p95": 800708.0,
+        "min": 209416.0,
+        "max": 800708.0
+      },
+      "gpu_ns_per_eval": {
+        "median": 6375.004886649549,
+        "iqr": 937.5071385875344,
+        "p95": 9124.99672267586,
+        "min": 4958.346835337579,
+        "max": 9124.99672267586
+      },
+      "raw_energy": null
+    },
+    {
+      "route": "ane-jit-f16",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": null,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        360584,
+        184500,
+        390500,
+        177000,
+        366834,
+        173084,
+        358542,
+        179666,
+        398500,
+        202833,
+        340208
+      ],
+      "host_ns_per_eval": {
+        "median": 340208.0,
+        "iqr": 181626.0,
+        "p95": 398500.0,
+        "min": 173084.0,
+        "max": 398500.0
+      },
+      "gpu_ns_per_eval": null,
+      "raw_energy": null
+    },
+    {
+      "route": "ane-jit-f16",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": null,
+      "latency_semantics": "amortized block cost; p95 is not individual-call p95",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "resident-serial32",
+      "iterations_per_block": 32,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        5923917,
+        4751750,
+        5746666,
+        5858417,
+        5870292,
+        5210583,
+        5847625,
+        5772208,
+        5870500,
+        5637166,
+        5770459
+      ],
+      "host_ns_per_eval": {
+        "median": 180381.5,
+        "iqr": 5388.703125,
+        "p95": 185122.40625,
+        "min": 148492.1875,
+        "max": 185122.40625
+      },
+      "gpu_ns_per_eval": null,
+      "raw_energy": null
+    },
+    {
+      "route": "ane-jit-f16",
+      "wire_dtype": "fp16",
+      "native_buffer_bytes": null,
+      "latency_semantics": "single-call latency",
+      "bootstrap_unused_y_read_bytes": 0,
+      "mode": "native-copy-single",
+      "iterations_per_block": 1,
+      "sample_count": 11,
+      "verified_outputs_per_block": 4096,
+      "host_block_ns": [
+        184375,
+        362541,
+        162667,
+        363250,
+        184458,
+        355208,
+        176916,
+        404917,
+        174375,
+        355791,
+        171417
+      ],
+      "host_ns_per_eval": {
+        "median": 184458.0,
+        "iqr": 183520.5,
+        "p95": 404917.0,
+        "min": 162667.0,
+        "max": 404917.0
+      },
+      "gpu_ns_per_eval": null,
+      "raw_energy": null
+    }
+  ],
+  "fastest_observed": {
+    "resident-single": "cpu-f16",
+    "resident-serial32": "cpu-f16",
+    "resident-batch32": "metal-f32",
+    "native-copy-single": "cpu-f16"
+  },
+  "net_energy": null,
+  "energy_reason": "No stable idle subtraction; optional raw counters are diagnostic, never net energy or a ranking",
+  "harness_sha256": "7bb0aecdc210911f7e2bb3294b4b7e50d7a1eb12ebaa0e3fdeadb613198bc3f5",
+  "meter_enabled": false,
+  "load_before": [
+    1.73779296875,
+    1.78173828125,
+    1.7822265625
+  ],
+  "recorded_at": "2026-10-23T12:27:54.529297+02:00",
+  "preflight": {
+    "thermal_state": "nominal",
+    "low_power_mode": false,
+    "power_source": "ac",
+    "cpu_speed_limit": "not_recorded",
+    "load_1": 1.738,
+    "load_5": 1.782,
+    "load_15": 1.782,
+    "probe_ns": 17493583,
+    "probe_iterations": 8000000,
+    "probe_reference_ns": 17491750,
+    "probe_ratio": 1.0001,
+    "active_processors": 8,
+    "physical_memory": 17179869184
+  },
+  "unsupported": [
+    {
+      "route": "cpu-f16",
+      "mode": "resident-batch32",
+      "reason": "no batched submission API"
+    },
+    {
+      "route": "cpu-f32",
+      "mode": "resident-batch32",
+      "reason": "no batched submission API"
+    },
+    {
+      "route": "vdsp-f32",
+      "mode": "resident-batch32",
+      "reason": "no batched submission API"
+    },
+    {
+      "route": "ane-jit-f16",
+      "mode": "resident-batch32",
+      "reason": "no batched submission API"
+    }
+  ],
+  "load_after": [
+    1.25341796875,
+    1.638671875,
+    1.7265625
+  ]
+}

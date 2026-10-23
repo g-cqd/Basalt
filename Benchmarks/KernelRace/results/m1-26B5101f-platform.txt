@@ -1,0 +1,12 @@
+ProductName:		macOS
+ProductVersion:		27.2
+BuildVersion:		26B5101f
+Apple metal version 32023.921 (metalfe-32023.921.6)
+Target: air64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v27.1.266.1.r96FHC/Metal.xctoolchain/usr/metal/current/bin
+Apple clang version 21.0.0 (https://github.com/swiftlang/llvm-project.git 6f2057ffeafd4c6232d0cb7c034b77b21e133ad3)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Users/gc/Library/Developer/Toolchains/swift-DEVELOPMENT-SNAPSHOT-2026-07-11-a.xctoolchain/usr/bin
+Build config: +assertions

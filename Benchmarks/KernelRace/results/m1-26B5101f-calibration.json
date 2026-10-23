@@ -1,0 +1,26 @@
+{
+  "thermal_state": "nominal",
+  "low_power_mode": false,
+  "power_source": "ac",
+  "cpu_speed_limit": "not_recorded",
+  "load_1": 1.925,
+  "load_5": 1.784,
+  "load_15": 1.79,
+  "probe_ns": 17491750,
+  "probe_iterations": 8000000,
+  "probe_reference_ns": 0,
+  "probe_ratio": 0.0,
+  "active_processors": 8,
+  "physical_memory": 17179869184,
+  "machine": "MacBookPro17,1/26B5101f",
+  "recorded_at": "2026-10-23T12:23:29+0200",
+  "artifacts": {
+    "agx-target": "d3d7277dfb3dc19a2dcbf833949d1f662a6c78f0c831af5eb5774264083ca8b3",
+    "compiled.metallib": "8f638aa7c7191c377a72a9902e8429e1472450db3351cc64bb276087ffa7c049",
+    "diestate": "66fb60fff1bccb80165df44e07cf5732fff5b4b2f8f617fda8f755ae5155a1df",
+    "interface.metallib": "0426c2be19e39d5547edb2be4d67f218305e8d4066134f8a4f31233ce8146ec0",
+    "kernel-race": "85aee223c736f597e18ac71d6b0b5e544818c9d8fcc0edcaece1982f48c32ebe",
+    "scale-f16.metalar": "9dd14ad0695c0ce3dab5198dec3891fe31efc4e7b655154480dcbdd99a294c5a",
+    "scale-f32.metalar": "3cc27be6741e6dec92fdbfff05ae3328251ea929ae419b08520ef3a9c60bdc3e"
+  }
+}
