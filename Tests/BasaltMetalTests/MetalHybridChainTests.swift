@@ -204,3 +204,46 @@ struct MetalHybridChainTests {
             tokens: prompt, positions: Array(0 ..< 7), cache: cache)
     }
 }
+
+extension MetalHybridChainTests {
+    /// A checkpoint saved, two tokens run, the checkpoint restored and one of the tokens run again: the state, the
+    /// consumed count and the key/value length are what running that one token alone leaves.
+    @Test
+    func `a restored checkpoint continues as if the abandoned tokens never ran`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        guard let setup = try await setup(backend: backend, hybrid: .init(), prompt: 7) else { return }
+        let prompt = prompt(7, seed: 5, vocabulary: setup.vocabulary)
+        func state(_ cache: MetalKeyValueCache) throws -> [[UInt32]] {
+            let store = try #require(cache.recurrentState)
+            return (0 ..< store.shape.layerCount)
+                .flatMap { slot in
+                    store.withState(ofRecurrentLayer: slot) { convolution, delta in
+                        [convolution, delta]
+                            .map { tensor in
+                                tensor.withSpan(of: Float.self) { span in (0 ..< span.count).map { span[$0].bitPattern }
+                                }
+                            }
+                    }
+                }
+        }
+        let straight = try MetalKeyValueCache(shape: setup.shape, on: backend)
+        _ = try setup.model.logitsOfLastPosition(tokens: prompt, positions: Array(0 ..< 7), cache: straight)
+        let expected = try setup.model.logitsOfLastPosition(tokens: [4], positions: [7], cache: straight)
+
+        let detour = try MetalKeyValueCache(shape: setup.shape, on: backend)
+        #expect(throws: EngineError.self) { try detour.restoreCheckpoint() }
+        _ = try setup.model.logitsOfLastPosition(tokens: prompt, positions: Array(0 ..< 7), cache: detour)
+        try detour.saveCheckpoint()
+        _ = try setup.model.logitsOfLastPosition(tokens: [4], positions: [7], cache: detour)
+        _ = try setup.model.logitsOfLastPosition(tokens: [9], positions: [8], cache: detour)
+        try detour.restoreCheckpoint()
+        let produced = try setup.model.logitsOfLastPosition(tokens: [4], positions: [7], cache: detour)
+
+        #expect(produced == expected)
+        #expect(detour.length(ofLayer: 0) == straight.length(ofLayer: 0))
+        #expect(detour.recurrentState?.consumedTokenCount == straight.recurrentState?.consumedTokenCount)
+        #expect(try state(detour) == state(straight))
+        detour.reset()
+        #expect(throws: EngineError.self) { try detour.restoreCheckpoint() }
+    }
+}

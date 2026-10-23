@@ -14,4 +14,13 @@ public protocol RecurrentStateRewinding: KeyValueCache {
     /// Restores the recurrent state, and the count of tokens it has consumed, to the start of the newest chained
     /// submission. The keys and values are not touched: the caller truncates them.
     func rewindRecurrentStateToBatchStart() throws(EngineError)
+
+    /// Takes a copy of the whole sequence state, recurrent and key/value alike, to return to with `restoreCheckpoint()`.
+    /// One checkpoint is held at a time, separate from the copy a chained batch takes; a reset ends it.
+    func saveCheckpoint() throws(EngineError)
+
+    /// Returns the recurrent state, the count of tokens it has consumed and every key/value layer's length to where
+    /// `saveCheckpoint()` found them. Refused when nothing was saved since the last reset, or when the key/value
+    /// window evicted positions since, which a truncation cannot bring back.
+    func restoreCheckpoint() throws(EngineError)
 }

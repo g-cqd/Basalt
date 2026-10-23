@@ -13,6 +13,7 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
     let recurrentPlanes: RecurrentPlanes?
     let recurrentAuthority = Mutex(RecurrentAuthority.coherent)
     let recurrentSnapshot = Mutex(RecurrentSnapshot())
+    let recurrentCheckpoint = Mutex(RecurrentCheckpoint())
 
     /// The two device planes, allocated once and never replaced; @unchecked Sendable because only their contents change, under this cache's lock or one command buffer at a time.
     struct Planes: @unchecked Sendable {

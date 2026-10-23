@@ -160,6 +160,7 @@ extension MetalKeyValueCache {
         }
         // A fresh sequence has no batch to return to; the copy held would put the last sequence's state back.
         invalidateBatchStart()
+        recurrentCheckpoint.withLock { $0.saved = nil }
     }
 
     private func copyDeviceStateToHost() { copyState(toDevice: false) }
