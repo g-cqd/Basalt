@@ -117,17 +117,7 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
                 commands: ahead, steps: steps, cache: cache, cacheless: cache == nil)
             pendingChain.withLock { $0 = pending }
         }
-        commands.waitUntilCompleted()
-        if let error = commands.error {
-            // See `MetalCompiledGraph.submit`: the state may have moved, and nothing says how far.
-            if program.cacheRequirement?.recurrent != nil { cache?.markRecurrentStateLost() }
-            throw refusal("the chained region failed: \(error.localizedDescription)")
-        }
-        return (
-            device: Swift.max(commands.gpuEndTime - commands.gpuStartTime, 0),
-            encode: Double(encoded.components.seconds)
-                + Double(encoded.components.attoseconds) * 1e-18
-        )
+        return try finish(commands, encoded: encoded, cache: cache, what: "the chained region")
     }
 
     /// The stashed command buffer, when its shape and cache are this call's.

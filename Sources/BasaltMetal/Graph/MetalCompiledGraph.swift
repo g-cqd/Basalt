@@ -180,12 +180,20 @@ public final class MetalCompiledGraph: CompiledGraph {
         encoder.endEncoding()
         commands.commit()
         let encoded = ContinuousClock.now - encodeStart
+        return try finish(commands, encoded: encoded, cache: cache, what: "the region")
+    }
+
+    /// Waits for a submission and prices it; on a device error, marks a recurrent state the submission may have half
+    /// rewritten as lost (`MetalKeyValueCache.markRecurrentStateLost()`). The keys and values have not moved and a retry
+    /// finds them where they were; a recurrent state rewritten in place may have taken the token already, and a retry
+    /// would fold it in twice.
+    func finish(
+        _ commands: any MTLCommandBuffer, encoded: Duration, cache: MetalKeyValueCache?, what: String
+    ) throws(EngineError) -> (device: Double, encode: Double) {
         commands.waitUntilCompleted()
         if let error = commands.error {
-            // The keys and values have not moved and a retry finds them where they were; a recurrent state rewritten in
-            // place may have taken the token already, and a retry would fold it in twice.
             if program.cacheRequirement?.recurrent != nil { cache?.markRecurrentStateLost() }
-            throw refusal("the region failed: \(error.localizedDescription)")
+            throw refusal("\(what) failed: \(error.localizedDescription)")
         }
         return (
             device: Swift.max(commands.gpuEndTime - commands.gpuStartTime, 0),
@@ -198,14 +206,7 @@ public final class MetalCompiledGraph: CompiledGraph {
     func plan(
         over cache: MetalKeyValueCache?
     ) throws(EngineError) -> [MetalKeyValueCache.AppendPlan?] {
-        guard let cache, let requirement = program.cacheRequirement else { return [] }
-        var plans = [MetalKeyValueCache.AppendPlan?](
-            repeating: nil, count: requirement.layerCount)
-        for block in program.attentionLayers where plans[block.layer] == nil {
-            plans[block.layer] = try cache.plan(
-                layer: block.layer, tokenCount: block.tokenCount)
-        }
-        return plans
+        try plan(over: cache, steps: 1)[0]
     }
 
     func refusal(_ what: String) -> EngineError {
