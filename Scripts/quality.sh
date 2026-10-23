@@ -57,6 +57,7 @@ Scripts/analyzers.sh || fail "static analyzer findings"
 printf '==> coverage report regression\n'
 need python3 "Install Python 3 to report test coverage exclusions."
 python3 Scripts/test_test_report.py || fail "coverage report regression"
+python3 -m unittest discover -s Benchmarks/Comparison -p 'test_*.py' || fail "comparison protocol regression"
 
 printf '==> native workspace (rustfmt, clippy, tests)\n'
 # Native/ is Rust: machine-code readers for the GPU and the neural engine. Its lints live in Native/Cargo.toml

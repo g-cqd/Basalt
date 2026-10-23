@@ -26,9 +26,13 @@ the machine throttling. Each was undone by measuring again, not by arguing.
 
 ## Measurement
 
-- **Race in the same window.** Two arms are measured in alternated passes inside one process, minima
-  kept. Consecutive runs of this machine differ by more than most effects worth measuring, so a number
-  taken minutes apart from its control is not a comparison.
+- **Race in the same window.** In-process kernels alternate arms; process-level comparisons use
+  adjacent, balanced AB/BA pairs. Consecutive runs of this machine differ by more than most effects
+  worth measuring, so a number taken minutes apart from its control is not a comparison.
+- **Shared load is a separate protocol.** `compare-loaded` records contention, paired ratios and
+  intervals after a workload soak, with exact-output and artifact checks. It needs no quiet-window
+  wait or idle-floor calibration, and claims observations under that recorded load, not quiet-machine
+  absolute performance. The existing strict `measure` protocol and correctness thresholds stay intact.
 - **Report median and spread, never the best run.** Percentiles, not averages.
 - **Release builds only.** Tests run with `-c release --enable-testable-imports`; a debug build measures
   a program nobody ships.

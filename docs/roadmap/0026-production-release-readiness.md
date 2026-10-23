@@ -76,4 +76,7 @@ The frozen host oracles/tolerances and canonical quality thresholds remain uncha
 The primary agent owns loader/core/text work and main. The GPU agent audits the merged hybrid/Metal
 path in its existing worktree, reporting evidence and missing coverage separately from confirmed
 bugs. Harness chat/wait are available for quick coordination; the file mailbox remains the record.
-Measurement still needs the machine lease, nominal thermals, a quiet host and current calibration.
+Quiet-machine absolute measurements retain the lease, thermal, quiet-host and calibration requirements.
+The user-approved compare-loaded protocol instead records balanced paired observations under shared
+load, with artifact/output checks and a workload soak; it does not wait for idle hardware or claim
+quiet absolute performance. Correctness thresholds are unchanged.

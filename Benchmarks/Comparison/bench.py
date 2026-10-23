@@ -71,6 +71,8 @@ Usage:
     ./bench.py verify                    # greedy output equality; safe on a busy machine
     ./bench.py measure                   # the real thing; refuses unless quiet
     ./bench.py measure --dry-run         # exercise the whole path, mark output invalid
+    ./bench.py compare-loaded --before OLD --after NEW --models FILE.gguf
+                                        # distinct paired observations under shared load
 """
 
 from __future__ import annotations
@@ -2110,15 +2112,23 @@ def command_calibrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_compare_loaded(args: argparse.Namespace) -> int:
+    from loaded_comparison import command_compare_loaded as compare
+    try:
+        return compare(args, sys.modules[__name__])
+    except ValueError as error:
+        raise Refusal(str(error)) from error
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    def add_common(p: argparse.ArgumentParser) -> None:
+    def add_common(p: argparse.ArgumentParser, *, opponents: bool = True) -> None:
         # The same defaults for `verify` and `measure`, so that the correctness
         # record and the timing record are about the same configuration. They
         # are checked against each other before any measurement is taken.
-        p.add_argument("--models", nargs="+", default=DEFAULT_MODELS)
+        p.add_argument("--models", nargs="+", default=DEFAULT_MODELS if opponents else None, required=not opponents)
         # The long prompt by default. A five-token prompt makes prefill a
         # rounding error and a GEMV, so it tests neither the compute-bound
         # regime nor the kernel that regime uses. 795 tokens is a real GEMM.
@@ -2130,9 +2140,10 @@ def build_parser() -> argparse.ArgumentParser:
         # prefill. Silently accepting both is how a comparison ends up measuring
         # two different configurations.
         p.add_argument("--batch", type=int, default=512)
-        p.add_argument("--threads", type=int, default=4)
-        p.add_argument("--flash-attn", default="on", choices=["on", "off", "auto"])
-        p.add_argument("--gpu-layers", type=int, default=99)
+        if opponents:
+            p.add_argument("--threads", type=int, default=4)
+            p.add_argument("--flash-attn", default="on", choices=["on", "off", "auto"])
+            p.add_argument("--gpu-layers", type=int, default=99)
 
     preflight = sub.add_parser("preflight", help="report machine fitness; measures nothing")
     preflight.set_defaults(func=command_preflight)
@@ -2156,6 +2167,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="exercise the whole path on a busy machine; output is marked INVALID",
     )
     measure.set_defaults(func=command_measure)
+
+    loaded = sub.add_parser("compare-loaded", help="balanced A/B observations under shared load; not quiet absolute claims")
+    add_common(loaded, opponents=False)
+    loaded.add_argument("--before", required=True, help="preserved release BasaltRun executable")
+    loaded.add_argument("--after", default=str(BASALT_RUN), help="candidate release BasaltRun executable")
+    loaded.add_argument("--output", help="unused JSON output path; raw runs are retained beside it")
+    loaded.add_argument("--repetitions", type=int, default=8, help="even pairs per arm, minimum 6")
+    loaded.add_argument("--soak", type=float, default=SOAK_SECONDS)
+    loaded.add_argument("--decode-batch", type=int, default=8)
+    loaded.add_argument("--timeout", type=float, default=120, help="timeout per child, seconds")
+    loaded.set_defaults(func=command_compare_loaded)
     return parser
 
 
