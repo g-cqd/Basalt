@@ -4,7 +4,8 @@ import Metal
 
 /// A projection over a chunk of positions: the tiled `simdgroup_matrix` GEMM, the weights it multiplies, and what its epilogue does with the accumulator.
 extension MetalGraphBuilder {
-    /// The tiled `simdgroup_matrix` GEMM over a 64x64 output tile; `rows` here is the padded count, not the chunk's actual row count.
+    /// The tiled `simdgroup_matrix` GEMM over a 64x64 output tile; `rows` is the chunk's position count, which the launch pads
+    /// to the tile edge.
     mutating func emitGEMM(
         _ node: GraphNode, weights: TensorView, inner: Int, rows: Int, gatedBy gated: [GraphNode]
     ) throws(EngineError) {
@@ -14,7 +15,7 @@ extension MetalGraphBuilder {
             MetalKernel.packedGEMM(for: scheme, narrow: false, gated: false) != nil
         {
             return try emitPackedGEMM(
-                node, weights: weights, inner: inner, padded: padded, gatedBy: gated)
+                node, weights: weights, inner: inner, rows: rows, gatedBy: gated)
         }
         let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
         let narrow = narrowing.isNarrow(node.inputs[0])
@@ -55,16 +56,17 @@ extension MetalGraphBuilder {
 
         try appendGEMM(
             node, kernel: kernel, weights: (weightBuffer, weightOffset),
-            extent: (inner, columns, padded), epilogue: epilogue)
+            extent: (inner, columns, rows), epilogue: epilogue)
     }
 
     /// The launch both GEMM families share: activation at 0, weights at 1, output at 2, the gate at 5, the shape and the
     /// weights' byte offset as the two constants.
     private mutating func appendGEMM(
         _ node: GraphNode, kernel: MetalKernel, weights: (buffer: Int, offset: UInt32),
-        extent: (inner: Int, columns: Int, padded: Int), epilogue: (gate: String, output: GraphValue)?
+        extent: (inner: Int, columns: Int, rows: Int), epilogue: (gate: String, output: GraphValue)?
     ) throws(EngineError) {
-        let (inner, columns, padded) = extent
+        let (inner, columns, rows) = extent
+        let padded = Self.paddedPositions(rows)
         let tileRows = kernel.packedTileRows
         let source = try binding(of: node.inputs[0]).at(0)
         // Bound before the destination is allocated, so the pool cannot hand this step's output the buffer holding the gate it is still reading.
@@ -93,7 +95,8 @@ extension MetalGraphBuilder {
                 ] + extra,
                 payload: .gemm(
                     GEMMParams(
-                        rows: UInt32(padded), columns: UInt32(columns), inner: UInt32(inner)),
+                        rows: UInt32(padded), columns: UInt32(columns), inner: UInt32(inner),
+                        liveRows: UInt32(rows)),
                     weightOffset: weights.offset),
                 payloadIndex: 3,
                 threadgroups: MTLSize(
@@ -105,7 +108,7 @@ extension MetalGraphBuilder {
     /// A projection that decodes its weight tile from the checkpoint's blocks as it multiplies: no fp16 copy is made, so a
     /// model whose unpacked weights would not fit still compiles its prompt chunks.
     private mutating func emitPackedGEMM(
-        _ node: GraphNode, weights: TensorView, inner: Int, padded: Int, gatedBy gated: [GraphNode]
+        _ node: GraphNode, weights: TensorView, inner: Int, rows: Int, gatedBy gated: [GraphNode]
     ) throws(EngineError) {
         let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
         let narrow = narrowing.isNarrow(node.inputs[0])
@@ -120,7 +123,7 @@ extension MetalGraphBuilder {
         let wrapped = try wrap(weights)
         try appendGEMM(
             node, kernel: kernel, weights: (wrapped.buffer, UInt32(wrapped.offset)),
-            extent: (inner, columns, padded), epilogue: epilogue)
+            extent: (inner, columns, rows), epilogue: epilogue)
     }
 
     /// What a gated projection's epilogue multiplies its accumulator by, and what it writes instead of its own product.

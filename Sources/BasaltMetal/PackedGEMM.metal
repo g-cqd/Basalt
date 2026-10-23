@@ -19,6 +19,7 @@ struct GEMMParams {
     uint rows;    // m
     uint columns; // n
     uint inner;   // k
+    uint liveRows; // rows at or past this are padding: stored, never multiplied
 };
 
 #define PACKED_BN 64
@@ -114,6 +115,9 @@ struct Q6KSlice {
         }                                                                         \
         const uint row0 = tg.y * PACKED_BM, col0 = tg.x * PACKED_BN;              \
         const uint mine = simdgroup / 2, minc = simdgroup % 2;                    \
+        /* A fragment wholly past the last live row multiplies padding: skipped (uniformly across the simdgroup), its zero accumulator still stored. */ \
+        const uint firstRow = row0 + mine * 32;                                   \
+        const uint live = firstRow < p.liveRows ? min(rowFragments, (p.liveRows - firstRow + 7) / 8) : 0; \
         half4 aReg[STEPS4(PACKED_BM, PACKED_BK, PACKED_THREADS)];                 \
                                                                                   \
         for (uint k0 = 0; k0 < p.inner; k0 += PACKED_BK) {                        \
@@ -127,10 +131,11 @@ struct Q6KSlice {
             DEPOSIT4(As, aReg, half, PACKED_BM, PACKED_BK, PACKED_THREADS)        \
             threadgroup_barrier(mem_flags::mem_threadgroup);                      \
             _Pragma("clang loop unroll(full)")                                    \
-            for (uint k = 0; k < PACKED_BK; k += 8) {                             \
+            for (uint k = 0; live > 0 && k < PACKED_BK; k += 8) {                 \
                 simdgroup_matrix<half, 8, 8> af[rowFragments], bf[columnFragments]; \
                 _Pragma("clang loop unroll(full)")                                \
                 for (uint i = 0; i < rowFragments; ++i) {                         \
+                    if (i >= live) { break; }                                     \
                     simdgroup_load(af[i],                                         \
                         As + FRAGMENT(mine * 32 + i * 8, k, PACKED_BK),                 \
                         8, ulong2(0, 0), false);                                  \
@@ -143,6 +148,7 @@ struct Q6KSlice {
                 }                                                                 \
                 _Pragma("clang loop unroll(full)")                                \
                 for (uint i = 0; i < rowFragments; ++i) {                         \
+                    if (i >= live) { break; }                                     \
                     _Pragma("clang loop unroll(full)")                            \
                     for (uint j = 0; j < columnFragments; ++j) {                  \
                         simdgroup_multiply_accumulate(                            \

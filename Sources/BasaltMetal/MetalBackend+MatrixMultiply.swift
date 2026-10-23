@@ -136,7 +136,7 @@ extension MetalBackend {
 
         var parameters = GEMMParams(
             rows: UInt32(shape.rows), columns: UInt32(shape.columns),
-            inner: UInt32(shape.inner))
+            inner: UInt32(shape.inner), liveRows: UInt32(shape.rows))
         var weightOffset = UInt32(0)
         let tilesHigh = shape.rows.dividedRoundingUp(by: MetalKernel.tileEdge)
         let tilesWide = shape.columns.dividedRoundingUp(by: MetalKernel.tileEdge)

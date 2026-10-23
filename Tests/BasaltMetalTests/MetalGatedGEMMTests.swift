@@ -56,7 +56,8 @@ struct MetalGatedGEMMTests {
             return []
         }
         var parameters = GEMMParams(
-            rows: UInt32(rows), columns: UInt32(columns), inner: UInt32(inner))
+            rows: UInt32(rows), columns: UInt32(columns), inner: UInt32(inner),
+            liveRows: UInt32(rows))
         var offset: UInt32 = 0
         let error = context.dispatch(
             kernel,

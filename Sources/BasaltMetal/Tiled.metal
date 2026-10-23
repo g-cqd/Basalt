@@ -10,6 +10,7 @@ struct GEMMParams {
     uint rows;    // m
     uint columns; // n
     uint inner;   // k
+    uint liveRows; // read by the packed family only (PackedGEMM.metal)
 };
 
 // gate is a compile-time kernel property, not a runtime flag: Metal's validation layer rejects a kernel whose declared buffer(5) argument has no bound dispatch.

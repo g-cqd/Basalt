@@ -32,6 +32,9 @@ struct GEMMParams: Sendable {
     var rows: UInt32
     var columns: UInt32
     var inner: UInt32
+    /// Rows below this are the chunk's positions; the rest of `rows` is tile padding, which the packed GEMM stores as zeros
+    /// without multiplying. Equal to `rows` when nothing is padded.
+    var liveRows: UInt32
 }
 
 struct NormParams: Sendable {
