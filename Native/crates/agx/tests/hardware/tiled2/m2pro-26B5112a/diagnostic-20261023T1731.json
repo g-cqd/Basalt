@@ -1,0 +1,598 @@
+{
+  "validity": "INVALID-diagnostic-only",
+  "reason": "No current calibration or 90s soak; not a performance claim even if instantaneous load drops below 2.5.",
+  "workload": "FP32 C256/S16 dense, 4096 outputs; resident inputs; packing/setup excluded",
+  "metric": "command-buffer GPU seconds / 32 dependent dispatches, converted to microseconds",
+  "platform": "ProductName:\t\tmacOS\nProductVersion:\t\t27.2\nBuildVersion:\t\t26B5112a",
+  "machine": "Apple M2 Pro",
+  "load_before": [
+    5.3779296875,
+    4.375,
+    6.29931640625
+  ],
+  "recorded_at": "2026-10-23T17:31:02+0200",
+  "artifacts": {
+    "agx-target": "c661ecf97221088997d66cc4d92ac4a266700e56645461e4d6d19c0e0c300f58",
+    "compiled.metallib": "6df2814f8a3b865f2cc37ae452e2502fc12fadf333eb7cbf86c45a7ee72d9b81",
+    "dense256s16-four-loop.metalar": "6fecfee7e45f7aa4ca72102b7a0308ff73864d0df80adf18ccdad32c35383948",
+    "dense256s16-four.metalar": "8bdccf06694ae85737c7d09b1960e8551f17b30fab2e3ab4f8525ee57f4631e4",
+    "dense256s16-loop.metalar": "edd79eb143611df89ee4faa1571e77d2c2cfef23bd9e9a74f77f0f03ae5276e9",
+    "dense256s16-tiled2.metalar": "f2c11dcc30dcca9952a958cf0619f24d6a0a153cd493518ab29abf16b7bdfa45",
+    "dense256s16.metalar": "8ba32e48758fb2dcc36d714a003de04943c76599c08316cb81ab2dc81a49cb4f",
+    "diestate": "66fb60fff1bccb80165df44e07cf5732fff5b4b2f8f617fda8f755ae5155a1df",
+    "interface.metallib": "169b07bb079fff7e924a0d701d1526523c0c1cd05b2257b2205c71f424ef970e",
+    "kernel-race": "410999e8177ed3ddcad74275f536aa39db8284b8462fc0a98745625ba5348789",
+    "scale-f16.metalar": "73c5472b00f15a2206588a6692fcfe0bdad6b471c83422f58a66a45438ab497a",
+    "scale-f32.metalar": "6e7025e8f50ab72ba23cd634d2de734b7196d64090efd55e80d3c4fce941ede5",
+    "scale-map-f16.metalar": "174a92698081a1b2b767dc62624672e121c0c2933d5d9395363a650c15bf5fda",
+    "scale-map-f32.metalar": "01dd7c4a260731b149de8561d2fbd949a3330ad3e8eee4b0daa6933f261c0241",
+    "scale-native-f16.metalar": "603d2029b0251492ae92af1feb21ba709187049c1f0623ca2b0b38e9993d40cf",
+    "scale-native-f32.metalar": "03735c6c58996cbf09785a7437a29dc3f5feb5199a817d0457065c5a7ad9fa8f",
+    "scale-wide-f16.metalar": "c30cd787c42f7e0067e31e73080789743b7ba36b7ee6db164f9899b22ea2ef69",
+    "scale-wide-f32.metalar": "a229f9ad774f3d3abb6015d9430ba9a8626a1954dfb103feb3035cecf518ed37"
+  },
+  "samples": {
+    "metal-f32": [
+      {
+        "gpu_ns": 784291.6529625654,
+        "host_ns": 1072750,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 978124.9682419002,
+        "host_ns": 1184125,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 1131708.3262838423,
+        "host_ns": 1492125,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 3210750.0010170043,
+        "host_ns": 4661916,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 1122125.016991049,
+        "host_ns": 1353500,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 753791.6535511613,
+        "host_ns": 974708,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 2992124.9952167273,
+        "host_ns": 4325375,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 796374.9812915921,
+        "host_ns": 1698459,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 751500.0179409981,
+        "host_ns": 1320875,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      }
+    ],
+    "metal-dense4-f32": [
+      {
+        "gpu_ns": 668708.2932330668,
+        "host_ns": 908125,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 2784500.0149682164,
+        "host_ns": 3091333,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 684999.9772384763,
+        "host_ns": 894875,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 665375.0315308571,
+        "host_ns": 858250,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 663249.9862462282,
+        "host_ns": 887833,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 663916.6385866702,
+        "host_ns": 899666,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 781999.9591447413,
+        "host_ns": 1216833,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 664749.9976679683,
+        "host_ns": 1206041,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 999625.0155381858,
+        "host_ns": 1203750,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      }
+    ],
+    "agx-dense4-loop-f32": [
+      {
+        "gpu_ns": 969708.3150967956,
+        "host_ns": 1225708,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 1032499.9457225204,
+        "host_ns": 1638750,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 982500.0306591392,
+        "host_ns": 1237666,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 981874.9967962503,
+        "host_ns": 1194458,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 3170375.0137239695,
+        "host_ns": 4548375,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 1046458.3174325526,
+        "host_ns": 1284209,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 3253750.0374019146,
+        "host_ns": 3509333,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 1156583.3119675517,
+        "host_ns": 1364667,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 1275791.6701957583,
+        "host_ns": 1510042,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      }
+    ],
+    "metal-dense-tiled2-f32": [
+      {
+        "gpu_ns": 841416.6513830423,
+        "host_ns": 1047959,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 702999.9978840351,
+        "host_ns": 925542,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 735041.6854023933,
+        "host_ns": 1014792,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 845208.3566226065,
+        "host_ns": 1304083,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 839041.662402451,
+        "host_ns": 1086416,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 737499.9695457518,
+        "host_ns": 991250,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 1091291.6623055935,
+        "host_ns": 1336084,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 736041.6930168867,
+        "host_ns": 997375,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 767958.3504796028,
+        "host_ns": 1593917,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      }
+    ],
+    "agx-dense-tiled2-f32": [
+      {
+        "gpu_ns": 1993125.0135414302,
+        "host_ns": 2316417,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 1082958.362530917,
+        "host_ns": 1370042,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 1196250.0284425914,
+        "host_ns": 1427959,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 1510999.9803826213,
+        "host_ns": 1722041,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 2890875.0391565263,
+        "host_ns": 3584125,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 1497625.0240579247,
+        "host_ns": 1864417,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 1129625.0158920884,
+        "host_ns": 1478833,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 1135458.3548381925,
+        "host_ns": 1415834,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      },
+      {
+        "gpu_ns": 3041416.6976697743,
+        "host_ns": 3422709,
+        "iterations": 32,
+        "net_energy_status": "not_established: no stable idle subtraction; short counter windows are diagnostic only",
+        "raw_energy": null,
+        "status": "ok",
+        "thermal_state": 0,
+        "verified_outputs": 4096
+      }
+    ]
+  },
+  "results": {
+    "metal-f32": {
+      "gpu_us_per_eval": {
+        "median": 30.56640525755938,
+        "iqr": 10.856771041289903,
+        "p95": 100.33593753178138,
+        "min": 23.48437556065619,
+        "max": 100.33593753178138
+      },
+      "host_us_per_eval": {
+        "median": 42.296875,
+        "iqr": 16.072937500000002,
+        "p95": 145.684875,
+        "min": 30.459625,
+        "max": 145.684875
+      },
+      "thermal_states": [
+        0
+      ]
+    },
+    "metal-dense4-f32": {
+      "gpu_us_per_eval": {
+        "median": 20.897134163533337,
+        "iqr": 3.664061296149157,
+        "p95": 87.01562546775676,
+        "min": 20.726562070194632,
+        "max": 87.01562546775676
+      },
+      "host_us_per_eval": {
+        "median": 28.37890625,
+        "iqr": 9.723937499999998,
+        "p95": 96.60415625,
+        "min": 26.8203125,
+        "max": 96.60415625
+      },
+      "thermal_states": [
+        0
+      ]
+    },
+    "agx-dense4-loop-f32": {
+      "gpu_us_per_eval": {
+        "median": 32.70182241976727,
+        "iqr": 9.16536373551935,
+        "p95": 101.67968866880983,
+        "min": 30.30338484677486,
+        "max": 101.67968866880983
+      },
+      "host_us_per_eval": {
+        "median": 42.64584375,
+        "iqr": 12.533875000000002,
+        "p95": 142.13671875,
+        "min": 37.3268125,
+        "max": 142.13671875
+      },
+      "thermal_states": [
+        0
+      ]
+    },
+    "metal-dense-tiled2-f32": {
+      "gpu_us_per_eval": {
+        "median": 23.998698452487588,
+        "iqr": 3.2929674489423633,
+        "p95": 34.1028644470498,
+        "min": 21.968749933876097,
+        "max": 34.1028644470498
+      },
+      "host_us_per_eval": {
+        "median": 32.74871875,
+        "iqr": 9.584625000000003,
+        "p95": 49.80990625,
+        "min": 28.9231875,
+        "max": 49.80990625
+      },
+      "thermal_states": [
+        0
+      ]
+    },
+    "agx-dense-tiled2-f32": {
+      "gpu_us_per_eval": {
+        "median": 46.80078200181015,
+        "iqr": 26.80208308447618,
+        "p95": 95.04427180218045,
+        "min": 33.842448829091154,
+        "max": 95.04427180218045
+      },
+      "host_us_per_eval": {
+        "median": 53.81378125,
+        "iqr": 27.764312499999996,
+        "p95": 112.00390625,
+        "min": 42.8138125,
+        "max": 112.00390625
+      },
+      "thermal_states": [
+        0
+      ]
+    }
+  },
+  "load_after": [
+    5.3779296875,
+    4.375,
+    6.29931640625
+  ]
+}

@@ -62,3 +62,23 @@ speed or energy claim. Then inspect GPU counters / generated control assembly to
 load latency, arithmetic dependency chains and occupancy. No bottleneck is assigned from source
 or from noisy command-buffer clocks alone. Keep packing/setup outside-kernel costs visible;
 this is not evidence that a production GEMM or inference step is faster.
+
+## User-requested provisional comparison (not a validated benchmark)
+
+At 2026-10-23 17:31 +0200, nine rotating/alternating rounds, 32 dependent resident dispatches per
+sample, two batch warmups, one persistent process per route. A short machine lease was held and
+released. Load before/after was 5.38, thermals nominal; no 90-second soak or current calibration.
+All outputs/guards passed. Evidence is `tests/hardware/tiled2/m2pro-26B5112a/diagnostic-20261023T1731.json`
+under the AGX crate, explicitly **INVALID-diagnostic-only**.
+
+GPU command-buffer time divided by 32, median (IQR), microseconds per evaluation:
+
+- General runtime-width Metal: 30.6 (10.9).
+- Packed one-output Metal control: 20.9 (3.7); generated AGX: 32.7 (9.2).
+- Packed two-output Metal control: 24.0 (3.3); generated AGX: 46.8 (26.8).
+
+Thus this diagnostic run does not even suggest a win for the generated tile: it was slower than its
+matched control and its one-output predecessor. The spread is large; do not promote these samples
+to calibrated performance claims. Packing/setup are excluded. Command-buffer clocks include more
+than ALU execution; they do not establish why the generated code lost. Next: inspect matched control
+assembly/resources and capture stalls/occupancy before choosing a schedule or allocation change.
