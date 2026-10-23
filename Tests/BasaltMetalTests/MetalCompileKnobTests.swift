@@ -68,10 +68,17 @@ extension MetalCompileKnobTests {
                 await MetalKernel.$q4KBlockFoldPays.withValue(true) {
                     await MetalKernel.$q6KBlockFoldPays.withValue(false) {
                         await MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(4) {
-                            let knobs = MetalPlanKnobs.current
-                            return await withCheckedContinuation { continuation in
-                                Thread { continuation.resume(returning: knobs.apply { MetalPlanKnobs.current }) }
-                                    .start()
+                            await MetalKernel.$readsPackedWeights.withValue(true) {
+                                await MetalKernel.$packedTileRows.withValue(128) {
+                                    let knobs = MetalPlanKnobs.current
+                                    return await withCheckedContinuation { continuation in
+                                        Thread {
+                                            continuation.resume(
+                                                returning: knobs.apply { MetalPlanKnobs.current })
+                                        }
+                                        .start()
+                                    }
+                                }
                             }
                         }
                     }
@@ -83,5 +90,7 @@ extension MetalCompileKnobTests {
         #expect(read.q4KBlockFoldPays)
         #expect(!read.q6KBlockFoldPays)
         #expect(read.mlxFourBitRowsPerSimdgroup == 4)
+        #expect(read.readsPackedWeights == true)
+        #expect(read.packedTileRows == 128)
     }
 }

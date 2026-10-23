@@ -32,6 +32,14 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemmQ6_KFloat16 = "gemm_q6_K_f16a"
     case gemmQ6_KFloat32Gated = "gemm_q6_K_f32a_gated"
     case gemmQ6_KFloat16Gated = "gemm_q6_K_f16a_gated"
+    case gemmQ4_KFloat32Tall = "gemm_q4_K_f32a_tall"
+    case gemmQ4_KFloat16Tall = "gemm_q4_K_f16a_tall"
+    case gemmQ4_KFloat32GatedTall = "gemm_q4_K_f32a_gated_tall"
+    case gemmQ4_KFloat16GatedTall = "gemm_q4_K_f16a_gated_tall"
+    case gemmQ6_KFloat32Tall = "gemm_q6_K_f32a_tall"
+    case gemmQ6_KFloat16Tall = "gemm_q6_K_f16a_tall"
+    case gemmQ6_KFloat32GatedTall = "gemm_q6_K_f32a_gated_tall"
+    case gemmQ6_KFloat16GatedTall = "gemm_q6_K_f16a_gated_tall"
 
     case gemmFloat32Gated = "gemm_f32_gated"
     case gemmFloat32NarrowGated = "gemm_f32_narrow_gated"
@@ -205,22 +213,36 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// copy unpacked at compile time. `nil` decides by memory: packed only when the unpacked copies would not fit the region.
     @TaskLocal static var readsPackedWeights: Bool?
 
-    /// The packed-weight GEMM for `scheme`, or `nil` for a packing that has none.
+    /// Positions a packed-weight GEMM's threadgroup covers: 64 (four simdgroups) or 128 (eight). A taller tile decodes each
+    /// weight tile for twice as many positions.
+    @TaskLocal static var packedTileRows = 64
+
+    /// The packed-weight GEMM for `scheme`, or `nil` for a packing that has none. Named rather than computed: a kernel name
+    /// a typo produced would fail at pipeline creation, but one that existed and was the wrong variant would not.
     static func packedGEMM(
-        for scheme: QuantisationScheme, narrow: Bool, gated: Bool
+        for scheme: QuantisationScheme, narrow: Bool, gated: Bool, tall: Bool = false
     ) -> MetalKernel? {
-        switch (scheme, narrow, gated) {
-            case (.q4_K, false, false): .gemmQ4_KFloat32
-            case (.q4_K, true, false): .gemmQ4_KFloat16
-            case (.q4_K, false, true): .gemmQ4_KFloat32Gated
-            case (.q4_K, true, true): .gemmQ4_KFloat16Gated
-            case (.q6_K, false, false): .gemmQ6_KFloat32
-            case (.q6_K, true, false): .gemmQ6_KFloat16
-            case (.q6_K, false, true): .gemmQ6_KFloat32Gated
-            case (.q6_K, true, true): .gemmQ6_KFloat16Gated
-            default: nil
+        let table: [MetalKernel]
+        switch scheme {
+            case .q4_K:
+                table = [
+                    .gemmQ4_KFloat32, .gemmQ4_KFloat16, .gemmQ4_KFloat32Gated, .gemmQ4_KFloat16Gated,
+                    .gemmQ4_KFloat32Tall, .gemmQ4_KFloat16Tall, .gemmQ4_KFloat32GatedTall,
+                    .gemmQ4_KFloat16GatedTall
+                ]
+            case .q6_K:
+                table = [
+                    .gemmQ6_KFloat32, .gemmQ6_KFloat16, .gemmQ6_KFloat32Gated, .gemmQ6_KFloat16Gated,
+                    .gemmQ6_KFloat32Tall, .gemmQ6_KFloat16Tall, .gemmQ6_KFloat32GatedTall,
+                    .gemmQ6_KFloat16GatedTall
+                ]
+            default: return nil
         }
+        return table[(tall ? 4 : 0) + (gated ? 2 : 0) + (narrow ? 1 : 0)]
     }
+
+    /// Positions the packed GEMM `self` covers per threadgroup.
+    var packedTileRows: Int { rawValue.hasSuffix("_tall") ? 128 : 64 }
 
     static let tileEdge = 64
 }

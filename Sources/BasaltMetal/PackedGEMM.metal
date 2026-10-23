@@ -19,12 +19,10 @@ struct GEMMParams {
     uint inner;   // k
 };
 
-#define PACKED_BM 64
 #define PACKED_BN 64
 /// One `q4_K` pair of 32-weight sub-blocks, and half of a `q6_K` half-block: the k-slice a whole number of decode units
 /// fills (eight `q4_K` units a row; thirty-two `q6_K` units, each writing two of its four weights into the slice).
 #define PACKED_BK 64
-#define PACKED_THREADS 128
 
 /// Writes the weights a decoder emits for one output row into the fragment-major tile, dropping any outside the slice.
 struct TileSink {
@@ -44,20 +42,51 @@ struct TileSink {
     }
 };
 
+/// `decodeQ6_K` restricted to the two of its four outputs that fall in one 64-wide slice: the same bytes, the same
+/// scales and the same expression for each weight, so each value is the one the full decoder emits, and none is decoded
+/// to be dropped. `unit` counts the slice's 32 units; `k0` names the slice.
+template <typename Sink>
+inline void decodeQ6_KSlice(device const uchar *row, uint unit, uint k0, thread Sink &sink) {
+    const uint block = k0 / 256, part = (k0 / 128) & 1, upper = (k0 / 64) & 1, i = unit & 31;
+    device const uchar *b = row + (ulong)block * 210;
+    const float d = loadHalf(b + 208);
+    device const uchar *low = b + part * 64;
+    device const uchar *high = b + 128 + part * 32;
+    device const uchar *scales = b + 192 + part * 8;
+    const uint group = i >> 4;
+    const uchar low0 = low[i], low1 = low[32 + i], highByte = high[i];
+    const uint out = block * 256 + part * 128 + i;
+    if (upper == 0) {
+        const int q1 = (int)(low0 & 0x0F) | (((int)(highByte >> 0) & 3) << 4);
+        const int q2 = (int)(low1 & 0x0F) | (((int)(highByte >> 2) & 3) << 4);
+        sink.emit(out, d * (float)signedByte(scales[group]) * (float)(q1 - 32));
+        sink.emit(out + 32, d * (float)signedByte(scales[group + 2]) * (float)(q2 - 32));
+    } else {
+        const int q3 = (int)(low0 >> 4) | (((int)(highByte >> 4) & 3) << 4);
+        const int q4 = (int)(low1 >> 4) | (((int)(highByte >> 6) & 3) << 4);
+        sink.emit(out + 64, d * (float)signedByte(scales[group + 4]) * (float)(q3 - 32));
+        sink.emit(out + 96, d * (float)signedByte(scales[group + 6]) * (float)(q4 - 32));
+    }
+}
+
+/// `decodeQ4_K` as it is: a unit's eight weights are all in the slice, so it needs no `k0`.
+template <typename Sink>
+inline void decodeQ4_KSlice(device const uchar *row, uint unit, uint k0, thread Sink &sink) {
+    decodeQ4_K(row, k0 / 64 * 8 + unit, sink);
+}
+
 /// Units of a row that cover the slice starting at weight `k0`, and the bytes a block occupies.
 struct Q4KSlice {
     static constant constexpr uint blockBytes = 144;
     static constant constexpr uint unitsPerSlice = 8;
-    static inline uint firstUnit(uint k0) { return k0 / 64 * 8; }
 };
 struct Q6KSlice {
     static constant constexpr uint blockBytes = 210;
     static constant constexpr uint unitsPerSlice = 32;
-    static inline uint firstUnit(uint k0) { return k0 / 128 * 32; }
 };
 
 /// `inner` must be a whole number of 256-weight super-blocks; the host guarantees it.
-#define PACKED_GEMM(name, source, slice, decoder, gate)                             \
+#define PACKED_GEMM(name, source, slice, decoder, gate, PACKED_BM)                  \
     kernel void name(                                                             \
         device const source *A [[buffer(0)]],                                     \
         device const uchar *weightBytes [[buffer(1)]],                            \
@@ -69,8 +98,10 @@ struct Q6KSlice {
         uint simdgroup [[simdgroup_index_in_threadgroup]],                        \
         uint tid [[thread_index_in_threadgroup]],                                 \
         uint lane [[thread_index_in_simdgroup]]) {                                \
-        constexpr uint rowFragments = PACKED_BM / 2 / 8;                          \
-        constexpr uint columnFragments = PACKED_BN / 2 / 8;                       \
+        /* A simdgroup owns 32 rows by 32 columns: two across, `PACKED_BM / 32` down. */ \
+        constexpr uint PACKED_THREADS = PACKED_BM / 32 * 2 * 32;                  \
+        constexpr uint rowFragments = 32 / 8;                                     \
+        constexpr uint columnFragments = 32 / 8;                                  \
         alignas(16) threadgroup half As[PACKED_BM * PACKED_BK];                   \
         threadgroup half Bs[PACKED_BN * PACKED_BK];                               \
         threadgroup float *stage = (threadgroup float *)As;                       \
@@ -90,14 +121,13 @@ struct Q6KSlice {
         for (uint k0 = 0; k0 < p.inner; k0 += PACKED_BK) {                        \
             PREFETCH4(aReg, A, row0, p.rows, k0, p.inner, half, source,           \
                 PACKED_BM, PACKED_BK, PACKED_THREADS)                             \
-            const uint unit0 = slice::firstUnit(k0);                              \
             for (uint u = tid; u < PACKED_BN * slice::unitsPerSlice;              \
                  u += PACKED_THREADS) {                                           \
                 const uint r = u / slice::unitsPerSlice;                          \
                 /* A row past the matrix rereads its last real row: its outputs are discarded, and reading past the tensor would fault. */ \
                 const uint n = min(col0 + r, p.columns - 1);                      \
                 TileSink sink{Bs, r, k0};                                         \
-                decoder(W + (ulong)n * rowStride, unit0 + u % slice::unitsPerSlice, sink); \
+                decoder(W + (ulong)n * rowStride, u % slice::unitsPerSlice, k0, sink); \
             }                                                                     \
             DEPOSIT4(As, aReg, half, PACKED_BM, PACKED_BK, PACKED_THREADS)        \
             threadgroup_barrier(mem_flags::mem_threadgroup);                      \
@@ -107,7 +137,7 @@ struct Q6KSlice {
                 _Pragma("clang loop unroll(full)")                                \
                 for (uint i = 0; i < rowFragments; ++i) {                         \
                     simdgroup_load(af[i],                                         \
-                        As + FRAGMENT(mine * (PACKED_BM / 2) + i * 8, k, PACKED_BK), \
+                        As + FRAGMENT(mine * 32 + i * 8, k, PACKED_BK),                 \
                         8, ulong2(0, 0), false);                                  \
                 }                                                                 \
                 _Pragma("clang loop unroll(full)")                                \
@@ -131,7 +161,7 @@ struct Q6KSlice {
         const bool whole = WHOLE4(PACKED_BM, PACKED_BN) && GATE_WHOLEABLE(gate);  \
         for (uint i = 0; i < rowFragments; ++i) {                                 \
             for (uint j = 0; j < columnFragments; ++j) {                          \
-                const uint r = row0 + mine * (PACKED_BM / 2) + i * 8;             \
+                const uint r = row0 + mine * 32 + i * 8;                          \
                 const uint c = col0 + minc * (PACKED_BN / 2) + j * 8;             \
                 if (whole) {                                                      \
                     simdgroup_store(                                              \
@@ -154,11 +184,19 @@ struct Q6KSlice {
         }                                                                         \
     }
 
-PACKED_GEMM(gemm_q4_K_f32a, float, Q4KSlice, decodeQ4_K, 0)
-PACKED_GEMM(gemm_q4_K_f16a, half, Q4KSlice, decodeQ4_K, 0)
-PACKED_GEMM(gemm_q4_K_f32a_gated, float, Q4KSlice, decodeQ4_K, 1)
-PACKED_GEMM(gemm_q4_K_f16a_gated, half, Q4KSlice, decodeQ4_K, 1)
-PACKED_GEMM(gemm_q6_K_f32a, float, Q6KSlice, decodeQ6_K, 0)
-PACKED_GEMM(gemm_q6_K_f16a, half, Q6KSlice, decodeQ6_K, 0)
-PACKED_GEMM(gemm_q6_K_f32a_gated, float, Q6KSlice, decodeQ6_K, 1)
-PACKED_GEMM(gemm_q6_K_f16a_gated, half, Q6KSlice, decodeQ6_K, 1)
+PACKED_GEMM(gemm_q4_K_f32a, float, Q4KSlice, decodeQ4_KSlice, 0, 64)
+PACKED_GEMM(gemm_q4_K_f32a_tall, float, Q4KSlice, decodeQ4_KSlice, 0, 128)
+PACKED_GEMM(gemm_q4_K_f16a, half, Q4KSlice, decodeQ4_KSlice, 0, 64)
+PACKED_GEMM(gemm_q4_K_f16a_tall, half, Q4KSlice, decodeQ4_KSlice, 0, 128)
+PACKED_GEMM(gemm_q4_K_f32a_gated, float, Q4KSlice, decodeQ4_KSlice, 1, 64)
+PACKED_GEMM(gemm_q4_K_f32a_gated_tall, float, Q4KSlice, decodeQ4_KSlice, 1, 128)
+PACKED_GEMM(gemm_q4_K_f16a_gated, half, Q4KSlice, decodeQ4_KSlice, 1, 64)
+PACKED_GEMM(gemm_q4_K_f16a_gated_tall, half, Q4KSlice, decodeQ4_KSlice, 1, 128)
+PACKED_GEMM(gemm_q6_K_f32a, float, Q6KSlice, decodeQ6_KSlice, 0, 64)
+PACKED_GEMM(gemm_q6_K_f32a_tall, float, Q6KSlice, decodeQ6_KSlice, 0, 128)
+PACKED_GEMM(gemm_q6_K_f16a, half, Q6KSlice, decodeQ6_KSlice, 0, 64)
+PACKED_GEMM(gemm_q6_K_f16a_tall, half, Q6KSlice, decodeQ6_KSlice, 0, 128)
+PACKED_GEMM(gemm_q6_K_f32a_gated, float, Q6KSlice, decodeQ6_KSlice, 1, 64)
+PACKED_GEMM(gemm_q6_K_f32a_gated_tall, float, Q6KSlice, decodeQ6_KSlice, 1, 128)
+PACKED_GEMM(gemm_q6_K_f16a_gated, half, Q6KSlice, decodeQ6_KSlice, 1, 64)
+PACKED_GEMM(gemm_q6_K_f16a_gated_tall, half, Q6KSlice, decodeQ6_KSlice, 1, 128)

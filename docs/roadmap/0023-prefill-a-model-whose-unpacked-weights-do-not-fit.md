@@ -15,6 +15,6 @@ per-operation path and llama.cpp.
 
 ## What is left
 
-A valid measurement of the 9B's prefill against llama.cpp, and the kernel made worth measuring: each row tile decodes the same
-weights again (amortise over a taller tile, or decode a slice once into memory shared across row tiles), and `q6_K` decodes
-twice what it keeps.
+A valid measurement of the 9B's prefill against llama.cpp, and a valid race of the 64- and 128-position tiles
+(`MetalKernel.packedTileRows`; diary 2026-10-23-12, G31: the tall one lost at 143 positions and won 6% at 512, both INVALID).
+Indicatively the packed GEMM runs at 2.4 to 3.2 TFLOP/s against llama.cpp's 3.6. `q6_K` no longer decodes what it drops.

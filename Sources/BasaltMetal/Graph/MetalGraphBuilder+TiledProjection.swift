@@ -65,6 +65,7 @@ extension MetalGraphBuilder {
         extent: (inner: Int, columns: Int, padded: Int), epilogue: (gate: String, output: GraphValue)?
     ) throws(EngineError) {
         let (inner, columns, padded) = extent
+        let tileRows = kernel.packedTileRows
         let source = try binding(of: node.inputs[0]).at(0)
         // Bound before the destination is allocated, so the pool cannot hand this step's output the buffer holding the gate it is still reading.
         var extra: [MetalGraphStep.Binding] = []
@@ -97,7 +98,7 @@ extension MetalGraphBuilder {
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: MetalKernel.tileEdge),
-                    height: padded.dividedRoundingUp(by: MetalKernel.tileEdge), depth: 1),
+                    height: padded.dividedRoundingUp(by: tileRows), depth: 1),
                 writes: [.buffer(output)]))
     }
 
@@ -111,7 +112,8 @@ extension MetalGraphBuilder {
         let epilogue = try Self.gatedEpilogue(of: gated, product: node.output.name)
         guard
             let kernel = MetalKernel.packedGEMM(
-                for: weights.quantisation, narrow: narrow, gated: epilogue != nil)
+                for: weights.quantisation, narrow: narrow, gated: epilogue != nil,
+                tall: MetalKernel.packedTileRows == 128)
         else {
             throw refusal("matmul \(node.output.name): no packed GEMM reads \(weights.quantisation)")
         }

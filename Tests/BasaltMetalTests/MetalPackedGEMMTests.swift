@@ -33,7 +33,10 @@ struct MetalPackedGEMMTests {
         Shape(scheme: .q4_K, inner: 512, columns: 96, tokens: 9, gated: false, narrow: true),
         Shape(scheme: .q6_K, inner: 256, columns: 64, tokens: 64, gated: false, narrow: false),
         Shape(scheme: .q6_K, inner: 512, columns: 72, tokens: 3, gated: true, narrow: false),
-        Shape(scheme: .q6_K, inner: 1024, columns: 200, tokens: 33, gated: false, narrow: true)
+        Shape(scheme: .q6_K, inner: 1024, columns: 200, tokens: 33, gated: false, narrow: true),
+        // Past one tall tile: two threadgroups down, the second partial.
+        Shape(scheme: .q6_K, inner: 512, columns: 64, tokens: 150, gated: false, narrow: false),
+        Shape(scheme: .q4_K, inner: 256, columns: 70, tokens: 130, gated: true, narrow: true)
     ]
 
     private func value(_ name: String, _ width: Int, _ tokens: Int) throws -> GraphValue {
@@ -84,10 +87,13 @@ struct MetalPackedGEMMTests {
     }
 
     private func run(
-        _ graph: ComputeGraph, packed: Bool, input: TensorView, backend: MetalBackend
+        _ graph: ComputeGraph, packed: Bool, tileRows: Int = 64, input: TensorView,
+        backend: MetalBackend
     ) async throws -> (bits: [UInt32], kernels: Set<String>) {
         let compiled = try await MetalKernel.$readsPackedWeights.withValue(packed) {
-            try await backend.compile(graph)
+            try await MetalKernel.$packedTileRows.withValue(tileRows) {
+                try await backend.compile(graph)
+            }
         }
         let region = try #require(compiled as? MetalCompiledGraph)
         let kernels = Set(
@@ -113,15 +119,21 @@ struct MetalPackedGEMMTests {
         }
         let view = try input.view(named: "x")
         let unpacked = try await run(graph, packed: false, input: view, backend: backend)
-        let packed = try await run(graph, packed: true, input: view, backend: backend)
-        #expect(packed.kernels.contains { $0.hasPrefix("gemm_q") }, "the packed arm used \(packed.kernels)")
         #expect(!unpacked.kernels.contains { $0.hasPrefix("gemm_q") }, "the unpacked arm used \(unpacked.kernels)")
-        let packing = shape.scheme == .q4_K ? "q4_K" : "q6_K"
-        let expected = "gemm_\(packing)_\(shape.narrow ? "f16a" : "f32a")\(shape.gated ? "_gated" : "")"
-        #expect(packed.kernels.contains(expected), "\(expected) not among \(packed.kernels)")
         let finite = unpacked.bits.allSatisfy { Float(bitPattern: $0).isFinite }
         #expect(finite, "the fixture's weights must decode to finite values for the comparison to mean anything")
-        let differing = zip(packed.bits, unpacked.bits).count { $0 != $1 }
-        #expect(differing == 0, "\(differing) of \(packed.bits.count) outputs differ")
+        // Both tile heights: the tall one covers 128 positions a threadgroup, so a chunk shorter than that is one
+        // partial tile and the edge store does all the work.
+        for tileRows in [64, 128] {
+            let packed = try await run(
+                graph, packed: true, tileRows: tileRows, input: view, backend: backend)
+            let packing = shape.scheme == .q4_K ? "q4_K" : "q6_K"
+            let expected =
+                "gemm_\(packing)_\(shape.narrow ? "f16a" : "f32a")\(shape.gated ? "_gated" : "")"
+                + (tileRows == 128 ? "_tall" : "")
+            #expect(packed.kernels.contains(expected), "\(expected) not among \(packed.kernels)")
+            let differing = zip(packed.bits, unpacked.bits).count { $0 != $1 }
+            #expect(differing == 0, "\(differing) of \(packed.bits.count) outputs differ at \(tileRows) rows")
+        }
     }
 }
