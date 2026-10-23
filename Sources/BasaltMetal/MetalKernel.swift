@@ -24,6 +24,15 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemmFloat16ActivationGated = "gemm_f16w_f16a_gated"
     case gemmFloat16ActivationNarrowGated = "gemm_f16w_f16a_narrow_gated"
     case gemmFloat16ActivationExactGated = "gemm_f16w_f16a_exact_gated"
+    case gemmQ4_KFloat32 = "gemm_q4_K_f32a"
+    case gemmQ4_KFloat16 = "gemm_q4_K_f16a"
+    case gemmQ4_KFloat32Gated = "gemm_q4_K_f32a_gated"
+    case gemmQ4_KFloat16Gated = "gemm_q4_K_f16a_gated"
+    case gemmQ6_KFloat32 = "gemm_q6_K_f32a"
+    case gemmQ6_KFloat16 = "gemm_q6_K_f16a"
+    case gemmQ6_KFloat32Gated = "gemm_q6_K_f32a_gated"
+    case gemmQ6_KFloat16Gated = "gemm_q6_K_f16a_gated"
+
     case gemmFloat32Gated = "gemm_f32_gated"
     case gemmFloat32NarrowGated = "gemm_f32_narrow_gated"
 
@@ -148,7 +157,9 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
                 .gemmFloat16WeightsExactGated,
                 .gemmFloat16ActivationGated, .gemmFloat16ActivationNarrowGated,
                 .gemmFloat16ActivationExactGated,
-                .gemmFloat32Gated, .gemmFloat32NarrowGated:
+                .gemmFloat32Gated, .gemmFloat32NarrowGated,
+                .gemmQ4_KFloat32, .gemmQ4_KFloat16, .gemmQ4_KFloat32Gated, .gemmQ4_KFloat16Gated,
+                .gemmQ6_KFloat32, .gemmQ6_KFloat16, .gemmQ6_KFloat32Gated, .gemmQ6_KFloat16Gated:
                 128
             case .attentionFlashFloat16, .attentionFlashFloat32:
                 FlashAttentionLayout.simdgroups * 32
@@ -189,6 +200,27 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     @TaskLocal static var mlxFourBitRowsPerSimdgroup = 1
 
     static let rowsPerThreadgroup = 8
+
+    /// Whether a prompt chunk's projections read the checkpoint's quantised blocks (`PackedGEMM.metal`) rather than an fp16
+    /// copy unpacked at compile time. `nil` decides by memory: packed only when the unpacked copies would not fit the region.
+    @TaskLocal static var readsPackedWeights: Bool?
+
+    /// The packed-weight GEMM for `scheme`, or `nil` for a packing that has none.
+    static func packedGEMM(
+        for scheme: QuantisationScheme, narrow: Bool, gated: Bool
+    ) -> MetalKernel? {
+        switch (scheme, narrow, gated) {
+            case (.q4_K, false, false): .gemmQ4_KFloat32
+            case (.q4_K, true, false): .gemmQ4_KFloat16
+            case (.q4_K, false, true): .gemmQ4_KFloat32Gated
+            case (.q4_K, true, true): .gemmQ4_KFloat16Gated
+            case (.q6_K, false, false): .gemmQ6_KFloat32
+            case (.q6_K, true, false): .gemmQ6_KFloat16
+            case (.q6_K, false, true): .gemmQ6_KFloat32Gated
+            case (.q6_K, true, true): .gemmQ6_KFloat16Gated
+            default: nil
+        }
+    }
 
     static let tileEdge = 64
 }

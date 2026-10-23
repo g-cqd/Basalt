@@ -20,6 +20,23 @@ struct MetalGraphProgram: Sendable {
 
     let emissionOrder: [Int]
 
+    /// What unpacking every quantised projection over a chunk to fp16 would hold resident: two bytes a weight, once a
+    /// matrix however many projections read it.
+    static func unpackedBytes(of graph: ComputeGraph) -> Int {
+        var counted: Set<String> = []
+        var bytes = 0
+        for node in graph.nodes where node.operation == .matmul && node.inputs.count == 2 {
+            let shape = node.output.shape
+            guard shape.elementCount != shape.leadingDimension,
+                let weights = graph.constants[node.inputs[1]],
+                MetalPacking.of(weights.quantisation) != nil,
+                counted.insert(node.inputs[1]).inserted
+            else { continue }
+            bytes += weights.elementCount * TensorDataType.float16.byteWidth
+        }
+        return bytes
+    }
+
     static func build(
         _ graph: ComputeGraph, context: MetalContext, allocationLimit: Int, residentLimit: Int
     ) throws(EngineError) -> MetalGraphProgram {
@@ -38,6 +55,8 @@ struct MetalGraphProgram: Sendable {
         }
         // Must run after fusion and before allocation: a buffer's element type decides its size, and a value the fusion dropped never gets one.
         builder.narrowing = MetalNarrowing(of: graph, readers: readers)
+        builder.readsPackedWeights =
+            MetalKernel.readsPackedWeights ?? (unpackedBytes(of: graph) > residentLimit)
         builder.planLifetimes(of: graph, fusion: fusion)
         try builder.resolveInputs(of: graph)
         for (index, node) in graph.nodes.enumerated() {

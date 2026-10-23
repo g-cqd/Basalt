@@ -10,6 +10,12 @@ extension MetalGraphBuilder {
     ) throws(EngineError) {
         let padded = Self.paddedPositions(rows)
         let scheme = weights.quantisation
+        if readsPackedWeights, inner % 256 == 0,
+            MetalKernel.packedGEMM(for: scheme, narrow: false, gated: false) != nil
+        {
+            return try emitPackedGEMM(
+                node, weights: weights, inner: inner, padded: padded, gatedBy: gated)
+        }
         let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
         let narrow = narrowing.isNarrow(node.inputs[0])
         let family: TiledGEMM
@@ -76,6 +82,50 @@ extension MetalGraphBuilder {
                     GEMMParams(
                         rows: UInt32(padded), columns: UInt32(columns), inner: UInt32(inner)),
                     weightOffset: weightOffset),
+                payloadIndex: 3,
+                threadgroups: MTLSize(
+                    width: columns.dividedRoundingUp(by: MetalKernel.tileEdge),
+                    height: padded.dividedRoundingUp(by: MetalKernel.tileEdge), depth: 1),
+                writes: [.buffer(output)]))
+    }
+
+    /// A projection that decodes its weight tile from the checkpoint's blocks as it multiplies: no fp16 copy is made, so a
+    /// model whose unpacked weights would not fit still compiles its prompt chunks.
+    private mutating func emitPackedGEMM(
+        _ node: GraphNode, weights: TensorView, inner: Int, padded: Int, gatedBy gated: [GraphNode]
+    ) throws(EngineError) {
+        let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
+        let narrow = narrowing.isNarrow(node.inputs[0])
+        let epilogue = try Self.gatedEpilogue(of: gated, product: node.output.name)
+        guard
+            let kernel = MetalKernel.packedGEMM(
+                for: weights.quantisation, narrow: narrow, gated: epilogue != nil)
+        else {
+            throw refusal("matmul \(node.output.name): no packed GEMM reads \(weights.quantisation)")
+        }
+        let wrapped = try wrap(weights)
+        let source = try binding(of: node.inputs[0]).at(0)
+        var extra: [MetalGraphStep.Binding] = []
+        if let gate = epilogue?.gate { extra.append(try binding(of: gate).at(5)) }
+        let written = epilogue?.output ?? node.output
+        let output = try activation(written)
+        try roomForPaddedRows(
+            source.source, rows: padded, width: inner,
+            elementBytes: elementBytes(of: node.inputs[0]), of: node.output.name)
+        try roomForPaddedRows(
+            .buffer(output), rows: padded, width: columns,
+            elementBytes: elementBytes(of: written.name), of: node.output.name)
+        steps.append(
+            MetalGraphStep(
+                kernel: .fixed(kernel),
+                bindings: [
+                    source, MetalGraphStep.Binding(.buffer(wrapped.buffer), at: 1),
+                    MetalGraphStep.Binding(.buffer(output), at: 2)
+                ] + extra,
+                payload: .gemm(
+                    GEMMParams(
+                        rows: UInt32(padded), columns: UInt32(columns), inner: UInt32(inner)),
+                    weightOffset: UInt32(wrapped.offset)),
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: MetalKernel.tileEdge),

@@ -150,16 +150,17 @@ struct MetalHybridCheckpointTests {
         }
     }
 
-    /// The 9B lives outside `/tmp`, and its prefill does not compile (every weight unpacked to fp16 would be 18 GB), so
-    /// its prompts run through the per-operation path and only its decode is compiled. Two scenarios, since the
-    /// per-operation oracle takes a second a token at this size.
+    /// The 9B lives outside `/tmp`. Its weights unpacked to fp16 would be 18 GB, so its prompt chunks compile to the
+    /// packed-weight GEMM (`PackedGEMM.metal`), which this is the end-to-end check of; the second scenario's last chunk
+    /// (of 8) has no region and runs on the host, so the state changes hands. Two scenarios, since the per-operation
+    /// oracle takes about a second a token at this size.
     @Test
-    func `the 9B continues as the per-operation path does, its prefill on the host`() async throws {
+    func `the 9B continues as the per-operation path does, its prefill packed`() async throws {
         let home = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".models/llm")
         guard let pair = try await load("Ornith-1.5-9B-Q4_K_M.gguf", at: home) else { return }
         for scenario in [
-            Scenario(promptLength: 5, chunk: 16, compiled: []),
-            Scenario(promptLength: 40, chunk: 20, compiled: [])
+            Scenario(promptLength: 5, chunk: 16, compiled: [5]),
+            Scenario(promptLength: 40, chunk: 16, compiled: [16])
         ] {
             let model = try await compiled(pair, for: scenario)
             let expected = try await generate(

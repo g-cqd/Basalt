@@ -14,6 +14,9 @@ struct MetalGraphBuilder {
 
     var narrowing = MetalNarrowing(narrowed: [])
 
+    /// Whether a projection over a chunk reads a packing's own blocks when it has a kernel that can (see `PackedGEMM.metal`).
+    var readsPackedWeights = false
+
     var buffers: [MetalBufferBox] = []
     var steps: [MetalGraphStep] = []
     var slots: [String: Int] = [:]
