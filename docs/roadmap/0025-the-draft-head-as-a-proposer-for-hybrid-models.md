@@ -16,8 +16,11 @@ greedy decoding's tokens.
 
 It is not yet faster: indicatively (INVALID), a 9B round costs about 2.2 decode steps where about 1.34 would beat chaining.
 
-1. **A super-block two-position GEMV** for `q4_K`, `q5_K` and `q6_K`, in the shape of `gemv_q4_K_blk`, instead of the per-unit
-   decoders (81 to 100 GB/s against 126 to 147 measured for the super-block forms).
+1. **A second position that is cheap.** Reading each weight once was the wrong lever (diary 2026-10-23-13, G43): the 9B's verify
+   pass costs 99 ms of device time against 46 for a decode step, 81 of it in the two-position GEMVs, whose cost is per position
+   (decode, activation reads, issue), in the super-block form as in the per-unit one. What might work: the matrix units over an
+   8-position tile (the packed GEMM's staging, padded to 8 rather than 64), or a decomposition that does the per-weight decode
+   once into threadgroup memory and the per-position dot products from there.
 2. **Rounds in one submission.** A round is a verify submission and one or two head submissions, each waited on; chaining puts
    eight decode steps in one. Joining the head to the verify pass on the device (the argmax and the gather are already kernels,
    `MetalDecodeChain+Tail.swift`) would make a round one submission.
