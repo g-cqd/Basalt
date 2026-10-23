@@ -22,11 +22,9 @@ struct MetalHybridCheckpointTests {
     ]
 
     /// The first forty token identifiers of `Benchmarks/Comparison/prompt-long.txt` in this family's vocabulary.
-    static let prompt = [
-        2064, 369, 6821, 310, 77058, 449, 1157, 37652, 5883, 11, 26410, 290, 440, 1599, 10462, 314,
-        1599, 12461, 11, 440, 19053, 24288, 383, 279, 74564, 11, 440, 5090, 39465, 1274, 14381,
-        883, 11, 321, 440, 59815, 68667, 1472, 279, 38936
-    ]
+    static let prompt =
+        "2064 369 6821 310 77058 449 1157 37652 5883 11 26410 290 440 1599 10462 314 1599 12461 11 440 19053 24288 383 279 74564 11 440 5090 39465 1274 14381 883 11 321 440 59815 68667 1472 279 38936"
+        .split(separator: " ").compactMap { Int($0) }
 
     struct Scenario: CustomTestStringConvertible, Sendable {
         let promptLength: Int

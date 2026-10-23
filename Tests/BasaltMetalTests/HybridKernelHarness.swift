@@ -32,11 +32,13 @@ struct HybridKernelHarness {
         return (0 ..< count).map { unsafe pointer[$0] }
     }
 
-    /// One dispatch on `kernel`, waited on. `buffers` bind at indices 0..., and `parameters` after them.
+    /// One dispatch on `kernel`, waited on. `buffers` bind at indices 0..., and `parameters` after them; `extra` binds
+    /// further buffers at stated indices. Returns the device seconds the dispatch took.
+    @discardableResult
     func run<Parameters: BitwiseCopyable>(
         _ kernel: MetalKernel, threadgroups: MTLSize, buffers: [any MTLBuffer],
-        parameters: Parameters
-    ) throws {
+        parameters: Parameters, extra: [(buffer: any MTLBuffer, index: Int)] = []
+    ) throws -> Double {
         guard let commands = context.queue.makeCommandBuffer(),
             let encoder = commands.makeComputeCommandEncoder()
         else { throw HarnessError.noEncoder }
@@ -44,6 +46,7 @@ struct HybridKernelHarness {
         for (index, buffer) in buffers.enumerated() { encoder.setBuffer(buffer, offset: 0, index: index) }
         var copy = parameters
         unsafe encoder.setBytes(&copy, length: MemoryLayout<Parameters>.stride, index: buffers.count)
+        for (buffer, index) in extra { encoder.setBuffer(buffer, offset: 0, index: index) }
         encoder.dispatchThreadgroups(
             threadgroups,
             threadsPerThreadgroup: MTLSize(width: kernel.threadsPerThreadgroup, height: 1, depth: 1))
@@ -51,6 +54,7 @@ struct HybridKernelHarness {
         commands.commit()
         commands.waitUntilCompleted()
         if let error = commands.error { throw error }
+        return commands.gpuEndTime - commands.gpuStartTime
     }
 
     enum HarnessError: Error { case noEncoder }
@@ -79,22 +83,19 @@ enum HybridReference {
         tokens: Int
     ) -> [Float] {
         var output = [Float](repeating: 0, count: tokens * channels)
-        for token in 0 ..< tokens {
-            for channel in 0 ..< channels {
-                var sum = taps[channel * width + width - 1] * input[token * channels + channel]
-                for tap in 0 ..< (width - 1) {
-                    sum += taps[channel * width + tap] * history[tap * channels + channel]
-                }
+        for channel in 0 ..< channels {
+            // One channel's whole walk: the window of the last `width - 1` inputs, then the newest tap first.
+            var window = (0 ..< (width - 1)).map { history[$0 * channels + channel] }
+            let kernel = Array(taps[(channel * width) ..< ((channel + 1) * width)])
+            for token in 0 ..< tokens {
+                let newest = input[token * channels + channel]
+                var sum = kernel[width - 1] * newest
+                for (tap, held) in window.enumerated() { sum += kernel[tap] * held }
                 output[token * channels + channel] = sum / (1 + expf(-sum))
+                window.removeFirst()
+                window.append(newest)
             }
-            for tap in 0 ..< (width - 2) {
-                for channel in 0 ..< channels {
-                    history[tap * channels + channel] = history[(tap + 1) * channels + channel]
-                }
-            }
-            for channel in 0 ..< channels {
-                history[(width - 2) * channels + channel] = input[token * channels + channel]
-            }
+            for (tap, held) in window.enumerated() { history[tap * channels + channel] = held }
         }
         return output
     }

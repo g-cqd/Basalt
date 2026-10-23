@@ -13,7 +13,7 @@ struct MetalConstantTable {
     private var interned: [Key: Int] = [:]
 
     private struct Key: Hashable {
-        let kind: Int
+        let kind: String
         let bytes: [UInt8]
     }
 
@@ -40,29 +40,17 @@ struct MetalConstantTable {
         return offset
     }
 
-    private static func kind(of payload: MetalGraphStep.Payload) -> Int {
-        switch payload {
-            case .gemv: 0
-            case .gemm: 1
-            case .norm: 2
-            case .rope: 3
-            case .elementwise: 4
-            case .append: 5
-            case .attention: 6
-            case .argmax: 7
-            case .gather: 8
-            case .convolution: 9
-            case .l2Norm: 10
-            case .delta: 11
-            case .split: 12
-            case .partialRope: 13
-        }
+    /// The payload's case, by name: a table of one number a case was a switch to extend with every new kind of step, and
+    /// two payloads of different kinds must never share a slot whatever their bytes.
+    private static func kind(of payload: MetalGraphStep.Payload) -> String {
+        Mirror(reflecting: payload).children.first?.label ?? ""
     }
 
     /// `gemm` is the only payload with two constants; they land in consecutive *slots* (not just consecutive bytes) so the encoder can find the second by adding ``stride`` to the first without carrying a separate offset.
     static func encode(_ payload: MetalGraphStep.Payload) -> [UInt8] {
         switch payload {
             case .gemv(let parameters): slot(parameters)
+            // @dl:accept -- one arm per kind of payload, each binding a differently typed struct; no generic spelling exists
             case .gemm(let parameters, let weightOffset): slot(parameters) + slot(weightOffset)
             case .norm(let parameters): slot(parameters)
             case .rope(let parameters): slot(parameters)

@@ -65,39 +65,25 @@ struct MetalHybridAttributionTests {
     }
 
     /// Bytes per second of a streaming read: the engine's fp16 GEMV over a matrix of `megabytes`, best of `passes`.
-    private func streamingRoof(_ backend: MetalBackend, megabytes: Int = 384, passes: Int = 12) throws -> Double {
-        let context = backend.context
+    private func streamingRoof(
+        _ harness: HybridKernelHarness, megabytes: Int = 384, passes: Int = 12
+    ) throws -> Double {
         let columns = 8192
         let rows = megabytes * 1_048_576 / (columns * 2)
-        guard let matrix = context.emptyBuffer(byteCount: rows * columns * 2),
-            let vector = context.emptyBuffer(byteCount: columns * 4),
-            let output = context.emptyBuffer(byteCount: rows * 4)
-        else { throw HybridKernelHarness.HarnessError.noEncoder }
-        unsafe memset(matrix.contents(), 0x3C, rows * columns * 2)
-        unsafe memset(vector.contents(), 0, columns * 4)
-        var params = GEMVParams(
+        let matrix = harness.buffer([Float](repeating: 1, count: rows * columns / 2))
+        let vector = harness.buffer([Float](repeating: 0, count: columns))
+        let output = harness.buffer([Float](repeating: 0, count: rows))
+        let params = GEMVParams(
             columns: UInt32(columns), rowCount: UInt32(rows), rowStride: UInt32(columns * 2),
             weightOffset: 0, unitsPerRow: UInt32(columns), groupSize: 1, groupsPerRow: 0)
-        var best = Double.infinity
-        for _ in 0 ..< passes {
-            guard let commands = context.queue.makeCommandBuffer(),
-                let encoder = commands.makeComputeCommandEncoder()
-            else { throw HybridKernelHarness.HarnessError.noEncoder }
-            encoder.setComputePipelineState(context.pipeline(.gemvFloat16))
-            encoder.setBuffer(matrix, offset: 0, index: 0)
-            encoder.setBuffer(vector, offset: 0, index: 1)
-            encoder.setBuffer(output, offset: 0, index: 2)
-            unsafe encoder.setBytes(&params, length: MemoryLayout<GEMVParams>.stride, index: 3)
-            encoder.setBuffer(vector, offset: 0, index: 6)
-            encoder.dispatchThreadgroups(
-                MTLSize(width: (rows + 7) / 8, height: 1, depth: 1),
-                threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-            encoder.endEncoding()
-            commands.commit()
-            commands.waitUntilCompleted()
-            best = Swift.min(best, commands.gpuEndTime - commands.gpuStartTime)
-        }
-        return Double(rows * columns * 2) / best
+        let best = try (0 ..< passes)
+            .map { _ in
+                try harness.run(
+                    .gemvFloat16, threadgroups: MTLSize(width: (rows + 7) / 8, height: 1, depth: 1),
+                    buffers: [matrix, vector, output], parameters: params, extra: [(vector, 6)])
+            }
+            .min()
+        return Double(rows * columns * 2) / (best ?? .infinity)
     }
 
     private func report(
@@ -105,7 +91,7 @@ struct MetalHybridAttributionTests {
     ) async throws -> String? {
         let url = directory.appendingPathComponent(name)
         try MetalFixtures.requireCheckpoint(url)
-        guard let backend = MetalFixtures.backend() else { return nil }
+        guard let backend = MetalFixtures.backend(), let harness = HybridKernelHarness() else { return nil }
         let weights = try ModelLoader(formats: [GGUFFormat.self, MLXFormat.self]).load(at: url)
         let model = try LanguageModel(
             weights: weights,
@@ -133,7 +119,7 @@ struct MetalHybridAttributionTests {
             compiled = region
         }
 
-        let roof = try streamingRoof(backend)
+        let roof = try streamingRoof(harness)
         let empty = try compiled.probeEmptySeconds()
         let whole = try compiled.probeDeviceSeconds(omitting: [], cache: cache, iterations: 16)
         let program = compiled.program
