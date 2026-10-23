@@ -7,6 +7,7 @@ pub mod agx2;
 pub mod agx2_arithmetic;
 pub mod agx2_assembly;
 pub mod agx2_block;
+pub mod agx2_dense;
 pub mod agx2_edit;
 pub mod agx2_immediate;
 pub mod agx2_io;

@@ -22,7 +22,32 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let (output, bytes) = match arguments.as_slice() {
+        [command, target, output] if command == "dense4-pack" => {
+            let envelope = Envelope::named(target).ok_or("unsupported captured envelope")?;
+            (output, envelope.emit_dense(&agx::isa::agx2_dense::DenseKernel::c256s16_four()?)?)
+        }
+        [command, output] if command == "dense4-body" => {
+            (output, agx::isa::agx2_dense::DenseKernel::c256s16_four()?.bytes().to_vec())
+        }
+        [command, target, output] if command == "dense-pack" => {
+            let envelope = Envelope::named(target).ok_or("unsupported captured envelope")?;
+            (output, envelope.emit_dense(&agx::isa::agx2_dense::DenseKernel::c256s16()?)?)
+        }
+        [command, output] if command == "dense-body" => {
+            (output, agx::isa::agx2_dense::DenseKernel::c256s16()?.bytes().to_vec())
+        }
         [source, output] => (output, source_bytes(source)?),
+        [command, x, y, width, height, offset] if command == "dense-check" => {
+            agx::isa::agx2_dense::DenseKernel::validate_launch(
+                x.parse()?,
+                y.parse()?,
+                width.parse()?,
+                height.parse()?,
+                offset.parse()?,
+            )?;
+            writeln!(std::io::stdout().lock(), "dense256s16 ok")?;
+            return Ok(());
+        }
         [command, target, source, output] if command == "pack" => {
             let envelope = Envelope::named(target).ok_or("unsupported captured envelope")?;
             (output, envelope.emit(&kernel(source)?)?)
@@ -58,6 +83,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "       agxasm kernel SOURCE.agx NEW_BODY.bin\n",
                 "       agxasm pack CAPTURED_ENVELOPE SOURCE.agx NEW_ARCHIVE.metalar\n",
                 "       agxasm library CAPTURED_ENVELOPE NEW_LIBRARY.metallib\n",
+                "       agxasm dense-pack CAPTURED_ENVELOPE NEW_ARCHIVE.metalar\n",
+                "       agxasm dense4-pack CAPTURED_ENVELOPE NEW_ARCHIVE.metalar\n",
+                "       agxasm dense4-body NEW_BODY.bin\n",
+                "       agxasm dense-body NEW_BODY.bin\n",
+                "       agxasm dense-check X_BYTES Y_BYTES WIDTH HEIGHT OFFSET_WORD\n",
                 "       agxasm kernel-splice CODE.text CONTROL.agx SOURCE.agx NEW_CODE.text\n",
                 "       agxasm launch-check SOURCE.agx ELEMENTS X_BYTES Y_BYTES GRID_WIDTH"
             )

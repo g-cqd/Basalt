@@ -3,7 +3,7 @@
 import argparse,contextlib,datetime,hashlib,importlib.util,json,math,os,pathlib,statistics,subprocess,sys,time,select
 
 HERE=pathlib.Path(__file__).resolve().parent
-ROUTES=["cpu-f16","cpu-f32","vdsp-f32","metal-f32","metal-f32x4","metal-f16","metal-f16x2","agx-f32","agx-f16x2","agx-map-f32","agx-map-f16x2","agx-wide-f32x4","agx-wide-f16x8","metal-f16x8","ane-jit-f16","ane-conv-f16","ane-matmul-f16","blas-f32","mps-f32","agx-native-f32x4","agx-native-f16x8"]
+ROUTES=["cpu-f16","cpu-f32","vdsp-f32","metal-f32","metal-f32x4","metal-f16","metal-f16x2","agx-f32","agx-f16x2","agx-map-f32","agx-map-f16x2","agx-wide-f32x4","agx-wide-f16x8","metal-f16x8","ane-jit-f16","ane-conv-f16","ane-matmul-f16","blas-f32","mps-f32","agx-native-f32x4","agx-native-f16x8","agx-dense-f32","agx-dense4-f32"]
 MODES={"resident-single":("resident",1),"resident-serial32":("resident",32),"resident-batch32":("batch",32),"native-copy-single":("transfer",1)}
 LEASE=pathlib.Path.home()/".basalt-coord/locks/machine-measure.lock"
 class Refusal(RuntimeError):pass
@@ -112,7 +112,7 @@ def execute(args):
     report={"schema":1,"workload":{"name":"scale-1.5" if args.workload=="scale" else "dense-256","elements":args.elements,"input_domain":"normal binary16 significands divisible by four; alternating signs" if args.workload=="scale" else "integer inputs and dense nonzero weights in 1...2; all partial sums <=1024","oracle":"independent integer product/accumulation; FP16 and FP32 checked bit-for-bit","native_dtypes":["fp16","fp32"],"scope":"dispatch/transport microbenchmark, not LLM inference"},
         "validity":"INVALID-correctness-only" if smoke else "pending","artifacts":artifact_hashes(directory),
         "setup_scope":"first-process runtime initialization, including ANE JIT; prebuilt Metal/AGX artifact creation and uncontrolled disk caches are not cold-compile comparisons",
-        "native_copy_scope":"preallocated native-wire-format copies plus execution; no cross-dtype conversion, allocation or verification costs",
+        "native_copy_scope":"preallocated native-wire-format copies plus execution; no cross-dtype/native-layout conversion, allocation or verification costs",
         "workers":[],"results":[],"fastest_observed":{},"net_energy":None,
         "energy_reason":"No stable idle subtraction; optional raw counters are diagnostic, never net energy or a ranking",
         "harness_sha256":digest(__file__),"meter_enabled":args.meter,
@@ -159,7 +159,7 @@ def execute(args):
             for key,mode in samples:
                 count=MODES[mode][1];records=samples[key,mode]
                 info=next(w.ready for w in available if w.key==key)
-                row={"route":key,"wire_dtype":info["wire_dtype"],"native_buffer_bytes":info["native_buffer_bytes"],
+                row={"route":key,"wire_dtype":info["wire_dtype"],"native_buffer_bytes":info["native_buffer_bytes"],"native_layout":info.get("native_layout","not_recorded"),
                     "latency_semantics":"single-call latency" if count==1 else "amortized block cost; p95 is not individual-call p95",
                     "bootstrap_unused_y_read_bytes":args.elements*(2 if info["wire_dtype"]=="fp16" else 4) if key in ("agx-f32","agx-f16x2") else 0,
                     "mode":mode,"iterations_per_block":count,"sample_count":len(records),"verified_outputs_per_block":args.elements,

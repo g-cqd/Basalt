@@ -15,7 +15,7 @@ int main(int argc,const char **argv) {
             if((argc!=4&&argc!=5)||std::string(argv[1])!="--worker"||(argc==5&&std::string(argv[4])!="--meter"))throw std::runtime_error("usage: kernel-race --worker ROUTE ASSETS");
             pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED,0);
             const std::string key=argv[2];
-            const std::array<std::string,21> known={"cpu-f16","cpu-f32","vdsp-f32","metal-f32","metal-f32x4","metal-f16","metal-f16x2","metal-f16x8","agx-f32","agx-f16x2","agx-map-f32","agx-map-f16x2","agx-wide-f32x4","agx-wide-f16x8","ane-jit-f16","ane-conv-f16","ane-matmul-f16","blas-f32","mps-f32","agx-native-f32x4","agx-native-f16x8"};
+            const std::array<std::string,23> known={"cpu-f16","cpu-f32","vdsp-f32","metal-f32","metal-f32x4","metal-f16","metal-f16x2","metal-f16x8","agx-f32","agx-f16x2","agx-map-f32","agx-map-f16x2","agx-wide-f32x4","agx-wide-f16x8","ane-jit-f16","ane-conv-f16","ane-matmul-f16","blas-f32","mps-f32","agx-native-f32x4","agx-native-f16x8","agx-dense-f32","agx-dense4-f32"};
             size_t elements=defaultElements;
             if(const char *text=std::getenv("KERNEL_RACE_ELEMENTS")) {auto end=text+std::strlen(text);auto parsed=std::from_chars(text,end,elements);if(parsed.ec!=std::errc{}||parsed.ptr!=end)throw std::runtime_error("invalid element count");}
             if(elements<8||elements>(1u<<24)||elements%8)throw std::runtime_error("element count must be eight-aligned in 8...16777216");
@@ -31,7 +31,7 @@ int main(int argc,const char **argv) {
             else throw std::runtime_error("unknown route");
             route->prepare(0);
             emit(@{@"oracle_expected_fnv64":@(route->data.oracleHash()),@"status":@"ready",@"route":@(key.c_str()),@"setup_ns":@(ticks()-start),
-                @"workload":@(workload.c_str()),@"elements":@(elements),@"wire_dtype":route->half?@"fp16":@"fp32",@"native_buffer_bytes":route->nativeBytes()?@(route->nativeBytes()):[NSNull null],
+                @"workload":@(workload.c_str()),@"native_layout":@(route->nativeLayout()),@"elements":@(elements),@"wire_dtype":route->half?@"fp16":@"fp32",@"native_buffer_bytes":route->nativeBytes()?@(route->nativeBytes()):[NSNull null],
                 @"batch_supported":@(route->supportsBatch()),@"thermal_state":@(NSProcessInfo.processInfo.thermalState)});
             std::string line;
             while(std::getline(std::cin,line)) {

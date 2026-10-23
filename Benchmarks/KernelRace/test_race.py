@@ -83,7 +83,7 @@ class WorkerTests(unittest.TestCase):
                 self.assertLessEqual(total,1024)
                 for byte in struct.pack('<e',total):digest=((digest^byte)*0x100000001b3)&((1<<64)-1)
         self.assertEqual(records[0]['oracle_expected_fnv64'],digest)
-        for key in ['cpu-f32','blas-f32','mps-f32','metal-f32','metal-f16','ane-conv-f16','ane-matmul-f16']:
+        for key in ['cpu-f32','blas-f32','mps-f32','metal-f32','metal-f16','ane-conv-f16','ane-matmul-f16','agx-dense-f32','agx-dense4-f32']:
             result,records=self.worker(key,'resident 1 0\ntransfer 1 1\n',4096,'dense')
             if records[0]['status']=='unavailable':self.assertEqual(result.returncode,3);continue
             self.assertEqual(result.returncode,0,result.stderr)

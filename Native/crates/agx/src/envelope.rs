@@ -7,6 +7,7 @@
 
 use crate::Error;
 use crate::bytes::Bytes;
+use crate::isa::agx2_dense::DenseKernel;
 use crate::isa::agx2_kernel::{ENTRY_OFFSET, Kernel};
 
 mod layout;
@@ -85,14 +86,26 @@ impl Envelope {
     /// # Errors
     /// Refuses inconsistent shipped preimages, overflow or an incompatible allocation boundary.
     pub fn emit(self, kernel: &Kernel) -> Result<Vec<u8>, Error> {
+        self.emit_body(kernel.bytes(), kernel.register_word_budget())
+    }
+
+    /// Emit a sealed dense256s16 plan with its explicit eight/twelve-word resource declaration.
+    ///
+    /// # Errors
+    /// The same checked relocation/preimage errors as `emit`; no arbitrary code input is accepted.
+    pub fn emit_dense(self, kernel: &DenseKernel) -> Result<Vec<u8>, Error> {
+        self.emit_body(kernel.bytes(), kernel.register_word_budget())
+    }
+
+    fn emit_body(self, body: &[u8], register_words: u32) -> Result<Vec<u8>, Error> {
         let original = self.template();
-        let text_length = ENTRY_OFFSET.checked_add(kernel.bytes().len()).ok_or_else(overflow)?;
+        let text_length = ENTRY_OFFSET.checked_add(body.len()).ok_or_else(overflow)?;
         let allocation = (text_length.checked_add(15).ok_or_else(overflow)? & !15).max(layout::OLD_ALLOCATION);
         let delta = allocation.checked_sub(layout::OLD_ALLOCATION).ok_or_else(overflow)?;
         let mut header = original.to_vec();
         // Observed resource-table field 0 tracks four-word-rounded general-register usage in the
         // controlled compiler corpus. Only the explicit scratch profile changes 4 to 8 here.
-        layout::RESOURCE_FIELD0.write(&mut header, u64::from(kernel.register_word_budget()))?;
+        layout::RESOURCE_FIELD0.write(&mut header, u64::from(register_words))?;
         for patch in layout::GROWTH_FIELDS {
             let value =
                 patch.expected.checked_add(u64::try_from(delta).map_err(|_| overflow())?).ok_or_else(overflow)?;
@@ -108,7 +121,7 @@ impl Envelope {
         let mut output = Vec::with_capacity(new_size);
         output.extend(Bytes::new(&header).slice(0, layout::TEXT_START, "archive prefix")?);
         output.resize(output.len().checked_add(ENTRY_OFFSET).ok_or_else(overflow)?, 0);
-        output.extend(kernel.bytes());
+        output.extend(body);
         output.resize(layout::TEXT_START.checked_add(allocation).ok_or_else(overflow)?, 0);
         output.extend(header.get(old_end..).ok_or_else(|| malformed("archive suffix is truncated"))?);
         if output.len() != new_size {

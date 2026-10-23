@@ -47,6 +47,7 @@ struct Route {
     virtual void verify()=0;
     virtual size_t nativeBytes()const=0;
     virtual bool supportsBatch()const {return false;}
+    virtual const char *nativeLayout()const {return data.dense?"X[C,S], W[O,C], Y[O,S]":"linear elements";}
     virtual void corrupt() {throw std::runtime_error("fault injection is CPU-only");}
 };
 std::unique_ptr<Route> cpuRoute(const std::string&,size_t,bool);

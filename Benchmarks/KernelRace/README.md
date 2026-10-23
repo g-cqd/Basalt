@@ -40,7 +40,10 @@ worker memory. Example: --elements 1048576 --routes cpu-f16,metal-f16x8,agx-wide
 Use --workload dense for W[256,256] times X[256,S]. Inputs/weights are integers1...2, so every
 partial sum is an exactly representable integer <=1024. CPU scalar, BLAS, Metal, MPS and ANE
 ane-matmul-f16 / ane-conv-f16 implement this same work. Dense sizes are4096-aligned through1M.
-AGX dense is not implemented and is explicitly unavailable. KERNEL_RACE_EXPORT=NEW_DIRECTORY on
+agx-dense-f32 (scalar) and agx-dense4-f32 (four-channel blocked, X pre-packed outside the timed block) are
+sealed generated C256/S16 plans (4096 elements only); other AGX dense shapes are explicitly unavailable.
+A harness bug (an under-sized guard snapshot overflowing the heap on the packed route) once made these
+routes crash intermittently; ASan now covers them and is the regression guard. KERNEL_RACE_EXPORT=NEW_DIRECTORY on
 an ANE worker exports the actual MIL and weights for offline instruction-format investigation.
 
 energy.py collects longer idle/active windows and refuses net-energy claims when counters or their
