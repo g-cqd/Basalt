@@ -122,6 +122,9 @@ kernel void l2norm_heads(
 /// Tokens a threadgroup stages at once: their two scalars, and a slab of `DELTA_GROUP_ROWS` values (read) and results (written) each.
 #define DELTA_SEGMENT 256
 
+/// The threadgroup width the delta rule is dispatched at (`MetalKernel.threadsPerThreadgroup`): eight simdgroups, one a row.
+#define DELTA_THREADS (32 * DELTA_GROUP_ROWS)
+
 /// One simdgroup per `DELTA_SIMDGROUP_ROWS` rows of one value head's matrix. (One: with a key row in a single float4 a lane, two rows to a simdgroup measured 1.88 ms against 1.54 for one, on the chunk below.) The rows of a head's matrix never read one another (row `j` needs the head's key and query, its own `v[j]`, and two scalars), so a simdgroup keeps its rows of `S` in registers (four float4 a lane a row at a key width of 128) and walks every token of the chunk. The two dot products over the key axis are a lane's partial sum and one `simd_sum` each, per row.
 /// `S <- S * exp(g); d = (v - S k) * beta; S <- S + d k^T; o = S q`, in the oracle's order. The query and key arrive already normalised.
 ///
@@ -170,7 +173,7 @@ kernel void delta_rule(
 
     for (uint first = 0; first < p.tokens; first += DELTA_SEGMENT) {
         const uint count = min((uint)DELTA_SEGMENT, p.tokens - first);
-        for (uint i = tid; i < count * DELTA_GROUP_ROWS; i += 256) {
+        for (uint i = tid; i < count * DELTA_GROUP_ROWS; i += DELTA_THREADS) {
             const uint token = i / DELTA_GROUP_ROWS;
             const uint row = rowBase + i % DELTA_GROUP_ROWS;
             slab[i] = active && row < p.valueHeadDimension
@@ -178,7 +181,7 @@ kernel void delta_rule(
                     + head * p.valueHeadDimension + row]
                 : 0.0f;
         }
-        for (uint i = tid; i < count; i += 256) {
+        for (uint i = tid; i < count; i += DELTA_THREADS) {
             const uint at = (first + i) * p.valueHeadCount + head % p.valueHeadCount;
             const float strength = 1.0f / (1.0f + precise::exp(-beta[at]));
             const float biased = alpha[at] + bias;
@@ -234,7 +237,7 @@ kernel void delta_rule(
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint i = tid; i < count * DELTA_GROUP_ROWS; i += 256) {
+        for (uint i = tid; i < count * DELTA_GROUP_ROWS; i += DELTA_THREADS) {
             const uint token = i / DELTA_GROUP_ROWS;
             const uint row = rowBase + i % DELTA_GROUP_ROWS;
             if (active && row < p.valueHeadDimension) {
