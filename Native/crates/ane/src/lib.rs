@@ -6,6 +6,7 @@
 mod container;
 mod segment;
 mod symbols;
+pub mod weights;
 
 pub use basalt_binary::Error;
 pub use basalt_binary::bytes::Bytes;
