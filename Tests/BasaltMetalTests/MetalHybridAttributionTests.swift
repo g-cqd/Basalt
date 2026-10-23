@@ -191,10 +191,21 @@ struct MetalHybridAttributionTests {
         text.count >= width ? text : text + String(repeating: " ", count: width - text.count)
     }
 
+    /// Limit an opt-in profile to one checkpoint instead of paying for the whole matrix.
+    private func selectedModels(_ names: [String]) throws -> [String] {
+        guard let requested = ProcessInfo.processInfo.environment["BASALT_PROFILE_MODEL"] else {
+            return try MetalFixtures.present(names)
+        }
+        guard names.contains(requested) else {
+            throw EngineError.malformedField("BASALT_PROFILE_MODEL must name one of: \(names.joined(separator: ", "))")
+        }
+        return try MetalFixtures.present([requested])
+    }
+
     @Test("where a hybrid decode step's device time goes")
     func attribution() async throws {
         var reported = false
-        for name in try MetalFixtures.present([
+        for name in try selectedModels([
             "Qwen3.5-0.8B-Q8_0.gguf", "Qwen3.5-0.8B-Q4_0.gguf", "Qwen3.5-2B-Q4_K_M.gguf",
             "Ornith-1.5-9B-Q4_K_M.gguf"
         ]) {
@@ -212,7 +223,7 @@ struct MetalHybridAttributionTests {
 
     @Test("where a hybrid prompt chunk's device time goes")
     func prefillAttribution() async throws {
-        for name in try MetalFixtures.present([
+        for name in try selectedModels([
             "Qwen3.5-0.8B-Q8_0.gguf", "Qwen3.5-2B-Q4_K_M.gguf", "Ornith-1.5-9B-Q4_K_M.gguf"
         ]) {
             // The 9B at the width its comparison prompt runs at: its prefill is the packed-weight GEMM.

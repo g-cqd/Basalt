@@ -45,7 +45,7 @@ enum GGUFTokenizerConfiguration {
         vocab.reserveCapacity(vocabulary.tokens.count)
         var addedTokens: [Config] = []
         for (identifier, token) in vocabulary.tokens.enumerated() {
-            vocab[BinaryDistinctString(token)] = Config(identifier)
+            vocab[BinaryDistinctString(Array(token.utf16))] = Config(identifier)
             let type = vocabulary.tokenTypes[identifier]
             guard type.isLiteral, type != .unused else { continue }
             addedTokens.append(
@@ -62,7 +62,7 @@ enum GGUFTokenizerConfiguration {
 
         var model: [BinaryDistinctString: Config] = [
             "type": "BPE",
-            "merges": Config(try merges(for: vocabulary).map { Config([Config($0.0), Config($0.1)]) }),
+            "merges": Config(try merges(for: vocabulary).map { Config([verbatim($0.0), verbatim($0.1)]) }),
             "vocab": Config(vocab),
             "byte_fallback": Config(vocabulary.model == .sentencePiece),
             "fuse_unk": Config(vocabulary.model == .sentencePiece),
@@ -88,6 +88,11 @@ enum GGUFTokenizerConfiguration {
                 fields["decoder"] = sentencePieceDecoder(strippingPrefix: vocabulary.prefixesSpace)
         }
         return Config(fields)
+    }
+
+    /// The dependency's String initializer bridges through NSString and iterates Characters; direct code units preserve the same identity without that work for every merge.
+    private static func verbatim(_ text: String) -> Config {
+        Config(BinaryDistinctString(Array(text.utf16)))
     }
 
     /// The merge table, shipped or recovered from scores; a SentencePiece vocabulary with neither can't be encoded at all.
