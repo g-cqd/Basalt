@@ -56,7 +56,7 @@ import Testing
 /// two attention edges and the cache write that precedes them. The two
 /// normalisations are the only levels a fold could still take, they are worth
 /// about 4 µs apiece, and taking them costs 11% of the region on this packing.
-@Suite("Decode schedule census")
+@Suite("Decode schedule census", .measurementOnly)
 struct MetalDecodeScheduleTests {
     static let models = URL(fileURLWithPath: "/tmp/basalt-models")
 

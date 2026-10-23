@@ -23,7 +23,7 @@ import Testing
 ///
 /// Skipped, not failed, when the checkpoint is absent: it lives outside the
 /// repository and a machine without it should not report a red suite.
-@Suite("Prefill GEMM rate")
+@Suite("Prefill GEMM rate", .measurementOnly)
 struct MetalPrefillGEMMRateTests {
     /// Where `bench.py` puts its checkpoints.
     static let models = URL(fileURLWithPath: "/tmp/basalt-models")

@@ -15,6 +15,7 @@ Scripts/quality.sh --check      # verify only; what the pre-push hook and CI run
 Scripts/analyzers.sh            # deadwood, dolly (against .dolly-baseline.json), arcleak
 swift package --disable-sandbox lint               # the reusable workflow's lint step
 swift test -c release --enable-testable-imports     # tests, without the other gates
+BASALT_MEASURE=1 swift test -c release --enable-testable-imports --filter MetalHybridAttributionTests   # a measurement-only suite
 cd Benchmarks && swift package benchmark            # the ordo-one suites
 Benchmarks/Comparison/build.sh && Benchmarks/Comparison/bench.py verify   # the llama.cpp comparison
 ```
@@ -30,6 +31,8 @@ nothing about checkpoints. Say which checkpoints were present when reporting a r
 - No TODO or FIXME in Swift. Open work is a roadmap entry.
 - An analyzer finding is fixed, or accepted where it stands with `// @dl:accept -- why` (`@dw:`, `@al:`).
   The dolly baseline only shrinks; regenerate it after moving lines, and read the diff before committing.
+- A suite that prints times, traffic or rates and asserts nothing carries `.measurementOnly`: skipped unless
+  `BASALT_MEASURE=1`, and named by the gate's report. A suite with any assertion is never marked so.
 - Every step that could change behaviour is checked by comparing the release suite's failed and
   cancelled tests **by name** against the step before.
 

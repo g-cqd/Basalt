@@ -57,7 +57,7 @@ import Testing
 /// does is the question.
 ///
 /// Reported, never asserted. Skipped when the checkpoint is absent.
-@Suite("Decode DRAM traffic census", .serialized)
+@Suite("Decode DRAM traffic census", .serialized, .measurementOnly)
 struct MetalDecodeTrafficTests {
     static let models = URL(fileURLWithPath: "/tmp/basalt-models")
 

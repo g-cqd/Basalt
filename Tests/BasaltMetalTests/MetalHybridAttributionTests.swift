@@ -20,7 +20,7 @@ import Testing
 /// few bytes is a kernel bound by latency or by launch cost, not by bandwidth.
 ///
 /// Skipped, not failed, when the checkpoint is absent.
-@Suite("Hybrid decode device-time attribution", .serialized)
+@Suite("Hybrid decode device-time attribution", .serialized, .measurementOnly)
 struct MetalHybridAttributionTests {
     /// Bytes a step must move at least once: what it reads and what it writes, counting each distinct operand once.
     private static func bytes(

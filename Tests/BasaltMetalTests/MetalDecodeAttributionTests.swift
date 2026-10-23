@@ -34,7 +34,7 @@ import Testing
 /// omission set prices nothing but the cut itself.
 ///
 /// Skipped, not failed, when the checkpoint is absent.
-@Suite("Decode device-time attribution")
+@Suite("Decode device-time attribution", .measurementOnly)
 struct MetalDecodeAttributionTests {
     static let models = URL(fileURLWithPath: "/tmp/basalt-models")
 
