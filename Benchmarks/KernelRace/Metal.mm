@@ -10,7 +10,7 @@ struct GPU final:Route {
     size_t threads;
     bool lastTransfer=false;
     bool packedDense=false;
-    bool blockedDense=false,looped=false;
+    bool blockedDense=false,looped=false,tiled2=false;
     std::vector<float> blockedInput;
     size_t inputBytes=0;
     std::vector<unsigned char> expectedX,expectedW,copied;
@@ -18,7 +18,9 @@ struct GPU final:Route {
         device=MTLCreateSystemDefaultDevice();if(!device)throw Unavailable("no Metal device");
         queue=[device newCommandQueue];if(!queue)throw std::runtime_error("Metal queue");
         bool direct=key.rfind("agx-",0)==0;
-        blockedDense=key=="agx-dense4-f32"||key=="agx-dense4-loop-f32";looped=key.find("loop")!=std::string::npos;
+        tiled2=key=="agx-dense-tiled2-f32"||key=="metal-dense-tiled2-f32";
+        blockedDense=key=="agx-dense4-f32"||key=="agx-dense4-loop-f32"||key=="metal-dense4-f32"||tiled2;
+        looped=key.find("loop")!=std::string::npos||tiled2;
         packedDense=key=="agx-dense-f32"||key=="agx-dense-loop-f32"||blockedDense;
         if(blockedDense)blockedInput.resize(elements);
         if(packedDense&&(!matrix||elements!=4096))throw Unavailable("authored dense plan is fixed at C256/S16");
@@ -40,7 +42,7 @@ struct GPU final:Route {
             if(!library)throw std::runtime_error(std::string("interface library: ")+detail(error));
             descriptor.computeFunction=[library newFunctionWithName:@"axpy"];
             MTLBinaryArchiveDescriptor *archiveDescriptor=[MTLBinaryArchiveDescriptor new];
-            archiveDescriptor.url=[NSURL fileURLWithPath:[directory stringByAppendingPathComponent:packedDense?(blockedDense?(looped?@"dense256s16-four-loop.metalar":@"dense256s16-four.metalar"):(looped?@"dense256s16-loop.metalar":@"dense256s16.metalar")):[NSString stringWithFormat:@"scale-%@%@.metalar",key.find("native")!=std::string::npos?@"native-":key.find("wide")!=std::string::npos?@"wide-":key.find("map")!=std::string::npos?@"map-":@"",half?@"f16":@"f32"]]];
+            archiveDescriptor.url=[NSURL fileURLWithPath:[directory stringByAppendingPathComponent:packedDense?(tiled2?@"dense256s16-tiled2.metalar":(blockedDense?(looped?@"dense256s16-four-loop.metalar":@"dense256s16-four.metalar"):(looped?@"dense256s16-loop.metalar":@"dense256s16.metalar"))):[NSString stringWithFormat:@"scale-%@%@.metalar",key.find("native")!=std::string::npos?@"native-":key.find("wide")!=std::string::npos?@"wide-":key.find("map")!=std::string::npos?@"map-":@"",half?@"f16":@"f32"]]];
             id<MTLBinaryArchive> archive=[device newBinaryArchiveWithDescriptor:archiveDescriptor error:&error];
             if(!archive)throw std::runtime_error(std::string("archive: ")+detail(error));
             descriptor.binaryArchives=@[archive];
@@ -48,7 +50,9 @@ struct GPU final:Route {
             library=[device newLibraryWithURL:[NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"compiled.metallib"]] error:&error];
             if(!library)throw std::runtime_error(std::string("compiled library: ")+detail(error));
             NSString *function=key=="metal-f32"?@"scale32":key=="metal-f32x4"?@"scale32x4":key=="metal-f16"?@"scale16":key=="metal-f16x8"?@"scale16x8":@"scale16x2";
-            descriptor.computeFunction=[library newFunctionWithName:matrix?(half?@"dense16":@"dense32"):function];
+            if(packedDense)function=tiled2?@"densePackedTwo":@"densePackedOne";
+            else if(matrix)function=half?@"dense16":@"dense32";
+            descriptor.computeFunction=[library newFunctionWithName:function];
         }
         if(!descriptor.computeFunction)throw std::runtime_error("Metal function missing");
         pipeline=[device newComputePipelineStateWithDescriptor:descriptor options:direct?MTLPipelineOptionFailOnBinaryArchiveMiss:MTLPipelineOptionNone reflection:nil error:&error];
@@ -88,8 +92,11 @@ struct GPU final:Route {
         else if(name.rfind("agx-",0)==0){float a=1.5f;[encoder setBytes:&a length:sizeof(a) atIndex:2];}
         const size_t width=std::min<size_t>(pipeline.maxTotalThreadsPerThreadgroup,pipeline.threadExecutionWidth);
         if(!width)throw std::runtime_error("Metal threadgroup limit");
+        size_t denseWidth=tiled2?8:16;
+        size_t denseRows=width/denseWidth; // one full SIMD group for either tile width
+        if(packedDense&&!denseRows)throw Unavailable("pipeline cannot hold one dense grid row");
         for(size_t i=0;i<count;++i) {
-            if(packedDense)[encoder dispatchThreads:MTLSizeMake(16,256,1) threadsPerThreadgroup:MTLSizeMake(16,std::min<size_t>(2,pipeline.maxTotalThreadsPerThreadgroup/16),1)];
+            if(packedDense)[encoder dispatchThreads:MTLSizeMake(denseWidth,256,1) threadsPerThreadgroup:MTLSizeMake(denseWidth,denseRows,1)];
             else [encoder dispatchThreads:MTLSizeMake(threads,1,1) threadsPerThreadgroup:MTLSizeMake(width,1,1)];
             if(i+1<count)[encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
         }

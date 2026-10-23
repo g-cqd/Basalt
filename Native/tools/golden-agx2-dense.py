@@ -39,4 +39,45 @@ for vector in (False,True):
     code=asm(head)+asm(["mov_imm r0l.cache, 0","if_icmp r0l, nseq, u6, 0, 1",f"jmp_exec_none pc+{len(loop)+6}"])+loop+asm(["pop_exec r0l, 1"])+asm(tail)
     name="blocked4-loop" if vector else "scalar-loop"
     (out/f"{name}.bin").write_bytes(code)
+
+# 2-output tiled loop
+head = [
+    "get_sr r2, sr80",
+    "get_sr r6, sr81",
+    "iadd r7, 0, r6, lsl 4",
+    "iadd r3, u6, r7, lsl 4",
+    "iadd r2, 0, r2, lsl 3",
+    "fadd32 r1, 0.0, 0.0",
+    "fadd32 r16, 0.0, 0.0",
+]
+body = [
+    "device_load 0, i32, xyzw, r4_r5_r6_r7, u0_u1, r2, unsigned",
+    "iadd r17, r2, 4",
+    "device_load 0, i32, xyzw, r12_r13_r14_r15, u0_u1, r17, unsigned",
+    "device_load 0, i32, xyzw, r8_r9_r10_r11, u0_u1, r3, unsigned",
+    "wait 0",
+]
+for j in range(4):
+    body.append(f"fmadd32 r1, r{4+j}.discard, r{8+j}, r1")
+for j in range(4):
+    body.append(f"fmadd32 r16, r{12+j}.discard, r{8+j}.discard, r16")
+body += [
+    "iadd r2, r2, 64",
+    "iadd r3, r3, 4",
+]
+before_jump = asm(body + ["while_icmp r0l, ult, r2, u6, 2"])
+loop = asm(["if_fcmp r0l, eq, 0.0, 0.0, 2"]) + before_jump + asm([f"jmp_exec_any pc-{len(before_jump)}"]) + asm(["pop_exec r0l.cache, 2"])
+tail = [
+    "get_sr r4, sr80",
+    "get_sr r5, sr81",
+    "iadd r5, 0, r5, lsl 4",
+    "iadd r4, r5, r4, lsl 1",
+    "device_store 0, i32, x, r1, u2_u3, r4, unsigned, , 0",
+    "iadd r4, r4, 1",
+    "device_store 0, i32, x, r16, u2_u3, r4, unsigned, , 0",
+    "stop",
+]
+code = asm(head) + asm(["mov_imm r0l.cache, 0", "if_icmp r0l, nseq, u6, 0, 1", f"jmp_exec_none pc+{len(loop)+6}"]) + loop + asm(["pop_exec r0l, 1"]) + asm(tail)
+(out / "tiled2-loop.bin").write_bytes(code)
+
 (out/"reference.txt").write_text(pin+"\n")

@@ -63,6 +63,13 @@ Machine for every "verified" entry unless stated: Apple M2 Pro, 16 GiB.
 | A blit encoder ahead of a concurrent compute encoder, in a command buffer made with unretained references, orders a copy of the state before the kernels that rewrite it | A chained run stopped at every offset of a batch, final state against the unbatched run, bit for bit | `MetalHybridChainTests`, `MetalHybridCheckpointTests` | 26B5112a (M2 Pro) | Public API; the row records that the ordering was observed, not only documented |
 | `@TaskLocal` values are not seen by code the Metal compiler runs on its own `Thread` | A fold toggled by task-local gave 403 and 403 launches; by a plain static, 403 and 404 | None: a plain static is read where the plan is made (`MetalKernel.q6KBlockFoldPays`) | 26B5112a, Swift 6.4.0 | Applies to any task-local read during `MetalGraphProgram.build`, including `q4KBlockFoldPays` and `replicatesNormalisation` |
 
+Additional research observations (not production-backend adoption):
+
+| Capability | Probe | Gate in code | Verified on | Notes |
+|---|---|---|---|---|
+| GPU: looped dense AGX2 and two-output tiles | KernelRace integer oracle, guards and archive-miss refusal; dense_plan independent assembly and mask-alias regression | Pinned part/build envelopes; one-output 16x256 and two-output 8x256 launch validators | M2 Pro 26B5112a | Body sizes 150/174/250 bytes; explicit 8/12/20-word resources. Matched MSL controls pass; no performance claim (domain/agx 0014–0015) |
+| Neural engine: mode-1 device open / direct preparation boundary | Local ANEServices probes and manually constructed evaluation object | None: no direct loader adopted | M2 Pro 26B5112a | Mode 1 opens; prepare returns 0x14, manual evaluation cancels with no output. Ordinary MIL compilation is not authored-HWX execution (domain/ane 0008 correction) |
+
 ## Consequences
 
 - A capability discovered by reverse engineering (roadmap 0001) is not adopted on the strength of a

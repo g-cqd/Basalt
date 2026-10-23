@@ -42,6 +42,13 @@ partial sum is an exactly representable integer <=1024. CPU scalar, BLAS, Metal,
 ane-matmul-f16 / ane-conv-f16 implement this same work. Dense sizes are4096-aligned through1M.
 agx-dense-f32 (scalar) and agx-dense4-f32 (four-channel blocked, X pre-packed outside the timed block) are
 sealed generated C256/S16 plans (4096 elements only); other AGX dense shapes are explicitly unavailable.
+`agx-dense-loop-f32` / `agx-dense4-loop-f32` run the channel loop in hardware (150/174 bytes).
+Experimental `agx-dense-tiled2-f32` computes two adjacent sequence positions per thread, sharing
+weights (250 bytes, 20 register words, 8x256 grid). The packed input is unchanged. `metal-dense4-f32`
+and `metal-dense-tiled2-f32` are offline-compiled controls with the same packed buffers, fixed shape,
+per-output FMA order, grids and full-SIMD threadgroup policy. These controls separate layout and
+specialization from instruction-generation quality; the general `metal-f32` baseline does not.
+No speedup is established for these dense routes; see domain/agx 0015 for scope and evidence.
 A harness bug (an under-sized guard snapshot overflowing the heap on the packed route) once made these
 routes crash intermittently; ASan now covers them and is the regression guard. KERNEL_RACE_EXPORT=NEW_DIRECTORY on
 an ANE worker exports the actual MIL and weights for offline instruction-format investigation.

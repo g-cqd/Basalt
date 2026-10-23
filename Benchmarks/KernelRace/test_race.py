@@ -83,11 +83,26 @@ class WorkerTests(unittest.TestCase):
                 self.assertLessEqual(total,1024)
                 for byte in struct.pack('<e',total):digest=((digest^byte)*0x100000001b3)&((1<<64)-1)
         self.assertEqual(records[0]['oracle_expected_fnv64'],digest)
-        for key in ['cpu-f32','blas-f32','mps-f32','metal-f32','metal-f16','ane-conv-f16','ane-matmul-f16','agx-dense-f32','agx-dense4-f32','agx-dense-loop-f32','agx-dense4-loop-f32']:
+        for key in ['cpu-f32','blas-f32','mps-f32','metal-f32','metal-f16','ane-conv-f16','ane-matmul-f16','agx-dense-f32','agx-dense4-f32','agx-dense-loop-f32','agx-dense4-loop-f32','agx-dense-tiled2-f32','metal-dense4-f32','metal-dense-tiled2-f32']:
             result,records=self.worker(key,'resident 1 0\ntransfer 1 1\n',4096,'dense')
             if records[0]['status']=='unavailable':self.assertEqual(result.returncode,3);continue
             self.assertEqual(result.returncode,0,result.stderr)
             for record in records[1:]:race.validate_sample(record,1)
+    def test_packed_tiles_and_matched_compiler_controls(self):
+        keys=['agx-dense4-loop-f32','agx-dense-tiled2-f32','metal-dense4-f32','metal-dense-tiled2-f32']
+        commands=''.join(f'{mode} {count} {seed}\n' for seed in [0,1,17,255]
+                         for mode,count in [('resident',1),('batch',3),('transfer',1)])
+        for key in keys:
+            with self.subTest(route=key):
+                result,records=self.worker(key,commands,4096,'dense')
+                if records[0]['status']=='unavailable':self.assertEqual(result.returncode,3);continue
+                self.assertEqual(result.returncode,0,records[-1])
+                self.assertEqual(len(records),13)
+                for record in records[1:]:race.validate_sample(record,record['iterations'])
+                for n,workload in [(8192,'dense'),(4096,'scale')]:
+                    refused,report=self.worker(key,'',n,workload)
+                    self.assertEqual(refused.returncode,3,report)
+                    self.assertEqual(report[0]['status'],'unavailable')
     def test_unknown_routes_do_not_silently_choose_a_kernel(self):
         result,records=self.worker("metal-unknown","")
         self.assertNotEqual(result.returncode,0);self.assertEqual(records[-1]["status"],"error")

@@ -52,7 +52,8 @@ selection through16M elements, compiler half8 controls, dense256 CPU/BLAS/Metal/
 ordinary ANE rank-2 matmul/1x1 convolution. Both dense ANE routes agree with the integer oracle
 through1M elements locally. Exported MIL/weight bundles support the next machine-code investigation.
 The old scalar binding remains in the metadata identity carrier; only its executable use is removed.
-AGX dense matmul still requires a new ABI and is explicitly refused, never replaced by scale.
+Sealed AGX C256/S16 dense plans now use packed [X,W] in the two-pointer carrier; all other dense
+shapes remain explicitly refused, never replaced by scale.
 Long-window energy diagnostics also remain zero with the current PMP mapping; energy needs channel
 mapping/unit investigation, not simply longer windows. No net-energy claim is adopted.
 
@@ -76,3 +77,8 @@ the explicit precompiled route's refusal is not worked around with privilege or 
 Hardware loops (domain/agx 0014): the sealed dense plans now have looped forms using the compiler's
 `if`/`while` execution-mask frame, 150 and 174 bytes against 10.8 and 4.3 KiB, verified on the M2 Pro
 against the integer oracle. Not yet run on M1 or M3; the performance comparison awaits a quiet window.
+
+Two-output tiling (domain/agx 0015) now reuses weights across adjacent sequence positions. Its 250-byte
+body requests 20 register words and passes guarded M2 Pro correctness. Packed one-/two-output MSL
+controls now match the layouts and launch policy. Issued weight-load bytes halve; actual DRAM traffic,
+occupancy effects and a speed advantage over these matched controls are still unmeasured.

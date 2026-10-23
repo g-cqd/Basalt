@@ -89,7 +89,7 @@ impl Envelope {
         self.emit_body(kernel.bytes(), kernel.register_word_budget())
     }
 
-    /// Emit a sealed dense256s16 plan with its explicit eight/twelve-word resource declaration.
+    /// Emit a sealed dense256s16 plan with its explicit eight/twelve/twenty-word resource declaration.
     ///
     /// # Errors
     /// The same checked relocation/preimage errors as `emit`; no arbitrary code input is accepted.

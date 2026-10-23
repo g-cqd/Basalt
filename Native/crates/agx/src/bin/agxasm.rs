@@ -34,6 +34,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let envelope = Envelope::named(target).ok_or("unsupported captured envelope")?;
             (output, envelope.emit_dense(&agx::isa::agx2_dense::DenseKernel::c256s16_four_loop()?)?)
         }
+        [command, target, output] if command == "dense-tiled2-pack" => {
+            let envelope = Envelope::named(target).ok_or("unsupported captured envelope")?;
+            (output, envelope.emit_dense(&agx::isa::agx2_dense::DenseKernel::c256s16_tiled2_loop()?)?)
+        }
+        [command, output] if command == "dense-tiled2-body" => {
+            (output, agx::isa::agx2_dense::DenseKernel::c256s16_tiled2_loop()?.bytes().to_vec())
+        }
         [command, output] if command == "dense4-body" => {
             (output, agx::isa::agx2_dense::DenseKernel::c256s16_four()?.bytes().to_vec())
         }
@@ -45,14 +52,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             (output, agx::isa::agx2_dense::DenseKernel::c256s16()?.bytes().to_vec())
         }
         [source, output] => (output, source_bytes(source)?),
-        [command, x, y, width, height, offset] if command == "dense-check" => {
-            agx::isa::agx2_dense::DenseKernel::validate_launch(
-                x.parse()?,
-                y.parse()?,
-                width.parse()?,
-                height.parse()?,
-                offset.parse()?,
-            )?;
+        [command, x, y, width, height, offset] if command == "dense-check" || command == "dense-tiled2-check" => {
+            let validate = if command == "dense-tiled2-check" {
+                agx::isa::agx2_dense::DenseKernel::validate_tiled2_launch
+            } else {
+                agx::isa::agx2_dense::DenseKernel::validate_launch
+            };
+            validate(x.parse()?, y.parse()?, width.parse()?, height.parse()?, offset.parse()?)?;
             writeln!(std::io::stdout().lock(), "dense256s16 ok")?;
             return Ok(());
         }
@@ -95,9 +101,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "       agxasm dense4-pack CAPTURED_ENVELOPE NEW_ARCHIVE.metalar\n",
                 "       agxasm dense-loop-pack CAPTURED_ENVELOPE NEW_ARCHIVE.metalar\n",
                 "       agxasm dense4-loop-pack CAPTURED_ENVELOPE NEW_ARCHIVE.metalar\n",
+                "       agxasm dense-tiled2-pack CAPTURED_ENVELOPE NEW_ARCHIVE.metalar\n",
+                "       agxasm dense-tiled2-body NEW_BODY.bin\n",
                 "       agxasm dense4-body NEW_BODY.bin\n",
                 "       agxasm dense-body NEW_BODY.bin\n",
                 "       agxasm dense-check X_BYTES Y_BYTES WIDTH HEIGHT OFFSET_WORD\n",
+                "       agxasm dense-tiled2-check X_BYTES Y_BYTES WIDTH HEIGHT OFFSET_WORD\n",
                 "       agxasm kernel-splice CODE.text CONTROL.agx SOURCE.agx NEW_CODE.text\n",
                 "       agxasm launch-check SOURCE.agx ELEMENTS X_BYTES Y_BYTES GRID_WIDTH"
             )

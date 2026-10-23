@@ -1,11 +1,13 @@
-//! Sealed C256/S16 dense plans using packed [X,W] input. Two are fully unrolled; two run the channel
-//! loop in hardware with the compiler's `if`/`while` execution-mask protocol. No arbitrary
+//! Sealed C256/S16 dense plans using packed [X,W] input. Unrolled and hardware-looped variants
+//! use explicit resources; the loops follow the compiler's `if`/`while` execution-mask protocol. No arbitrary
 //! instructions, branch targets, pointer operands or shapes enter these constructors.
 use super::agx2_arithmetic::{Arithmetic, Opcode};
 use super::agx2_edit::Encoding;
 use super::agx2_io::Io;
 use super::agx2_operand::{Destination, Hint, Register, Source, Value, error};
 use crate::Error;
+
+mod tiled;
 
 /// Number of activation/output words for the fixed dense plan.
 pub const ELEMENTS: usize = 4096;
@@ -305,7 +307,7 @@ impl IntSource {
     }
 }
 fn add(destination: u16, a: IntSource, b: IntSource, shift: u8) -> Result<Encoding, Error> {
-    if destination > 7 || shift > 4 {
+    if destination > 17 || shift > 4 {
         return Err(error("dense integer operand exceeds fixed resource plan"));
     }
     let (a, at) = a.fields();

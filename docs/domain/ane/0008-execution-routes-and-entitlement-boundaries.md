@@ -1,59 +1,49 @@
 ---
 status: draft
-verified-on: Apple M2 Pro (Mac14,9), macOS 27.2 (26B5112a)
+verified-on: Apple M2 Pro (Mac14,9), macOS 27.2 (26B5112a); local probes only
 ---
 
 # 0008 Execution routes and entitlement boundaries
 
-The Apple Neural Engine can be reached from user space through two interfaces: the private daemon
-service (`/usr/libexec/aned` via `_ANEClient` and `_ANEInMemoryModel`) and the direct user-client
-library (`ANEServices.framework` over IOKit's `H1xANELoadBalancer`). This document records the
-discovered entitlement checks, failure modes, and verified execution boundaries across both routes.
+Two investigated interfaces are `_ANEClient` / `_ANEInMemoryModel` in AppleNeuralEngine.framework
+and the IOKit-facing ANEServices.framework. **Only the compiler-backed MIL route has evaluated
+successfully. Raw authored or edited HWX execution remains unestablished.**
 
 | # | Claim | Evidence | Verdict |
 |---|---|---|---|
-| 1 | Ad-hoc or self-signed binaries claiming `com.apple.aned.private.allow` are killed by AMFI with SIGKILL on launch. | Codesigning an executable with this entitlement causes AMFI kernel kill (exit status 137). Disabling SIP alone does not bypass AMFI signature validation without explicit boot-args. | HARDWARE-VERIFIED |
-| 2 | Direct precompiled HWX loading (`kANEFModelPreCompiledValue`) through `_ANEModel` / `_ANEClient` is refused without `com.apple.aned.private.allow`. | Calling `loadModel:options:qos:error:` with precompiled option returns error code 57, underlying 23 (`operation not permitted (check entitlements)`), stage 4. | OBSERVED |
-| 3 | Unprivileged user processes can open `ANEServicesDeviceOpen` only in client mode (`mode = 1`). | Probed `cfg.mode` 0, 1, 2, 3: mode 1 returns 0x0 (`dev` created); modes 0, 2, 3 return 0x18 (`not permitted`). User-client type 0 requires `com.apple.ane.iokit-user-access`. | HARDWARE-VERIFIED |
-| 4 | In client mode (`mode = 1`), `ANEServicesProgramPrepare` is explicitly refused with code 0x14. | Disassembly of `ANEServicesProgramPrepare` verifies check `ldr w8, [device + 0x20]; cmp w8, #1; b.ne ...; mov w22, #0x14`. Console logs `Cannot call this API with deviceUsageType=1`. | OBSERVED |
-| 5 | Unmapped or un-prepared program execution via `ANEServicesProgramProcessRequestDirect` fails with hardware cancellation `status = 0x4` (`statusType = 0x9`). | Invoking `processRequest:...` on userspace program handle returns status 0x4 (request cancelled by driver because handle is not in the kernel's active table). | OBSERVED |
-| 6 | In-memory compilation and execution via `_ANEInMemoryModel` requires no private entitlements. | `_ANEInMemoryModel` compiles MIL + weight dictionaries via `_ANECompilerService` and loads directly via `_ANEModel`, obtaining kernel program handle (e.g. 0x2bf63d) and evaluating in ~100 µs. | HARDWARE-VERIFIED |
-| 7 | Custom authored 16-bank weights (`h14g-dense256`) and MIL operations execute bit-exactly through `_ANEInMemoryModel`. | Benchmarked dense 256-channel convolutions and matrix multiplications in `KernelRace` and `CBasaltANE`, producing exact parity with CPU BLAS and Metal oracles. | HARDWARE-VERIFIED |
+| 1 | The tested ad-hoc executable claiming `com.apple.aned.private.allow` does not launch. | The signing experiment exited with SIGKILL, status 137. AMFI attribution is inferred; this alone proves neither the exact enforcing check nor that a boot-setting change would enable execution. SIP was already disabled; no boot setting was changed. | OBSERVED |
+| 2 | The tested precompiled load through `_ANEModel` / `_ANEClient` is refused. | `loadModel:options:qos:error:` with `kANEFModelPreCompiledValue` returned code 57, underlying 23, stage 4, with “operation not permitted (check entitlements)”. This message does not identify the complete entitlement policy. | OBSERVED |
+| 3 | Device-open mode 1 succeeds for the tested unprivileged process; modes 0, 2 and 3 fail. | `ANEServicesDeviceOpen` returned 0 with a device pointer for mode 1; the other three returned 0x18. No conclusion about every possible mode or signing identity. | OBSERVED |
+| 4 | `ANEServicesProgramCreate` can return a userspace object for raw HWX bytes. | Local probes with compiler-produced and edited containers returned 0 and a non-null object. Successful object creation is not preparation, kernel registration, or execution. | OBSERVED |
+| 5 | The mode-1 object's prepare operation is refused with 0x14. | With the recovered three-argument signature, `ANEServicesProgramPrepare(prog, opts, 1)` returned 0x14. Disassembly checks the nested device usage type against 1 and has the diagnostic “Cannot call this API with deviceUsageType=%d”. | OBSERVED |
+| 6 | The manually assembled direct-evaluation object did not produce output. | `_ANEProgramForEvaluation processRequest:...` reported status 4 / statusType 9 (“Request cancelled”); the output sentinel was unchanged. Wrong handle semantics, incomplete preparation and surface mapping remain possible causes, not resolved diagnoses. | OBSERVED |
+| 7 | Ordinary compiler-backed `_ANEInMemoryModel` compilation and loading work without added entitlements in the test process. | Valid ReLU MIL compiled and loaded; the model reported program handle 0x2bf63d and queue depth 127. Existing CBasaltANE and KernelRace probes evaluate compiler-produced programs against the host oracle. | HARDWARE-VERIFIED |
+| 8 | The in-memory route executes our bank-packed HWX weights or generated task text without compilation. | No successful test injects either payload into that route. KernelRace supplies logical MIL weights, which Apple's compiler packs. Offline bit-exact bank encoding and descriptor reproduction (0006/0007) are separate evidence. | UNKNOWN |
+| 9 | Compiler metadata can expose the physical tensor strides. | `ANECCreateModelDictionary(bytes, length)` on the C256/S16 convolution reports Float16, RowStride/PlaneStride 64, BatchStride/DepthStride 16384 for both I/O tensors. This is a dictionary observation, not proof that manual surface mapping works. | OBSERVED |
 
-## Architectural Structure
+## Reproduction material and limitations
 
-```
-+-------------------------------------------------------------------+
-|                        User Space App                             |
-+-------------------------------------------------------------------+
-     |                                                      |
-     | (Path A: _ANEInMemoryModel)                          | (Path B: ANEServices)
-     v                                                      v
-+-----------------------------+               +-----------------------------+
-|    AppleNeuralEngine        |               |      ANEServices.framework  |
-|  _ANEInMemoryModel          |               |  ANEServicesDeviceOpen(1)   |
-|  (compiles MIL & weights)   |               |  ANEServicesProgramCreate   |
-+-----------------------------+               +-----------------------------+
-     |                                                      |
-     v XPC (unrestricted)                                   | (mode 1: client only)
-+-----------------------------+                             |
-|       /usr/libexec/aned     |                             |
-|  Has com.apple.ane.iokit-   |                             |
-|  user-access entitlement    |                             |
-|  Opens mode 0 (privileged)  |                             |
-|  Allocates programHandle    |                             |
-+-----------------------------+                             |
-     |                                                      |
-     +--------------------------+---------------------------+
-                                |
-                                v
-               +----------------------------------+
-               |        H1xANELoadBalancer        |
-               |       (Apple Silicon ANE)        |
-               +----------------------------------+
-```
+The precompiled-load refusal has a repository probe in `Scripts/probes/ane-run-hwx.m`. The ordinary
+compiler route is in `Sources/CBasaltANE/CBasaltANE.m` and `Benchmarks/KernelRace/ANE.mm`.
+Exploratory scripts remain under `/tmp/anec/`: `test-prog-mode0.c`, `test-prog-prepare2.c`,
+`test-nil-proc.m`, `test-anec-dict.m`, and `test-inmem-inspect2.m`. These contain reverse-engineered
+ABI assumptions and are not production loaders. Runtime addresses are session-specific; do not reuse
+them as API entry points. Disassembly snapshots are `aned.dis` and `client.dis` in that directory.
 
-## Implications for Authored Kernels
+`_ANEStrings` reports build-specific caches beneath `/Library/Caches/com.apple.aned/26B5112a` and
+`/Library/Caches/com.apple.aneuserd/26B5112a`. Directory listings showed owner-only access. `sudo`
+required an interactive password, so no privileged cache inspection or modification was performed.
 
-1. **Precompiled HWX direct execution**: Requires Apple system signing with `com.apple.aned.private.allow` or kernel AMFI bypass (`amfi_get_out_of_my_way=1`). In user mode without modifying boot NVRAM, `aned` refuses precompiled HWX bundles.
-2. **Authoring path**: Arbitrary hand-crafted kernels and weight bank encodings (such as the 16-bank transposed format recovered in `0006-dense-operand-bank-encoding.md` and the sequence tiling rules recovered in `0007-dense-task-text.md`) are directly accepted and executed through `_ANEInMemoryModel` and `CBasaltANE` without privilege escalation.
+The working model is: the daemon performs privileged preparation and hands a usable evaluation
+handle to the ordinary client. Its full protocol and authorization checks are not yet reproduced.
+Do not infer that arbitrary HWX is executable from MIL compilation succeeding, or that a particular
+entitlement or security-setting change is sufficient. No reboot, NVRAM edit, security-setting change,
+or privileged daemon modification was performed in this investigation.
+
+## Correction to the initial entry
+
+The initial version overstated three conclusions: it identified AMFI as the proven cause of the
+launch kill, assigned a definitive cause to direct-evaluation cancellation, and said custom bank
+payloads/task text executed through the MIL route. Those conclusions were not demonstrated by the
+probes. The table above supersedes them. Timing is deliberately omitted: these were functionality
+probes, not calibrated latency or energy measurements.

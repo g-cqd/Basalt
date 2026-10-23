@@ -30,10 +30,12 @@ if [[ -n "$target" ]];then
   printf '%s\n' "$target" > "$out/agx-target"
   "$asm" library "$target" "$out/interface.metallib"
   "$asm" dense-check 278528 16384 16 256 4096
+  "$asm" dense-tiled2-check 278528 16384 8 256 4096
   "$asm" dense-pack "$target" "$out/dense256s16.metalar"
   "$asm" dense4-pack "$target" "$out/dense256s16-four.metalar"
   "$asm" dense-loop-pack "$target" "$out/dense256s16-loop.metalar"
   "$asm" dense4-loop-pack "$target" "$out/dense256s16-four-loop.metalar"
+  "$asm" dense-tiled2-pack "$target" "$out/dense256s16-tiled2.metalar"
   "$asm" launch-check "$here/scale-f32.agx" 4096 16384 16384 4096
   "$asm" launch-check "$here/scale-f16.agx" 2048 8192 8192 2048
   for mode in f32 f16 map-f32 map-f16 wide-f32 wide-f16 native-f32 native-f16;do "$asm" pack "$target" "$here/scale-$mode.agx" "$out/scale-$mode.metalar";done
@@ -42,6 +44,6 @@ sw_vers > "$out/platform.txt"
 xcrun metal --version >> "$out/platform.txt"
 clang++ --version >> "$out/platform.txt"
 files=(kernel-race diestate compiled.metallib)
-if [[ -n "$target" ]];then files+=(dense256s16-four.metalar dense256s16.metalar dense256s16-loop.metalar dense256s16-four-loop.metalar agx-target interface.metallib scale-f32.metalar scale-f16.metalar scale-map-f32.metalar scale-map-f16.metalar scale-wide-f32.metalar scale-wide-f16.metalar scale-native-f32.metalar scale-native-f16.metalar);fi
+if [[ -n "$target" ]];then files+=(dense256s16-four.metalar dense256s16.metalar dense256s16-loop.metalar dense256s16-four-loop.metalar dense256s16-tiled2.metalar agx-target interface.metallib scale-f32.metalar scale-f16.metalar scale-map-f32.metalar scale-map-f16.metalar scale-wide-f32.metalar scale-wide-f16.metalar scale-native-f32.metalar scale-native-f16.metalar);fi
 (cd "$out";shasum -a 256 "${files[@]}" > SHA256SUMS)
 printf 'built %s\n' "$out"
