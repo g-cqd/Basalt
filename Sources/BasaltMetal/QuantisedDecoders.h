@@ -49,6 +49,32 @@ struct DotSink {
     }
 };
 
+/// `DotSink` over two positions at once: each weight the decoder produces is multiplied into both, so a two-position
+/// projection reads its weights once. Position 0's arithmetic is `DotSink`'s, term for term, and so is position 1's over its
+/// own row (`stride` floats on), so each total is the one a one-position GEMV over that row computes.
+struct DotSink2 {
+    device const float *x;
+    uint stride;
+    float total0;
+    float total1;
+    inline void emit(uint index, float weight) {
+        total0 = fma(weight, x[index], total0);
+        total1 = fma(weight, x[stride + index], total1);
+    }
+    inline void emit4(uint index, float4 weights) {
+        const float4 first = *(device const float4 *)(x + index);
+        const float4 second = *(device const float4 *)(x + stride + index);
+        total0 = fma(weights.x, first.x, total0);
+        total0 = fma(weights.y, first.y, total0);
+        total0 = fma(weights.z, first.z, total0);
+        total0 = fma(weights.w, first.w, total0);
+        total1 = fma(weights.x, second.x, total1);
+        total1 = fma(weights.y, second.y, total1);
+        total1 = fma(weights.z, second.z, total1);
+        total1 = fma(weights.w, second.w, total1);
+    }
+};
+
 /// A distinct sink, not a flag on `DotSink`, so a non-normalising projection keeps its original loop; `rms_apply` here is exactly the expression `rms_norm` stores, so it changes no bit.
 struct NormDotSink {
     device const float *x;

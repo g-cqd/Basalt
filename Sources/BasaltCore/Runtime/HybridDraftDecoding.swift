@@ -104,7 +104,8 @@ public struct HybridDraftHead: Sendable {
 /// token emitted is the trunk's argmax over the context before it; the head only decides how many are computed at once.
 ///
 /// The head runs on the host's per-operation path, and the trunk's verify pass is a compiled two-token prompt chunk when the
-/// model has one (`preparingPrefill(widths: [2])`). Neither is yet what would make this faster than chained decoding; see
+/// model has one (`preparingPrefill(widths: [2])`). On the GPU, compile that chunk under the Metal backend's
+/// `MetalKernel.projectsTwoPositionsByGEMV` so its projections read each weight once for both tokens, as a decode step does. Neither is yet what would make this faster than chained decoding; see
 /// roadmap 0025. The cache's final state is not promised to match a plain run's: a round that accepts its guess has folded
 /// in a token a plain run stopping there would not have.
 public struct HybridSpeculativeDecoding: Sendable {

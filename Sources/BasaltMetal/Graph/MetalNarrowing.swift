@@ -32,7 +32,8 @@ struct MetalNarrowing: Sendable {
         guard reader.operation == .matmul, reader.inputs.count == 2,
             let weights = graph.constants[reader.inputs[1]],
             reader.inputs[0] == name, reader.attributes.transposeRight != false,
-            weights.quantisation != .none(.float32)
+            weights.quantisation != .none(.float32),
+            !MetalKernel.projectsByTwoPositionGEMV(reader, weights: weights)
         else { return false }
         return shaped.leadingDimension > 0 && shaped.elementCount != shaped.leadingDimension
     }

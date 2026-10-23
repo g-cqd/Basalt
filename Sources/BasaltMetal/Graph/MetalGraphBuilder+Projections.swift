@@ -45,6 +45,10 @@ extension MetalGraphBuilder {
             try emitGEMV(
                 node, weights: weights, inner: inner, residual: residual,
                 normalisation: normalisation)
+        } else if MetalKernel.projectsByTwoPositionGEMV(node, weights: weights),
+            residual == nil, normalisation == nil, gated.isEmpty
+        {
+            try emitTwoPositionGEMV(node, weights: weights, inner: inner)
         } else {
             guard normalisation == nil else {
                 throw refusal(
@@ -119,6 +123,42 @@ extension MetalGraphBuilder {
                 writes: [.buffer(destination)],
                 scratch: kernel.stagesItsActivation
                     ? .fixed(inner * MemoryLayout<Float>.stride) : .none))
+    }
+
+    /// A projection over two positions that reads each weight once (`GEMV2_KERNEL`): bound as the one-position GEMV is,
+    /// without its residual and gain, which fold only at one position.
+    private mutating func emitTwoPositionGEMV(
+        _ node: GraphNode, weights: TensorView, inner: Int
+    ) throws(EngineError) {
+        let scheme = weights.quantisation
+        guard let kernel = MetalKernel.twoPositionGEMV(for: scheme), let packing = MetalPacking.of(scheme)
+        else {
+            throw EngineError.unsupportedQuantisation("no two-position GEMV reads \(scheme)")
+        }
+        let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
+        let blockSize = Swift.max(scheme.blockElementCount, 1)
+        let source = try binding(of: node.inputs[0]).at(1)
+        let weightBinding = try wrap(weights)
+        let destination = try activation(node.output)
+        steps.append(
+            MetalGraphStep(
+                kernel: .fixed(kernel),
+                bindings: [
+                    MetalGraphStep.Binding(.buffer(weightBinding.buffer), at: 0), source,
+                    MetalGraphStep.Binding(.buffer(destination), at: 2)
+                ],
+                payload: .gemv(
+                    GEMVParams(
+                        columns: UInt32(inner), rowCount: UInt32(columns),
+                        rowStride: UInt32(try MetalBackend.rowStride(of: scheme, inner: inner)),
+                        weightOffset: UInt32(weightBinding.offset),
+                        unitsPerRow: UInt32(packing.unitCount(forElements: inner)),
+                        groupSize: UInt32(blockSize), groupsPerRow: UInt32(inner / blockSize))),
+                payloadIndex: 3,
+                threadgroups: MTLSize(
+                    width: columns.dividedRoundingUp(by: MetalKernel.rowsPerThreadgroup), height: 1,
+                    depth: 1),
+                writes: [.buffer(destination)]))
     }
 
     /// The plain GEMV for `scheme`, or its normalising twin when the plan folded a normalisation into the

@@ -65,6 +65,12 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
 
     case gemvMLX4OneRow = "gemv_mlx4_r1"
 
+    case gemv2Q4_0 = "gemv2_q4_0"
+    case gemv2Q8_0 = "gemv2_q8_0"
+    case gemv2Q4_K = "gemv2_q4_K"
+    case gemv2Q5_K = "gemv2_q5_K"
+    case gemv2Q6_K = "gemv2_q6_K"
+
     case gemvQ4_0Normalising = "gemv_q4_0_norm"
     case gemvQ4_1Normalising = "gemv_q4_1_norm"
     case gemvQ5_0Normalising = "gemv_q5_0_norm"
@@ -212,6 +218,29 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// Whether a prompt chunk's projections read the checkpoint's quantised blocks (`PackedGEMM.metal`) rather than an fp16
     /// copy unpacked at compile time. `nil` decides by memory: packed only when the unpacked copies would not fit the region.
     @TaskLocal static var readsPackedWeights: Bool?
+
+    /// Whether a projection over exactly two positions is a two-position GEMV (`GEMV2_KERNEL`) rather than a tiled GEMM: off by
+    /// default, so every region compiled before keeps the kernel it was measured with; a speculative verify pass turns it on.
+    @TaskLocal static var projectsTwoPositionsByGEMV = false
+
+    /// The two-position GEMV for `scheme`, or `nil` for a packing that has none.
+    static func twoPositionGEMV(for scheme: QuantisationScheme) -> MetalKernel? {
+        switch scheme {
+            case .q4_0: .gemv2Q4_0
+            case .q8_0: .gemv2Q8_0
+            case .q4_K: .gemv2Q4_K
+            case .q5_K: .gemv2Q5_K
+            case .q6_K: .gemv2Q6_K
+            default: nil
+        }
+    }
+
+    /// Whether `node`, a projection against `weights`, compiles to a two-position GEMV under the current knobs.
+    static func projectsByTwoPositionGEMV(_ node: GraphNode, weights: TensorView) -> Bool {
+        let shape = node.output.shape
+        return projectsTwoPositionsByGEMV && shape.elementCount == 2 * shape.leadingDimension
+            && twoPositionGEMV(for: weights.quantisation) != nil
+    }
 
     /// Positions a packed-weight GEMM's threadgroup covers: 64 (four simdgroups) or 128 (eight). A taller tile decodes each
     /// weight tile for twice as many positions.

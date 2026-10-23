@@ -1,0 +1,101 @@
+import BasaltCore
+import Foundation
+import Testing
+
+@testable import BasaltMetal
+
+/// The GEMV that multiplies two positions per weight read, against the one-position GEMV a decode step runs.
+///
+/// **Bit for bit where the kernels share a decoder.** Each position's total is `DotSink`'s sum over that position's row, term
+/// for term: identical to the decode step's GEMV for `q4_0` and `q8_0`. A decode step reads the K-quants with super-block kernels
+/// that add the same products in another order, so there the bound is the branch's 1e-5 for a reassociated fp32 sum. A projection before a normalisation is included because
+/// the knob also has to keep that normalisation's output in fp32 (a narrowed one would be read as fp16 by a kernel that
+/// expects fp32); a gated feed-forward because the gate must stay its own launch.
+@Suite("Two-position GEMV")
+struct MetalTwoPositionGEMVTests {
+    static let schemes: [QuantisationScheme] = [.q4_0, .q8_0, .q4_K, .q5_K, .q6_K]
+
+    private func value(_ name: String, _ width: Int, _ tokens: Int) throws -> GraphValue {
+        GraphValue(name: name, shape: try TensorShape([width, tokens]), dataType: .float32)
+    }
+
+    /// `rmsNorm` then a gate and an up projection and their `silu` product: the feed-forward's front.
+    private func graph(_ scheme: QuantisationScheme, tokens: Int) throws -> ComputeGraph {
+        let (inner, columns) = (512, 72)
+        let constants = [
+            "gate": try MetalFixtures.tensor(shape: [inner, columns], scheme: scheme, seed: 31, name: "gate"),
+            "up": try MetalFixtures.tensor(shape: [inner, columns], scheme: scheme, seed: 32, name: "up"),
+            "gain": try MetalFixtures.tensor(shape: [inner], scheme: .none(.float32), seed: 33, name: "gain")
+        ]
+        let projection = GraphAttributes(transposeRight: true)
+        return ComputeGraph(
+            name: "two.\(scheme).\(tokens)", inputs: [try value("x", inner, tokens)],
+            outputs: [try value("y", columns, tokens)], constants: constants,
+            nodes: [
+                GraphNode(
+                    operation: .rmsNorm, inputs: ["x", "gain"], output: try value("n", inner, tokens),
+                    attributes: GraphAttributes(epsilon: 1e-6)),
+                GraphNode(
+                    operation: .matmul, inputs: ["n", "gate"], output: try value("g", columns, tokens),
+                    attributes: projection),
+                GraphNode(
+                    operation: .matmul, inputs: ["n", "up"], output: try value("u", columns, tokens),
+                    attributes: projection),
+                GraphNode(operation: .silu, inputs: ["g"], output: try value("a", columns, tokens)),
+                GraphNode(operation: .multiply, inputs: ["a", "u"], output: try value("y", columns, tokens))
+            ])
+    }
+
+    private func run(
+        _ graph: ComputeGraph, input: [Float], tokens: Int, backend: MetalBackend
+    ) async throws -> (bits: [UInt32], kernels: Set<String>) {
+        let compiled = try await MetalKernel.$projectsTwoPositionsByGEMV.withValue(true) {
+            try await backend.compile(graph)
+        }
+        let region = try #require(compiled as? MetalCompiledGraph)
+        var tensor = MutableTensor(dataType: .float32, shape: try TensorShape([512, tokens]))
+        tensor.withMutableSpan(of: Float.self) { span in
+            for index in input.indices { span[index] = input[index] }
+        }
+        let output = try #require(graph.outputs.first)
+        var outputs = [output.name: MutableTensor(dataType: .float32, shape: output.shape)]
+        try compiled.execute(inputs: ["x": try tensor.view(named: "x")], outputs: &outputs, cache: nil)
+        let kernels = Set(
+            region.program.steps.compactMap { step -> String? in
+                guard case .fixed(let kernel) = step.kernel else { return nil }
+                return kernel.rawValue
+            })
+        return (try #require(outputs[output.name]).toFloat32Array().map(\.bitPattern), kernels)
+    }
+
+    @Test(arguments: schemes)
+    func `each position of a two-position projection is what a decode step computes`(
+        scheme: QuantisationScheme
+    ) async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let input = GraphFixtures.values(count: 2 * 512, seed: 41, scale: 2)
+        let pair = try await run(try graph(scheme, tokens: 2), input: input, tokens: 2, backend: backend)
+        #expect(pair.kernels.contains { $0.hasPrefix("gemv2_") }, "\(pair.kernels)")
+        #expect(!pair.kernels.contains { $0.hasPrefix("gemm_") }, "\(pair.kernels)")
+        let single = try graph(scheme, tokens: 1)
+        var expected: [UInt32] = []
+        for position in 0 ..< 2 {
+            let row = Array(input[(position * 512) ..< ((position + 1) * 512)])
+            expected += try await run(single, input: row, tokens: 1, backend: backend).bits
+        }
+        #expect(pair.bits.allSatisfy { Float(bitPattern: $0).isFinite })
+        let differing = zip(pair.bits, expected).count { $0 != $1 }
+        let produced = pair.bits.map { Float(bitPattern: $0) }
+        let reference = expected.map { Float(bitPattern: $0) }
+        let worst = HybridKernelHarness.worstRelativeError(produced, reference)
+        switch scheme {
+            case .q4_0, .q8_0:
+                // The decode step runs the same per-unit decoder: the same terms in the same order.
+                #expect(differing == 0, "\(differing) of \(expected.count) outputs differ from the decode step's")
+            default:
+                // The decode step runs a super-block form that adds the same products in another order; measured worst
+                // 6.5e-7 (q6_K), against the 1e-5 every reassociated fp32 sum on this branch is held to.
+                #expect(worst < MetalHybridKernelTests.tolerance, "worst relative difference \(worst)")
+        }
+    }
+}

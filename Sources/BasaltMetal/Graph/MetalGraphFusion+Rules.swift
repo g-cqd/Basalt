@@ -113,6 +113,12 @@ extension MetalGraphFusion {
     ) -> Fold? {
         let node = graph.nodes[index]
         guard isProjection(node, of: graph), !isOnePosition(node) else { return nil }
+        // A two-position GEMV has no gated epilogue; the tiled GEMM's is the one this fold targets.
+        if let weights = graph.constants[node.inputs[1]],
+            MetalKernel.projectsByTwoPositionGEMV(node, weights: weights)
+        {
+            return nil
+        }
         guard readers.useCount(of: node.output.name) == 1,
             let multiplyIndex = readers.readers(of: node.output.name).first,
             !spoken[multiplyIndex]

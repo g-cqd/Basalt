@@ -74,6 +74,7 @@ struct MetalPlanKnobs: Sendable {
     let mlxFourBitRowsPerSimdgroup: Int
     let readsPackedWeights: Bool?
     let packedTileRows: Int
+    let projectsTwoPositionsByGEMV: Bool
 
     static var current: MetalPlanKnobs {
         MetalPlanKnobs(
@@ -83,7 +84,8 @@ struct MetalPlanKnobs: Sendable {
             q6KBlockFoldPays: MetalKernel.q6KBlockFoldPays,
             mlxFourBitRowsPerSimdgroup: MetalKernel.mlxFourBitRowsPerSimdgroup,
             readsPackedWeights: MetalKernel.readsPackedWeights,
-            packedTileRows: MetalKernel.packedTileRows)
+            packedTileRows: MetalKernel.packedTileRows,
+            projectsTwoPositionsByGEMV: MetalKernel.projectsTwoPositionsByGEMV)
     }
 
     /// Runs `body` with every knob bound as it was where `current` was read.
@@ -94,7 +96,10 @@ struct MetalPlanKnobs: Sendable {
                     MetalKernel.$q6KBlockFoldPays.withValue(q6KBlockFoldPays) {
                         MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(mlxFourBitRowsPerSimdgroup) {
                             MetalKernel.$readsPackedWeights.withValue(readsPackedWeights) {
-                                MetalKernel.$packedTileRows.withValue(packedTileRows, operation: body)
+                                MetalKernel.$packedTileRows.withValue(packedTileRows) {
+                                    MetalKernel.$projectsTwoPositionsByGEMV.withValue(
+                                        projectsTwoPositionsByGEMV, operation: body)
+                                }
                             }
                         }
                     }

@@ -28,9 +28,19 @@ struct MetalHybridSpeculationTests {
             budgetBytes: 1 << 31)
         let probe = try MetalKeyValueCache(shape: shape, on: backend)
         let decoding = await model.preparingDecode(over: probe, chaining: 1)
-        let prepared = await decoding.model.preparingPrefill(widths: [2, prompt.count], over: probe)
-        #expect(prepared.declined.isEmpty, "\(prepared.declined)")
+        // The verify pass reads each weight once for both positions; the prompt's own chunk keeps the tiled GEMM.
+        let verifying = await MetalKernel.$projectsTwoPositionsByGEMV.withValue(true) {
+            await decoding.model.preparingPrefill(widths: [2], over: probe)
+        }
+        let prepared = await verifying.model.preparingPrefill(widths: [prompt.count], over: probe)
+        #expect(verifying.declined.isEmpty && prepared.declined.isEmpty, "\(verifying.declined) \(prepared.declined)")
         let compiled = prepared.model
+        let verify = try #require(compiled.compiledPrefills[2]?.compiled as? MetalCompiledGraph)
+        let kernels = verify.program.steps.compactMap { step -> String? in
+            guard case .fixed(let kernel) = step.kernel else { return nil }
+            return kernel.rawValue
+        }
+        #expect(kernels.contains { $0.hasPrefix("gemv2_") } && !kernels.contains { $0.hasPrefix("gemm_") })
 
         func greedy(stop: Int?) async throws -> [Int] {
             let plainCache = try MetalKeyValueCache(shape: shape, on: backend)

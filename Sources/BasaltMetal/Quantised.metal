@@ -141,6 +141,37 @@ struct DequantiseParams {
         decoder(weightBytes + p.weightOffset, unit, sink);                          \
     }
 
+/// Two positions per weight read (`DotSink2`): a speculative verify pass over two tokens costs one decode step's weight bytes
+/// instead of a tiled GEMM's padded tile. No residual or normalisation fold: those fold only at one position.
+#define GEMV2_KERNEL(name, decoder)                                                 \
+    kernel void name(                                                               \
+        device const uchar *weightBytes [[buffer(0)]],                              \
+        device const float *x [[buffer(1)]],                                        \
+        device float *y [[buffer(2)]],                                              \
+        constant GEMVParams &p [[buffer(3)]],                                       \
+        uint group [[threadgroup_position_in_grid]],                                \
+        uint simdgroup [[simdgroup_index_in_threadgroup]],                          \
+        uint lane [[thread_index_in_simdgroup]]) {                                  \
+        const uint row = group * ROWS_PER_THREADGROUP + simdgroup;                  \
+        if (row >= p.rowCount) { return; }                                          \
+        device const uchar *w =                                                     \
+            weightBytes + p.weightOffset + (ulong)row * p.rowStride;                \
+        DotSink2 sink{x, p.columns, 0.0f, 0.0f};                                    \
+        for (uint u = lane; u < p.unitsPerRow; u += 32) { decoder(w, u, sink); }    \
+        const float first = simd_sum(sink.total0);                                  \
+        const float second = simd_sum(sink.total1);                                 \
+        if (lane == 0) {                                                            \
+            y[row] = first;                                                         \
+            y[p.rowCount + row] = second;                                           \
+        }                                                                           \
+    }
+
+GEMV2_KERNEL(gemv2_q4_0, decodeQ4_0)
+GEMV2_KERNEL(gemv2_q8_0, decodeQ8_0)
+GEMV2_KERNEL(gemv2_q4_K, decodeQ4_K)
+GEMV2_KERNEL(gemv2_q5_K, decodeQ5_K)
+GEMV2_KERNEL(gemv2_q6_K, decodeQ6_K)
+
 GEMV_KERNEL(gemv_q4_0, decodeQ4_0)
 GEMV_KERNEL(gemv_q4_1, decodeQ4_1)
 GEMV_KERNEL(gemv_q5_0, decodeQ5_0)
