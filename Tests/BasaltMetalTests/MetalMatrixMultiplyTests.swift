@@ -124,26 +124,30 @@ struct MetalMatrixMultiplyTests {
         #expect(worstRelativeError(gpu, reference) < 1e-5)
     }
 
-    /// `gemv_q8_0_blk` covers sixteen rows to a threadgroup (two to a simdgroup, sharing one set of activation registers) and
-    /// reads a block with four lanes, eight blocks in flight. So the row counts that catch an off-by-one differ from the
-    /// ones above: an odd count leaves a pair whose second row is clamped to the last real one and its store dropped, 17 puts
-    /// one row in a threadgroup otherwise past the end, and a width of one, three, eight or nine blocks puts fewer, as many
-    /// and more blocks than the eight streams, so lanes sit idle or one stream loops. The tensor starts three bytes into its
-    /// backing in half the widths: a 34-byte block never keeps an alignment above one.
+    /// The block GEMVs for `q8_0` and `q4_0` cover sixteen rows to a threadgroup (two to a simdgroup, sharing one set of
+    /// activation registers) and read a block with a few lanes: four for `q8_0`, eight blocks in flight; two for `q4_0`,
+    /// sixteen. So the row counts that catch an off-by-one differ from the ones above: an odd count leaves a pair whose second
+    /// row is clamped to the last real one and its store dropped, 17 puts one row in a threadgroup otherwise past the end, and
+    /// a width of fewer, as many and more blocks than the blocks in flight leaves lanes idle or makes one stream loop. The
+    /// tensor starts three bytes into its backing in half the cases: neither block size keeps an alignment above two.
     @Test(
         arguments: [1, 2, 3, 15, 16, 17, 33, 71],
-        [(inner: 96, misaligned: false), (256, true), (288, false), (1024, true)])
-    func `a q8_0 GEMV whose rows and blocks do not fill its geometry is right`(
-        rows: Int, width: (inner: Int, misaligned: Bool)
+        [
+            (scheme: QuantisationScheme.q8_0, inner: 96, misaligned: false),
+            (.q8_0, 256, true), (.q8_0, 288, false), (.q8_0, 1024, true),
+            (.q4_0, 96, true), (.q4_0, 512, false), (.q4_0, 576, true), (.q4_0, 1024, false)
+        ])
+    func `a block GEMV whose rows and blocks do not fill its geometry is right`(
+        rows: Int, width: (scheme: QuantisationScheme, inner: Int, misaligned: Bool)
     ) throws {
-        let (inner, misaligned) = width
         guard let backend = MetalFixtures.backend() else { return }
+        let (scheme, inner, misaligned) = width
         let input = try MetalFixtures.tensor(
             shape: [inner, 1], scheme: .none(.float32), seed: 131)
         let weights =
             misaligned
-            ? try MetalFixtures.misalignedTensor(shape: [inner, rows], scheme: .q8_0, seed: 137)
-            : try MetalFixtures.tensor(shape: [inner, rows], scheme: .q8_0, seed: 137)
+            ? try MetalFixtures.misalignedTensor(shape: [inner, rows], scheme: scheme, seed: 137)
+            : try MetalFixtures.tensor(shape: [inner, rows], scheme: scheme, seed: 137)
 
         let (gpu, reference) = try compare(
             input: input, weights: weights, backend: backend)

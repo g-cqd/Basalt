@@ -125,7 +125,7 @@ extension MetalGraphBuilder {
                     ? .fixed(inner * MemoryLayout<Float>.stride) : .none))
     }
 
-    /// A two-position projection. Most packings share weight reads; q8_0 uses independent position groups to keep the
+    /// A two-position projection. Most packings share weight reads; q8_0 and q4_0 use independent position groups to keep the
     /// one-position block kernel's exact arithmetic. Neither residual nor gain folds here.
     private mutating func emitTwoPositionGEMV(
         _ node: GraphNode, weights: TensorView, inner: Int
@@ -140,12 +140,13 @@ extension MetalGraphBuilder {
         let source = try binding(of: node.inputs[0]).at(1)
         let weightBinding = try wrap(weights)
         let destination = try activation(node.output)
+        let grouped = MetalKernel.twoPositionRunsPositionGroups(for: scheme)
         var bindings = [
             MetalGraphStep.Binding(.buffer(weightBinding.buffer), at: 0), source,
             MetalGraphStep.Binding(.buffer(destination), at: 2)
         ]
-        // The exact q8_0 body declares its residual argument, but hasResidual stays zero for both positions.
-        if scheme == .q8_0 { bindings.append(source.at(6)) }
+        // The exact block bodies declare their residual argument, but hasResidual stays zero for both positions.
+        if grouped { bindings.append(source.at(6)) }
         steps.append(
             MetalGraphStep(
                 kernel: .fixed(kernel),
@@ -160,7 +161,7 @@ extension MetalGraphBuilder {
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: kernel.rowsPerThreadgroup),
-                    height: scheme == .q8_0 ? 2 : 1, depth: 1),
+                    height: grouped ? 2 : 1, depth: 1),
                 writes: [.buffer(destination)]))
     }
 

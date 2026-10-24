@@ -166,7 +166,6 @@ struct DequantiseParams {
         }                                                                           \
     }
 
-GEMV2_KERNEL(gemv2_q4_0, decodeQ4_0)
 GEMV2_KERNEL(gemv2_q8_0, decodeQ8_0)
 GEMV2_KERNEL(gemv2_q4_K, decodeQ4_K)
 GEMV2_KERNEL(gemv2_q5_K, decodeQ5_K)
@@ -404,6 +403,118 @@ kernel void gemv_q8_0_blk_norm(
 }
 
 #undef LOAD_ACTIVATION
+
+/// `q4_0` in the super-block form `q8_0` and `q4_K` take. A block is `{ half d; uint8 qs[16] }`: weight `j` of the first half is
+/// the low nibble of byte `j` and weight `16 + j` its high nibble, both minus eight. `LANES` lanes cover a block, each a run of
+/// `16 / LANES` consecutive bytes (two lanes, eight bytes each: raced cold at the 0.8B's shapes against four lanes, which was
+/// within a few percent of it, and one lane, which lost; diary 2026-10-23-16): that run's low nibbles meet the activations at its own offset, its high nibbles those sixteen
+/// further on, and `d` is read once for the whole run where the per-unit decoder read it once for eight weights.
+///
+/// Subtracting eight is hoisted out of the nibbles: `sum((q - 8) * y) = sum(q * y) - 8 * sum(y)`, and `sum(y)` is shared by both
+/// rows of the pair. Two rows share one set of activation registers, the second clamped to the last real row where the matrix
+/// ends and its store dropped. Byte-granular loads (`packed_uchar4`): a block is 18 bytes, so no block keeps an alignment above
+/// two, and `weightOffset` is whatever survives page rounding. Not bit-identical to the per-unit kernel (the order differs).
+#define GEMV_Q4_0_BLOCK_BODY(LANES)                                                 \
+    constexpr ushort bytesPerLane = 16 / (LANES);                                   \
+    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 2;               \
+    if (base >= p.rowCount) { return; }                                             \
+    const uint spare = p.rowCount - 1 - base;                                       \
+    const ushort it = lane % (LANES), stream = lane / (LANES);                      \
+    const uint blocks = p.unitsPerRow / 4;                                          \
+    device const uchar *rows[2];                                                    \
+    for (short r = 0; r < 2; ++r) {                                                 \
+        rows[r] = weightBytes + p.weightOffset                                      \
+            + (ulong)(base + min((uint)r, spare)) * p.rowStride;                    \
+    }                                                                               \
+    float sumf[2] = {0.0f, 0.0f};                                                   \
+    for (uint ib = stream; ib < blocks; ib += 32 / (LANES)) {                       \
+        const uint at = ib * 32 + bytesPerLane * it;                                \
+        float4 yl[bytesPerLane / 4], yh[bytesPerLane / 4];                          \
+        float sumy = 0.0f;                                                          \
+        for (short k = 0; k < bytesPerLane / 4; ++k) {                              \
+            yl[k] = ACTIVATION4(at + 4 * k);                                        \
+            yh[k] = ACTIVATION4(at + 16 + 4 * k);                                   \
+            sumy += dot(yl[k], 1.0f) + dot(yh[k], 1.0f);                            \
+        }                                                                           \
+        for (short r = 0; r < 2; ++r) {                                             \
+            device const uchar *b = rows[r] + (ulong)ib * 18;                       \
+            const float d = loadHalf(b);                                            \
+            float4 sum = 0.0f;                                                      \
+            for (short k = 0; k < bytesPerLane / 4; ++k) {                          \
+                const uchar4 q = load4(b + 2 + bytesPerLane * it + 4 * k);          \
+                sum = fma(float4(q & 0x0F), yl[k], sum);                            \
+                sum = fma(float4(q >> 4), yh[k], sum);                              \
+            }                                                                       \
+            sumf[r] += d * (dot(sum, 1.0f) - 8.0f * sumy);                          \
+        }                                                                           \
+    }                                                                               \
+    for (short r = 0; r < 2; ++r) {                                                 \
+        const float total = simd_sum(sumf[r]);                                      \
+        const uint row = base + (uint)r;                                            \
+        if (lane == 0 && row < p.rowCount) {                                        \
+            y[row] = add_residual(total, residual, row, p.hasResidual);             \
+        }                                                                           \
+    }
+
+#define ACTIVATION4(at) (*(device const float4 *)(x + (at)))
+
+kernel void gemv_q4_0_blk(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    GEMV_Q4_0_BLOCK_BODY(2)
+}
+
+/// Two positions use independent threadgroups running the same body as the one-position kernel, so each position's total is
+/// exactly a decode step's. This reads the weights twice: the optional verify path keeps the decoder's accumulation instead of
+/// reassociating it (`gemv2_q8_0_blk` does the same).
+kernel void gemv2_q4_0_blk(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *activations [[buffer(1)]],
+    device float *destination [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    uint2 tile [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    if (tile.y >= 2) { return; }
+    const uint group = tile.x;
+    device const float *x = activations + (ulong)tile.y * p.columns;
+    device float *y = destination + (ulong)tile.y * p.rowCount;
+    GEMV_Q4_0_BLOCK_BODY(2)
+}
+
+#undef ACTIVATION4
+
+/// The normalising twin: every threadgroup reduces the activation's sum of squares first, then reads each activation through
+/// the scale and gain. Never dispatched while `normalisingFoldPays` is false for `q4_0`, but the plain-to-twin relation is total.
+#define ACTIVATION4(at)                                                             \
+    rms_apply4(*(device const float4 *)(x + (at)), scale, rms_gain4(gain, (at), p.hasGain))
+
+kernel void gemv_q4_0_blk_norm(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    device const float *gain [[buffer(7)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),
+        p.columns, p.epsilon);
+    GEMV_Q4_0_BLOCK_BODY(2)
+}
+
+#undef ACTIVATION4
 
 GEMV_NORM_KERNEL(gemv_q4_0_norm, decodeQ4_0)
 GEMV_NORM_KERNEL(gemv_q4_1_norm, decodeQ4_1)
