@@ -42,6 +42,29 @@ extension KeyValueCache {
         }
     }
 
+    /// Checks the whole forward before any earlier block can mutate. A sliding window can forget old positions,
+    /// but cannot fit a single chunk larger than itself.
+    func requireCapacity(for tokenCount: Int, layerCount: Int) throws(EngineError) {
+        guard layerCount > 0 else { return }
+        guard tokenCount <= shape.capacity else {
+            throw EngineError.cacheCapacityExceeded(requested: tokenCount, capacity: shape.capacity)
+        }
+        guard shape.eviction == .refuse else { return }
+        for layer in 0 ..< layerCount {
+            let resident = length(ofLayer: layer)
+            guard resident >= 0, resident <= shape.capacity else {
+                throw EngineError.shapeMismatch(expected: [shape.capacity], actual: [resident])
+            }
+            let (requested, overflow) = resident.addingReportingOverflow(tokenCount)
+            guard !overflow else {
+                throw EngineError.invalidShape(dimensions: [resident, tokenCount])
+            }
+            guard requested <= shape.capacity else {
+                throw EngineError.cacheCapacityExceeded(requested: requested, capacity: shape.capacity)
+            }
+        }
+    }
+
     /// Drops the newest positions of every layer, keeping the oldest `length` — all-or-nothing (every layer checked before any layer changes), since layers left at different lengths would attend over different position counts.
     public func truncate(toLength length: Int) throws(EngineError) {
         // A recurrent state cannot be rewound, so a cache that holds one can only be "truncated" to where it is.

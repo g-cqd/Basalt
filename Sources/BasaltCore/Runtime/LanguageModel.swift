@@ -118,6 +118,7 @@ public struct LanguageModel: Sendable {
             throw EngineError.shapeMismatch(
                 expected: [slots], actual: [cache.shape.layerCount])
         }
+        try cache.requireCapacity(for: tokens.count, layerCount: slots)
         var hidden = try embed(tokens, scratch: scratch)
         for layer in layers {
             let next = try layer.forward(
