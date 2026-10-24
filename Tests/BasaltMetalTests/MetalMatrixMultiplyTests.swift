@@ -124,6 +124,33 @@ struct MetalMatrixMultiplyTests {
         #expect(worstRelativeError(gpu, reference) < 1e-5)
     }
 
+    /// `gemv_q8_0_blk` covers sixteen rows to a threadgroup (two to a simdgroup, sharing one set of activation registers) and
+    /// reads a block with four lanes, eight blocks in flight. So the row counts that catch an off-by-one differ from the
+    /// ones above: an odd count leaves a pair whose second row is clamped to the last real one and its store dropped, 17 puts
+    /// one row in a threadgroup otherwise past the end, and a width of one, three, eight or nine blocks puts fewer, as many
+    /// and more blocks than the eight streams, so lanes sit idle or one stream loops. The tensor starts three bytes into its
+    /// backing in half the widths: a 34-byte block never keeps an alignment above one.
+    @Test(
+        arguments: [1, 2, 3, 15, 16, 17, 33, 71],
+        [(inner: 96, misaligned: false), (256, true), (288, false), (1024, true)])
+    func `a q8_0 GEMV whose rows and blocks do not fill its geometry is right`(
+        rows: Int, width: (inner: Int, misaligned: Bool)
+    ) throws {
+        let (inner, misaligned) = width
+        guard let backend = MetalFixtures.backend() else { return }
+        let input = try MetalFixtures.tensor(
+            shape: [inner, 1], scheme: .none(.float32), seed: 131)
+        let weights =
+            misaligned
+            ? try MetalFixtures.misalignedTensor(shape: [inner, rows], scheme: .q8_0, seed: 137)
+            : try MetalFixtures.tensor(shape: [inner, rows], scheme: .q8_0, seed: 137)
+
+        let (gpu, reference) = try compare(
+            input: input, weights: weights, backend: backend)
+        #expect(gpu.count == rows)
+        #expect(worstRelativeError(gpu, reference) < 1e-5)
+    }
+
     /// The same question for the MLX pair, whose threadgroup is not eight rows.
     ///
     /// **`gemv_mlx4` covers thirty-two rows to a threadgroup** — four to a

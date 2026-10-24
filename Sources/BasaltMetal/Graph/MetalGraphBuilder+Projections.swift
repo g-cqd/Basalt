@@ -125,8 +125,8 @@ extension MetalGraphBuilder {
                     ? .fixed(inner * MemoryLayout<Float>.stride) : .none))
     }
 
-    /// A projection over two positions that reads each weight once (`GEMV2_KERNEL`): bound as the one-position GEMV is,
-    /// without its residual and gain, which fold only at one position.
+    /// A two-position projection. Most packings share weight reads; q8_0 uses independent position groups to keep the
+    /// one-position block kernel's exact arithmetic. Neither residual nor gain folds here.
     private mutating func emitTwoPositionGEMV(
         _ node: GraphNode, weights: TensorView, inner: Int
     ) throws(EngineError) {
@@ -140,13 +140,16 @@ extension MetalGraphBuilder {
         let source = try binding(of: node.inputs[0]).at(1)
         let weightBinding = try wrap(weights)
         let destination = try activation(node.output)
+        var bindings = [
+            MetalGraphStep.Binding(.buffer(weightBinding.buffer), at: 0), source,
+            MetalGraphStep.Binding(.buffer(destination), at: 2)
+        ]
+        // The exact q8_0 body declares its residual argument, but hasResidual stays zero for both positions.
+        if scheme == .q8_0 { bindings.append(source.at(6)) }
         steps.append(
             MetalGraphStep(
                 kernel: .fixed(kernel),
-                bindings: [
-                    MetalGraphStep.Binding(.buffer(weightBinding.buffer), at: 0), source,
-                    MetalGraphStep.Binding(.buffer(destination), at: 2)
-                ],
+                bindings: bindings,
                 payload: .gemv(
                     GEMVParams(
                         columns: UInt32(inner), rowCount: UInt32(columns),
@@ -156,8 +159,8 @@ extension MetalGraphBuilder {
                         groupSize: UInt32(blockSize), groupsPerRow: UInt32(inner / blockSize))),
                 payloadIndex: 3,
                 threadgroups: MTLSize(
-                    width: columns.dividedRoundingUp(by: MetalKernel.rowsPerThreadgroup), height: 1,
-                    depth: 1),
+                    width: columns.dividedRoundingUp(by: kernel.rowsPerThreadgroup),
+                    height: scheme == .q8_0 ? 2 : 1, depth: 1),
                 writes: [.buffer(destination)]))
     }
 

@@ -49,6 +49,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvQ5_0 = "gemv_q5_0"
     case gemvQ5_1 = "gemv_q5_1"
     case gemvQ8_0 = "gemv_q8_0"
+    case gemvQ8_0Block = "gemv_q8_0_blk"
     case gemvQ2_K = "gemv_q2_K"
     case gemvQ3_K = "gemv_q3_K"
     case gemvQ4_K = "gemv_q4_K"
@@ -66,7 +67,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvMLX4OneRow = "gemv_mlx4_r1"
 
     case gemv2Q4_0 = "gemv2_q4_0"
-    case gemv2Q8_0 = "gemv2_q8_0"
+    case gemv2Q8_0 = "gemv2_q8_0_blk"
     case gemv2Q4_K = "gemv2_q4_K"
     case gemv2Q5_K = "gemv2_q5_K"
     case gemv2Q6_K = "gemv2_q6_K"
@@ -78,6 +79,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvQ5_0Normalising = "gemv_q5_0_norm"
     case gemvQ5_1Normalising = "gemv_q5_1_norm"
     case gemvQ8_0Normalising = "gemv_q8_0_norm"
+    case gemvQ8_0BlockNormalising = "gemv_q8_0_blk_norm"
     case gemvQ2_KNormalising = "gemv_q2_K_norm"
     case gemvQ3_KNormalising = "gemv_q3_K_norm"
     case gemvQ4_KNormalising = "gemv_q4_K_norm"
@@ -206,7 +208,9 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     var rowsPerSimdgroup: Int {
         switch self {
             case .gemvMLX4, .gemvMLX4Normalising: 4
-            case .gemvQ4_KBlock, .gemvQ4_KBlockNormalising, .gemvQ5_KBlock, .gemvQ5_KBlockNormalising: 2
+            case .gemvQ4_KBlock, .gemvQ4_KBlockNormalising, .gemvQ5_KBlock, .gemvQ5_KBlockNormalising,
+                .gemvQ8_0Block, .gemvQ8_0BlockNormalising, .gemv2Q8_0:
+                2
             default: 1
         }
     }

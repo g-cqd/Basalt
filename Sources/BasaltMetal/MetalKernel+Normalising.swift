@@ -19,6 +19,7 @@ extension MetalKernel {
             case .gemvQ5_0: .gemvQ5_0Normalising
             case .gemvQ5_1: .gemvQ5_1Normalising
             case .gemvQ8_0: .gemvQ8_0Normalising
+            case .gemvQ8_0Block: .gemvQ8_0BlockNormalising
             case .gemvQ2_K: .gemvQ2_KNormalising
             case .gemvQ3_K: .gemvQ3_KNormalising
             case .gemvQ4_K: .gemvQ4_KNormalising

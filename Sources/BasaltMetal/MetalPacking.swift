@@ -41,10 +41,11 @@ struct MetalPacking: Sendable {
                     gemv: .gemvQ5_1, dequantise: .dequantiseQ5_1,
                     dequantiseHalf: .dequantiseHalfQ5_1, gather: .gatherQ5_1, weightsPerUnit: 8,
                     hasSiblingPlanes: false)
-            // One byte per weight, so four bytes are four weights.
+            // One byte per weight, so four bytes are four weights. The GEMV is the super-block form (four lanes to a block),
+            // like `q4_K`'s; the dequantise and gather paths keep the per-unit decoder.
             case .q8_0:
                 MetalPacking(
-                    gemv: .gemvQ8_0, dequantise: .dequantiseQ8_0,
+                    gemv: .gemvQ8_0Block, dequantise: .dequantiseQ8_0,
                     dequantiseHalf: .dequantiseHalfQ8_0, gather: .gatherQ8_0, weightsPerUnit: 4,
                     hasSiblingPlanes: false)
             // Four of the 128 nibble bytes, so one simdgroup covers a whole super-block's nibble plane in one contiguous read.

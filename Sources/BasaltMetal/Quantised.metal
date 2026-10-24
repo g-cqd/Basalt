@@ -301,6 +301,110 @@ GEMV_KERNEL(gemv_q2_K, decodeQ2_K)
 GEMV_KERNEL(gemv_q3_K, decodeQ3_K)
 GEMV_KERNEL(gemv_q6_K, decodeQ6_K)
 
+/// `q8_0` in the super-block form `gemv_q4_K_blk` takes for `q4_K`: the per-unit kernel above decodes four weights a lane and
+/// reads the block's two scale bytes again for every unit, eight times a block. Here four lanes cover a 32-weight block, eight
+/// weights each from two contiguous `char4` loads, so a lane reads the scale once for eight weights; eight blocks are in flight
+/// across a simdgroup, and two output rows share one set of activation registers.
+///
+/// Byte-granular loads, as for `q4_K`: a block is 34 bytes and `weightOffset` is whatever survives page rounding, so only
+/// `packed_char4` (alignment one) and bytes are legal at every offset a real checkpoint produces. An overhanging pair's second
+/// row is clamped to the last real row and its store discarded. Not bit-identical to the per-unit kernel (the accumulation order
+/// differs) but equal to fp32 rounding.
+#define GEMV_Q8_BLOCK_BODY                                                          \
+    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 2;               \
+    if (base >= p.rowCount) { return; }                                             \
+    const uint spare = p.rowCount - 1 - base;                                       \
+    const ushort it = lane % 4, stream = lane / 4;                                  \
+    const uint blocks = p.unitsPerRow / 8;                                          \
+    device const uchar *rows[2];                                                    \
+    for (short r = 0; r < 2; ++r) {                                                 \
+        rows[r] = weightBytes + p.weightOffset                                      \
+            + (ulong)(base + min((uint)r, spare)) * p.rowStride;                    \
+    }                                                                               \
+    float sumf[2] = {0.0f, 0.0f};                                                   \
+    for (uint ib = stream; ib < blocks; ib += 8) {                                  \
+        const uint at = ib * 32 + 8 * it;                                           \
+        LOAD_ACTIVATION(at)                                                         \
+        for (short r = 0; r < 2; ++r) {                                             \
+            device const uchar *b = rows[r] + (ulong)ib * 34;                       \
+            const float d = loadHalf(b);                                            \
+            const char4 a0 = char4(*(device const packed_char4 *)(b + 2 + 8 * it)); \
+            const char4 a1 = char4(*(device const packed_char4 *)(b + 6 + 8 * it)); \
+            sumf[r] += d * (dot(float4(a0), y0) + dot(float4(a1), y1));             \
+        }                                                                           \
+    }                                                                               \
+    for (short r = 0; r < 2; ++r) {                                                 \
+        const float total = simd_sum(sumf[r]);                                      \
+        const uint row = base + (uint)r;                                            \
+        if (lane == 0 && row < p.rowCount) {                                        \
+            y[row] = add_residual(total, residual, row, p.hasResidual);             \
+        }                                                                           \
+    }
+
+#define LOAD_ACTIVATION(at)                                                         \
+    const float4 y0 = *(device const float4 *)(x + (at));                           \
+    const float4 y1 = *(device const float4 *)(x + (at) + 4);
+
+kernel void gemv_q8_0_blk(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    GEMV_Q8_BLOCK_BODY
+}
+
+/// Two positions use independent threadgroups running the same body as the one-position kernel. This deliberately
+/// reads weights twice: the optional verify path preserves the decoder's exact accumulation instead of reassociating it.
+kernel void gemv2_q8_0_blk(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *activations [[buffer(1)]],
+    device float *destination [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    uint2 tile [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    if (tile.y >= 2) { return; }
+    const uint group = tile.x;
+    device const float *x = activations + (ulong)tile.y * p.columns;
+    device float *y = destination + (ulong)tile.y * p.rowCount;
+    GEMV_Q8_BLOCK_BODY
+}
+
+#undef LOAD_ACTIVATION
+
+/// The normalising twin, as `gemv_q4_K_blk_norm` is `gemv_q4_K_blk`'s: every threadgroup reduces the activation's sum of
+/// squares first, then reads each activation through the scale and gain.
+#define LOAD_ACTIVATION(at)                                                         \
+    const float4 y0 = rms_apply4(*(device const float4 *)(x + (at)),                \
+        scale, rms_gain4(gain, (at), p.hasGain));                                   \
+    const float4 y1 = rms_apply4(*(device const float4 *)(x + (at) + 4),            \
+        scale, rms_gain4(gain, (at) + 4, p.hasGain));
+
+kernel void gemv_q8_0_blk_norm(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    device const float *gain [[buffer(7)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),
+        p.columns, p.epsilon);
+    GEMV_Q8_BLOCK_BODY
+}
+
+#undef LOAD_ACTIVATION
+
 GEMV_NORM_KERNEL(gemv_q4_0_norm, decodeQ4_0)
 GEMV_NORM_KERNEL(gemv_q4_1_norm, decodeQ4_1)
 GEMV_NORM_KERNEL(gemv_q5_0_norm, decodeQ5_0)

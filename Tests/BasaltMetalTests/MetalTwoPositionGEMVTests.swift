@@ -6,8 +6,8 @@ import Testing
 
 /// The GEMV that multiplies two positions per weight read, against the one-position GEMV a decode step runs.
 ///
-/// **Bit for bit where the kernels share a decoder.** Each position's total is `DotSink`'s sum over that position's row, term
-/// for term: identical to the decode step's GEMV for `q4_0` and `q8_0`. For `q4_K` and `q6_K` each position runs the decode
+/// **Bit for bit where the kernels share arithmetic.** `q4_0` shares the per-unit decoder; `q8_0` runs its one-position
+/// block body in independent position groups. For `q4_K` and `q6_K` each position runs the decode
 /// step's super-block expressions in another kernel, which fast math contracts differently; `q5_K` keeps the per-unit decoder.
 /// There the bound is the branch's 1e-5 for a reassociated fp32 sum. A projection before a normalisation is included because
 /// the knob also has to keep that normalisation's output in fp32 (a narrowed one would be read as fp16 by a kernel that
@@ -21,8 +21,9 @@ struct MetalTwoPositionGEMVTests {
     }
 
     /// `rmsNorm` then a gate and an up projection and their `silu` product: the feed-forward's front.
-    private func graph(_ scheme: QuantisationScheme, tokens: Int) throws -> ComputeGraph {
-        let (inner, columns) = (512, 72)
+    private func graph(
+        _ scheme: QuantisationScheme, tokens: Int, inner: Int = 512, columns: Int = 72
+    ) throws -> ComputeGraph {
         let constants = [
             "gate": try MetalFixtures.tensor(shape: [inner, columns], scheme: scheme, seed: 31, name: "gate"),
             "up": try MetalFixtures.tensor(shape: [inner, columns], scheme: scheme, seed: 32, name: "up"),
@@ -54,7 +55,7 @@ struct MetalTwoPositionGEMVTests {
             try await backend.compile(graph)
         }
         let region = try #require(compiled as? MetalCompiledGraph)
-        var tensor = MutableTensor(dataType: .float32, shape: try TensorShape([512, tokens]))
+        var tensor = MutableTensor(dataType: .float32, shape: try #require(graph.inputs.first).shape)
         tensor.withMutableSpan(of: Float.self) { span in
             for index in input.indices { span[index] = input[index] }
         }
@@ -67,6 +68,26 @@ struct MetalTwoPositionGEMVTests {
                 return kernel.rawValue
             })
         return (try #require(outputs[output.name]).toFloat32Array().map(\.bitPattern), kernels)
+    }
+
+    @Test(arguments: [1, 17, 71])
+    func `both q8_0 position groups preserve exact output on a partial row pair`(rows: Int) async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let inner = 96
+        let input = GraphFixtures.values(count: 2 * inner, seed: 43, scale: 2)
+        let pair = try await run(
+            graph(.q8_0, tokens: 2, inner: inner, columns: rows), input: input, tokens: 2, backend: backend)
+        var expected: [UInt32] = []
+        for position in 0 ..< 2 {
+            let row = Array(input[(position * inner) ..< ((position + 1) * inner)])
+            expected += try await run(
+                graph(.q8_0, tokens: 1, inner: inner, columns: rows), input: row, tokens: 1, backend: backend
+            )
+            .bits
+        }
+        #expect(pair.bits.count == 2 * rows)
+        #expect(pair.bits == expected)
+        #expect(pair.kernels.contains("gemv2_q8_0_blk"))
     }
 
     @Test(arguments: schemes)
@@ -91,7 +112,7 @@ struct MetalTwoPositionGEMVTests {
         let worst = HybridKernelHarness.worstRelativeError(produced, reference)
         switch scheme {
             case .q4_0, .q8_0:
-                // The decode step runs the same per-unit decoder, compiled from the same macro: the same terms in the same order.
+                // Both positions run the decode step's arithmetic body, with the same terms in the same order.
                 #expect(differing == 0, "\(differing) of \(expected.count) outputs differ from the decode step's")
             default:
                 // `q4_K` and `q6_K` run the decode step's super-block decomposition, its expressions copied into another
