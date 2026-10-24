@@ -6,9 +6,12 @@ date: 2026-10-23
 
 # 0025 — The draft head as a speculative proposer for hybrid models
 
+Priority: **parked** by the component assessment in diary 2026-10-24-07. Correctness machinery stays;
+no further draft tuning without a measured end-to-end target.
+
 **Landed** (ADR-0006; diary 2026-10-23-13, G33 to G42): the head's convention, established by acceptance; an explicit checkpoint of
 the whole sequence state; `HybridSpeculativeDecoding`, greedy and exact (78% of guesses accepted on the 0.8B, 70% on the 9B); a
-two-position GEMV that reads each weight once; a verify pass that saves the state after its first token (no replay on
+two-position GEMV held to exact one-position arithmetic (some paths reread weights); a verify pass that saves the state after its first token (no replay on
 rejection) and carries the output projection for both positions; the head compiled into one region. Every piece is held to
 greedy decoding's tokens.
 
@@ -24,5 +27,6 @@ It is not yet faster: indicatively (INVALID), a 9B round costs about 2.2 decode 
 2. **Rounds in one submission.** A round is a verify submission and one or two head submissions, each waited on; chaining puts
    eight decode steps in one. Joining the head to the verify pass on the device (the argmax and the gather are already kernels,
    `MetalDecodeChain+Tail.swift`) would make a round one submission.
-3. **A valid race** against chained decoding on the 9B, once a quiet window exists. On the 0.8B, whose output projection is a
-   third of a step, it is unlikely ever to pay.
+3. **A valid race** against chained decoding if this work is resumed. `compare-loaded` permits paired shared-load evidence
+   without waiting for a quiet window; strict quiet gates remain separate. Use validated prompts and retain exact full
+   outputs, including the limitations on long-prompt 9B reference acceptance. Acceptance rate alone is not a speedup.

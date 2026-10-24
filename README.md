@@ -2,11 +2,11 @@
 
 A local inference engine for Apple silicon, in Swift.
 
-Basalt runs transformer checkpoints (GGUF and MLX safetensors) on whichever piece of the machine is
-fastest for each operation: hand-written Metal kernels, Metal Performance Shaders, MPSGraph, the neural
-engine, the AMX coprocessor, or BNNS. The core asks each backend what it can do and how fast it measured,
-and picks per operation and per shape, because on one machine the spread across APIs for the same fp16
-GEMM is twenty-fold.
+Basalt loads transformer checkpoints from GGUF and MLX safetensors. Compiled Metal is the primary
+inference acceleration path; BNNS provides a measured dense CPU alternative. MPS, MPSGraph, AMX and
+ANE are separate optional providers, not interchangeable guarantees of model support or precision.
+The dispatcher uses capabilities and supplied calibration estimates; it does not establish the fastest
+backend for every model, shape or machine.
 
 ## Products
 
@@ -42,5 +42,6 @@ not a release dependency.
 The comparison driver can select CPU BNNS with `BasaltRun --backends bnns,reference`.
 `bench.py compare-loaded --backends bnns,reference` applies that same selection to both release
 executables; its default remains `metal,reference`.
-A [ranked inference API inventory](docs/diary/2026-10-24-06.md) covers Metal 4, quantized MPS,
-BNNS/Accelerate, Core ML and private routes, with measured results distinguished from candidates.
+The [component and reuse assessment](docs/diary/2026-10-24-07.md) states what to use, retain as an
+optional provider, investigate once, or retire from active work. The older [API catalogue](docs/diary/2026-10-24-06.md)
+is a record of possibilities, not an adoption queue.

@@ -49,6 +49,7 @@ probe that exercises it, never on the strength of a symbol existing.
 - **Process-wide state in tests races.** Swift Testing runs suites in parallel. A knob a test flips must
   be task-local (`@TaskLocal`, `withValue`), never a shared `Mutex` restored by `defer`.
 - **A measurement taken minutes from its control is not a comparison** on this machine: race both arms
-  in one process, alternated, minima kept.
+  in one process, alternated; report paired medians and spread, not selected minima. Process-level
+  comparisons use the explicit `compare-loaded` protocol in `docs/WHITE-PAPER.md`.
 - **Disk.** Build trees are about 1.4 GB each. Keep scratch paths under `/tmp/swiftpm-build/` and remove
   ones no longer needed.

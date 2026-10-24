@@ -6,13 +6,11 @@ import PackageDescription
 /// protocols, a capability model, and a dispatcher, and every compute backend
 /// and every model format arrives from outside it.
 ///
-/// The shape is a direct consequence of measurement rather than taste. On this
-/// machine the fastest way to do a prefill GEMM and the fastest way to do a
-/// decode GEMV are *different pieces of silicon*, and the spread across public
-/// APIs for the same fp16 GEMM is 20x (259 GFLOP/s for register-tiled Metal up
-/// to 5189 for MPSGraph's fp16 default path). A design that hardcodes one
-/// backend throws away most of the machine. So the core asks each backend what
-/// it can do and how fast it measured, and picks per operation and per shape.
+/// Different workloads can favour different providers. Capability and precision
+/// checks come before cost estimates; historical kernel rates from another
+/// machine, OS build or placement mode are not a universal backend ranking.
+/// Compiled Metal is the current inference baseline, with other providers
+/// explicitly selectable for the operations and precision they implement.
 ///
 /// Private API is confined, not absent: the neural engine bridge, the AMX
 /// microkernel, the IOReport meter and MPSGraph's device key each live in a
@@ -47,10 +45,9 @@ let package = Package(
         // resource bundle. A caller that only wants the loaders should not.
         .library(name: "BasaltMetal", targets: ["BasaltMetal"]),
         // The CPU matrix coprocessor. Its own product because it carries a C
-        // target full of reserved-encoding assembly that exists on no Apple part
-        // after the M3, and a client targeting only M4-and-later should be able
-        // to leave the whole thing out of its binary rather than link a
-        // coprocessor that was removed from the silicon.
+        // target full of reserved-encoding assembly with no SDK availability
+        // promise. The runtime instruction probe, not a chip-generation label,
+        // decides availability; clients can leave this product out entirely.
         .library(name: "BasaltAMX", targets: ["BasaltAMX"]),
         // BNNS. Public API throughout, no resources, no private symbols — the
         // one accelerator backend with nothing to isolate. It is a separate

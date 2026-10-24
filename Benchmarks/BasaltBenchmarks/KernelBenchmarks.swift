@@ -11,12 +11,11 @@ import Foundation
 /// compared against the same shapes on the same machine without anyone
 /// inventing a harness.
 ///
-/// Two shapes, because the machine answers them differently. A prefill GEMM is
-/// compute-bound and spans 20x across APIs on this hardware — 259 GFLOP/s for
-/// register-tiled Metal up to 5189 for MPSGraph's fp16 default routing. A
-/// decode GEMV is bandwidth-bound at 54-59 GB/s whatever runs it, which is
-/// 96-104% of the GPU's peak read, so the only lever is bytes per token. The
-/// quantised variants measure exactly that lever.
+/// Prefill GEMM and decode GEMV exercise different regimes. Compare matching
+/// shapes, precisions, placement and numerical checks; a historical fast mode
+/// that fails the current precision gate is not a valid faster alternative.
+/// Kernel rates and inferred bandwidth ceilings do not establish whole-model
+/// throughput or prove that bytes per token are the only remaining lever.
 ///
 /// Run with `swift package benchmark`. The `--format jmh` output is what a
 /// calibration file is derived from.

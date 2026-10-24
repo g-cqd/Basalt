@@ -19,7 +19,7 @@ public struct AMXBackend: ComputeBackend, ProbeableBackend {
         packed = PackedWeightCache(budgetBytes: memory / 8)
         capabilities = BackendCapabilities(
             supportedKinds: [.gemm],
-            // fp16 in, fp32 out of the accumulator; an fp32 activation narrows to fp16 because the weights it multiplies are already fp16-bounded.
+            // fp16 in, fp32 out of the accumulator; supplied fp32 activations are rounded to fp16 and require that precision contract.
             supportedActivationTypes: [.float16, .float32],
             supportedQuantisations: [.none(.float16)],
             // Coprocessor reads ordinary memory, so the machine's memory is the limit.

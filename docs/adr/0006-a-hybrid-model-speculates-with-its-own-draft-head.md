@@ -30,9 +30,9 @@ guess is wrong.
 
 ## Consequences
 
-- It is not yet faster, and is not claimed to be. The verify pass now reads each weight once for both tokens, carries the
-  output projection, and saves the state after its first token so a rejection replays nothing; the head is compiled. A round
-  still costs about 2.2 decode steps on the 9B (indicative, INVALID), chiefly because the two-position GEMV drives the per-unit
-  K-quant decoders and a round is its own submission. Roadmap 0025 lists what is left; none of it can be measured until a quiet
-  window.
+- It is not established faster and remains opt-in. Verification carries the output projection and can save state after
+  its first token so a rejection needs no replay; the head is compiled. Current two-position arithmetic remains exact to
+  independent positions, even when this requires rereading weights. The earlier 2.2-decode-step 9B timing is indicative,
+  INVALID, not adoption evidence. Roadmap 0025 is parked after the component assessment in diary 2026-10-24-07.
+  A future comparison can use `compare-loaded` under shared load; strict quiet measurement gates remain separate.
 - Acceptance on the long prompt's continuation: 28 of 36 (0.8B, 64 tokens), 13 of 18 (9B, 32 tokens).

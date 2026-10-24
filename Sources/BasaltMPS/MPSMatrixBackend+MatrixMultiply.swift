@@ -22,7 +22,7 @@ extension MPSMatrixBackend {
         }
         try checkAllocation(request.weights.bytes.count)
 
-        // Narrowing an fp32 activation to meet fp16 weights is sound here for the usual reason: the product's precision was already bounded by the weights.
+        // This fp16-weight path also rounds fp32 activations to fp16; that additional rounding must be validated, not justified by the weight precision alone.
         let activations = try Self.materialise(request.input, as: weightType.element)
         let outputBytes = shape.rows * shape.columns * TensorDataType.float32.byteWidth
         try checkAllocation(outputBytes)

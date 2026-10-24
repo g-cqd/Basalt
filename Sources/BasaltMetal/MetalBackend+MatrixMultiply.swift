@@ -194,7 +194,7 @@ extension MetalBackend {
 }
 
 extension MetalBackend {
-    /// Narrowing is safe here and only here: the weights this feeds are already fp16, so rounding costs at most one ULP of a factor about to be multiplied by fp16 anyway.
+    /// Materialises fp16 activations for the fp16-weight GEMM, rounding fp32 inputs. This is additional input rounding, not a consequence that is free merely because the weights are fp16.
     static func activationFloat16(_ view: TensorView) throws(EngineError) -> Data {
         let values = try ReferenceMaterialiser.float32(view)
         var bytes = Data(count: values.count * TensorDataType.float16.byteWidth)

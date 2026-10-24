@@ -40,8 +40,9 @@ the machine throttling. Each was undone by measuring again, not by arguing.
 
 ## Correctness
 
-- **One oracle.** `ReferenceBackend` is the acceptance gate for every backend, and it lives with the
-  tests, never shipped beside the thing it judges.
+- **One oracle.** `ReferenceBackend` is the independent acceptance gate in `BasaltBackends`.
+  Optimized backend targets depend on it only in tests; clients may explicitly register it as a
+  conservative fallback. Keep its arithmetic fixed; performance changes belong in other providers.
 - **One opinion about JSON, and it is AemiJSON's.** What is valid JSON, what conforms to a schema and what a
   well-formed string is are decided by AemiJSON and AemiKernel. This package writes the stepper a mask needs and
   judges it against them; it does not restate their rules (ADR-0004).

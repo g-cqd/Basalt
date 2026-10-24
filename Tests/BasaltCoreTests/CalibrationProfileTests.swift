@@ -45,7 +45,7 @@ struct CalibrationProfileTests {
     @Test func `the bundled numbers are the ones measured on this machine`() throws {
         let profile = CalibrationProfile.appleM1
         #expect(profile.osBuild == "26A5388g")
-        // The 20x span across public APIs for one fp16 GEMM, in one place.
+        // Historical M1 entries, not a current cross-machine or equivalent-precision performance ranking.
         #expect(profile["gpu.metal.registerTiled"]?.throughputGFLOPS[.float32] == 259)
         #expect(profile["gpu.metal.simdgroup"]?.throughputGFLOPS[.float16] == 1244)
         #expect(profile["gpu.mps"]?.throughputGFLOPS[.float16] == 1918)

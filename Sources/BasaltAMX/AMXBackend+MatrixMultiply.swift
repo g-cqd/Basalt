@@ -61,7 +61,7 @@ extension AMXBackend {
         }
     }
 
-    // fp16 input is copied byte for byte, exactly; anything else is widened and rounded, which is sound only because the weights it will meet are fp16 and already bound the product's precision. Weights themselves are never rounded — `matrixMultiply` refuses them instead.
+    // fp16 input is copied exactly; other inputs are materialised and rounded to fp16. That input rounding is distinct from weight precision and is not an exact fp32-activation operation. Weights themselves are never rounded.
     static func activationFloat16(_ view: TensorView) throws(EngineError) -> Data {
         if view.quantisation == .none(.float16) { return view.bytes }
         var widened = MutableTensor(dataType: .float32, shape: view.shape)

@@ -4,7 +4,7 @@ public import Foundation
 public struct CalibrationProfile: Sendable, Equatable, Codable {
     public var machine: String
 
-    /// Recorded because the spread between public APIs for the same GEMM is 20x — a software-stack property, not a silicon one.
+    /// The OS build that supplied this profile; numerical behaviour and performance can change between builds.
     public var osBuild: String
 
     /// When the probes were run, ISO 8601.
