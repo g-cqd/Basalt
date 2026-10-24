@@ -1,0 +1,4857 @@
+{
+  "protocol": "under-load-paired-v1",
+  "status": "complete",
+  "started_at_unix_seconds": 1792854109.723389,
+  "resource_binding": "adjacent release bundles/dylibs; system frameworks bound by OS build",
+  "valid_for_quiet_absolute_claims": false,
+  "exclusive_machine_lease": false,
+  "claim_scope": "paired observations under recorded shared load, not an idle hardware floor",
+  "calibration": "quiet calibration is not used by this distinct protocol",
+  "energy_comparison": null,
+  "energy_note": "whole-SoC energy cannot be attributed under uncontrolled shared load",
+  "machine": "Mac14,9/26B5112a",
+  "os": "27.2",
+  "checkout_commit": "2bdc335df900345d0e7a245480ce3de89aebe4a8-dirty",
+  "artifact_paths": {
+    "before": "/private/tmp/swiftpm-build/gpu-after-q4/BasaltRun",
+    "after": "/private/tmp/swiftpm-build/gpu-fold-q4/BasaltRun",
+    "model": "/private/tmp/basalt-models/Qwen3.5-0.8B-Q4_0.gguf",
+    "prompt": "/Users/gc/Developer/ongoing/swift/RP-wt/gpu/basalt/Benchmarks/Comparison/prompt-long.txt",
+    "harness": "/Users/gc/Developer/ongoing/swift/RP-wt/gpu/basalt/Benchmarks/Comparison/loaded_comparison.py",
+    "bench": "/Users/gc/Developer/ongoing/swift/RP-wt/gpu/basalt/Benchmarks/Comparison/bench.py",
+    "before_resource:Basalt_BasaltMetal.bundle/Contents/Info.plist": "/private/tmp/swiftpm-build/gpu-after-q4/Basalt_BasaltMetal.bundle/Contents/Info.plist",
+    "before_resource:Basalt_BasaltMetal.bundle/Contents/Resources/default.metallib": "/private/tmp/swiftpm-build/gpu-after-q4/Basalt_BasaltMetal.bundle/Contents/Resources/default.metallib",
+    "before_resource:swift-crypto_Crypto.bundle/Contents/Info.plist": "/private/tmp/swiftpm-build/gpu-after-q4/swift-crypto_Crypto.bundle/Contents/Info.plist",
+    "before_resource:swift-crypto_Crypto.bundle/Contents/Resources/PrivacyInfo.xcprivacy": "/private/tmp/swiftpm-build/gpu-after-q4/swift-crypto_Crypto.bundle/Contents/Resources/PrivacyInfo.xcprivacy",
+    "before_resource:swift-transformers_Hub.bundle/Contents/Info.plist": "/private/tmp/swiftpm-build/gpu-after-q4/swift-transformers_Hub.bundle/Contents/Info.plist",
+    "before_resource:swift-transformers_Hub.bundle/Contents/Resources/gpt2_tokenizer_config.json": "/private/tmp/swiftpm-build/gpu-after-q4/swift-transformers_Hub.bundle/Contents/Resources/gpt2_tokenizer_config.json",
+    "before_resource:swift-transformers_Hub.bundle/Contents/Resources/t5_tokenizer_config.json": "/private/tmp/swiftpm-build/gpu-after-q4/swift-transformers_Hub.bundle/Contents/Resources/t5_tokenizer_config.json",
+    "after_resource:Basalt_BasaltMetal.bundle/Contents/Info.plist": "/private/tmp/swiftpm-build/gpu-fold-q4/Basalt_BasaltMetal.bundle/Contents/Info.plist",
+    "after_resource:Basalt_BasaltMetal.bundle/Contents/Resources/default.metallib": "/private/tmp/swiftpm-build/gpu-fold-q4/Basalt_BasaltMetal.bundle/Contents/Resources/default.metallib",
+    "after_resource:swift-crypto_Crypto.bundle/Contents/Info.plist": "/private/tmp/swiftpm-build/gpu-fold-q4/swift-crypto_Crypto.bundle/Contents/Info.plist",
+    "after_resource:swift-crypto_Crypto.bundle/Contents/Resources/PrivacyInfo.xcprivacy": "/private/tmp/swiftpm-build/gpu-fold-q4/swift-crypto_Crypto.bundle/Contents/Resources/PrivacyInfo.xcprivacy",
+    "after_resource:swift-transformers_Hub.bundle/Contents/Info.plist": "/private/tmp/swiftpm-build/gpu-fold-q4/swift-transformers_Hub.bundle/Contents/Info.plist",
+    "after_resource:swift-transformers_Hub.bundle/Contents/Resources/gpt2_tokenizer_config.json": "/private/tmp/swiftpm-build/gpu-fold-q4/swift-transformers_Hub.bundle/Contents/Resources/gpt2_tokenizer_config.json",
+    "after_resource:swift-transformers_Hub.bundle/Contents/Resources/t5_tokenizer_config.json": "/private/tmp/swiftpm-build/gpu-fold-q4/swift-transformers_Hub.bundle/Contents/Resources/t5_tokenizer_config.json"
+  },
+  "sha256": {
+    "before": "f29cc5c82acbe2130916e8766dbe0ba544398e34e96fa42f1d289fd603de9d66",
+    "after": "f1dfae35a592a6144da09f0f31b8d82867474b3a15567b11cb21242e0d2d1223",
+    "model": "57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf",
+    "prompt": "ea2836e599953be77f69f639f7b6daae0eb5829b6ba21dac57d4e97df52a7d30",
+    "harness": "cd9e1c525ed45c1fcb78371cdf09852163ac99d79fccbe1390b90baa1384bece",
+    "bench": "dcb1f6be9f6f2813c7888e57ca2c5ff9a59582f6df97cac2313d896880b4ca13",
+    "before_resource:Basalt_BasaltMetal.bundle/Contents/Info.plist": "256ee61f9cdc6acac8af2d8c6c627e165ab59c7370fa8033db5d3b6a520bd307",
+    "before_resource:Basalt_BasaltMetal.bundle/Contents/Resources/default.metallib": "d509ad875e139fdd02671b8d66651aa4b81b888c0f2cd1dd9af44f41b041717b",
+    "before_resource:swift-crypto_Crypto.bundle/Contents/Info.plist": "893320d840ac17a1cf7888665fcfcf32be8c8884237c66cbc9002a7d94c49308",
+    "before_resource:swift-crypto_Crypto.bundle/Contents/Resources/PrivacyInfo.xcprivacy": "42fb8a30dd8d7ba0900e1bf17fe64ed8c12cfdb8a9c791ab6b4e1eceb0f299c0",
+    "before_resource:swift-transformers_Hub.bundle/Contents/Info.plist": "0e4e8231098865c397202b3bcf33d46458d9a6ee01ff1ffaf00b1001a40a554e",
+    "before_resource:swift-transformers_Hub.bundle/Contents/Resources/gpt2_tokenizer_config.json": "551e26ec611d8d0c8edc3ef72e518a38418cb71f40de1347dd486a595e1557d7",
+    "before_resource:swift-transformers_Hub.bundle/Contents/Resources/t5_tokenizer_config.json": "e0aff0b1de9071e30d9a60a199303b6abe916a64a19932bd1c46992279b41a1f",
+    "after_resource:Basalt_BasaltMetal.bundle/Contents/Info.plist": "256ee61f9cdc6acac8af2d8c6c627e165ab59c7370fa8033db5d3b6a520bd307",
+    "after_resource:Basalt_BasaltMetal.bundle/Contents/Resources/default.metallib": "d509ad875e139fdd02671b8d66651aa4b81b888c0f2cd1dd9af44f41b041717b",
+    "after_resource:swift-crypto_Crypto.bundle/Contents/Info.plist": "893320d840ac17a1cf7888665fcfcf32be8c8884237c66cbc9002a7d94c49308",
+    "after_resource:swift-crypto_Crypto.bundle/Contents/Resources/PrivacyInfo.xcprivacy": "42fb8a30dd8d7ba0900e1bf17fe64ed8c12cfdb8a9c791ab6b4e1eceb0f299c0",
+    "after_resource:swift-transformers_Hub.bundle/Contents/Info.plist": "0e4e8231098865c397202b3bcf33d46458d9a6ee01ff1ffaf00b1001a40a554e",
+    "after_resource:swift-transformers_Hub.bundle/Contents/Resources/gpt2_tokenizer_config.json": "551e26ec611d8d0c8edc3ef72e518a38418cb71f40de1347dd486a595e1557d7",
+    "after_resource:swift-transformers_Hub.bundle/Contents/Resources/t5_tokenizer_config.json": "e0aff0b1de9071e30d9a60a199303b6abe916a64a19932bd1c46992279b41a1f"
+  },
+  "workload": {
+    "model": "/private/tmp/basalt-models/Qwen3.5-0.8B-Q4_0.gguf",
+    "prompt": "/Users/gc/Developer/ongoing/swift/RP-wt/gpu/basalt/Benchmarks/Comparison/prompt-long.txt",
+    "tokens": 64,
+    "context": 1024,
+    "prefill_chunk": 512,
+    "decode_batch": 8,
+    "profile_steps": 1
+  },
+  "scope_note": "fresh process with warmed files/GPU, driver warm-up and one post-generation host-profile step",
+  "percentile_note": "empirical process/batch-amortized samples, not service-level tail guarantees",
+  "metric_definitions": {
+    "wall_seconds": "whole fresh-process invocation, including driver warm-up/profile instrumentation",
+    "generation_ttft_seconds": "from generation start, excludes model/tokenizer initialization",
+    "decode_batch_amortized_seconds": "median per-token batch service time, not individual token tails",
+    "gpu_decode_seconds": "generation-window mean per decoded step from device counter deltas"
+  },
+  "warmup_runs": [
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854109.900123,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0001-soak-before.json",
+      "measurements": {
+        "wall_seconds": 2.781954250007402,
+        "cpu_seconds": 1.4725379999999997,
+        "driver_process_seconds": 2.675093292,
+        "generation_ttft_seconds": 0.393675833,
+        "generation_seconds": 0.848997667,
+        "decode_batch_amortized_seconds": 0.00704362,
+        "gpu_decode_seconds": 0.007007333,
+        "gpu_encode_seconds": 0.000100183,
+        "peak_footprint_bytes": 2405681144,
+        "max_rss_bytes": 382795776,
+        "instructions_retired": 14788560932
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.419,
+        "load_5": 18.821,
+        "load_15": 18.726,
+        "probe_ns": 16742208,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.225,
+        "load_5": 18.592,
+        "load_15": 18.646,
+        "probe_ns": 17326125,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007025902,
+        "decode_encode_seconds": 0.000105266,
+        "decode_submission_seconds": 0.007282093,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.385827167,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854112.895319,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0002-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.7721401670132764,
+        "cpu_seconds": 1.4514009999999997,
+        "driver_process_seconds": 2.68213425,
+        "generation_ttft_seconds": 0.392334417,
+        "generation_seconds": 0.886767209,
+        "decode_batch_amortized_seconds": 0.007806745,
+        "gpu_decode_seconds": 0.007699181,
+        "gpu_encode_seconds": 7.2249e-05,
+        "peak_footprint_bytes": 2398865208,
+        "max_rss_bytes": 383451136,
+        "instructions_retired": 14703176468
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.225,
+        "load_5": 18.592,
+        "load_15": 18.646,
+        "probe_ns": 16958000,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.225,
+        "load_5": 18.592,
+        "load_15": 18.646,
+        "probe_ns": 16891375,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007620348,
+        "decode_encode_seconds": 7.7271e-05,
+        "decode_submission_seconds": 0.007792718,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.384542771,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854115.881849,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0003-soak-before.json",
+      "measurements": {
+        "wall_seconds": 2.5969843329512514,
+        "cpu_seconds": 1.3870920000000004,
+        "driver_process_seconds": 2.511335125,
+        "generation_ttft_seconds": 0.380285167,
+        "generation_seconds": 0.824869209,
+        "decode_batch_amortized_seconds": 0.007063026,
+        "gpu_decode_seconds": 0.00685684,
+        "gpu_encode_seconds": 7.7646e-05,
+        "peak_footprint_bytes": 2405386184,
+        "max_rss_bytes": 388972544,
+        "instructions_retired": 14937810690
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.225,
+        "load_5": 18.592,
+        "load_15": 18.646,
+        "probe_ns": 16778875,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.047,
+        "load_5": 18.366,
+        "load_15": 18.565,
+        "probe_ns": 17616750,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.006842006,
+        "decode_encode_seconds": 8.232e-05,
+        "decode_submission_seconds": 0.007069107,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.371692938,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854118.69277,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0004-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.8683835410047323,
+        "cpu_seconds": 1.5213959999999997,
+        "driver_process_seconds": 2.775529583,
+        "generation_ttft_seconds": 0.394476917,
+        "generation_seconds": 0.895480708,
+        "decode_batch_amortized_seconds": 0.008087063,
+        "gpu_decode_seconds": 0.007797909,
+        "gpu_encode_seconds": 7.2603e-05,
+        "peak_footprint_bytes": 2387314680,
+        "max_rss_bytes": 366002176,
+        "instructions_retired": 14772831789
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.047,
+        "load_5": 18.366,
+        "load_15": 18.565,
+        "probe_ns": 17399917,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.047,
+        "load_5": 18.366,
+        "load_15": 18.565,
+        "probe_ns": 17932250,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007761551,
+        "decode_encode_seconds": 7.9002e-05,
+        "decode_submission_seconds": 0.007935342,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.378294,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854121.77526,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0005-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.1989625829737633,
+        "cpu_seconds": 1.4900849999999994,
+        "driver_process_seconds": 3.124967375,
+        "generation_ttft_seconds": 0.385799,
+        "generation_seconds": 0.85482,
+        "decode_batch_amortized_seconds": 0.007372953,
+        "gpu_decode_seconds": 0.006969572,
+        "gpu_encode_seconds": 8.1782e-05,
+        "peak_footprint_bytes": 2405959744,
+        "max_rss_bytes": 391331840,
+        "instructions_retired": 14696345377
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.047,
+        "load_5": 18.366,
+        "load_15": 18.565,
+        "probe_ns": 17234292,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.844,
+        "load_5": 18.343,
+        "load_15": 18.556,
+        "probe_ns": 18619375,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.006948939,
+        "decode_encode_seconds": 8.6626e-05,
+        "decode_submission_seconds": 0.007423518,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.373903625,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854125.211466,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0006-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.6755105829797685,
+        "cpu_seconds": 1.3887909999999999,
+        "driver_process_seconds": 2.596612875,
+        "generation_ttft_seconds": 0.377286625,
+        "generation_seconds": 0.897148,
+        "decode_batch_amortized_seconds": 0.008253844,
+        "gpu_decode_seconds": 0.00809575,
+        "gpu_encode_seconds": 6.81e-05,
+        "peak_footprint_bytes": 2381907888,
+        "max_rss_bytes": 365346816,
+        "instructions_retired": 14824492719
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.844,
+        "load_5": 18.343,
+        "load_15": 18.556,
+        "probe_ns": 16563708,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.776,
+        "load_5": 18.154,
+        "load_15": 18.488,
+        "probe_ns": 16829833,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.008091928,
+        "decode_encode_seconds": 7.416e-05,
+        "decode_submission_seconds": 0.008266593,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.365746188,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854128.088945,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0007-soak-before.json",
+      "measurements": {
+        "wall_seconds": 2.710673583962489,
+        "cpu_seconds": 1.427581,
+        "driver_process_seconds": 2.622208125,
+        "generation_ttft_seconds": 0.391505875,
+        "generation_seconds": 0.876943417,
+        "decode_batch_amortized_seconds": 0.007691412,
+        "gpu_decode_seconds": 0.007531126,
+        "gpu_encode_seconds": 9.1124e-05,
+        "peak_footprint_bytes": 2403534720,
+        "max_rss_bytes": 387678208,
+        "instructions_retired": 14807980187
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.776,
+        "load_5": 18.154,
+        "load_15": 18.488,
+        "probe_ns": 16706125,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.776,
+        "load_5": 18.154,
+        "load_15": 18.488,
+        "probe_ns": 17013958,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007543828,
+        "decode_encode_seconds": 9.7129e-05,
+        "decode_submission_seconds": 0.007737446,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.384037833,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854131.006409,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0008-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.742074750014581,
+        "cpu_seconds": 1.4291969999999994,
+        "driver_process_seconds": 2.612579583,
+        "generation_ttft_seconds": 0.381796541,
+        "generation_seconds": 0.876172583,
+        "decode_batch_amortized_seconds": 0.007680823,
+        "gpu_decode_seconds": 0.007709065,
+        "gpu_encode_seconds": 6.1978e-05,
+        "peak_footprint_bytes": 2382661576,
+        "max_rss_bytes": 353665024,
+        "instructions_retired": 14829367923
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.776,
+        "load_5": 18.154,
+        "load_15": 18.488,
+        "probe_ns": 17368417,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.473,
+        "load_5": 17.919,
+        "load_15": 18.403,
+        "probe_ns": 18444792,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007722626,
+        "decode_encode_seconds": 6.7245e-05,
+        "decode_submission_seconds": 0.007876074,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.375386146,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854134.117316,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0009-soak-before.json",
+      "measurements": {
+        "wall_seconds": 2.929961125017144,
+        "cpu_seconds": 1.4840069999999996,
+        "driver_process_seconds": 2.830034416,
+        "generation_ttft_seconds": 0.413618375,
+        "generation_seconds": 0.884931166,
+        "decode_batch_amortized_seconds": 0.007192953,
+        "gpu_decode_seconds": 0.0073079,
+        "gpu_encode_seconds": 7.4009e-05,
+        "peak_footprint_bytes": 2404222848,
+        "max_rss_bytes": 389709824,
+        "instructions_retired": 14919576740
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.473,
+        "load_5": 17.919,
+        "load_15": 18.403,
+        "probe_ns": 20670750,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.473,
+        "load_5": 17.919,
+        "load_15": 18.403,
+        "probe_ns": 16845917,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007258963,
+        "decode_encode_seconds": 7.934e-05,
+        "decode_submission_seconds": 0.007469641,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.396691375,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854137.252734,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0010-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.7850636660004966,
+        "cpu_seconds": 1.4558919999999982,
+        "driver_process_seconds": 2.690538583,
+        "generation_ttft_seconds": 0.394156125,
+        "generation_seconds": 0.878223291,
+        "decode_batch_amortized_seconds": 0.007590323,
+        "gpu_decode_seconds": 0.007543089,
+        "gpu_encode_seconds": 7.096e-05,
+        "peak_footprint_bytes": 2383415408,
+        "max_rss_bytes": 368902144,
+        "instructions_retired": 14706047622
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.473,
+        "load_5": 17.919,
+        "load_15": 18.403,
+        "probe_ns": 16886583,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.115,
+        "load_5": 17.671,
+        "load_15": 18.313,
+        "probe_ns": 24651792,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007506909,
+        "decode_encode_seconds": 7.7314e-05,
+        "decode_submission_seconds": 0.007666203,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.378949729,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854140.343616,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0011-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.426664708997123,
+        "cpu_seconds": 1.6468569999999971,
+        "driver_process_seconds": 3.323411458,
+        "generation_ttft_seconds": 0.384496792,
+        "generation_seconds": 0.828660375,
+        "decode_batch_amortized_seconds": 0.007110125,
+        "gpu_decode_seconds": 0.006876833,
+        "gpu_encode_seconds": 9.5831e-05,
+        "peak_footprint_bytes": 2388117280,
+        "max_rss_bytes": 373702656,
+        "instructions_retired": 14806743929
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.115,
+        "load_5": 17.671,
+        "load_15": 18.313,
+        "probe_ns": 18407542,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.346,
+        "load_5": 17.543,
+        "load_15": 18.264,
+        "probe_ns": 18011833,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.006827499,
+        "decode_encode_seconds": 0.000100835,
+        "decode_submission_seconds": 0.007014186,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.375203,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854144.011335,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0012-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.8177702499669977,
+        "cpu_seconds": 1.520375000000001,
+        "driver_process_seconds": 2.706109292,
+        "generation_ttft_seconds": 0.393096208,
+        "generation_seconds": 0.885326417,
+        "decode_batch_amortized_seconds": 0.007712885,
+        "gpu_decode_seconds": 0.007654007,
+        "gpu_encode_seconds": 8.195e-05,
+        "peak_footprint_bytes": 2383251184,
+        "max_rss_bytes": 368197632,
+        "instructions_retired": 14800855890
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.346,
+        "load_5": 17.543,
+        "load_15": 18.264,
+        "probe_ns": 17373500,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.346,
+        "load_5": 17.543,
+        "load_15": 18.264,
+        "probe_ns": 17252292,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007674574,
+        "decode_encode_seconds": 9.6809e-05,
+        "decode_submission_seconds": 0.007864056,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.374197271,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854147.062756,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0013-soak-before.json",
+      "measurements": {
+        "wall_seconds": 2.95522266702028,
+        "cpu_seconds": 1.5924859999999965,
+        "driver_process_seconds": 2.819202541,
+        "generation_ttft_seconds": 0.3945065,
+        "generation_seconds": 0.876738166,
+        "decode_batch_amortized_seconds": 0.007638318,
+        "gpu_decode_seconds": 0.00742559,
+        "gpu_encode_seconds": 8.5991e-05,
+        "peak_footprint_bytes": 2392573776,
+        "max_rss_bytes": 369278976,
+        "instructions_retired": 14852029068
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.346,
+        "load_5": 17.543,
+        "load_15": 18.264,
+        "probe_ns": 18066583,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.798,
+        "load_5": 17.468,
+        "load_15": 18.233,
+        "probe_ns": 18492542,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007376296,
+        "decode_encode_seconds": 0.000102445,
+        "decode_submission_seconds": 0.007630708,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.377002479,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854150.2852879,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0014-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.985536707972642,
+        "cpu_seconds": 1.6460580000000036,
+        "driver_process_seconds": 2.855946,
+        "generation_ttft_seconds": 0.3943355,
+        "generation_seconds": 0.912890875,
+        "decode_batch_amortized_seconds": 0.008243365,
+        "gpu_decode_seconds": 0.008048687,
+        "gpu_encode_seconds": 9.395e-05,
+        "peak_footprint_bytes": 2383726704,
+        "max_rss_bytes": 367558656,
+        "instructions_retired": 14737729328
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.798,
+        "load_5": 17.468,
+        "load_15": 18.233,
+        "probe_ns": 18869208,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.814,
+        "load_5": 17.311,
+        "load_15": 18.173,
+        "probe_ns": 20439250,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.00803865,
+        "decode_encode_seconds": 0.000103075,
+        "decode_submission_seconds": 0.008234568,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.382255042,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854153.591709,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0015-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.439470541954506,
+        "cpu_seconds": 1.8703620000000019,
+        "driver_process_seconds": 3.30429,
+        "generation_ttft_seconds": 0.408879875,
+        "generation_seconds": 0.884204792,
+        "decode_batch_amortized_seconds": 0.007324589,
+        "gpu_decode_seconds": 0.00723502,
+        "gpu_encode_seconds": 0.000201134,
+        "peak_footprint_bytes": 2388576176,
+        "max_rss_bytes": 373702656,
+        "instructions_retired": 14824620800
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.814,
+        "load_5": 17.311,
+        "load_15": 18.173,
+        "probe_ns": 18899333,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.814,
+        "load_5": 17.311,
+        "load_15": 18.173,
+        "probe_ns": 20218375,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007188195,
+        "decode_encode_seconds": 0.000209677,
+        "decode_submission_seconds": 0.007524341,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.383925833,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854157.291571,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0016-soak-after.json",
+      "measurements": {
+        "wall_seconds": 3.527331209043041,
+        "cpu_seconds": 1.906054000000001,
+        "driver_process_seconds": 3.384870042,
+        "generation_ttft_seconds": 0.384336875,
+        "generation_seconds": 0.904313958,
+        "decode_batch_amortized_seconds": 0.008047776,
+        "gpu_decode_seconds": 0.007964284,
+        "gpu_encode_seconds": 0.000200535,
+        "peak_footprint_bytes": 2399799192,
+        "max_rss_bytes": 385630208,
+        "instructions_retired": 15081685534
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.814,
+        "load_5": 17.311,
+        "load_15": 18.173,
+        "probe_ns": 19009917,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.749,
+        "load_5": 17.139,
+        "load_15": 18.107,
+        "probe_ns": 19252333,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007932012,
+        "decode_encode_seconds": 0.000202105,
+        "decode_submission_seconds": 0.008228267,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.372404583,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854161.087423,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0017-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.103816958027892,
+        "cpu_seconds": 1.7266950000000039,
+        "driver_process_seconds": 3.006382417,
+        "generation_ttft_seconds": 0.3891375,
+        "generation_seconds": 0.821154167,
+        "decode_batch_amortized_seconds": 0.006788323,
+        "gpu_decode_seconds": 0.006697746,
+        "gpu_encode_seconds": 9.1622e-05,
+        "peak_footprint_bytes": 2404206584,
+        "max_rss_bytes": 388612096,
+        "instructions_retired": 14866939975
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.749,
+        "load_5": 17.139,
+        "load_15": 18.107,
+        "probe_ns": 18283458,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.769,
+        "load_5": 16.987,
+        "load_15": 18.047,
+        "probe_ns": 17865042,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.006675699,
+        "decode_encode_seconds": 0.000101302,
+        "decode_submission_seconds": 0.006855228,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.383840979,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854164.409528,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0018-soak-after.json",
+      "measurements": {
+        "wall_seconds": 3.0967280410113744,
+        "cpu_seconds": 1.7238299999999978,
+        "driver_process_seconds": 2.976135959,
+        "generation_ttft_seconds": 0.391409125,
+        "generation_seconds": 0.894006833,
+        "decode_batch_amortized_seconds": 0.007906083,
+        "gpu_decode_seconds": 0.007807565,
+        "gpu_encode_seconds": 7.7327e-05,
+        "peak_footprint_bytes": 2399405904,
+        "max_rss_bytes": 383795200,
+        "instructions_retired": 14773424201
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.769,
+        "load_5": 16.987,
+        "load_15": 18.047,
+        "probe_ns": 17717708,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.947,
+        "load_5": 16.871,
+        "load_15": 18.0,
+        "probe_ns": 19240333,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007776158,
+        "decode_encode_seconds": 8.5766e-05,
+        "decode_submission_seconds": 0.007967268,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.376763062,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854167.741554,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0019-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.0913853750098497,
+        "cpu_seconds": 1.722983000000002,
+        "driver_process_seconds": 2.991370708,
+        "generation_ttft_seconds": 0.400096917,
+        "generation_seconds": 0.864960333,
+        "decode_batch_amortized_seconds": 0.007196537,
+        "gpu_decode_seconds": 0.007225059,
+        "gpu_encode_seconds": 8.7528e-05,
+        "peak_footprint_bytes": 2390083480,
+        "max_rss_bytes": 367198208,
+        "instructions_retired": 14964663170
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.947,
+        "load_5": 16.871,
+        "load_15": 18.0,
+        "probe_ns": 18144125,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.947,
+        "load_5": 16.871,
+        "load_15": 18.0,
+        "probe_ns": 17604333,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007206893,
+        "decode_encode_seconds": 9.3902e-05,
+        "decode_submission_seconds": 0.007376857,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.382228687,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854171.051003,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0020-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.718074375006836,
+        "cpu_seconds": 1.4190600000000009,
+        "driver_process_seconds": 2.643378791,
+        "generation_ttft_seconds": 0.375865584,
+        "generation_seconds": 0.864540667,
+        "decode_batch_amortized_seconds": 0.007766511,
+        "gpu_decode_seconds": 0.007615378,
+        "gpu_encode_seconds": 7.0212e-05,
+        "peak_footprint_bytes": 2382726896,
+        "max_rss_bytes": 367558656,
+        "instructions_retired": 14826904214
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.947,
+        "load_5": 16.871,
+        "load_15": 18.0,
+        "probe_ns": 17306292,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.711,
+        "load_5": 16.674,
+        "load_15": 17.924,
+        "probe_ns": 17872042,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007572703,
+        "decode_encode_seconds": 7.7455e-05,
+        "decode_submission_seconds": 0.00773645,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.370101,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854173.9837482,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0021-soak-before.json",
+      "measurements": {
+        "wall_seconds": 2.6673987500253133,
+        "cpu_seconds": 1.4254120000000006,
+        "driver_process_seconds": 2.58735125,
+        "generation_ttft_seconds": 0.391866709,
+        "generation_seconds": 0.833318959,
+        "decode_batch_amortized_seconds": 0.007027083,
+        "gpu_decode_seconds": 0.006857392,
+        "gpu_encode_seconds": 7.7169e-05,
+        "peak_footprint_bytes": 2404927096,
+        "max_rss_bytes": 388333568,
+        "instructions_retired": 14816776991
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.711,
+        "load_5": 16.674,
+        "load_15": 17.924,
+        "probe_ns": 17163417,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.711,
+        "load_5": 16.674,
+        "load_15": 17.924,
+        "probe_ns": 16719583,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.006876844,
+        "decode_encode_seconds": 8.2277e-05,
+        "decode_submission_seconds": 0.007039607,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.377070458,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854176.852766,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0022-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.7589500410249457,
+        "cpu_seconds": 1.407722999999999,
+        "driver_process_seconds": 2.672695667,
+        "generation_ttft_seconds": 0.400038459,
+        "generation_seconds": 0.923214542,
+        "decode_batch_amortized_seconds": 0.008160286,
+        "gpu_decode_seconds": 0.008181829,
+        "gpu_encode_seconds": 6.612e-05,
+        "peak_footprint_bytes": 2399242160,
+        "max_rss_bytes": 383729664,
+        "instructions_retired": 14702218656
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.711,
+        "load_5": 16.674,
+        "load_15": 17.924,
+        "probe_ns": 16843208,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.974,
+        "load_5": 16.58,
+        "load_15": 17.883,
+        "probe_ns": 17585542,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.008114973,
+        "decode_encode_seconds": 7.0776e-05,
+        "decode_submission_seconds": 0.008250614,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.396585563,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854179.830558,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0023-soak-before.json",
+      "measurements": {
+        "wall_seconds": 4.600374333036598,
+        "cpu_seconds": 2.0128629999999976,
+        "driver_process_seconds": 4.445779084,
+        "generation_ttft_seconds": 0.586308209,
+        "generation_seconds": 1.113219209,
+        "decode_batch_amortized_seconds": 0.008411104,
+        "gpu_decode_seconds": 0.007676969,
+        "gpu_encode_seconds": 0.000130271,
+        "peak_footprint_bytes": 2401978312,
+        "max_rss_bytes": 293732352,
+        "instructions_retired": 15453770326
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.974,
+        "load_5": 16.58,
+        "load_15": 17.883,
+        "probe_ns": 17513792,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 9.097,
+        "load_5": 16.669,
+        "load_15": 17.907,
+        "probe_ns": 26920917,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007656905,
+        "decode_encode_seconds": 0.000138999,
+        "decode_submission_seconds": 0.00835552,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.394730229,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854184.78979,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0024-soak-after.json",
+      "measurements": {
+        "wall_seconds": 4.179221583006438,
+        "cpu_seconds": 1.8663309999999989,
+        "driver_process_seconds": 4.028764041,
+        "generation_ttft_seconds": 0.486507375,
+        "generation_seconds": 1.045269458,
+        "decode_batch_amortized_seconds": 0.008859693,
+        "gpu_decode_seconds": 0.008664651,
+        "gpu_encode_seconds": 7.9645e-05,
+        "peak_footprint_bytes": 2383267784,
+        "max_rss_bytes": 275316736,
+        "instructions_retired": 15537117908
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 9.097,
+        "load_5": 16.669,
+        "load_15": 17.907,
+        "probe_ns": 18288250,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 9.169,
+        "load_5": 16.559,
+        "load_15": 17.86,
+        "probe_ns": 17297542,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.008632149,
+        "decode_encode_seconds": 8.9343e-05,
+        "decode_submission_seconds": 0.008853343,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.40692,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854189.207655,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0025-soak-before.json",
+      "measurements": {
+        "wall_seconds": 4.248250292032026,
+        "cpu_seconds": 1.8526939999999996,
+        "driver_process_seconds": 4.149985916,
+        "generation_ttft_seconds": 0.418364084,
+        "generation_seconds": 0.905104459,
+        "decode_batch_amortized_seconds": 0.007663349,
+        "gpu_decode_seconds": 0.007508205,
+        "gpu_encode_seconds": 0.000114027,
+        "peak_footprint_bytes": 2406074312,
+        "max_rss_bytes": 361185280,
+        "instructions_retired": 14944447814
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 9.169,
+        "load_5": 16.559,
+        "load_15": 17.86,
+        "probe_ns": 17858583,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 9.716,
+        "load_5": 16.549,
+        "load_15": 17.849,
+        "probe_ns": 17090125,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007408382,
+        "decode_encode_seconds": 0.00011846,
+        "decode_submission_seconds": 0.00766563,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.403175604,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854193.67959,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0026-soak-after.json",
+      "measurements": {
+        "wall_seconds": 3.0013357919524424,
+        "cpu_seconds": 1.4068029999999982,
+        "driver_process_seconds": 2.92245925,
+        "generation_ttft_seconds": 0.3741045,
+        "generation_seconds": 0.897475375,
+        "decode_batch_amortized_seconds": 0.008514656,
+        "gpu_decode_seconds": 0.008176234,
+        "gpu_encode_seconds": 6.3013e-05,
+        "peak_footprint_bytes": 2398504976,
+        "max_rss_bytes": 382648320,
+        "instructions_retired": 14872901332
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 9.716,
+        "load_5": 16.549,
+        "load_15": 17.849,
+        "probe_ns": 17550083,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 9.716,
+        "load_5": 16.549,
+        "load_15": 17.849,
+        "probe_ns": 17284958,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.008121818,
+        "decode_encode_seconds": 6.871e-05,
+        "decode_submission_seconds": 0.00828189,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.375722625,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792854196.894476,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0027-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.1669564999756403,
+        "cpu_seconds": 1.4761819999999979,
+        "driver_process_seconds": 3.083184208,
+        "generation_ttft_seconds": 0.401318333,
+        "generation_seconds": 0.874173583,
+        "decode_batch_amortized_seconds": 0.007187849,
+        "gpu_decode_seconds": 0.007345404,
+        "gpu_encode_seconds": 9.5254e-05,
+        "peak_footprint_bytes": 2404632520,
+        "max_rss_bytes": 376520704,
+        "instructions_retired": 14954481701
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 9.716,
+        "load_5": 16.549,
+        "load_15": 17.849,
+        "probe_ns": 17041375,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 13.182,
+        "load_5": 17.154,
+        "load_15": 18.055,
+        "probe_ns": 17198667,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.007311154,
+        "decode_encode_seconds": 0.000106928,
+        "decode_submission_seconds": 0.007533189,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.384387542,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792854200.263225,
+      "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0028-soak-after.json",
+      "measurements": {
+        "wall_seconds": 3.0059023749781772,
+        "cpu_seconds": 1.4204530000000055,
+        "driver_process_seconds": 2.907747542,
+        "generation_ttft_seconds": 0.431895666,
+        "generation_seconds": 0.97775075,
+        "decode_batch_amortized_seconds": 0.008714703,
+        "gpu_decode_seconds": 0.008321634,
+        "gpu_encode_seconds": 0.00012774,
+        "peak_footprint_bytes": 2402535344,
+        "max_rss_bytes": 384663552,
+        "instructions_retired": 14745836812
+      },
+      "state_before": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 13.182,
+        "load_5": 17.154,
+        "load_15": 18.055,
+        "probe_ns": 16755917,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "nominal",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 12.447,
+        "load_5": 16.936,
+        "load_15": 17.972,
+        "probe_ns": 18427042,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "gpu.metal.simdgroup",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.008280742,
+        "decode_encode_seconds": 0.000130343,
+        "decode_submission_seconds": 0.008701338,
+        "decode_chained_steps": 8,
+        "decode_nodes": 494,
+        "prefill_device_seconds": 0.400157312,
+        "prefill_widths": [
+          298,
+          512
+        ]
+      }
+    }
+  ],
+  "pairs": [
+    {
+      "index": 0,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854203.500187,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0029-sample-before.json",
+        "measurements": {
+          "wall_seconds": 2.850285166001413,
+          "cpu_seconds": 1.4762540000000026,
+          "driver_process_seconds": 2.708759625,
+          "generation_ttft_seconds": 0.40074525,
+          "generation_seconds": 0.915608333,
+          "decode_batch_amortized_seconds": 0.007764224,
+          "gpu_decode_seconds": 0.007525864,
+          "gpu_encode_seconds": 0.000226025,
+          "peak_footprint_bytes": 2389788712,
+          "max_rss_bytes": 372326400,
+          "instructions_retired": 14830814304
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.447,
+          "load_5": 16.936,
+          "load_15": 17.972,
+          "probe_ns": 18876875,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.447,
+          "load_5": 16.936,
+          "load_15": 17.972,
+          "probe_ns": 17594375,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.007503078,
+          "decode_encode_seconds": 0.000232749,
+          "decode_submission_seconds": 0.008238932,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.392197375,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854206.685715,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0030-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.688726708001923,
+          "cpu_seconds": 1.6765020000000046,
+          "driver_process_seconds": 3.534848208,
+          "generation_ttft_seconds": 0.455337583,
+          "generation_seconds": 1.005603416,
+          "decode_batch_amortized_seconds": 0.008763125,
+          "gpu_decode_seconds": 0.008512495,
+          "gpu_encode_seconds": 0.000103886,
+          "peak_footprint_bytes": 2405173000,
+          "max_rss_bytes": 353337344,
+          "instructions_retired": 14989385078
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.447,
+          "load_5": 16.936,
+          "load_15": 17.972,
+          "probe_ns": 24546375,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.17,
+          "load_5": 16.804,
+          "load_15": 17.919,
+          "probe_ns": 17819833,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.008568292,
+          "decode_encode_seconds": 0.000125682,
+          "decode_submission_seconds": 0.009060254,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.385918813,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 1,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854210.615233,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0031-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.4171520830132067,
+          "cpu_seconds": 1.670388999999993,
+          "driver_process_seconds": 3.271312667,
+          "generation_ttft_seconds": 0.422685083,
+          "generation_seconds": 0.973255833,
+          "decode_batch_amortized_seconds": 0.008450078,
+          "gpu_decode_seconds": 0.008577283,
+          "gpu_encode_seconds": 8.6881e-05,
+          "peak_footprint_bytes": 2401699808,
+          "max_rss_bytes": 353599488,
+          "instructions_retired": 15088322535
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.17,
+          "load_5": 16.804,
+          "load_15": 17.919,
+          "probe_ns": 18329250,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.958,
+          "load_5": 16.89,
+          "load_15": 17.943,
+          "probe_ns": 17777333,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.008538177,
+          "decode_encode_seconds": 9.3914e-05,
+          "decode_submission_seconds": 0.008726419,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.390287188,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854214.250526,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0032-sample-before.json",
+        "measurements": {
+          "wall_seconds": 3.3222595420083962,
+          "cpu_seconds": 1.5081629999999997,
+          "driver_process_seconds": 3.227871708,
+          "generation_ttft_seconds": 0.416858125,
+          "generation_seconds": 0.904779958,
+          "decode_batch_amortized_seconds": 0.007388771,
+          "gpu_decode_seconds": 0.007580228,
+          "gpu_encode_seconds": 8.0219e-05,
+          "peak_footprint_bytes": 2406647608,
+          "max_rss_bytes": 380944384,
+          "instructions_retired": 15018558520
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.958,
+          "load_5": 16.89,
+          "load_15": 17.943,
+          "probe_ns": 17245750,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.48,
+          "load_5": 16.725,
+          "load_15": 17.878,
+          "probe_ns": 17246042,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.007515711,
+          "decode_encode_seconds": 8.8131e-05,
+          "decode_submission_seconds": 0.007700824,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.391335042,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 2,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854217.791926,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0033-sample-before.json",
+        "measurements": {
+          "wall_seconds": 2.9280096660368145,
+          "cpu_seconds": 1.562113,
+          "driver_process_seconds": 2.821876542,
+          "generation_ttft_seconds": 0.418841375,
+          "generation_seconds": 0.903963375,
+          "decode_batch_amortized_seconds": 0.007674922,
+          "gpu_decode_seconds": 0.007522122,
+          "gpu_encode_seconds": 7.8721e-05,
+          "peak_footprint_bytes": 2405140304,
+          "max_rss_bytes": 389644288,
+          "instructions_retired": 14786684624
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.48,
+          "load_5": 16.725,
+          "load_15": 17.878,
+          "probe_ns": 17418375,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.48,
+          "load_5": 16.725,
+          "load_15": 17.878,
+          "probe_ns": 17623167,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.007462294,
+          "decode_encode_seconds": 8.7307e-05,
+          "decode_submission_seconds": 0.007663037,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.405141167,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854220.9425101,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0034-sample-after.json",
+        "measurements": {
+          "wall_seconds": 2.835722582996823,
+          "cpu_seconds": 1.415328000000006,
+          "driver_process_seconds": 2.704590458,
+          "generation_ttft_seconds": 0.41164125,
+          "generation_seconds": 0.974304,
+          "decode_batch_amortized_seconds": 0.009052589,
+          "gpu_decode_seconds": 0.008419012,
+          "gpu_encode_seconds": 0.000101908,
+          "peak_footprint_bytes": 2384037928,
+          "max_rss_bytes": 367525888,
+          "instructions_retired": 14652516237
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.48,
+          "load_5": 16.725,
+          "load_15": 17.878,
+          "probe_ns": 17451417,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.121,
+          "load_5": 16.58,
+          "load_15": 17.82,
+          "probe_ns": 18913833,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.008358249,
+          "decode_encode_seconds": 0.00010611,
+          "decode_submission_seconds": 0.009056045,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.394414688,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 3,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854224.065244,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0035-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.0991978340316564,
+          "cpu_seconds": 1.5477449999999955,
+          "driver_process_seconds": 2.986156,
+          "generation_ttft_seconds": 0.406456375,
+          "generation_seconds": 0.938457125,
+          "decode_batch_amortized_seconds": 0.008650901,
+          "gpu_decode_seconds": 0.008196203,
+          "gpu_encode_seconds": 0.000107896,
+          "peak_footprint_bytes": 2385250344,
+          "max_rss_bytes": 368787456,
+          "instructions_retired": 14720606410
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.121,
+          "load_5": 16.58,
+          "load_15": 17.82,
+          "probe_ns": 17172375,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.121,
+          "load_5": 16.58,
+          "load_15": 17.82,
+          "probe_ns": 17571917,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.008176115,
+          "decode_encode_seconds": 0.00011177,
+          "decode_submission_seconds": 0.008437326,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.384006271,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854227.389426,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0036-sample-before.json",
+        "measurements": {
+          "wall_seconds": 3.771400750032626,
+          "cpu_seconds": 1.8134719999999973,
+          "driver_process_seconds": 3.635952875,
+          "generation_ttft_seconds": 0.424267292,
+          "generation_seconds": 0.958202417,
+          "decode_batch_amortized_seconds": 0.008399359,
+          "gpu_decode_seconds": 0.008061892,
+          "gpu_encode_seconds": 0.000127384,
+          "peak_footprint_bytes": 2389231536,
+          "max_rss_bytes": 361545728,
+          "instructions_retired": 15275919459
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.121,
+          "load_5": 16.58,
+          "load_15": 17.82,
+          "probe_ns": 17196167,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.951,
+          "load_5": 16.471,
+          "load_15": 17.774,
+          "probe_ns": 19064042,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.007988941,
+          "decode_encode_seconds": 0.000136169,
+          "decode_submission_seconds": 0.008437307,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.393283667,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 4,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854231.434201,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0037-sample-before.json",
+        "measurements": {
+          "wall_seconds": 3.7907151249819435,
+          "cpu_seconds": 1.8529740000000068,
+          "driver_process_seconds": 3.674948041,
+          "generation_ttft_seconds": 0.413521166,
+          "generation_seconds": 0.90004625,
+          "decode_batch_amortized_seconds": 0.007486026,
+          "gpu_decode_seconds": 0.007397188,
+          "gpu_encode_seconds": 0.000168827,
+          "peak_footprint_bytes": 2404845488,
+          "max_rss_bytes": 387137536,
+          "instructions_retired": 15093768703
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.951,
+          "load_5": 16.471,
+          "load_15": 17.774,
+          "probe_ns": 20530625,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.156,
+          "load_5": 16.645,
+          "load_15": 17.828,
+          "probe_ns": 19499042,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.007375294,
+          "decode_encode_seconds": 0.000180989,
+          "decode_submission_seconds": 0.007734545,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.387030292,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854235.5646641,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0038-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.1652239590184763,
+          "cpu_seconds": 1.6758449999999918,
+          "driver_process_seconds": 3.010728583,
+          "generation_ttft_seconds": 0.407553,
+          "generation_seconds": 0.940111375,
+          "decode_batch_amortized_seconds": 0.008305635,
+          "gpu_decode_seconds": 0.0082267,
+          "gpu_encode_seconds": 7.7018e-05,
+          "peak_footprint_bytes": 2397145032,
+          "max_rss_bytes": 383156224,
+          "instructions_retired": 14689046901
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.156,
+          "load_5": 16.645,
+          "load_15": 17.828,
+          "probe_ns": 20305375,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.823,
+          "load_5": 16.518,
+          "load_15": 17.776,
+          "probe_ns": 19477708,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.008215931,
+          "decode_encode_seconds": 8.6239e-05,
+          "decode_submission_seconds": 0.008493596,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.398505729,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 5,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854238.9972858,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0039-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.9402188330423087,
+          "cpu_seconds": 2.0462379999999936,
+          "driver_process_seconds": 3.739012666,
+          "generation_ttft_seconds": 0.412823958,
+          "generation_seconds": 0.929667667,
+          "decode_batch_amortized_seconds": 0.00814724,
+          "gpu_decode_seconds": 0.007944592,
+          "gpu_encode_seconds": 9.7987e-05,
+          "peak_footprint_bytes": 2402060136,
+          "max_rss_bytes": 353075200,
+          "instructions_retired": 15030014106
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.823,
+          "load_5": 16.518,
+          "load_15": 17.776,
+          "probe_ns": 20206542,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.837,
+          "load_5": 16.459,
+          "load_15": 17.748,
+          "probe_ns": 18236375,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.007931206,
+          "decode_encode_seconds": 0.000103554,
+          "decode_submission_seconds": 0.008304689,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.385470167,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854243.191514,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0040-sample-before.json",
+        "measurements": {
+          "wall_seconds": 3.2818483330192976,
+          "cpu_seconds": 1.7717839999999967,
+          "driver_process_seconds": 3.13363675,
+          "generation_ttft_seconds": 0.406717417,
+          "generation_seconds": 0.9290425,
+          "decode_batch_amortized_seconds": 0.008348344,
+          "gpu_decode_seconds": 0.008033522,
+          "gpu_encode_seconds": 0.000120401,
+          "peak_footprint_bytes": 2391607216,
+          "max_rss_bytes": 372719616,
+          "instructions_retired": 14767015144
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.837,
+          "load_5": 16.459,
+          "load_15": 17.748,
+          "probe_ns": 18303500,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.837,
+          "load_5": 16.459,
+          "load_15": 17.748,
+          "probe_ns": 18070500,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.008033674,
+          "decode_encode_seconds": 0.000140795,
+          "decode_submission_seconds": 0.008329146,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.379357854,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 6,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854246.756555,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0041-sample-before.json",
+        "measurements": {
+          "wall_seconds": 3.4293346249614842,
+          "cpu_seconds": 1.8290590000000027,
+          "driver_process_seconds": 3.285072667,
+          "generation_ttft_seconds": 0.4664655,
+          "generation_seconds": 1.00198375,
+          "decode_batch_amortized_seconds": 0.008527865,
+          "gpu_decode_seconds": 0.008184809,
+          "gpu_encode_seconds": 0.000145203,
+          "peak_footprint_bytes": 2406401920,
+          "max_rss_bytes": 372457472,
+          "instructions_retired": 15152884263
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.837,
+          "load_5": 16.459,
+          "load_15": 17.748,
+          "probe_ns": 20775583,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.609,
+          "load_5": 16.352,
+          "load_15": 17.703,
+          "probe_ns": 18539167,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.008153825,
+          "decode_encode_seconds": 0.000161235,
+          "decode_submission_seconds": 0.008501319,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.419603375,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854250.428245,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0042-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.458140167000238,
+          "cpu_seconds": 1.7207030000000003,
+          "driver_process_seconds": 3.333415125,
+          "generation_ttft_seconds": 0.446866333,
+          "generation_seconds": 0.979346958,
+          "decode_batch_amortized_seconds": 0.008321156,
+          "gpu_decode_seconds": 0.008241043,
+          "gpu_encode_seconds": 0.000119152,
+          "peak_footprint_bytes": 2387560152,
+          "max_rss_bytes": 340574208,
+          "instructions_retired": 15348958237
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.609,
+          "load_5": 16.352,
+          "load_15": 17.703,
+          "probe_ns": 18400000,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.4,
+          "load_5": 16.247,
+          "load_15": 17.657,
+          "probe_ns": 17352167,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.00821592,
+          "decode_encode_seconds": 0.000130741,
+          "decode_submission_seconds": 0.008441739,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.401395958,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 7,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854254.1110551,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0043-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.3720115830074064,
+          "cpu_seconds": 1.689905000000003,
+          "driver_process_seconds": 3.238383917,
+          "generation_ttft_seconds": 0.430579792,
+          "generation_seconds": 0.956454709,
+          "decode_batch_amortized_seconds": 0.008298474,
+          "gpu_decode_seconds": 0.008152074,
+          "gpu_encode_seconds": 0.000104089,
+          "peak_footprint_bytes": 2400749416,
+          "max_rss_bytes": 351567872,
+          "instructions_retired": 15050236845
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.4,
+          "load_5": 16.247,
+          "load_15": 17.657,
+          "probe_ns": 17813333,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.288,
+          "load_5": 16.159,
+          "load_15": 17.618,
+          "probe_ns": 17961917,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.008147316,
+          "decode_encode_seconds": 0.000108446,
+          "decode_submission_seconds": 0.008354694,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.401104042,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854257.736777,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0044-sample-before.json",
+        "measurements": {
+          "wall_seconds": 3.182004958973266,
+          "cpu_seconds": 1.6465339999999955,
+          "driver_process_seconds": 3.04398225,
+          "generation_ttft_seconds": 0.3892345,
+          "generation_seconds": 0.847718542,
+          "decode_batch_amortized_seconds": 0.007258974,
+          "gpu_decode_seconds": 0.007118463,
+          "gpu_encode_seconds": 8.7953e-05,
+          "peak_footprint_bytes": 2389493704,
+          "max_rss_bytes": 361365504,
+          "instructions_retired": 14918557825
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.288,
+          "load_5": 16.159,
+          "load_15": 17.618,
+          "probe_ns": 17204208,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.288,
+          "load_5": 16.159,
+          "load_15": 17.618,
+          "probe_ns": 18158042,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.007064609,
+          "decode_encode_seconds": 9.5122e-05,
+          "decode_submission_seconds": 0.007239499,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.373530479,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 8,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854261.160935,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0045-sample-before.json",
+        "measurements": {
+          "wall_seconds": 3.121022665989585,
+          "cpu_seconds": 1.6536380000000008,
+          "driver_process_seconds": 3.017761791,
+          "generation_ttft_seconds": 0.392479542,
+          "generation_seconds": 0.841984917,
+          "decode_batch_amortized_seconds": 0.006938156,
+          "gpu_decode_seconds": 0.006989205,
+          "gpu_encode_seconds": 7.1358e-05,
+          "peak_footprint_bytes": 2404386736,
+          "max_rss_bytes": 385957888,
+          "instructions_retired": 14899814244
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.288,
+          "load_5": 16.159,
+          "load_15": 17.618,
+          "probe_ns": 18074708,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.944,
+          "load_5": 16.023,
+          "load_15": 17.562,
+          "probe_ns": 17260875,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.006960063,
+          "decode_encode_seconds": 7.9109e-05,
+          "decode_submission_seconds": 0.007141469,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.378004292,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854264.496715,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0046-sample-after.json",
+        "measurements": {
+          "wall_seconds": 2.8638295420096256,
+          "cpu_seconds": 1.458676999999998,
+          "driver_process_seconds": 2.765318042,
+          "generation_ttft_seconds": 0.384887333,
+          "generation_seconds": 0.895165875,
+          "decode_batch_amortized_seconds": 0.007882521,
+          "gpu_decode_seconds": 0.007974113,
+          "gpu_encode_seconds": 6.5511e-05,
+          "peak_footprint_bytes": 2382251952,
+          "max_rss_bytes": 365920256,
+          "instructions_retired": 14747422114
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.944,
+          "load_5": 16.023,
+          "load_15": 17.562,
+          "probe_ns": 17153542,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.468,
+          "load_5": 15.857,
+          "load_15": 17.494,
+          "probe_ns": 16922875,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.007899852,
+          "decode_encode_seconds": 7.1504e-05,
+          "decode_submission_seconds": 0.008036992,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.371693229,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 9,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854267.5746508,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0047-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.449419708980713,
+          "cpu_seconds": 1.743471999999997,
+          "driver_process_seconds": 3.32182525,
+          "generation_ttft_seconds": 0.418265708,
+          "generation_seconds": 0.937112583,
+          "decode_batch_amortized_seconds": 0.008225266,
+          "gpu_decode_seconds": 0.007963131,
+          "gpu_encode_seconds": 0.000104435,
+          "peak_footprint_bytes": 2401896488,
+          "max_rss_bytes": 318881792,
+          "instructions_retired": 15200727494
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.468,
+          "load_5": 15.857,
+          "load_15": 17.494,
+          "probe_ns": 17065292,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.468,
+          "load_5": 15.857,
+          "load_15": 17.494,
+          "probe_ns": 18234458,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.007912059,
+          "decode_encode_seconds": 0.000126674,
+          "decode_submission_seconds": 0.008215403,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.375917708,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854271.320024,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0048-sample-before.json",
+        "measurements": {
+          "wall_seconds": 4.041203708038665,
+          "cpu_seconds": 2.024734999999996,
+          "driver_process_seconds": 3.916166167,
+          "generation_ttft_seconds": 0.825378333,
+          "generation_seconds": 1.278398833,
+          "decode_batch_amortized_seconds": 0.006874234,
+          "gpu_decode_seconds": 0.006987958,
+          "gpu_encode_seconds": 0.000128295,
+          "peak_footprint_bytes": 2408548248,
+          "max_rss_bytes": 292290560,
+          "instructions_retired": 16154085259
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.468,
+          "load_5": 15.857,
+          "load_15": 17.494,
+          "probe_ns": 17267375,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.071,
+          "load_5": 15.909,
+          "load_15": 17.502,
+          "probe_ns": 17335625,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.006941277,
+          "decode_encode_seconds": 0.000137044,
+          "decode_submission_seconds": 0.007195602,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.402474583,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 10,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854275.5750349,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0049-sample-before.json",
+        "measurements": {
+          "wall_seconds": 3.7382814159500413,
+          "cpu_seconds": 1.658642000000004,
+          "driver_process_seconds": 3.603215417,
+          "generation_ttft_seconds": 0.412988792,
+          "generation_seconds": 0.865551625,
+          "decode_batch_amortized_seconds": 0.006855141,
+          "gpu_decode_seconds": 0.006856679,
+          "gpu_encode_seconds": 0.000101824,
+          "peak_footprint_bytes": 2392000456,
+          "max_rss_bytes": 277807104,
+          "instructions_retired": 15306269474
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.071,
+          "load_5": 15.909,
+          "load_15": 17.502,
+          "probe_ns": 17375458,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.425,
+          "load_5": 15.711,
+          "load_15": 17.423,
+          "probe_ns": 16885708,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.006844208,
+          "decode_encode_seconds": 0.000109898,
+          "decode_submission_seconds": 0.007193125,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.374214354,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854279.5198421,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0050-sample-after.json",
+        "measurements": {
+          "wall_seconds": 2.9326882499735802,
+          "cpu_seconds": 1.4539849999999994,
+          "driver_process_seconds": 2.834127291,
+          "generation_ttft_seconds": 0.400579583,
+          "generation_seconds": 0.923894667,
+          "decode_batch_amortized_seconds": 0.008122781,
+          "gpu_decode_seconds": 0.008159729,
+          "gpu_encode_seconds": 7.5069e-05,
+          "peak_footprint_bytes": 2402437112,
+          "max_rss_bytes": 381698048,
+          "instructions_retired": 14833961684
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.425,
+          "load_5": 15.711,
+          "load_15": 17.423,
+          "probe_ns": 16665750,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.031,
+          "load_5": 15.765,
+          "load_15": 17.432,
+          "probe_ns": 17255125,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.008144986,
+          "decode_encode_seconds": 8.0477e-05,
+          "decode_submission_seconds": 0.008301547,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.376700688,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 11,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854282.665214,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0051-sample-after.json",
+        "measurements": {
+          "wall_seconds": 2.8796112080453895,
+          "cpu_seconds": 1.4768710000000134,
+          "driver_process_seconds": 2.799247708,
+          "generation_ttft_seconds": 0.395129125,
+          "generation_seconds": 0.843501125,
+          "decode_batch_amortized_seconds": 0.006602511,
+          "gpu_decode_seconds": 0.006957884,
+          "gpu_encode_seconds": 8.5253e-05,
+          "peak_footprint_bytes": 2401273704,
+          "max_rss_bytes": 366788608,
+          "instructions_retired": 15003322532
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.031,
+          "load_5": 15.765,
+          "load_15": 17.432,
+          "probe_ns": 17388500,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.031,
+          "load_5": 15.765,
+          "load_15": 17.432,
+          "probe_ns": 16697083,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.00693161,
+          "decode_encode_seconds": 8.9629e-05,
+          "decode_submission_seconds": 0.007105807,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.376432479,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854285.75045,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0052-sample-before.json",
+        "measurements": {
+          "wall_seconds": 2.947927166009322,
+          "cpu_seconds": 1.4607399999999942,
+          "driver_process_seconds": 2.85728175,
+          "generation_ttft_seconds": 0.3954485,
+          "generation_seconds": 0.846851333,
+          "decode_batch_amortized_seconds": 0.007208089,
+          "gpu_decode_seconds": 0.00701861,
+          "gpu_encode_seconds": 8.3983e-05,
+          "peak_footprint_bytes": 2393196440,
+          "max_rss_bytes": 342278144,
+          "instructions_retired": 15098773547
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.031,
+          "load_5": 15.765,
+          "load_15": 17.432,
+          "probe_ns": 16607292,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.39,
+          "load_5": 15.984,
+          "load_15": 17.499,
+          "probe_ns": 16746583,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.006995035,
+          "decode_encode_seconds": 9.0239e-05,
+          "decode_submission_seconds": 0.007158408,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.375286896,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 12,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854288.9058921,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0053-sample-before.json",
+        "measurements": {
+          "wall_seconds": 2.6500719159957953,
+          "cpu_seconds": 1.4214530000000103,
+          "driver_process_seconds": 2.560822417,
+          "generation_ttft_seconds": 0.388347834,
+          "generation_seconds": 0.819001875,
+          "decode_batch_amortized_seconds": 0.006886234,
+          "gpu_decode_seconds": 0.006699954,
+          "gpu_encode_seconds": 8.1026e-05,
+          "peak_footprint_bytes": 2404452272,
+          "max_rss_bytes": 387629056,
+          "instructions_retired": 14772109399
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.39,
+          "load_5": 15.984,
+          "load_15": 17.499,
+          "probe_ns": 16690125,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.39,
+          "load_5": 15.984,
+          "load_15": 17.499,
+          "probe_ns": 16589708,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.006635684,
+          "decode_encode_seconds": 8.6417e-05,
+          "decode_submission_seconds": 0.006793398,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.377446708,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854291.767029,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0054-sample-after.json",
+        "measurements": {
+          "wall_seconds": 2.7294162919861265,
+          "cpu_seconds": 1.3880760000000052,
+          "driver_process_seconds": 2.642475416,
+          "generation_ttft_seconds": 0.385816417,
+          "generation_seconds": 0.8855445,
+          "decode_batch_amortized_seconds": 0.007988323,
+          "gpu_decode_seconds": 0.007796588,
+          "gpu_encode_seconds": 7.1904e-05,
+          "peak_footprint_bytes": 2400143280,
+          "max_rss_bytes": 370081792,
+          "instructions_retired": 14728769710
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.39,
+          "load_5": 15.984,
+          "load_15": 17.499,
+          "probe_ns": 17049917,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.958,
+          "load_5": 15.852,
+          "load_15": 17.443,
+          "probe_ns": 16806750,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.00772899,
+          "decode_encode_seconds": 7.7018e-05,
+          "decode_submission_seconds": 0.007878371,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.371133458,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 13,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854294.705048,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0055-sample-after.json",
+        "measurements": {
+          "wall_seconds": 2.8023586249910295,
+          "cpu_seconds": 1.4287919999999943,
+          "driver_process_seconds": 2.711571875,
+          "generation_ttft_seconds": 0.371125584,
+          "generation_seconds": 0.83936475,
+          "decode_batch_amortized_seconds": 0.00743999,
+          "gpu_decode_seconds": 0.007300927,
+          "gpu_encode_seconds": 7.4632e-05,
+          "peak_footprint_bytes": 2398832464,
+          "max_rss_bytes": 383713280,
+          "instructions_retired": 14905851114
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.958,
+          "load_5": 15.852,
+          "load_15": 17.443,
+          "probe_ns": 16892083,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.32,
+          "load_5": 15.671,
+          "load_15": 17.37,
+          "probe_ns": 16996833,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.007268896,
+          "decode_encode_seconds": 7.923e-05,
+          "decode_submission_seconds": 0.00742786,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.359426396,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854297.71249,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0056-sample-before.json",
+        "measurements": {
+          "wall_seconds": 2.704963374999352,
+          "cpu_seconds": 1.3934320000000007,
+          "driver_process_seconds": 2.620796666,
+          "generation_ttft_seconds": 0.386114458,
+          "generation_seconds": 0.829389125,
+          "decode_batch_amortized_seconds": 0.006924698,
+          "gpu_decode_seconds": 0.006892961,
+          "gpu_encode_seconds": 7.9951e-05,
+          "peak_footprint_bytes": 2388445176,
+          "max_rss_bytes": 370507776,
+          "instructions_retired": 14900672495
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.32,
+          "load_5": 15.671,
+          "load_15": 17.37,
+          "probe_ns": 17241833,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.32,
+          "load_5": 15.671,
+          "load_15": 17.37,
+          "probe_ns": 16727125,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0068842,
+          "decode_encode_seconds": 8.7102e-05,
+          "decode_submission_seconds": 0.007037642,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.369811771,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 14,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854300.629857,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0057-sample-before.json",
+        "measurements": {
+          "wall_seconds": 2.7132957500289194,
+          "cpu_seconds": 1.4317239999999956,
+          "driver_process_seconds": 2.622710667,
+          "generation_ttft_seconds": 0.3821615,
+          "generation_seconds": 0.810198375,
+          "decode_batch_amortized_seconds": 0.006790891,
+          "gpu_decode_seconds": 0.006656817,
+          "gpu_encode_seconds": 8.6733e-05,
+          "peak_footprint_bytes": 2408663104,
+          "max_rss_bytes": 358334464,
+          "instructions_retired": 14959398370
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.32,
+          "load_5": 15.671,
+          "load_15": 17.37,
+          "probe_ns": 16632417,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.734,
+          "load_5": 15.494,
+          "load_15": 17.297,
+          "probe_ns": 16730625,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.006651443,
+          "decode_encode_seconds": 9.738e-05,
+          "decode_submission_seconds": 0.006813705,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.367593437,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854303.55532,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0058-sample-after.json",
+        "measurements": {
+          "wall_seconds": 2.9392230000230484,
+          "cpu_seconds": 1.4516919999999978,
+          "driver_process_seconds": 2.853576041,
+          "generation_ttft_seconds": 0.376979709,
+          "generation_seconds": 0.864389875,
+          "decode_batch_amortized_seconds": 0.007586505,
+          "gpu_decode_seconds": 0.007594068,
+          "gpu_encode_seconds": 7.372e-05,
+          "peak_footprint_bytes": 2382268456,
+          "max_rss_bytes": 367394816,
+          "instructions_retired": 14955002232
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.734,
+          "load_5": 15.494,
+          "load_15": 17.297,
+          "probe_ns": 16812875,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.734,
+          "load_5": 15.494,
+          "load_15": 17.297,
+          "probe_ns": 16874000,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.007611599,
+          "decode_encode_seconds": 7.8441e-05,
+          "decode_submission_seconds": 0.007775047,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.364135188,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    },
+    {
+      "index": 15,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792854306.704837,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0059-sample-after.json",
+        "measurements": {
+          "wall_seconds": 2.728404292021878,
+          "cpu_seconds": 1.4339069999999978,
+          "driver_process_seconds": 2.624323083,
+          "generation_ttft_seconds": 0.391341083,
+          "generation_seconds": 0.890310333,
+          "decode_batch_amortized_seconds": 0.00791538,
+          "gpu_decode_seconds": 0.007762023,
+          "gpu_encode_seconds": 9.3137e-05,
+          "peak_footprint_bytes": 2384857104,
+          "max_rss_bytes": 367542272,
+          "instructions_retired": 14854605224
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.734,
+          "load_5": 15.494,
+          "load_15": 17.297,
+          "probe_ns": 16723792,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.194,
+          "load_5": 15.32,
+          "load_15": 17.225,
+          "probe_ns": 17273833,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.007702011,
+          "decode_encode_seconds": 9.6751e-05,
+          "decode_submission_seconds": 0.00786811,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.377638062,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792854309.6437728,
+        "driver_record": "/private/tmp/swiftpm-build/gpu-loaded-fold.runs/0060-sample-before.json",
+        "measurements": {
+          "wall_seconds": 2.7706985420081764,
+          "cpu_seconds": 1.4482359999999872,
+          "driver_process_seconds": 2.688712292,
+          "generation_ttft_seconds": 0.400937875,
+          "generation_seconds": 0.840859291,
+          "decode_batch_amortized_seconds": 0.006824807,
+          "gpu_decode_seconds": 0.006850943,
+          "gpu_encode_seconds": 8.0105e-05,
+          "peak_footprint_bytes": 2387822416,
+          "max_rss_bytes": 348995584,
+          "instructions_retired": 14909257997
+        },
+        "state_before": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.194,
+          "load_5": 15.32,
+          "load_15": 17.225,
+          "probe_ns": 16959167,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "nominal",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 10.858,
+          "load_5": 15.182,
+          "load_15": 17.165,
+          "probe_ns": 16632500,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "gpu.metal.simdgroup",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.006832316,
+          "decode_encode_seconds": 8.612e-05,
+          "decode_submission_seconds": 0.006984886,
+          "decode_chained_steps": 8,
+          "decode_nodes": 494,
+          "prefill_device_seconds": 0.380755771,
+          "prefill_widths": [
+            298,
+            512
+          ]
+        }
+      }
+    }
+  ],
+  "soak_actual_seconds": 93.60300670895958,
+  "work_equivalent": true,
+  "artifacts_stable": true,
+  "metrics": {
+    "wall_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.9965674569260017,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.9965674569260017,
+        "q1": 0.9015855988144159,
+        "q3": 1.0419328094952416,
+        "iqr": 0.14034721068082567,
+        "p95": 1.223997395360112,
+        "p99": 1.280127944308148
+      },
+      "bootstrap_95_percent_interval": [
+        0.9151941037326305,
+        1.036006125218498
+      ],
+      "before": {
+        "n": 16,
+        "median": 3.1515138124814257,
+        "q1": 2.830388510003104,
+        "q3": 3.5065713227086235,
+        "iqr": 0.6761828127055196,
+        "p95": 3.853337270746124,
+        "p99": 4.003630420580157
+      },
+      "after": {
+        "n": 16,
+        "median": 3.0192104170273524,
+        "q1": 2.856802802256425,
+        "q3": 3.4252189895050833,
+        "iqr": 0.5684161872486584,
+        "p95": 3.7515997392620193,
+        "p99": 3.902495014286251
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.9884405190952186,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.9884405190952186,
+            "q1": 0.8969434600102444,
+            "q3": 1.0432720272249432,
+            "iqr": 0.14632856721469878,
+            "p95": 1.2203477316166893,
+            "p99": 1.2793980115594634
+          },
+          "bootstrap_95_percent_interval": [
+            0.8349938876067754,
+            1.0832667246066785
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 1.0066489092762354,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 1.0066489092762354,
+            "q1": 0.9460099341872151,
+            "q3": 1.0419328094952416,
+            "iqr": 0.09592287530802646,
+            "p95": 1.1512957851245615,
+            "p99": 1.1907468903303233
+          },
+          "bootstrap_95_percent_interval": [
+            0.8535624428234613,
+            1.0597128623254721
+          ]
+        }
+      }
+    },
+    "cpu_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.9833124956758372,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.9833124956758372,
+        "q1": 0.8988316400570511,
+        "q3": 1.0256173416322416,
+        "iqr": 0.12678570157519053,
+        "p95": 1.1404601826630567,
+        "p99": 1.1520141399041273
+      },
+      "bootstrap_95_percent_interval": [
+        0.9044082647678735,
+        1.0253761934561525
+      ],
+      "before": {
+        "n": 16,
+        "median": 1.6043234999999978,
+        "q1": 1.4576139999999924,
+        "q3": 1.7822059999999968,
+        "iqr": 0.32459200000000443,
+        "p95": 1.8959142500000041,
+        "p99": 1.9989708499999976
+      },
+      "after": {
+        "n": 16,
+        "median": 1.5123080000000044,
+        "q1": 1.4472457499999978,
+        "q3": 1.6798527500000042,
+        "iqr": 0.23260700000000645,
+        "p95": 1.8191634999999962,
+        "p99": 2.000823099999994
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.9233964676218114,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.9233964676218114,
+            "q1": 0.8988316400570511,
+            "q3": 0.9858760282945788,
+            "iqr": 0.08704438823752769,
+            "p95": 1.093051309731703,
+            "p99": 1.127127088996429
+          },
+          "bootstrap_95_percent_interval": [
+            0.882101765924584,
+            1.0139468221528747
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 1.018209613219724,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 1.018209613219724,
+            "q1": 0.9578510488963868,
+            "q3": 1.0466469137013985,
+            "iqr": 0.08879586480501167,
+            "p95": 1.13833456270278,
+            "p99": 1.1515890159120719
+          },
+          "bootstrap_95_percent_interval": [
+            0.8610865125559642,
+            1.1075652963240668
+          ]
+        }
+      }
+    },
+    "driver_process_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.9965735768473678,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.9965735768473678,
+        "q1": 0.8993190152262165,
+        "q3": 1.0419434352244594,
+        "iqr": 0.14262441999824294,
+        "p95": 1.221132109459351,
+        "p99": 1.2882018785180742
+      },
+      "bootstrap_95_percent_interval": [
+        0.912143008143365,
+        1.034636494382659
+      ],
+      "before": {
+        "n": 16,
+        "median": 3.0308720205,
+        "q1": 2.7037477917499997,
+        "q3": 3.3646083545,
+        "iqr": 0.6608605627500004,
+        "p95": 3.7352525725,
+        "p99": 3.8799834481
+      },
+      "after": {
+        "n": 16,
+        "median": 2.9198660204999998,
+        "q1": 2.75188150025,
+        "q3": 3.28394081275,
+        "iqr": 0.5320593124999999,
+        "p95": 3.5858893225,
+        "p99": 3.7083879973
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.9865763217516955,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.9865763217516955,
+            "q1": 0.892074881939145,
+            "q3": 1.045920465312336,
+            "iqr": 0.15384558337319099,
+            "p95": 1.2290389776612898,
+            "p99": 1.289783252158462
+          },
+          "bootstrap_95_percent_interval": [
+            0.8192574559994984,
+            1.0880254832928546
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.9965735768473678,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.9965735768473678,
+            "q1": 0.9440975176411552,
+            "q3": 1.0419434352244594,
+            "iqr": 0.09784591758330419,
+            "p95": 1.1479236322409583,
+            "p99": 1.1841338243294315
+          },
+          "bootstrap_95_percent_interval": [
+            0.8482339891477847,
+            1.0638642577498605
+          ]
+        }
+      }
+    },
+    "generation_ttft_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.9841884350650659,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.9841884350650659,
+        "q1": 0.9677595630529623,
+        "q3": 1.0028888485787626,
+        "iqr": 0.0351292855258003,
+        "p95": 1.1137233041890235,
+        "p99": 1.1317262804577501
+      },
+      "bootstrap_95_percent_interval": [
+        0.969952673679338,
+        1.000209555375363
+      ],
+      "before": {
+        "n": 16,
+        "median": 0.403827646,
+        "q1": 0.3916682815,
+        "q3": 0.41735393750000005,
+        "iqr": 0.025685656000000057,
+        "p95": 0.5561937082499999,
+        "p99": 0.7715414080499998
+      },
+      "after": {
+        "n": 16,
+        "median": 0.40700468749999996,
+        "q1": 0.3899599165,
+        "q3": 0.41937055175000004,
+        "iqr": 0.02941063525000004,
+        "p95": 0.4489841455,
+        "p99": 0.4540668955
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.9841884350650659,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.9841884350650659,
+            "q1": 0.9779800064886834,
+            "q3": 0.9882010191806818,
+            "iqr": 0.010221012691998377,
+            "p95": 1.0862661164970973,
+            "p99": 1.126234842919365
+          },
+          "bootstrap_95_percent_interval": [
+            0.969952673679338,
+            0.9934815730168332
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.9876282574088946,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.9876282574088946,
+            "q1": 0.9603900696239452,
+            "q3": 1.0142372598151372,
+            "iqr": 0.053847190191191996,
+            "p95": 1.0742993154000782,
+            "p99": 1.0998375143416588
+          },
+          "bootstrap_95_percent_interval": [
+            0.958019584974276,
+            1.015014210714266
+          ]
+        }
+      }
+    },
+    "generation_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 1.0609857707275447,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 1.0609857707275447,
+        "q1": 0.9995156676146504,
+        "q3": 1.076215158394715,
+        "iqr": 0.07669949078006466,
+        "p95": 1.1057847472108184,
+        "p99": 1.1237722979218245
+      },
+      "bootstrap_95_percent_interval": [
+        1.0006729153940752,
+        1.0756823517083254
+      ],
+      "before": {
+        "n": 16,
+        "median": 0.8827989375,
+        "q1": 0.8417035105,
+        "q3": 0.9189668747499999,
+        "iqr": 0.07726336424999991,
+        "p95": 1.07108752075,
+        "p99": 1.23693657055
+      },
+      "after": {
+        "n": 16,
+        "median": 0.9333901250000001,
+        "q1": 0.88911887475,
+        "q3": 0.96065499,
+        "iqr": 0.07153611525000003,
+        "p95": 0.9859110725,
+        "p99": 1.0016649473
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 1.0671461615729911,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 1.0671461615729911,
+            "q1": 1.0584996900683312,
+            "q3": 1.0786722939317357,
+            "iqr": 0.02017260386340447,
+            "p95": 1.0923254114973202,
+            "p99": 1.097097029831117
+          },
+          "bootstrap_95_percent_interval": [
+            1.044514518003936,
+            1.0812484403652922
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 1.0063502964967688,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 1.0063502964967688,
+            "q1": 0.9918812937098249,
+            "q3": 1.063028183451051,
+            "iqr": 0.07114688974122618,
+            "p95": 1.1098637937376383,
+            "p99": 1.1245881072271886
+          },
+          "bootstrap_95_percent_interval": [
+            0.9793934020101726,
+            1.0756823517083254
+          ]
+        }
+      }
+    },
+    "decode_batch_amortized_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 1.1323830697111128,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 1.1323830697111128,
+        "q1": 1.0632971720966586,
+        "q3": 1.1598571607669235,
+        "iqr": 0.09655998867026483,
+        "p95": 1.187822524181717,
+        "p99": 1.194793019315193
+      },
+      "bootstrap_95_percent_interval": [
+        1.0744136422989132,
+        1.159795434508258
+      ],
+      "before": {
+        "n": 16,
+        "median": 0.007233531499999999,
+        "q1": 0.006883234,
+        "q3": 0.0076972475,
+        "iqr": 0.0008140134999999995,
+        "p95": 0.0084314855,
+        "p99": 0.0085085891
+      },
+      "after": {
+        "n": 16,
+        "median": 0.008186253000000001,
+        "q1": 0.00790716525,
+        "q3": 0.0083533865,
+        "iqr": 0.00044622125,
+        "p95": 0.008835491000000001,
+        "p99": 0.0090091694
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 1.1323830697111128,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 1.1323830697111128,
+            "q1": 1.11524054834981,
+            "q3": 1.1649073573017512,
+            "iqr": 0.0496668089519412,
+            "p95": 1.1830226419885186,
+            "p99": 1.184539049365252
+          },
+          "bootstrap_95_percent_interval": [
+            1.109485192811246,
+            1.1724802453761778
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 1.1088078490633189,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 1.1088078490633189,
+            "q1": 1.0164385489158922,
+            "q3": 1.1476772277969847,
+            "iqr": 0.13123867888109242,
+            "p95": 1.1836765700919556,
+            "p99": 1.1939638284972407
+          },
+          "bootstrap_95_percent_interval": [
+            0.9759109111938846,
+            1.159795434508258
+          ]
+        }
+      }
+    },
+    "gpu_decode_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 1.1313161721403577,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 1.1313161721403577,
+        "q1": 1.0485544103268447,
+        "q3": 1.1408263662335156,
+        "iqr": 0.09227195590667092,
+        "p95": 1.1702686252522851,
+        "p99": 1.1860865094348505
+      },
+      "bootstrap_95_percent_interval": [
+        1.059185885427177,
+        1.1407956685605147
+      ],
+      "before": {
+        "n": 16,
+        "median": 0.0070685365,
+        "q1": 0.0068838905,
+        "q3": 0.0075394550000000005,
+        "iqr": 0.0006555645000000006,
+        "p95": 0.00809262125,
+        "p99": 0.00816637145
+      },
+      "after": {
+        "n": 16,
+        "median": 0.0080630935,
+        "q1": 0.00778794675,
+        "q3": 0.00823028575,
+        "iqr": 0.0004423389999999999,
+        "p95": 0.008528692000000001,
+        "p99": 0.0085675648
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 1.1359471851587744,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 1.1359471851587744,
+            "q1": 1.117459938580453,
+            "q3": 1.146608304483443,
+            "iqr": 0.02914836590299008,
+            "p95": 1.1808138813739955,
+            "p99": 1.1881955606591925
+          },
+          "bootstrap_95_percent_interval": [
+            1.1121388289712253,
+            1.1636778401762162
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 1.0953597639754291,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 1.0953597639754291,
+            "q1": 1.010331953638498,
+            "q3": 1.1346271779259864,
+            "iqr": 0.1242952242874884,
+            "p95": 1.1432236022138433,
+            "p99": 1.1448058636558471
+          },
+          "bootstrap_95_percent_interval": [
+            0.9913478594764491,
+            1.1395504952949058
+          ]
+        }
+      }
+    },
+    "gpu_encode_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.8686918439074853,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.8686918439074853,
+        "q1": 0.813976466611821,
+        "q3": 1.032103495293971,
+        "iqr": 0.21812702868214995,
+        "p95": 1.2112328569556094,
+        "p99": 1.277883821934179
+      },
+      "bootstrap_95_percent_interval": [
+        0.8140223703184067,
+        1.015122108045676
+      ],
+      "before": {
+        "n": 16,
+        "median": 8.734300000000001e-05,
+        "q1": 8.01905e-05,
+        "q3": 0.00012761175,
+        "iqr": 4.742125000000001e-05,
+        "p95": 0.0001831265,
+        "p99": 0.00021744529999999997
+      },
+      "after": {
+        "n": 16,
+        "median": 9.0009e-05,
+        "q1": 7.495975e-05,
+        "q3": 0.00010393675,
+        "iqr": 2.8977000000000004e-05,
+        "p95": 0.00011071,
+        "p99": 0.0001174636
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.8352769704465206,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.8352769704465206,
+            "q1": 0.6678374507711777,
+            "q3": 0.8950794009836542,
+            "iqr": 0.2272419502124765,
+            "p95": 1.162776631575357,
+            "p99": 1.2681925768581286
+          },
+          "bootstrap_95_percent_interval": [
+            0.4596217232607012,
+            0.91806104431178
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.974296929746719,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.974296929746719,
+            "q1": 0.8387659078468253,
+            "q3": 1.1029573612798598,
+            "iqr": 0.2641914534330345,
+            "p95": 1.1761903199071218,
+            "p99": 1.1820073612197222
+          },
+          "bootstrap_95_percent_interval": [
+            0.8140223703184067,
+            1.162686474002871
+          ]
+        }
+      }
+    },
+    "peak_footprint_bytes": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.9982708023552969,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.9982708023552969,
+        "q1": 0.9956409934048891,
+        "q3": 1.0043525185546527,
+        "iqr": 0.008711525149763588,
+        "p95": 1.0051422530221428,
+        "p99": 1.0061784583595912
+      },
+      "bootstrap_95_percent_interval": [
+        0.9951857326962829,
+        1.0043489748495698
+      ],
+      "before": {
+        "n": 16,
+        "median": 2398791588.0,
+        "q1": 2389714960.0,
+        "q3": 2405455708.0,
+        "iqr": 15740748.0,
+        "p95": 2408576962.0,
+        "p99": 2408645875.6
+      },
+      "after": {
+        "n": 16,
+        "median": 2399487872.0,
+        "q1": 2385152034.0,
+        "q3": 2401748978.0,
+        "iqr": 16596944.0,
+        "p95": 2403121084.0,
+        "p99": 2404762616.8
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.9944840453363758,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.9944840453363758,
+            "q1": 0.991118101384272,
+            "q3": 0.9997467208133535,
+            "iqr": 0.008628619429081441,
+            "p95": 1.005711483685535,
+            "p99": 1.0062923044922696
+          },
+          "bootstrap_95_percent_interval": [
+            0.9907940001212849,
+            1.0043631496699013
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 1.001066623323272,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 1.001066623323272,
+            "q1": 0.9982362979228185,
+            "q3": 1.004354398019313,
+            "iqr": 0.006118100096494494,
+            "p95": 1.004591559153824,
+            "p99": 1.0046867124693295
+          },
+          "bootstrap_95_percent_interval": [
+            0.9979441111430054,
+            1.0043706675285429
+          ]
+        }
+      }
+    },
+    "max_rss_bytes": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.9813016115719309,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.9813016115719309,
+        "q1": 0.9478861258261417,
+        "q3": 1.0400169896744247,
+        "iqr": 0.09213086384828295,
+        "p95": 1.1617234814825395,
+        "p99": 1.3315190298657458
+      },
+      "bootstrap_95_percent_interval": [
+        0.9480833722460416,
+        1.0356416379234104
+      ],
+      "before": {
+        "n": 16,
+        "median": 371417088.0,
+        "q1": 355999744.0,
+        "q3": 382197760.0,
+        "iqr": 26198016.0,
+        "p95": 388132864.0,
+        "p99": 389342003.2
+      },
+      "after": {
+        "n": 16,
+        "median": 367091712.0,
+        "q1": 353271808.0,
+        "q3": 369111040.0,
+        "iqr": 15839232.0,
+        "p95": 383295488.0,
+        "p99": 383629721.6
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.9518653572107285,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.9518653572107285,
+            "q1": 0.9468711239200454,
+            "q3": 0.99860817605556,
+            "iqr": 0.051737052135514605,
+            "p95": 1.251928764240908,
+            "p99": 1.3495600864174195
+          },
+          "bootstrap_95_percent_interval": [
+            0.943234378942057,
+            1.0252846234740067
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 1.0278357734185866,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 1.0278357734185866,
+            "q1": 0.9664889938124486,
+            "q3": 1.0577597297249919,
+            "iqr": 0.09127073591254331,
+            "p95": 1.0841973930510125,
+            "p99": 1.0896197476684986
+          },
+          "bootstrap_95_percent_interval": [
+            0.9472943865664425,
+            1.0716097841175627
+          ]
+        }
+      }
+    },
+    "instructions_retired": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.9967002100168588,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.9967002100168588,
+        "q1": 0.9856257011767696,
+        "q3": 1.0056905215496383,
+        "iqr": 0.02006482037286872,
+        "p95": 1.0141572580653544,
+        "p99": 1.0170793661407056
+      },
+      "bootstrap_95_percent_interval": [
+        0.98343219684378,
+        1.004645187146762
+      ],
+      "before": {
+        "n": 16,
+        "median": 14938978097.5,
+        "q1": 14882564259.0,
+        "q3": 15112301226.0,
+        "iqr": 229736967.0,
+        "p95": 15518223420.25,
+        "p99": 16026912891.25
+      },
+      "after": {
+        "n": 16,
+        "median": 14930426673.0,
+        "q1": 14742759013.0,
+        "q3": 15035069790.75,
+        "iqr": 292310777.75,
+        "p95": 15237785179.75,
+        "p99": 15326723625.55
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.993996259385813,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.993996259385813,
+            "q1": 0.9856257011767696,
+            "q3": 1.0024525915860303,
+            "iqr": 0.016826890409260664,
+            "p95": 1.0121530065683098,
+            "p99": 1.0127823717408284
+          },
+          "bootstrap_95_percent_interval": [
+            0.9731861664264434,
+            1.0106919802749625
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.9983409244718296,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.9983409244718296,
+            "q1": 0.9861706242157817,
+            "q3": 1.0056905215496383,
+            "iqr": 0.019519897333856617,
+            "p95": 1.0146657142190967,
+            "p99": 1.0171810573714541
+          },
+          "bootstrap_95_percent_interval": [
+            0.963647815079777,
+            1.008826524758267
+          ]
+        }
+      }
+    }
+  },
+  "pairs_with_regime_changes": [
+    2,
+    9
+  ],
+  "interval_note": "95% percentile bootstrap of observed paired medians, seed 0; not proof of causality",
+  "finished_at_unix_seconds": 1792854312.9848478
+}
