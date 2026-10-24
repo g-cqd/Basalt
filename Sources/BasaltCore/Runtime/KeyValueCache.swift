@@ -18,7 +18,7 @@ public protocol KeyValueCache: AnyObject, Sendable {
         _ plane: KeyValuePlane, layer: Int, head: Int, into destination: inout MutableTensor
     ) throws(EngineError)
 
-    /// Drops the newest positions of `layer`, keeping the oldest `length` currently resident. `length` is relative to `length(ofLayer:)`, not an absolute position; never un-evicts, since bytes behind an evicted position are already overwritten.
+    /// Drops the newest positions of `layer`, keeping the oldest `length` currently resident. `length` is relative to `length(ofLayer:)`, not an absolute position; never un-evicts, since bytes behind an evicted position are already overwritten. A hybrid trim must end at the current absolute recurrent position: restore recurrence first. A true no-op is always permitted.
     func truncate(toLength length: Int, layer: Int) throws(EngineError)
 
     /// What the linear-attention blocks of a hybrid model carry between tokens; `nil` for a cache whose model has
@@ -69,23 +69,25 @@ extension KeyValueCache {
 
     /// Drops the newest positions of every layer, keeping the oldest `length` — all-or-nothing (every layer checked before any layer changes), since layers left at different lengths would attend over different position counts.
     public func truncate(toLength length: Int) throws(EngineError) {
-        // A recurrent state cannot be rewound, so a cache that holds one can only be "truncated" to where it is.
-        if let recurrent = recurrentState, length != recurrent.consumedTokenCount {
-            throw EngineError.unsupportedArchitecture(
-                feature: "rewinding a recurrent state",
-                detail:
-                    "the cache holds \(recurrent.consumedTokenCount) tokens folded into a "
-                    + "delta-rule state, which keeps no record of which token wrote what, so it "
-                    + "cannot be cut back to \(length). Only the key/value half could be, and "
-                    + "that would leave the two halves describing different contexts")
+        let residents = (0 ..< shape.layerCount).map { self.length(ofLayer: $0) }
+        for resident in residents {
+            try KeyValueCacheTruncation.validate(
+                keeping: length, resident: resident, evicted: 0, recurrentPosition: nil)
         }
-        for layer in 0 ..< shape.layerCount {
-            let resident = self.length(ofLayer: layer)
-            guard length >= 0, length <= resident else {
-                throw EngineError.shapeMismatch(expected: [resident], actual: [length])
-            }
+        // Avoid even handing out mutable recurrent state for a no-op: device caches retain their batch snapshot.
+        guard residents.contains(where: { $0 != length }) else { return }
+        let position: Int?
+        if shape.recurrent != nil, let rewinding = self as? any RecurrentStateRewinding {
+            position = rewinding.statePosition
+        } else {
+            position = recurrentState?.consumedTokenCount
         }
-        for layer in 0 ..< shape.layerCount {
+        for layer in residents.indices {
+            try KeyValueCacheTruncation.validate(
+                keeping: length, resident: residents[layer],
+                evicted: evictedCount(ofLayer: layer), recurrentPosition: position)
+        }
+        for layer in residents.indices {
             try truncate(toLength: length, layer: layer)
         }
     }

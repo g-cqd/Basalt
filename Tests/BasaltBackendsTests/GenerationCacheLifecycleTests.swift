@@ -43,7 +43,13 @@ struct GenerationCacheLifecycleTests {
         for _ in 0 ..< count {
             try cache.append(keys: plane, values: plane, layer: state == .laterLayer ? 1 : 0, tokenCount: 1)
         }
-        if state == .evicted { try cache.truncate(toLength: 0, layer: 0) }
+        if state == .evicted {
+            // Align recurrence before trimming, then isolate evicted-only history for the freshness assertion.
+            let store = cache.recurrentState
+            store?.advance(by: cache.evictedCount(ofLayer: 0))
+            try cache.truncate(toLength: 0, layer: 0)
+            store?.reset()
+        }
     }
 
     private func snapshot(_ cache: InMemoryKeyValueCache) -> Snapshot {

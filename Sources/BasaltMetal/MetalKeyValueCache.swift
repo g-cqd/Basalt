@@ -110,19 +110,18 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
 
     public func truncate(toLength length: Int, layer: Int) throws(EngineError) {
         try validate(layer: layer, head: 0)
-        let failure: EngineError? = state.withLock { book in
+        let position = recurrentStore?.consumedTokenCount
+        try state.withLock { (book) throws(EngineError) in
             let resident = book.length[layer]
-            guard length >= 0, length <= resident else {
-                return EngineError.shapeMismatch(expected: [resident], actual: [length])
-            }
+            try KeyValueCacheTruncation.validate(
+                keeping: length, resident: resident, evicted: book.evicted[layer], recurrentPosition: position)
+            guard length != resident else { return }
             let dropped = resident - length
             book.nextSlot[layer] =
                 (book.nextSlot[layer] + shape.capacity - dropped)
                 % shape.capacity
             book.length[layer] = length
-            return nil
         }
-        if let failure { throw failure }
     }
 
     struct AppendPlan: Sendable {

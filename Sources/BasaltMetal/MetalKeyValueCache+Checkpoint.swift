@@ -101,14 +101,18 @@ extension MetalKeyValueCache {
                     feature: "restoring a checkpoint across an eviction",
                     detail: "the key/value window dropped positions since the checkpoint, which cannot be brought back")
             }
+            try KeyValueCacheTruncation.validate(
+                keeping: saved.lengths[layer], resident: length(ofLayer: layer),
+                evicted: evictedCount(ofLayer: layer),
+                recurrentPosition: recurrentStore == nil ? nil : saved.consumed)
+        }
+        // Preflight every layer before either half changes; then align recurrence before trimming attention.
+        if let planes = recurrentPlanes, let store = recurrentStore, let convolution, let delta {
+            restorePlanes(planes, from: (convolution, delta), consumed: saved.consumed, store: store)
         }
         for layer in 0 ..< shape.layerCount {
             try truncate(toLength: saved.lengths[layer], layer: layer)
         }
-        guard let planes = recurrentPlanes, let store = recurrentStore, let convolution, let delta else {
-            return
-        }
-        restorePlanes(planes, from: (convolution, delta), consumed: saved.consumed, store: store)
         invalidateBatchStart()
     }
 }

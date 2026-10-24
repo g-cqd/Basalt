@@ -81,20 +81,19 @@ public final class InMemoryKeyValueCache: KeyValueCache {
 
     public func truncate(toLength length: Int, layer: Int) throws(EngineError) {
         try validate(layer: layer, head: 0)
-        let failure: EngineError? = state.withLock { storage in
+        let position = recurrentState?.consumedTokenCount
+        try state.withLock { (storage) throws(EngineError) in
             let resident = storage.length[layer]
-            guard length >= 0, length <= resident else {
-                return EngineError.shapeMismatch(expected: [resident], actual: [length])
-            }
+            try KeyValueCacheTruncation.validate(
+                keeping: length, resident: resident, evicted: storage.evicted[layer], recurrentPosition: position)
+            guard length != resident else { return }
             // Rewinding `nextSlot`/`length` is the whole operation — dropped positions become unreachable and their slots get overwritten next, with no bytes moved (what lets a rejected draft be replaced without a copy).
             let dropped = resident - length
             storage.nextSlot[layer] =
                 (storage.nextSlot[layer] + shape.capacity - dropped) % shape.capacity
             storage.length[layer] = length
             // `evicted` is untouched: those positions were already overwritten by newer ones, so dropping the newest doesn't change the oldest position held.
-            return nil
         }
-        if let failure { throw failure }
     }
 
     public func reset() {
