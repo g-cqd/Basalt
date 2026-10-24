@@ -16,6 +16,7 @@ final class MPSGraphExecutableCache: Sendable {
         let columns: Int
         let inner: Int
         let element: TensorDataType
+        let activationElement: TensorDataType
     }
 
     private let store = Mutex([Key: Compiled]())
@@ -38,6 +39,7 @@ extension MPSGraphExecutableCache.Key {
         guard let element = MPSElementType.of(operation.weightQuantisation) else { return nil }
         self.init(
             rows: operation.rows, columns: operation.columns, inner: operation.inner,
-            element: element.element)
+            element: element.element,
+            activationElement: operation.activationType == .float16 ? .float16 : .float32)
     }
 }

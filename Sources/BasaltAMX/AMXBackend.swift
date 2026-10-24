@@ -19,8 +19,8 @@ public struct AMXBackend: ComputeBackend, ProbeableBackend {
         packed = PackedWeightCache(budgetBytes: memory / 8)
         capabilities = BackendCapabilities(
             supportedKinds: [.gemm],
-            // fp16 in, fp32 out of the accumulator; supplied fp32 activations are rounded to fp16 and require that precision contract.
-            supportedActivationTypes: [.float16, .float32],
+            // The kernel consumes fp16 operands; fp32 storage is not permission to narrow.
+            supportedActivationTypes: [.float16],
             supportedQuantisations: [.none(.float16)],
             // Coprocessor reads ordinary memory, so the machine's memory is the limit.
             maxWorkingSetBytes: memory,
@@ -35,7 +35,7 @@ public struct AMXBackend: ComputeBackend, ProbeableBackend {
                         + "head-to-head on an idle machine is still to be run"))
     }
 
-    // No documented sysctl for this coprocessor, so probing is `set`/`clr` under a temporary SIGILL handler; unavailable here means AMX was removed and replaced by SME (M4+), which are mutually exclusive.
+    // No documented availability API: the guarded enable-instruction probe, not a chip-generation label, decides support.
     public static func probe(calibration: CalibrationProfile) -> BackendAvailability {
         guard camx_available() else {
             return .unavailable(

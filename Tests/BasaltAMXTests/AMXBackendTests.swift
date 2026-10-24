@@ -144,6 +144,24 @@ struct AMXBackendTests {
         }
     }
 
+    @Test func `float activations are refused before narrowing or output mutation`() throws {
+        guard let backend = AMXFixtures.backend() else { return }
+        var input = MutableTensor(dataType: .float32, shape: try TensorShape([8, 2]))
+        input.withMutableSpan(of: Float.self) { span in
+            for index in 0 ..< 16 { span[index] = 70000 }
+        }
+        let weights = try AMXFixtures.tensor(rows: 32, columns: 8, seed: 1)
+        let request = try MatrixMultiplyRequest(input: input.view(), weights: weights)
+        #expect(!backend.capabilities.supports(request.descriptor))
+        #expect(backend.estimatedCost(of: request.descriptor) == nil)
+        var output = MutableTensor(dataType: .float32, shape: request.outputShape)
+        let original = output.bytes
+        #expect(throws: EngineError.self) {
+            try backend.matrixMultiply(request, into: &output)
+        }
+        #expect(output.bytes == original)
+    }
+
     @Test func `discovery registers it without the dispatcher knowing it exists`() {
         let (dispatcher, rejected) = BackendDispatcher.discovering([AMXBackend.self])
         if AMXFixtures.backend() != nil {

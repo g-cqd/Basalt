@@ -127,12 +127,10 @@ extension MetalBackend {
         let outputBytes = shape.rows * shape.columns * TensorDataType.float32.byteWidth
         try checkAllocation(outputBytes)
 
-        let useHalf = scheme == .none(.float16)
-        let family: TiledGEMM = useHalf ? .float16 : .float32
-        let activations =
-            useHalf
-            ? try Self.activationFloat16(request.input)
-            : try Self.activationFloat32(request.input)
+        // The activations stay fp32 whatever the weights are: rounding them to half is an input rounding the caller did not ask for
+        // (70000 becomes infinity, 4095.0005 loses its low digits, 1e-8 vanishes), and the weights alone being half does not license it.
+        let family: TiledGEMM = scheme == .none(.float16) ? .float16WeightsFloatStaging : .float32
+        let activations = try Self.activationFloat32(request.input)
 
         var parameters = GEMMParams(
             rows: UInt32(shape.rows), columns: UInt32(shape.columns),
@@ -190,20 +188,6 @@ extension MetalBackend {
                 operation: "GEMM produced no output for \(shape.description)")
         }
         output = try MutableTensor(dataType: .float32, shape: output.shape, bytes: produced)
-    }
-}
-
-extension MetalBackend {
-    /// Materialises fp16 activations for the fp16-weight GEMM, rounding fp32 inputs. This is additional input rounding, not a consequence that is free merely because the weights are fp16.
-    static func activationFloat16(_ view: TensorView) throws(EngineError) -> Data {
-        let values = try ReferenceMaterialiser.float32(view)
-        var bytes = Data(count: values.count * TensorDataType.float16.byteWidth)
-        unsafe bytes.withUnsafeMutableBytes { raw in
-            let typed = unsafe raw.bindMemory(to: Float16.self)
-            var span = unsafe typed.mutableSpan
-            for index in 0 ..< values.count { span[index] = Float16(values[index]) }
-        }
-        return bytes
     }
 }
 

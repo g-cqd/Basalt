@@ -18,6 +18,11 @@ extension AMXBackend {
                 "the coprocessor multiplies f16 only, and these weights are "
                     + "\(request.weights.quantisation)")
         }
+        guard request.input.quantisation == .none(Self.kernelType) else {
+            throw EngineError.unsupportedOperation(
+                backend: identifier.rawValue,
+                operation: "AMX requires fp16 activations; refusing to narrow \(request.input.quantisation)")
+        }
         // The C entry points index with `int`; checked rather than assumed, because a shape outside Int32 range would otherwise truncate silently.
         guard let rows = Int32(exactly: shape.rows),
             let columns = Int32(exactly: shape.columns),
@@ -28,7 +33,7 @@ extension AMXBackend {
         }
 
         // Both gathers run on the calling thread and issue no coprocessor word, so the one AMX worker is never blocked staging operands it could be multiplying.
-        let activations = try Self.activationFloat16(request.input)
+        let activations = request.input.bytes
         let panels = try packed.panels(
             for: request.weights, columns: shape.columns, inner: shape.inner)
 
@@ -59,20 +64,5 @@ extension AMXBackend {
                 }
             }
         }
-    }
-
-    // fp16 input is copied exactly; other inputs are materialised and rounded to fp16. That input rounding is distinct from weight precision and is not an exact fp32-activation operation. Weights themselves are never rounded.
-    static func activationFloat16(_ view: TensorView) throws(EngineError) -> Data {
-        if view.quantisation == .none(.float16) { return view.bytes }
-        var widened = MutableTensor(dataType: .float32, shape: view.shape)
-        try BlockDequantiser.dequantise(view, into: &widened)
-        let values = try widened.toFloat32Array()
-        var bytes = Data(count: values.count * TensorDataType.float16.byteWidth)
-        unsafe bytes.withUnsafeMutableBytes { raw in
-            let typed = unsafe raw.bindMemory(to: Float16.self)
-            var span = unsafe typed.mutableSpan
-            for index in 0 ..< values.count { span[index] = Float16(values[index]) }
-        }
-        return bytes
     }
 }

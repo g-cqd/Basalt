@@ -11,7 +11,7 @@ public struct ReferenceBackend: ComputeBackend, ProbeableBackend {
         .available(ReferenceBackend(calibration: calibration))
     }
 
-    public init(calibration: CalibrationProfile = .appleM1) {
+    public init(calibration: CalibrationProfile = .unmeasured) {
         capabilities = BackendCapabilities(
             supportedKinds: Set(OperationKind.allCases),
             supportedActivationTypes: [.float32, .float16],

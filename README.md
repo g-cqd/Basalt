@@ -44,4 +44,5 @@ The comparison driver can select CPU BNNS with `BasaltRun --backends bnns,refere
 executables; its default remains `metal,reference`.
 The [component and reuse assessment](docs/diary/2026-10-24-07.md) states what to use, retain as an
 optional provider, investigate once, or retire from active work. The older [API catalogue](docs/diary/2026-10-24-06.md)
-is a record of possibilities, not an adoption queue.
+is a record of possibilities, not an adoption queue. [Implementation follow-through](docs/diary/2026-10-24-08.md)
+records the capability, precision and verification fixes.

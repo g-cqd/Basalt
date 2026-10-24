@@ -36,7 +36,7 @@ extension MPSGraphBackend {
                     + "\(placement) placement")
         }
 
-        let activations = try MPSMatrixBackend.materialise(request.input, as: element.element)
+        let activations = try MPSMatrixBackend.materialise(request.input, as: key.activationElement)
         var failure: EngineError?
         var produced: Data?
         // `offsetAlignment: pageSize` means "offset zero or copy": `MPSGraphTensorData` has no offset initialiser, and the `MPSMatrix` route that does take one silently drops it, reading the wrong weights for any tensor not page-aligned — which a mapped file rarely is, so this backend usually copies.
@@ -53,7 +53,7 @@ extension MPSGraphBackend {
             }
             let inputs = MPSGraphTensorData(
                 left, shape: [NSNumber(value: shape.rows), NSNumber(value: shape.inner)],
-                dataType: element.mps)
+                dataType: key.activationElement == .float16 ? .float16 : .float32)
             let weights = MPSGraphTensorData(
                 buffer,
                 shape: [NSNumber(value: shape.columns), NSNumber(value: shape.inner)],
@@ -100,17 +100,21 @@ extension MPSGraphBackend {
         executables.executable(for: key) {
             guard let descriptor = placement.descriptor() else { return nil }
             let element: MPSDataType = key.element == .float16 ? .float16 : .float32
+            let activation: MPSDataType = key.activationElement == .float16 ? .float16 : .float32
             let activationShape = [NSNumber(value: key.rows), NSNumber(value: key.inner)]
             let weightShape = [NSNumber(value: key.columns), NSNumber(value: key.inner)]
             let graph = MPSGraph()
             let a = graph.placeholder(
-                shape: activationShape, dataType: element, name: "activations")
+                shape: activationShape, dataType: activation, name: "activations")
             let w = graph.placeholder(shape: weightShape, dataType: element, name: "weights")
-            let wt = graph.transposeTensor(w, dimension: 0, withDimension: 1, name: "weightsT")
-            let product = graph.matrixMultiplication(primary: a, secondary: wt, name: "product")
+            let mixed = key.activationElement != key.element
+            let left = mixed ? graph.cast(a, to: .float32, name: "activationsF32") : a
+            let right = mixed ? graph.cast(w, to: .float32, name: "weightsF32") : w
+            let wt = graph.transposeTensor(right, dimension: 0, withDimension: 1, name: "weightsT")
+            let product = graph.matrixMultiplication(primary: left, secondary: wt, name: "product")
             let widened = graph.cast(product, to: .float32, name: "result")
             let feeds: [MPSGraphTensor: MPSGraphShapedType] = [
-                a: MPSGraphShapedType(shape: activationShape, dataType: element),
+                a: MPSGraphShapedType(shape: activationShape, dataType: activation),
                 w: MPSGraphShapedType(shape: weightShape, dataType: element)
             ]
             let executable = graph.compile(

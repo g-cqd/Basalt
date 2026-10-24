@@ -117,6 +117,12 @@ TILED_GEMM(gemm_f16_narrow, half, half, half, 64, 64, 16, 2, 2, 1, 0)
 TILED_GEMM(gemm_f32, float, float, float, 64, 64, 16, 2, 2, 4, 0)
 TILED_GEMM(gemm_f32_narrow, float, float, float, 64, 64, 16, 2, 2, 1, 0)
 
+// fp16 weights against fp32 activations with an fp32 staging tile: the per-operation matrix multiply's family. Unlike `gemm_f16w_f32a` below, which stages
+// both operands as half (the compiled regions' existing lower-precision choice), nothing here rounds an activation: a half weight widens
+// to float exactly, so the product is the fp32 product of the caller's own operands.
+TILED_GEMM(gemm_f16w_f32s, float, half, float, 64, 64, 16, 2, 2, 4, 0)
+TILED_GEMM(gemm_f16w_f32s_narrow, float, half, float, 64, 64, 16, 2, 2, 1, 0)
+
 // A gated fp32 twin is required even though unused directly: without it, MetalGraphFusion would silently plan an ungated fold instead of failing.
 TILED_GEMM(gemm_f32_gated, float, float, float, 64, 64, 16, 2, 2, 4, 1)
 TILED_GEMM(gemm_f32_narrow_gated, float, float, float, 64, 64, 16, 2, 2, 1, 1)

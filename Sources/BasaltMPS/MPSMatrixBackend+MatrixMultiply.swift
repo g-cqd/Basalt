@@ -4,7 +4,8 @@ import Metal
 package import MetalPerformanceShaders
 
 extension MPSMatrixBackend {
-    /// The weight matrix is described to MPS exactly as the model file stores it — `n` rows of `k`, row-major — so `transposeRight` lets the buffer stay a zero-copy wrap of the mapped pages.
+    /// Weights stay row-major with `transposeRight`. Matching operand precisions wrap mapped pages;
+    /// mixed fp32/fp16 requests widen weights because MPS matrices require matching input types.
     /// Activations are copied rather than wrapped: they're one row at decode, and the copy buys alignment.
     public func matrixMultiply(
         _ request: MatrixMultiplyRequest, into output: inout MutableTensor
@@ -22,15 +23,20 @@ extension MPSMatrixBackend {
         }
         try checkAllocation(request.weights.bytes.count)
 
-        // This fp16-weight path also rounds fp32 activations to fp16; that additional rounding must be validated, not justified by the weight precision alone.
-        let activations = try Self.materialise(request.input, as: weightType.element)
+        let operandType: MPSElementType = shape.activationType == .float16 ? weightType : .float32
+        try checkAllocation(
+            QuantisationScheme.none(operandType.element)
+                .byteCount(
+                    forElements: request.weights.shape.elementCount))
+        let weightBytes = try Self.materialise(request.weights, as: operandType.element)
+        let activations = try Self.materialise(request.input, as: operandType.element)
         let outputBytes = shape.rows * shape.columns * TensorDataType.float32.byteWidth
         try checkAllocation(outputBytes)
 
         var failure: EngineError?
         var produced: Data?
         let wrapped: Void? = context.withWeightBuffer(
-            request.weights.bytes, offsetAlignment: weightType.byteWidth
+            weightBytes, offsetAlignment: operandType.byteWidth
         ) { buffer, offset in
             guard let left = context.copiedBuffer(activations),
                 let result = context.emptyBuffer(byteCount: outputBytes)
@@ -43,12 +49,12 @@ extension MPSMatrixBackend {
                 buffer: left,
                 descriptor: MPSMatrixDescriptor(
                     rows: shape.rows, columns: shape.inner,
-                    rowBytes: shape.inner * weightType.byteWidth, dataType: weightType.mps))
+                    rowBytes: shape.inner * operandType.byteWidth, dataType: operandType.mps))
             let b = MPSMatrix(
                 buffer: buffer, offset: offset,
                 descriptor: MPSMatrixDescriptor(
                     rows: shape.columns, columns: shape.inner,
-                    rowBytes: shape.inner * weightType.byteWidth, dataType: weightType.mps))
+                    rowBytes: shape.inner * operandType.byteWidth, dataType: operandType.mps))
             let c = MPSMatrix(
                 buffer: result,
                 descriptor: MPSMatrixDescriptor(

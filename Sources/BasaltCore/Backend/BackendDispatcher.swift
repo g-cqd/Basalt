@@ -15,7 +15,7 @@ public struct BackendDispatcher: Sendable {
 
     public static func discovering(
         _ candidates: [any ProbeableBackend.Type],
-        calibration: CalibrationProfile = .appleM1,
+        calibration: CalibrationProfile = .unmeasured,
         overrides: [OperationKind: BackendIdentifier] = [:]
     ) -> (dispatcher: BackendDispatcher, rejected: [BackendIdentifier: String]) {
         var available: [any ComputeBackend] = []

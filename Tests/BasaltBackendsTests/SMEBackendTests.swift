@@ -4,20 +4,16 @@ import Testing
 
 @testable import BasaltBackends
 
-/// The SME backend is the forward-compatibility test made executable: it must
-/// report itself absent on this M1 for the right reason, and it must be
-/// registrable without the dispatcher knowing it exists.
+/// Hardware presence must never make an unimplemented compute backend available.
 @Suite("SMEBackend")
 struct SMEBackendTests {
-    @Test func `SME is absent on this machine, and says which sysctl it checked`() {
-        // M1 has the AMX coprocessor, which SME replaced on M4. The two are
-        // mutually exclusive, so this must be unavailable here and available
-        // there, decided at runtime.
+    @Test func `SME stays unavailable until kernels are implemented`() {
         let availability = SMEBackend.probe(calibration: .appleM1)
         guard case .unavailable(let reason) = availability else {
             Issue.record("SME reported available on \(HardwareProbe.cpuBrand)")
             return
         }
+        #expect(reason.contains("not implemented"))
         #expect(reason.contains("hw.optional.arm.FEAT_SME"))
         #expect(reason.contains(HardwareProbe.machineModel))
     }

@@ -10,6 +10,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
 
     case gemmFloat16Narrow = "gemm_f16_narrow"
     case gemmFloat32Narrow = "gemm_f32_narrow"
+    case gemmFloat16WeightsFloatStaging = "gemm_f16w_f32s"
+    case gemmFloat16WeightsFloatStagingNarrow = "gemm_f16w_f32s_narrow"
     case gemmFloat16WeightsNarrow = "gemm_f16w_f32a_narrow"
 
     case gemmFloat16WeightsExact = "gemm_f16w_f32a_exact"
@@ -168,6 +170,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
         switch self {
             case .gemmFloat16, .gemmFloat32, .gemmFloat16Weights,
                 .gemmFloat16Narrow, .gemmFloat32Narrow, .gemmFloat16WeightsNarrow,
+                .gemmFloat16WeightsFloatStaging, .gemmFloat16WeightsFloatStagingNarrow,
                 .gemmFloat16WeightsExact,
                 .gemmFloat16Activation, .gemmFloat16ActivationNarrow,
                 .gemmFloat16ActivationExact,
@@ -297,12 +300,14 @@ enum TiledGEMM: Sendable {
     case float16Weights
     /// fp16 weights against an activation already narrowed to half.
     case float16Activation
+    /// fp16 weights against fp32 activations, both staged as fp32: nothing is rounded but the weights' own half precision.
+    case float16WeightsFloatStaging
 
     /// Bytes the weight side's vector load must start on.
     private var weightVectorBytes: Int {
         switch self {
             case .float32: 16  // float4
-            case .float16, .float16Weights, .float16Activation: 8  // half4
+            case .float16, .float16Weights, .float16Activation, .float16WeightsFloatStaging: 8  // half4
         }
     }
 
@@ -311,7 +316,7 @@ enum TiledGEMM: Sendable {
         switch self {
             case .float16Weights: (.gemmFloat16WeightsExact, 32)
             case .float16Activation: (.gemmFloat16ActivationExact, 32)
-            case .float16, .float32: nil
+            case .float16, .float32, .float16WeightsFloatStaging: nil
         }
     }
 
@@ -329,7 +334,7 @@ enum TiledGEMM: Sendable {
                     .gemmFloat16ActivationExactGated
                 )
             case .float32: (.gemmFloat32Gated, .gemmFloat32NarrowGated, nil)
-            case .float16: nil
+            case .float16, .float16WeightsFloatStaging: nil
         }
     }
 
@@ -355,6 +360,8 @@ enum TiledGEMM: Sendable {
             case .float16: return wide ? .gemmFloat16 : .gemmFloat16Narrow
             case .float32: return wide ? .gemmFloat32 : .gemmFloat32Narrow
             case .float16Weights: return wide ? .gemmFloat16Weights : .gemmFloat16WeightsNarrow
+            case .float16WeightsFloatStaging:
+                return wide ? .gemmFloat16WeightsFloatStaging : .gemmFloat16WeightsFloatStagingNarrow
             case .float16Activation:
                 return wide ? .gemmFloat16Activation : .gemmFloat16ActivationNarrow
         }
