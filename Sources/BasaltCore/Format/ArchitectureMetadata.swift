@@ -35,6 +35,9 @@ public struct ArchitectureMetadata: Sendable, Hashable {
     /// `nil` for a model whose every block is full attention.
     public let hybrid: HybridLayout?
 
+    /// Optional geometry per trunk block. Merely carrying it does not enable non-uniform execution.
+    public let layerAttention: [AttentionLayerGeometry]?
+
     public init(
         architecture: String,
         layerCount: Int,
@@ -53,7 +56,8 @@ public struct ArchitectureMetadata: Sendable, Hashable {
         sparsity: SparseActivation? = nil,
         ropeDimension: Int? = nil,
         attentionOutputGate: Bool = false,
-        hybrid: HybridLayout? = nil
+        hybrid: HybridLayout? = nil,
+        layerAttention: [AttentionLayerGeometry]? = nil
     ) {
         self.architecture = architecture
         self.layerCount = layerCount
@@ -73,6 +77,7 @@ public struct ArchitectureMetadata: Sendable, Hashable {
         self.ropeDimension = ropeDimension ?? headDimension
         self.attentionOutputGate = attentionOutputGate
         self.hybrid = hybrid
+        self.layerAttention = layerAttention
     }
 
     /// Whether `layer` is a linear-attention block, which owns recurrent state and no keys or values.

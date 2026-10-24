@@ -41,6 +41,7 @@ enum SyntheticWeights {
         ropeTheta: Float = 10000,
         tiesWordEmbeddings: Bool = false,
         sparsity: SparseActivation? = nil,
+        layerAttention: [AttentionLayerGeometry]? = nil,
         extraTensors: [String] = [],
         withoutTensors: Set<String> = [],
         metadata: [(String, MetadataValue)] = []
@@ -102,7 +103,7 @@ enum SyntheticWeights {
                 ropePairing: .interleaved,
                 activation: .silu,
                 tiesWordEmbeddings: tiesWordEmbeddings,
-                sparsity: sparsity),
+                sparsity: sparsity, layerAttention: layerAttention),
             tokenizer: .absent,
             metadata: ModelMetadata(metadata),
             placements: placements)

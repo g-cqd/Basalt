@@ -12,7 +12,9 @@ enum ArchitectureFixtures {
         embeddingDimension: Int = 64,
         headCount: Int = 4,
         keyValueHeadCount: Int = 4,
-        headDimension: Int = 16
+        headDimension: Int = 16,
+        hybrid: HybridLayout? = nil,
+        layerAttention: [AttentionLayerGeometry]? = nil
     ) -> ArchitectureMetadata {
         ArchitectureMetadata(
             architecture: "test",
@@ -28,6 +30,6 @@ enum ArchitectureFixtures {
             ropeTheta: 10000,
             ropePairing: .interleaved,
             activation: .silu,
-            tiesWordEmbeddings: false)
+            tiesWordEmbeddings: false, hybrid: hybrid, layerAttention: layerAttention)
     }
 }

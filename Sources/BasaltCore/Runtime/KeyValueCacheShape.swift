@@ -41,14 +41,13 @@ public struct KeyValueCacheShape: Sendable, Hashable {
             throw EngineError.misalignedTensor(elements: headDimension, blockSize: block)
         }
         // Both figures go through the packing rather than a byte width, so a quantised cache costs what its blocks cost (headers included), not its nominal bit rate.
-        let perToken = try storage.byteCount(
-            forElements: 2 * layerCount * keyValueHeadCount * headDimension)
-        let total = perToken * capacity
-        // The recurrent state is part of what the cache costs, though it does not grow with the context.
-        guard total + (recurrent?.byteCount ?? 0) <= budgetBytes else {
-            throw EngineError.allocationTooLarge(
-                requested: total + (recurrent?.byteCount ?? 0), limit: budgetBytes)
-        }
+        let elements = try CacheSizeArithmetic.product([2, layerCount, keyValueHeadCount, headDimension])
+        // The public logical count must fit even if a sub-byte packing's stored bytes would fit.
+        _ = try CacheSizeArithmetic.product([elements, capacity])
+        let perToken = try storage.byteCount(forElements: elements)
+        let total = try CacheSizeArithmetic.product([perToken, capacity])
+        let allocated = try CacheSizeArithmetic.sum(total, CacheSizeArithmetic.recurrentBytes(recurrent))
+        try CacheSizeArithmetic.requireBudget(allocated, limit: budgetBytes)
         self.recurrent = recurrent
         self.layerCount = layerCount
         self.keyValueHeadCount = keyValueHeadCount
@@ -67,6 +66,7 @@ public struct KeyValueCacheShape: Sendable, Hashable {
         eviction: KeyValueCacheEviction = .refuse,
         budgetBytes: Int
     ) throws(EngineError) {
+        try architecture.requireUniformAttentionGeometry()
         // A hybrid model's cache holds only the blocks that attend; the others own recurrent state instead.
         let linearBlocks = architecture.layerCount - architecture.attentionLayerCount()
         let recurrent = try architecture.hybrid.map { (hybrid) throws(EngineError) in

@@ -63,7 +63,9 @@ are separate extensions; “unified” text-decoder coverage is not a claim of f
 | G | Lower accepted host features into compiled Metal decode/prefill. | Each host slice independently accepted first. Preserve fp32 recurrent state, explicit precision policy and all frozen oracles; cover stop/reset/checkpoint behavior on the new state layouts. |
 | H | Accept checkpoint/backend/context combinations and measure representative workloads. | Small models locally, large models on sufficiently provisioned hardware. Tokenizer/template/greedy/sample/constraint coverage is explicit; timings include memory, TTFT, prefill and decode. |
 
-The immediate implementation slice is **B1: per-layer attention/cache geometry**. Existing Qwen
+The first **B1 foundation** is recorded in diary 2026-10-24-10: typed geometry overrides and a checked
+mixed-layer KV plan. Actual heterogeneous cache storage, format import and execution are not enabled.
+The immediate continuation is **B1 storage/import migration, then B2 attention semantics**. Existing Qwen
 acceptance and metadata work in A can proceed independently. Large-variant support is not contingent
 on downloading a multi-hundred-GB checkpoint to a 16 GiB machine.
 

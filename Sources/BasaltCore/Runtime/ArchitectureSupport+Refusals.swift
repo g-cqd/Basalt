@@ -4,6 +4,7 @@ extension ArchitectureSupport {
         metadata: ModelMetadata, key: (String) -> String, family: String,
         architecture: ArchitectureMetadata, weightsCarry: (String) -> Bool
     ) throws(EngineError) {
+        try architecture.requireUniformAttentionGeometry()
         if let localWidth = metadata.first(of: [key("attention.key_length_swa")])?.intValue,
             localWidth != architecture.headDimension
         {
