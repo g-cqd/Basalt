@@ -24,21 +24,38 @@ static BNNSNDArrayDescriptor matrix(BNNSDataType type, int rows, int columns, vo
 }
 
 // transA=false, transB=true: BNNS reads B (the weight matrix) in the layout the model file already stores it in, with no copy.
-static int matmul(BNNSDataType operandType, const void *A, const void *B, float *C,
-                  int m, int n, int k) {
-    BNNSNDArrayDescriptor a = matrix(operandType, m, k, (void *)(uintptr_t)A);
-    BNNSNDArrayDescriptor b = matrix(operandType, n, k, (void *)(uintptr_t)B);
+static int matmul(BNNSDataType activationType, BNNSDataType weightType,
+                  const void *A, const void *B, float *C, int m, int n, int k) {
+    BNNSNDArrayDescriptor a = matrix(activationType, m, k, (void *)(uintptr_t)A);
+    BNNSNDArrayDescriptor b = matrix(weightType, n, k, (void *)(uintptr_t)B);
     BNNSNDArrayDescriptor c = matrix(BNNSDataTypeFloat32, m, n, C);
     return BNNSMatMul(false, true, 1.0f, &a, &b, &c, NULL, NULL);
 }
 
 int basalt_bnns_matmul_f32(const float *A, const float *B, float *C, int m, int n, int k) {
-    return matmul(BNNSDataTypeFloat32, A, B, C, m, n, k);
+    return matmul(BNNSDataTypeFloat32, BNNSDataTypeFloat32, A, B, C, m, n, k);
 }
 
 int basalt_bnns_matmul_f16(const _Float16 *A, const _Float16 *B, float *C, int m, int n,
                            int k) {
-    return matmul(BNNSDataTypeFloat16, A, B, C, m, n, k);
+    return matmul(BNNSDataTypeFloat16, BNNSDataTypeFloat16, A, B, C, m, n, k);
+}
+
+int basalt_bnns_matmul_f32_f16(const float *A, const _Float16 *B, float *C,
+                              int m, int n, int k) {
+    return matmul(BNNSDataTypeFloat32, BNNSDataTypeFloat16, A, B, C, m, n, k);
+}
+
+// Verified on M2 Pro / 26B5112a; the value probe, not the OS, enables it.
+// A separate optional capability: retain the widened-weight path if mixed
+// descriptors are unsupported or if this build narrows activations/results.
+bool basalt_bnns_mixed_available(void) {
+    const float a[] = {0x1.001p0f, 4095.0f, 1.0e10f, -1.0e-10f};
+    const _Float16 b[] = {1, 0, 0, 0, 0, 1, 0, 0,
+                         0, 0, 1, 0, 0, 0, 0, 1};
+    float c[4] = {0};
+    return basalt_bnns_matmul_f32_f16(a, b, c, 1, 4, 4) == 0
+        && memcmp(a, c, sizeof a) == 0;
 }
 
 bool basalt_bnns_available(void) {

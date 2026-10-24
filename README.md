@@ -38,3 +38,7 @@ the rules. `Scripts/quality.sh` is the single gate. Measurement tools live in `B
 their own. The [production release checklist](docs/roadmap/0026-production-release-readiness.md)
 tracks remaining correctness, hardening, coverage and end-to-end performance work; ISA research is
 not a release dependency.
+
+The comparison driver can select CPU BNNS with `BasaltRun --backends bnns,reference`.
+`bench.py compare-loaded --backends bnns,reference` applies that same selection to both release
+executables; its default remains `metal,reference`.

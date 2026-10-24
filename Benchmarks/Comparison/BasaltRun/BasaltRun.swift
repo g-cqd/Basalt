@@ -36,6 +36,7 @@
 // baseline, and only comparable to a competitor if the competitor is metered
 // the same way -- which is what `socwatt` is for.
 
+import BasaltAccelerate
 import BasaltBackends
 import BasaltCore
 import BasaltFormats
@@ -98,6 +99,7 @@ struct BasaltRun {
                 case "metal": candidates.append(MetalBackend.self)
                 case "reference", "cpu": candidates.append(ReferenceBackend.self)
                 case "sme": candidates.append(SMEBackend.self)
+                case "bnns": candidates.append(AccelerateBackend.self)
                 default: throw Failure("unknown backend \(name)")
             }
         }

@@ -52,6 +52,7 @@ let package = Package(
         .executableTarget(
             name: "BasaltRun",
             dependencies: [
+                .product(name: "BasaltAccelerate", package: "basalt"),
                 .product(name: "BasaltBackends", package: "basalt"),
                 .product(name: "BasaltCore", package: "basalt"),
                 .product(name: "BasaltFormats", package: "basalt"),

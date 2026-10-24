@@ -5,17 +5,22 @@ import CBasaltBNNS
 //
 // Normalisation/softmax/rotary/activation are absent because BNNS exposes them as `BNNSFilter` objects with a create/apply/destroy lifecycle, and building one per elementwise call would cost more than the arithmetic; nothing here is quantised either, since BNNS reads no ggml/MLX packing.
 //
-// Sendable (value type holding only its capabilities). preferredThreadCount is 1 because the matrix unit BNNS reaches is shared per cluster and measured 0.42x aggregate throughput at eight threads; BNNS chooses its own internal parallelism instead.
+// Sendable (value type holding immutable capabilities and operand support). preferredThreadCount is 1 because the matrix unit BNNS reaches is shared per cluster and measured 0.42x aggregate throughput at eight threads; BNNS chooses its own internal parallelism instead.
 public struct AccelerateBackend: ComputeBackend, ProbeableBackend {
     public static let backendIdentifier: BackendIdentifier = "cpu.bnns"
 
-    public var identifier: BackendIdentifier { Self.backendIdentifier }
-    public let capabilities: BackendCapabilities
-
-    // Both dense schemes are real kernels here, not a kernel plus a conversion — unlike every other precision pair in this backend.
+    // Matched precisions and probed fp32-activation/fp16-weight pairs read weights directly.
     static let denseSchemes: Set<QuantisationScheme> = [.none(.float16), .none(.float32)]
 
-    init(calibration: CalibrationProfile) {
+    public var identifier: BackendIdentifier { Self.backendIdentifier }
+    public let capabilities: BackendCapabilities
+    let supportsMixedOperands: Bool
+
+    init(
+        calibration: CalibrationProfile,
+        supportsMixedOperands: Bool = basalt_bnns_mixed_available()
+    ) {
+        self.supportsMixedOperands = supportsMixedOperands
         let memory = HardwareProbe.physicalMemoryBytes
         capabilities = BackendCapabilities(
             supportedKinds: [.gemm, .gemv],

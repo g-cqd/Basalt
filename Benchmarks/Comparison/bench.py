@@ -2176,6 +2176,7 @@ def build_parser() -> argparse.ArgumentParser:
     loaded.add_argument("--repetitions", type=int, default=8, help="even pairs per arm, minimum 6")
     loaded.add_argument("--soak", type=float, default=SOAK_SECONDS)
     loaded.add_argument("--decode-batch", type=int, default=8)
+    loaded.add_argument("--backends", default="metal,reference", help="matched BasaltRun backend list for both arms")
     loaded.add_argument("--timeout", type=float, default=120, help="timeout per child, seconds")
     loaded.set_defaults(func=command_compare_loaded)
     return parser

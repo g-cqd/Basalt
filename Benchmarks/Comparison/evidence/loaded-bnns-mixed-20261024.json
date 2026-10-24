@@ -1,0 +1,4426 @@
+{
+  "protocol": "under-load-paired-v1",
+  "status": "complete",
+  "started_at_unix_seconds": 1792852914.9542542,
+  "resource_binding": "adjacent release bundles/dylibs; system frameworks bound by OS build",
+  "valid_for_quiet_absolute_claims": false,
+  "exclusive_machine_lease": false,
+  "claim_scope": "paired observations under recorded shared load, not an idle hardware floor",
+  "calibration": "quiet calibration is not used by this distinct protocol",
+  "energy_comparison": null,
+  "energy_note": "whole-SoC energy cannot be attributed under uncontrolled shared load",
+  "machine": "Mac14,9/26B5112a",
+  "os": "27.2",
+  "checkout_commit": "bf6d185f4bd15d2dd5ec66d4013c884d3e3f4ac5-dirty",
+  "artifact_paths": {
+    "before": "/private/tmp/bnns-perf/before/BasaltRun",
+    "after": "/private/tmp/bnns-perf/after/BasaltRun",
+    "model": "/private/tmp/basalt-models/SmolLM2-135M-Instruct-f16.gguf",
+    "prompt": "/Users/gc/Developer/ongoing/swift/RP/basalt/Benchmarks/Comparison/prompt-long.txt",
+    "harness": "/Users/gc/Developer/ongoing/swift/RP/basalt/Benchmarks/Comparison/loaded_comparison.py",
+    "bench": "/Users/gc/Developer/ongoing/swift/RP/basalt/Benchmarks/Comparison/bench.py",
+    "before_resource:Basalt_BasaltMetal.bundle/Contents/Info.plist": "/private/tmp/bnns-perf/before/Basalt_BasaltMetal.bundle/Contents/Info.plist",
+    "before_resource:Basalt_BasaltMetal.bundle/Contents/Resources/default.metallib": "/private/tmp/bnns-perf/before/Basalt_BasaltMetal.bundle/Contents/Resources/default.metallib",
+    "before_resource:swift-crypto_Crypto.bundle/Contents/Info.plist": "/private/tmp/bnns-perf/before/swift-crypto_Crypto.bundle/Contents/Info.plist",
+    "before_resource:swift-crypto_Crypto.bundle/Contents/Resources/PrivacyInfo.xcprivacy": "/private/tmp/bnns-perf/before/swift-crypto_Crypto.bundle/Contents/Resources/PrivacyInfo.xcprivacy",
+    "before_resource:swift-transformers_Hub.bundle/Contents/Info.plist": "/private/tmp/bnns-perf/before/swift-transformers_Hub.bundle/Contents/Info.plist",
+    "before_resource:swift-transformers_Hub.bundle/Contents/Resources/gpt2_tokenizer_config.json": "/private/tmp/bnns-perf/before/swift-transformers_Hub.bundle/Contents/Resources/gpt2_tokenizer_config.json",
+    "before_resource:swift-transformers_Hub.bundle/Contents/Resources/t5_tokenizer_config.json": "/private/tmp/bnns-perf/before/swift-transformers_Hub.bundle/Contents/Resources/t5_tokenizer_config.json",
+    "before_library:libMallocInterposerSwift.dylib": "/private/tmp/bnns-perf/before/libMallocInterposerSwift.dylib",
+    "after_resource:Basalt_BasaltMetal.bundle/Contents/Info.plist": "/private/tmp/bnns-perf/after/Basalt_BasaltMetal.bundle/Contents/Info.plist",
+    "after_resource:Basalt_BasaltMetal.bundle/Contents/Resources/default.metallib": "/private/tmp/bnns-perf/after/Basalt_BasaltMetal.bundle/Contents/Resources/default.metallib",
+    "after_resource:swift-crypto_Crypto.bundle/Contents/Info.plist": "/private/tmp/bnns-perf/after/swift-crypto_Crypto.bundle/Contents/Info.plist",
+    "after_resource:swift-crypto_Crypto.bundle/Contents/Resources/PrivacyInfo.xcprivacy": "/private/tmp/bnns-perf/after/swift-crypto_Crypto.bundle/Contents/Resources/PrivacyInfo.xcprivacy",
+    "after_resource:swift-transformers_Hub.bundle/Contents/Info.plist": "/private/tmp/bnns-perf/after/swift-transformers_Hub.bundle/Contents/Info.plist",
+    "after_resource:swift-transformers_Hub.bundle/Contents/Resources/gpt2_tokenizer_config.json": "/private/tmp/bnns-perf/after/swift-transformers_Hub.bundle/Contents/Resources/gpt2_tokenizer_config.json",
+    "after_resource:swift-transformers_Hub.bundle/Contents/Resources/t5_tokenizer_config.json": "/private/tmp/bnns-perf/after/swift-transformers_Hub.bundle/Contents/Resources/t5_tokenizer_config.json",
+    "after_library:libMallocInterposerSwift.dylib": "/private/tmp/bnns-perf/after/libMallocInterposerSwift.dylib"
+  },
+  "sha256": {
+    "before": "f2ab395073df4ea18e73c3ddbcd9323a139eef50604ae2719c61c3158a5f3579",
+    "after": "e73de6c4657d09771435fc227a38e94cd7bda4e0d0bf579d2d117688aa147755",
+    "model": "f535f83ec568d040f88ddc04a199fa6da90923bbb41d4dcaed02caa924d6ef57",
+    "prompt": "ea2836e599953be77f69f639f7b6daae0eb5829b6ba21dac57d4e97df52a7d30",
+    "harness": "456649ceb343afaabb406e0e2216dc0b1db97b8daeaa0c159bf958c7d0fcb9b6",
+    "bench": "3973e38f8a0ab194345300a2a906e98c3d42043524c5617095a82730de533655",
+    "before_resource:Basalt_BasaltMetal.bundle/Contents/Info.plist": "256ee61f9cdc6acac8af2d8c6c627e165ab59c7370fa8033db5d3b6a520bd307",
+    "before_resource:Basalt_BasaltMetal.bundle/Contents/Resources/default.metallib": "5f726536aeb58f8561ff49b3173af385112570ace23698ed542bfab6ea2189bb",
+    "before_resource:swift-crypto_Crypto.bundle/Contents/Info.plist": "893320d840ac17a1cf7888665fcfcf32be8c8884237c66cbc9002a7d94c49308",
+    "before_resource:swift-crypto_Crypto.bundle/Contents/Resources/PrivacyInfo.xcprivacy": "42fb8a30dd8d7ba0900e1bf17fe64ed8c12cfdb8a9c791ab6b4e1eceb0f299c0",
+    "before_resource:swift-transformers_Hub.bundle/Contents/Info.plist": "0e4e8231098865c397202b3bcf33d46458d9a6ee01ff1ffaf00b1001a40a554e",
+    "before_resource:swift-transformers_Hub.bundle/Contents/Resources/gpt2_tokenizer_config.json": "551e26ec611d8d0c8edc3ef72e518a38418cb71f40de1347dd486a595e1557d7",
+    "before_resource:swift-transformers_Hub.bundle/Contents/Resources/t5_tokenizer_config.json": "e0aff0b1de9071e30d9a60a199303b6abe916a64a19932bd1c46992279b41a1f",
+    "before_library:libMallocInterposerSwift.dylib": "c083a92934e85a1e3b017fcfeaa20f2dc86f85997904c83a85fdfb80cd5c259a",
+    "after_resource:Basalt_BasaltMetal.bundle/Contents/Info.plist": "256ee61f9cdc6acac8af2d8c6c627e165ab59c7370fa8033db5d3b6a520bd307",
+    "after_resource:Basalt_BasaltMetal.bundle/Contents/Resources/default.metallib": "5f726536aeb58f8561ff49b3173af385112570ace23698ed542bfab6ea2189bb",
+    "after_resource:swift-crypto_Crypto.bundle/Contents/Info.plist": "893320d840ac17a1cf7888665fcfcf32be8c8884237c66cbc9002a7d94c49308",
+    "after_resource:swift-crypto_Crypto.bundle/Contents/Resources/PrivacyInfo.xcprivacy": "42fb8a30dd8d7ba0900e1bf17fe64ed8c12cfdb8a9c791ab6b4e1eceb0f299c0",
+    "after_resource:swift-transformers_Hub.bundle/Contents/Info.plist": "0e4e8231098865c397202b3bcf33d46458d9a6ee01ff1ffaf00b1001a40a554e",
+    "after_resource:swift-transformers_Hub.bundle/Contents/Resources/gpt2_tokenizer_config.json": "551e26ec611d8d0c8edc3ef72e518a38418cb71f40de1347dd486a595e1557d7",
+    "after_resource:swift-transformers_Hub.bundle/Contents/Resources/t5_tokenizer_config.json": "e0aff0b1de9071e30d9a60a199303b6abe916a64a19932bd1c46992279b41a1f",
+    "after_library:libMallocInterposerSwift.dylib": "c083a92934e85a1e3b017fcfeaa20f2dc86f85997904c83a85fdfb80cd5c259a"
+  },
+  "workload": {
+    "model": "/private/tmp/basalt-models/SmolLM2-135M-Instruct-f16.gguf",
+    "prompt": "/Users/gc/Developer/ongoing/swift/RP/basalt/Benchmarks/Comparison/prompt-long.txt",
+    "tokens": 32,
+    "context": 1024,
+    "prefill_chunk": 128,
+    "decode_batch": 8,
+    "profile_steps": 1
+  },
+  "scope_note": "fresh process with warmed files/GPU, driver warm-up and one post-generation host-profile step",
+  "percentile_note": "empirical process/batch-amortized samples, not service-level tail guarantees",
+  "metric_definitions": {
+    "wall_seconds": "whole fresh-process invocation, including driver warm-up/profile instrumentation",
+    "generation_ttft_seconds": "from generation start, excludes model/tokenizer initialization",
+    "decode_batch_amortized_seconds": "median per-token batch service time, not individual token tails",
+    "gpu_decode_seconds": "generation-window mean per decoded step from device counter deltas"
+  },
+  "warmup_runs": [
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792852915.164544,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0001-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.4268652500468306,
+        "cpu_seconds": 3.492171,
+        "driver_process_seconds": 3.402311333,
+        "generation_ttft_seconds": 1.895587291,
+        "generation_seconds": 2.965153541,
+        "decode_batch_amortized_seconds": 0.033744875,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 242779024,
+        "max_rss_bytes": 521224192,
+        "instructions_retired": 50674950162
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.862,
+        "load_5": 8.991,
+        "load_15": 8.854,
+        "probe_ns": 16727750,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.472,
+        "load_5": 8.892,
+        "load_15": 8.82,
+        "probe_ns": 16996417,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792852918.79984,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0002-soak-after.json",
+      "measurements": {
+        "wall_seconds": 3.02796566701727,
+        "cpu_seconds": 3.091883,
+        "driver_process_seconds": 3.005772208,
+        "generation_ttft_seconds": 1.84908475,
+        "generation_seconds": 2.622653417,
+        "decode_batch_amortized_seconds": 0.0248705,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 100893464,
+        "max_rss_bytes": 379404288,
+        "instructions_retired": 51703450601
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.472,
+        "load_5": 8.892,
+        "load_15": 8.82,
+        "probe_ns": 16831375,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.274,
+        "load_5": 8.827,
+        "load_15": 8.797,
+        "probe_ns": 18776917,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792852922.177369,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0003-soak-before.json",
+      "measurements": {
+        "wall_seconds": 8.398195750021841,
+        "cpu_seconds": 4.920795000000002,
+        "driver_process_seconds": 8.3573195,
+        "generation_ttft_seconds": 4.437585667,
+        "generation_seconds": 7.0667485,
+        "decode_batch_amortized_seconds": 0.075253667,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 250217336,
+        "max_rss_bytes": 514015232,
+        "instructions_retired": 51004133356
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.274,
+        "load_5": 8.827,
+        "load_15": 8.797,
+        "probe_ns": 17164792,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 9.014,
+        "load_5": 9.161,
+        "load_15": 8.916,
+        "probe_ns": 17237125,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792852930.837782,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0004-soak-after.json",
+      "measurements": {
+        "wall_seconds": 3.456602082995232,
+        "cpu_seconds": 3.3499449999999986,
+        "driver_process_seconds": 3.423655042,
+        "generation_ttft_seconds": 1.951592875,
+        "generation_seconds": 2.974373292,
+        "decode_batch_amortized_seconds": 0.031514625,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 108774192,
+        "max_rss_bytes": 379797504,
+        "instructions_retired": 51791568648
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 9.014,
+        "load_5": 9.161,
+        "load_15": 8.916,
+        "probe_ns": 17221375,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.932,
+        "load_5": 9.142,
+        "load_15": 8.91,
+        "probe_ns": 17548375,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792852934.521621,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0005-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.6742302499478683,
+        "cpu_seconds": 3.698923999999999,
+        "driver_process_seconds": 3.646564834,
+        "generation_ttft_seconds": 1.965502625,
+        "generation_seconds": 3.213334125,
+        "decode_batch_amortized_seconds": 0.040679375,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 244679520,
+        "max_rss_bytes": 521994240,
+        "instructions_retired": 50814610783
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.932,
+        "load_5": 9.142,
+        "load_15": 8.91,
+        "probe_ns": 17372167,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.697,
+        "load_5": 9.089,
+        "load_15": 8.893,
+        "probe_ns": 17337167,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792852938.410487,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0006-soak-after.json",
+      "measurements": {
+        "wall_seconds": 3.4211422500084154,
+        "cpu_seconds": 3.2946530000000007,
+        "driver_process_seconds": 3.395921291,
+        "generation_ttft_seconds": 2.14677925,
+        "generation_seconds": 2.994779375,
+        "decode_batch_amortized_seconds": 0.027088709,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 107840256,
+        "max_rss_bytes": 386367488,
+        "instructions_retired": 51732655651
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.697,
+        "load_5": 9.089,
+        "load_15": 8.893,
+        "probe_ns": 17002583,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.561,
+        "load_5": 9.054,
+        "load_15": 8.882,
+        "probe_ns": 17197542,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792852942.036576,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0007-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.6482087079784833,
+        "cpu_seconds": 3.6594510000000033,
+        "driver_process_seconds": 3.627162041,
+        "generation_ttft_seconds": 2.051926625,
+        "generation_seconds": 3.184256084,
+        "decode_batch_amortized_seconds": 0.036531792,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 246645648,
+        "max_rss_bytes": 525090816,
+        "instructions_retired": 50706088470
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.561,
+        "load_5": 9.054,
+        "load_15": 8.882,
+        "probe_ns": 17280250,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.561,
+        "load_5": 9.054,
+        "load_15": 8.882,
+        "probe_ns": 16937458,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792852945.894217,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0008-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.976352166966535,
+        "cpu_seconds": 3.0505679999999993,
+        "driver_process_seconds": 2.956356333,
+        "generation_ttft_seconds": 1.826308291,
+        "generation_seconds": 2.577642625,
+        "decode_batch_amortized_seconds": 0.024146334,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 99599128,
+        "max_rss_bytes": 378109952,
+        "instructions_retired": 51682356502
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.561,
+        "load_5": 9.054,
+        "load_15": 8.882,
+        "probe_ns": 17027250,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.275,
+        "load_5": 8.987,
+        "load_15": 8.859,
+        "probe_ns": 16872083,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792852949.0733,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0009-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.537389916018583,
+        "cpu_seconds": 3.5912489999999977,
+        "driver_process_seconds": 3.515834583,
+        "generation_ttft_seconds": 1.971584625,
+        "generation_seconds": 3.09035175,
+        "decode_batch_amortized_seconds": 0.035934334,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 244286352,
+        "max_rss_bytes": 522731520,
+        "instructions_retired": 50725317379
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.275,
+        "load_5": 8.987,
+        "load_15": 8.859,
+        "probe_ns": 16909000,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.253,
+        "load_5": 8.97,
+        "load_15": 8.854,
+        "probe_ns": 16794083,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792852952.820502,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0010-soak-after.json",
+      "measurements": {
+        "wall_seconds": 3.0219157089595683,
+        "cpu_seconds": 3.078695999999996,
+        "driver_process_seconds": 3.003589,
+        "generation_ttft_seconds": 1.863467375,
+        "generation_seconds": 2.624280125,
+        "decode_batch_amortized_seconds": 0.024305625,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 105186048,
+        "max_rss_bytes": 383713280,
+        "instructions_retired": 51673680474
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.253,
+        "load_5": 8.97,
+        "load_15": 8.854,
+        "probe_ns": 16758000,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.253,
+        "load_5": 8.97,
+        "load_15": 8.854,
+        "probe_ns": 16879958,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792852956.043179,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0011-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.4144594999961555,
+        "cpu_seconds": 3.483038,
+        "driver_process_seconds": 3.394292709,
+        "generation_ttft_seconds": 1.940793125,
+        "generation_seconds": 2.963139791,
+        "decode_batch_amortized_seconds": 0.032833541,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 245007248,
+        "max_rss_bytes": 523452416,
+        "instructions_retired": 50659464352
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 8.253,
+        "load_5": 8.97,
+        "load_15": 8.854,
+        "probe_ns": 16787833,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.992,
+        "load_5": 8.904,
+        "load_15": 8.831,
+        "probe_ns": 16863375,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792852959.655514,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0012-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.867961541051045,
+        "cpu_seconds": 2.948211999999997,
+        "driver_process_seconds": 2.849961667,
+        "generation_ttft_seconds": 1.767225792,
+        "generation_seconds": 2.478807208,
+        "decode_batch_amortized_seconds": 0.02291725,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 102122240,
+        "max_rss_bytes": 380649472,
+        "instructions_retired": 51629876973
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.992,
+        "load_5": 8.904,
+        "load_15": 8.831,
+        "probe_ns": 16900750,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.672,
+        "load_5": 8.823,
+        "load_15": 8.802,
+        "probe_ns": 16749208,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792852962.719703,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0013-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.6557115410105325,
+        "cpu_seconds": 3.6552540000000016,
+        "driver_process_seconds": 3.632356166,
+        "generation_ttft_seconds": 2.044611875,
+        "generation_seconds": 3.2097705,
+        "decode_batch_amortized_seconds": 0.038138917,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 248562576,
+        "max_rss_bytes": 527007744,
+        "instructions_retired": 50737851538
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.672,
+        "load_5": 8.823,
+        "load_15": 8.802,
+        "probe_ns": 16769417,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.672,
+        "load_5": 8.823,
+        "load_15": 8.802,
+        "probe_ns": 16889500,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792852966.606564,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0014-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.911214333958924,
+        "cpu_seconds": 2.9942220000000033,
+        "driver_process_seconds": 2.891796375,
+        "generation_ttft_seconds": 1.798142417,
+        "generation_seconds": 2.516924167,
+        "decode_batch_amortized_seconds": 0.022944583,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 101630720,
+        "max_rss_bytes": 380157952,
+        "instructions_retired": 51674164312
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.672,
+        "load_5": 8.823,
+        "load_15": 8.802,
+        "probe_ns": 16993792,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.378,
+        "load_5": 8.743,
+        "load_15": 8.774,
+        "probe_ns": 16895917,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792852969.7114182,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0015-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.9009040420060046,
+        "cpu_seconds": 3.823467999999998,
+        "driver_process_seconds": 3.875951167,
+        "generation_ttft_seconds": 2.113421834,
+        "generation_seconds": 3.402434125,
+        "decode_batch_amortized_seconds": 0.0416605,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 247071632,
+        "max_rss_bytes": 509214720,
+        "instructions_retired": 50846945178
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.378,
+        "load_5": 8.743,
+        "load_15": 8.774,
+        "probe_ns": 16928375,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.107,
+        "load_5": 8.664,
+        "load_15": 8.746,
+        "probe_ns": 17045500,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792852973.8268218,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0016-soak-after.json",
+      "measurements": {
+        "wall_seconds": 3.0980124169727787,
+        "cpu_seconds": 3.169318999999997,
+        "driver_process_seconds": 3.075022334,
+        "generation_ttft_seconds": 1.88067525,
+        "generation_seconds": 2.676750083,
+        "decode_batch_amortized_seconds": 0.025656417,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 101696280,
+        "max_rss_bytes": 380207104,
+        "instructions_retired": 51689665886
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 7.107,
+        "load_5": 8.664,
+        "load_15": 8.746,
+        "probe_ns": 17061125,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.778,
+        "load_5": 8.569,
+        "load_15": 8.712,
+        "probe_ns": 16835917,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792852977.130475,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0017-soak-before.json",
+      "measurements": {
+        "wall_seconds": 4.5575099169509485,
+        "cpu_seconds": 3.8727,
+        "driver_process_seconds": 4.533872792,
+        "generation_ttft_seconds": 2.651187083,
+        "generation_seconds": 4.05429725,
+        "decode_batch_amortized_seconds": 0.040367125,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 244663160,
+        "max_rss_bytes": 523124736,
+        "instructions_retired": 50754355880
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.778,
+        "load_5": 8.569,
+        "load_15": 8.712,
+        "probe_ns": 16909833,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.636,
+        "load_5": 8.51,
+        "load_15": 8.69,
+        "probe_ns": 17122292,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792852981.890595,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0018-soak-after.json",
+      "measurements": {
+        "wall_seconds": 3.15083570900606,
+        "cpu_seconds": 3.1440350000000015,
+        "driver_process_seconds": 3.133700208,
+        "generation_ttft_seconds": 1.90326475,
+        "generation_seconds": 2.742410667,
+        "decode_batch_amortized_seconds": 0.024249833,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 102761216,
+        "max_rss_bytes": 381288448,
+        "instructions_retired": 51693606515
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.636,
+        "load_5": 8.51,
+        "load_15": 8.69,
+        "probe_ns": 16989583,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.636,
+        "load_5": 8.51,
+        "load_15": 8.69,
+        "probe_ns": 16973458,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792852985.244528,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0019-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.891209791006986,
+        "cpu_seconds": 3.857939000000008,
+        "driver_process_seconds": 3.866688833,
+        "generation_ttft_seconds": 2.189117959,
+        "generation_seconds": 3.409730959,
+        "decode_batch_amortized_seconds": 0.03927025,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 248595296,
+        "max_rss_bytes": 510951424,
+        "instructions_retired": 50852040102
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.636,
+        "load_5": 8.51,
+        "load_15": 8.69,
+        "probe_ns": 16969708,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.344,
+        "load_5": 8.418,
+        "load_15": 8.656,
+        "probe_ns": 16932500,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792852989.343814,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0020-soak-after.json",
+      "measurements": {
+        "wall_seconds": 3.1079894580179825,
+        "cpu_seconds": 3.158336000000001,
+        "driver_process_seconds": 3.086666,
+        "generation_ttft_seconds": 1.842245333,
+        "generation_seconds": 2.621398,
+        "decode_batch_amortized_seconds": 0.024628584,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 104579864,
+        "max_rss_bytes": 383090688,
+        "instructions_retired": 51683064742
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.344,
+        "load_5": 8.418,
+        "load_15": 8.656,
+        "probe_ns": 16785250,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.236,
+        "load_5": 8.361,
+        "load_15": 8.635,
+        "probe_ns": 16997667,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792852992.6600251,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0021-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.528715458000079,
+        "cpu_seconds": 3.583577999999994,
+        "driver_process_seconds": 3.505963292,
+        "generation_ttft_seconds": 1.965673208,
+        "generation_seconds": 3.041337833,
+        "decode_batch_amortized_seconds": 0.034713125,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 244777848,
+        "max_rss_bytes": 523239424,
+        "instructions_retired": 50768297848
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.236,
+        "load_5": 8.361,
+        "load_15": 8.635,
+        "probe_ns": 16812917,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.236,
+        "load_5": 8.361,
+        "load_15": 8.635,
+        "probe_ns": 16710792,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792852996.5487978,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0022-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.9462102499674074,
+        "cpu_seconds": 3.0200509999999907,
+        "driver_process_seconds": 2.918867166,
+        "generation_ttft_seconds": 1.782535833,
+        "generation_seconds": 2.511936125,
+        "decode_batch_amortized_seconds": 0.023413958,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 101909272,
+        "max_rss_bytes": 380420096,
+        "instructions_retired": 51683432842
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.236,
+        "load_5": 8.361,
+        "load_15": 8.635,
+        "probe_ns": 19666250,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 5.977,
+        "load_5": 8.271,
+        "load_15": 8.602,
+        "probe_ns": 16738875,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "before",
+      "started_at_unix_seconds": 1792852999.72228,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0023-soak-before.json",
+      "measurements": {
+        "wall_seconds": 3.460746416996699,
+        "cpu_seconds": 3.523128000000005,
+        "driver_process_seconds": 3.437981,
+        "generation_ttft_seconds": 1.932352917,
+        "generation_seconds": 3.001159042,
+        "decode_batch_amortized_seconds": 0.033776,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 248431504,
+        "max_rss_bytes": 526876672,
+        "instructions_retired": 50685129629
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 5.977,
+        "load_5": 8.271,
+        "load_15": 8.602,
+        "probe_ns": 16999917,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.059,
+        "load_5": 8.25,
+        "load_15": 8.592,
+        "probe_ns": 16972750,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    },
+    {
+      "arm": "after",
+      "started_at_unix_seconds": 1792853003.38501,
+      "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0024-soak-after.json",
+      "measurements": {
+        "wall_seconds": 2.9944096670369618,
+        "cpu_seconds": 3.0670589999999924,
+        "driver_process_seconds": 2.973928209,
+        "generation_ttft_seconds": 1.798080166,
+        "generation_seconds": 2.588096208,
+        "decode_batch_amortized_seconds": 0.025543916,
+        "gpu_decode_seconds": null,
+        "gpu_encode_seconds": null,
+        "peak_footprint_bytes": 100631320,
+        "max_rss_bytes": 379142144,
+        "instructions_retired": 51697584482
+      },
+      "state_before": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.059,
+        "load_5": 8.25,
+        "load_15": 8.592,
+        "probe_ns": 16831125,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "state_after": {
+        "thermal_state": "fair",
+        "low_power_mode": false,
+        "power_source": "ac",
+        "cpu_speed_limit": "not_recorded",
+        "load_1": 6.059,
+        "load_5": 8.25,
+        "load_15": 8.592,
+        "probe_ns": 17260958,
+        "probe_iterations": 8000000,
+        "probe_reference_ns": 0,
+        "probe_ratio": 0.0,
+        "active_processors": 10,
+        "physical_memory": 17179869184
+      },
+      "selected_backends": [
+        "cpu.bnns",
+        "cpu.neon.reference"
+      ],
+      "region": {
+        "decode_device_seconds": 0.0,
+        "decode_encode_seconds": 0.0,
+        "decode_submission_seconds": 0.0,
+        "decode_chained_steps": 0,
+        "decode_nodes": 0,
+        "prefill_device_seconds": 0.0,
+        "prefill_widths": []
+      }
+    }
+  ],
+  "pairs": [
+    {
+      "index": 0,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853006.591512,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0025-sample-before.json",
+        "measurements": {
+          "wall_seconds": 4.034530709031969,
+          "cpu_seconds": 3.825960000000003,
+          "driver_process_seconds": 4.00813275,
+          "generation_ttft_seconds": 2.197230541,
+          "generation_seconds": 3.371815625,
+          "decode_batch_amortized_seconds": 0.03768575,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 251036560,
+          "max_rss_bytes": 524566528,
+          "instructions_retired": 50789512804
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.059,
+          "load_5": 8.25,
+          "load_15": 8.592,
+          "probe_ns": 16983042,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.054,
+          "load_5": 8.212,
+          "load_15": 8.576,
+          "probe_ns": 16997750,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853010.8349,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0026-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.346793250006158,
+          "cpu_seconds": 3.3452550000000008,
+          "driver_process_seconds": 3.321908958,
+          "generation_ttft_seconds": 1.928002208,
+          "generation_seconds": 2.91552325,
+          "decode_batch_amortized_seconds": 0.030806958,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 105415448,
+          "max_rss_bytes": 373358592,
+          "instructions_retired": 51803694479
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.054,
+          "load_5": 8.212,
+          "load_15": 8.576,
+          "probe_ns": 16925792,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 5.969,
+          "load_5": 8.159,
+          "load_15": 8.555,
+          "probe_ns": 17137250,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 1,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853014.399028,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0027-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.8560115410364233,
+          "cpu_seconds": 3.307622000000017,
+          "driver_process_seconds": 3.796868208,
+          "generation_ttft_seconds": 1.92476775,
+          "generation_seconds": 3.385777542,
+          "decode_batch_amortized_seconds": 0.031091792,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 102777624,
+          "max_rss_bytes": 371769344,
+          "instructions_retired": 51831667201
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 5.969,
+          "load_5": 8.159,
+          "load_15": 8.555,
+          "probe_ns": 17113083,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.372,
+          "load_5": 8.206,
+          "load_15": 8.569,
+          "probe_ns": 29035625,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853018.649191,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0028-sample-before.json",
+        "measurements": {
+          "wall_seconds": 4.492167666961905,
+          "cpu_seconds": 3.9898739999999906,
+          "driver_process_seconds": 4.397061833,
+          "generation_ttft_seconds": 2.295121917,
+          "generation_seconds": 3.781429083,
+          "decode_batch_amortized_seconds": 0.04815525,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 246891408,
+          "max_rss_bytes": 522305536,
+          "instructions_retired": 51055113454
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.372,
+          "load_5": 8.206,
+          "load_15": 8.569,
+          "probe_ns": 22518625,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.902,
+          "load_5": 8.285,
+          "load_15": 8.595,
+          "probe_ns": 18338917,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 2,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853023.37843,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0029-sample-before.json",
+        "measurements": {
+          "wall_seconds": 4.920678333030082,
+          "cpu_seconds": 4.1100389999999924,
+          "driver_process_seconds": 4.894856792,
+          "generation_ttft_seconds": 2.666636458,
+          "generation_seconds": 4.407896208,
+          "decode_batch_amortized_seconds": 0.042447875,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 247120760,
+          "max_rss_bytes": 518635520,
+          "instructions_retired": 51218246333
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.902,
+          "load_5": 8.285,
+          "load_15": 8.595,
+          "probe_ns": 18145292,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.91,
+          "load_5": 8.264,
+          "load_15": 8.585,
+          "probe_ns": 23504000,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853028.607469,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0030-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.6990402920055203,
+          "cpu_seconds": 3.531575999999996,
+          "driver_process_seconds": 3.675153292,
+          "generation_ttft_seconds": 2.40222675,
+          "generation_seconds": 3.225220708,
+          "decode_batch_amortized_seconds": 0.025754459,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 100500248,
+          "max_rss_bytes": 355745792,
+          "instructions_retired": 51897518167
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.91,
+          "load_5": 8.264,
+          "load_15": 8.585,
+          "probe_ns": 19445917,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.757,
+          "load_5": 8.209,
+          "load_15": 8.564,
+          "probe_ns": 17357208,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 3,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853032.526935,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0031-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.4998204589937814,
+          "cpu_seconds": 3.392906,
+          "driver_process_seconds": 3.475160292,
+          "generation_ttft_seconds": 2.143844959,
+          "generation_seconds": 2.989898292,
+          "decode_batch_amortized_seconds": 0.026698875,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 110379800,
+          "max_rss_bytes": 357761024,
+          "instructions_retired": 51827694622
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.757,
+          "load_5": 8.209,
+          "load_15": 8.564,
+          "probe_ns": 17859875,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.757,
+          "load_5": 8.209,
+          "load_15": 8.564,
+          "probe_ns": 18072917,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853036.268209,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0032-sample-before.json",
+        "measurements": {
+          "wall_seconds": 4.74295754195191,
+          "cpu_seconds": 4.285381000000003,
+          "driver_process_seconds": 4.703412375,
+          "generation_ttft_seconds": 2.62230425,
+          "generation_seconds": 4.033812625,
+          "decode_batch_amortized_seconds": 0.043515791,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 244286328,
+          "max_rss_bytes": 487571456,
+          "instructions_retired": 51176027549
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.757,
+          "load_5": 8.209,
+          "load_15": 8.564,
+          "probe_ns": 17697417,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.936,
+          "load_5": 8.222,
+          "load_15": 8.566,
+          "probe_ns": 17127833,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 4,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853041.236691,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0033-sample-before.json",
+        "measurements": {
+          "wall_seconds": 5.283441542007495,
+          "cpu_seconds": 4.126847999999995,
+          "driver_process_seconds": 5.256706083,
+          "generation_ttft_seconds": 2.947809375,
+          "generation_seconds": 4.408649625,
+          "decode_batch_amortized_seconds": 0.04333475,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 249774992,
+          "max_rss_bytes": 519323648,
+          "instructions_retired": 51014640156
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 6.936,
+          "load_5": 8.222,
+          "load_15": 8.566,
+          "probe_ns": 17300333,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 7.662,
+          "load_5": 8.351,
+          "load_15": 8.61,
+          "probe_ns": 17835875,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853046.74739,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0034-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.777943499968387,
+          "cpu_seconds": 3.393295000000002,
+          "driver_process_seconds": 3.753389625,
+          "generation_ttft_seconds": 2.208165834,
+          "generation_seconds": 3.278222167,
+          "decode_batch_amortized_seconds": 0.027418167,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 107856664,
+          "max_rss_bytes": 379617280,
+          "instructions_retired": 51845641517
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 7.662,
+          "load_5": 8.351,
+          "load_15": 8.61,
+          "probe_ns": 17329542,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 7.448,
+          "load_5": 8.295,
+          "load_15": 8.588,
+          "probe_ns": 17184042,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 5,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853050.7748811,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0035-sample-after.json",
+        "measurements": {
+          "wall_seconds": 4.306812166993041,
+          "cpu_seconds": 3.6867889999999885,
+          "driver_process_seconds": 4.276974542,
+          "generation_ttft_seconds": 2.821971584,
+          "generation_seconds": 3.785969875,
+          "decode_batch_amortized_seconds": 0.029477291,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 110248728,
+          "max_rss_bytes": 374816768,
+          "instructions_retired": 51800529039
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 7.448,
+          "load_5": 8.295,
+          "load_15": 8.588,
+          "probe_ns": 17677708,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 7.732,
+          "load_5": 8.34,
+          "load_15": 8.602,
+          "probe_ns": 17385000,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853055.3128629,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0036-sample-before.json",
+        "measurements": {
+          "wall_seconds": 4.383719208010007,
+          "cpu_seconds": 4.058554999999993,
+          "driver_process_seconds": 4.352245333,
+          "generation_ttft_seconds": 2.487506333,
+          "generation_seconds": 3.781263458,
+          "decode_batch_amortized_seconds": 0.041541416,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 245859216,
+          "max_rss_bytes": 520077312,
+          "instructions_retired": 50870320827
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 7.732,
+          "load_5": 8.34,
+          "load_15": 8.602,
+          "probe_ns": 17178667,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 7.673,
+          "load_5": 8.317,
+          "load_15": 8.592,
+          "probe_ns": 17211792,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 6,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853059.947574,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0037-sample-before.json",
+        "measurements": {
+          "wall_seconds": 5.138207083044108,
+          "cpu_seconds": 4.242618999999994,
+          "driver_process_seconds": 5.108597833,
+          "generation_ttft_seconds": 2.87068625,
+          "generation_seconds": 4.3855755,
+          "decode_batch_amortized_seconds": 0.046071834,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 254362488,
+          "max_rss_bytes": 525811712,
+          "instructions_retired": 50940785858
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 7.673,
+          "load_5": 8.317,
+          "load_15": 8.592,
+          "probe_ns": 17508542,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 7.939,
+          "load_5": 8.362,
+          "load_15": 8.606,
+          "probe_ns": 19495583,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853065.368435,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0038-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.8997676669969223,
+          "cpu_seconds": 3.552927999999989,
+          "driver_process_seconds": 3.87380825,
+          "generation_ttft_seconds": 2.394544375,
+          "generation_seconds": 3.313066,
+          "decode_batch_amortized_seconds": 0.027268333,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 107250456,
+          "max_rss_bytes": 377880576,
+          "instructions_retired": 51882644284
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 7.939,
+          "load_5": 8.362,
+          "load_15": 8.606,
+          "probe_ns": 19535708,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 8.184,
+          "load_5": 8.405,
+          "load_15": 8.62,
+          "probe_ns": 17558458,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 7,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853069.487421,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0039-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.8330266669509,
+          "cpu_seconds": 3.288809000000006,
+          "driver_process_seconds": 3.807976,
+          "generation_ttft_seconds": 2.416482,
+          "generation_seconds": 3.368917667,
+          "decode_batch_amortized_seconds": 0.027426625,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 106758960,
+          "max_rss_bytes": 380665856,
+          "instructions_retired": 51817684727
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 8.184,
+          "load_5": 8.405,
+          "load_15": 8.62,
+          "probe_ns": 17691750,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 8.569,
+          "load_5": 8.481,
+          "load_15": 8.645,
+          "probe_ns": 17163167,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853073.631234,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0040-sample-before.json",
+        "measurements": {
+          "wall_seconds": 4.330197124974802,
+          "cpu_seconds": 3.929636999999998,
+          "driver_process_seconds": 4.297149042,
+          "generation_ttft_seconds": 2.4928905,
+          "generation_seconds": 3.816367083,
+          "decode_batch_amortized_seconds": 0.040991583,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 252216208,
+          "max_rss_bytes": 515932160,
+          "instructions_retired": 51055339800
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 8.569,
+          "load_5": 8.481,
+          "load_15": 8.645,
+          "probe_ns": 17404417,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 9.244,
+          "load_5": 8.623,
+          "load_15": 8.694,
+          "probe_ns": 18810625,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 8,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853078.2882922,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0041-sample-before.json",
+        "measurements": {
+          "wall_seconds": 6.42083812499186,
+          "cpu_seconds": 4.222840000000009,
+          "driver_process_seconds": 6.344265333,
+          "generation_ttft_seconds": 4.246190667,
+          "generation_seconds": 5.765599208,
+          "decode_batch_amortized_seconds": 0.043962042,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 239436664,
+          "max_rss_bytes": 512278528,
+          "instructions_retired": 51539906875
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 9.244,
+          "load_5": 8.623,
+          "load_15": 8.694,
+          "probe_ns": 21307333,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 10.025,
+          "load_5": 8.794,
+          "load_15": 8.754,
+          "probe_ns": 17008083,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853084.983395,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0042-sample-after.json",
+        "measurements": {
+          "wall_seconds": 4.5938418750301935,
+          "cpu_seconds": 3.7107699999999983,
+          "driver_process_seconds": 4.556640417,
+          "generation_ttft_seconds": 2.387790333,
+          "generation_seconds": 3.784684708,
+          "decode_batch_amortized_seconds": 0.029143042,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 108266264,
+          "max_rss_bytes": 382566400,
+          "instructions_retired": 52224391659
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 10.025,
+          "load_5": 8.794,
+          "load_15": 8.754,
+          "probe_ns": 18409542,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 10.343,
+          "load_5": 8.88,
+          "load_15": 8.784,
+          "probe_ns": 17827833,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 9,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853089.811278,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0043-sample-after.json",
+        "measurements": {
+          "wall_seconds": 4.008532165957149,
+          "cpu_seconds": 3.630267999999976,
+          "driver_process_seconds": 3.984007833,
+          "generation_ttft_seconds": 2.426169292,
+          "generation_seconds": 3.522915042,
+          "decode_batch_amortized_seconds": 0.03149575,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 108331800,
+          "max_rss_bytes": 382271488,
+          "instructions_retired": 51919081312
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 10.343,
+          "load_5": 8.88,
+          "load_15": 8.784,
+          "probe_ns": 18007333,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 10.875,
+          "load_5": 9.015,
+          "load_15": 8.832,
+          "probe_ns": 17136750,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853094.055202,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0044-sample-before.json",
+        "measurements": {
+          "wall_seconds": 4.3269298750092275,
+          "cpu_seconds": 3.8425319999999985,
+          "driver_process_seconds": 4.290398291,
+          "generation_ttft_seconds": 2.508861209,
+          "generation_seconds": 3.82706975,
+          "decode_batch_amortized_seconds": 0.039815125,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 240583544,
+          "max_rss_bytes": 515555328,
+          "instructions_retired": 50865741717
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 10.875,
+          "load_5": 9.015,
+          "load_15": 8.832,
+          "probe_ns": 16849375,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 16.651,
+          "load_5": 10.243,
+          "load_15": 9.267,
+          "probe_ns": 40297250,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 10,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853098.735666,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0045-sample-before.json",
+        "measurements": {
+          "wall_seconds": 4.420347374980338,
+          "cpu_seconds": 3.9587630000000065,
+          "driver_process_seconds": 4.392122708,
+          "generation_ttft_seconds": 2.437429041,
+          "generation_seconds": 3.847788416,
+          "decode_batch_amortized_seconds": 0.043438959,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 250479480,
+          "max_rss_bytes": 519372800,
+          "instructions_retired": 51125002856
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 16.651,
+          "load_5": 10.243,
+          "load_15": 9.267,
+          "probe_ns": 20660917,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 16.038,
+          "load_5": 10.222,
+          "load_15": 9.265,
+          "probe_ns": 17657625,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853103.374017,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0046-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.102162541996222,
+          "cpu_seconds": 3.1522260000000095,
+          "driver_process_seconds": 3.077244,
+          "generation_ttft_seconds": 1.897625125,
+          "generation_seconds": 2.689105458,
+          "decode_batch_amortized_seconds": 0.025099417,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 104547096,
+          "max_rss_bytes": 360349696,
+          "instructions_retired": 51750097575
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 16.038,
+          "load_5": 10.222,
+          "load_15": 9.265,
+          "probe_ns": 17463292,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 16.038,
+          "load_5": 10.222,
+          "load_15": 9.265,
+          "probe_ns": 17178125,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 11,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853106.6851149,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0047-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.245434333977755,
+          "cpu_seconds": 3.22210100000002,
+          "driver_process_seconds": 3.218999958,
+          "generation_ttft_seconds": 1.908767542,
+          "generation_seconds": 2.783585792,
+          "decode_batch_amortized_seconds": 0.027862125,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 105464576,
+          "max_rss_bytes": 344948736,
+          "instructions_retired": 51793763162
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 16.038,
+          "load_5": 10.222,
+          "load_15": 9.265,
+          "probe_ns": 16857958,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 15.074,
+          "load_5": 10.119,
+          "load_15": 9.233,
+          "probe_ns": 17564167,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853110.148149,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0048-sample-before.json",
+        "measurements": {
+          "wall_seconds": 4.349705750006251,
+          "cpu_seconds": 4.013967999999972,
+          "driver_process_seconds": 4.317584083,
+          "generation_ttft_seconds": 2.206327,
+          "generation_seconds": 3.763353209,
+          "decode_batch_amortized_seconds": 0.044500166,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 245498768,
+          "max_rss_bytes": 478363648,
+          "instructions_retired": 51207130191
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 15.074,
+          "load_5": 10.119,
+          "load_15": 9.233,
+          "probe_ns": 17238375,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 14.427,
+          "load_5": 10.066,
+          "load_15": 9.22,
+          "probe_ns": 18941667,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 12,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853114.7721999,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0049-sample-before.json",
+        "measurements": {
+          "wall_seconds": 4.077659375034273,
+          "cpu_seconds": 3.9927059999999983,
+          "driver_process_seconds": 4.041709209,
+          "generation_ttft_seconds": 2.154719833,
+          "generation_seconds": 3.425271708,
+          "decode_batch_amortized_seconds": 0.040647458,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 249463672,
+          "max_rss_bytes": 502923264,
+          "instructions_retired": 50849696941
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 14.427,
+          "load_5": 10.066,
+          "load_15": 9.22,
+          "probe_ns": 18088667,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.752,
+          "load_5": 9.999,
+          "load_15": 9.201,
+          "probe_ns": 17148417,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853119.0914838,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0050-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.1773712919675745,
+          "cpu_seconds": 3.1584180000000117,
+          "driver_process_seconds": 3.130844166,
+          "generation_ttft_seconds": 1.869834167,
+          "generation_seconds": 2.714335667,
+          "decode_batch_amortized_seconds": 0.025219292,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 104399616,
+          "max_rss_bytes": 380502016,
+          "instructions_retired": 51731738374
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.752,
+          "load_5": 9.999,
+          "load_15": 9.201,
+          "probe_ns": 17337542,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.451,
+          "load_5": 9.999,
+          "load_15": 9.206,
+          "probe_ns": 16789167,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 13,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853122.494975,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0051-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.5207962919957936,
+          "cpu_seconds": 3.442942999999989,
+          "driver_process_seconds": 3.496051208,
+          "generation_ttft_seconds": 2.16815225,
+          "generation_seconds": 3.083381959,
+          "decode_batch_amortized_seconds": 0.028780166,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 107266840,
+          "max_rss_bytes": 375750656,
+          "instructions_retired": 51839108794
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.451,
+          "load_5": 9.999,
+          "load_15": 9.206,
+          "probe_ns": 17261208,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.451,
+          "load_5": 9.999,
+          "load_15": 9.206,
+          "probe_ns": 17624042,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853126.2435992,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0052-sample-before.json",
+        "measurements": {
+          "wall_seconds": 4.16429316601716,
+          "cpu_seconds": 3.9267240000000037,
+          "driver_process_seconds": 4.134247708,
+          "generation_ttft_seconds": 2.282183333,
+          "generation_seconds": 3.626046583,
+          "decode_batch_amortized_seconds": 0.041822541,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 245957520,
+          "max_rss_bytes": 505823232,
+          "instructions_retired": 50985009737
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.451,
+          "load_5": 9.999,
+          "load_15": 9.206,
+          "probe_ns": 17641000,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.015,
+          "load_5": 9.965,
+          "load_15": 9.198,
+          "probe_ns": 17002708,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 14,
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853130.613469,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0053-sample-before.json",
+        "measurements": {
+          "wall_seconds": 3.60433716699481,
+          "cpu_seconds": 3.635941000000029,
+          "driver_process_seconds": 3.577615292,
+          "generation_ttft_seconds": 2.002106084,
+          "generation_seconds": 3.1388545,
+          "decode_batch_amortized_seconds": 0.035666625,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 246694776,
+          "max_rss_bytes": 517160960,
+          "instructions_retired": 50831500770
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 13.015,
+          "load_5": 9.965,
+          "load_15": 9.198,
+          "probe_ns": 17231625,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.373,
+          "load_5": 9.883,
+          "load_15": 9.173,
+          "probe_ns": 18597667,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853134.463047,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0054-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.5208880840218626,
+          "cpu_seconds": 3.2930370000000018,
+          "driver_process_seconds": 3.49777675,
+          "generation_ttft_seconds": 2.127521333,
+          "generation_seconds": 2.922133416,
+          "decode_batch_amortized_seconds": 0.02560975,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 105546520,
+          "max_rss_bytes": 384057344,
+          "instructions_retired": 51725678060
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.373,
+          "load_5": 9.883,
+          "load_15": 9.173,
+          "probe_ns": 17859292,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.182,
+          "load_5": 9.884,
+          "load_15": 9.178,
+          "probe_ns": 17097917,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    },
+    {
+      "index": 15,
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "arm": "after",
+        "started_at_unix_seconds": 1792853138.195991,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0055-sample-after.json",
+        "measurements": {
+          "wall_seconds": 3.2519619169761427,
+          "cpu_seconds": 3.179342000000002,
+          "driver_process_seconds": 3.228510458,
+          "generation_ttft_seconds": 1.889524583,
+          "generation_seconds": 2.845644208,
+          "decode_batch_amortized_seconds": 0.025537666,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 104579864,
+          "max_rss_bytes": 375488512,
+          "instructions_retired": 51722855631
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.182,
+          "load_5": 9.884,
+          "load_15": 9.178,
+          "probe_ns": 17189708,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.182,
+          "load_5": 9.884,
+          "load_15": 9.178,
+          "probe_ns": 16791583,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      },
+      "before": {
+        "arm": "before",
+        "started_at_unix_seconds": 1792853141.6555479,
+        "driver_record": "/private/tmp/bnns-perf/loaded-mixed-20261024.runs/0056-sample-before.json",
+        "measurements": {
+          "wall_seconds": 3.685038541967515,
+          "cpu_seconds": 3.7104530000000224,
+          "driver_process_seconds": 3.660253333,
+          "generation_ttft_seconds": 2.006777583,
+          "generation_seconds": 3.228954041,
+          "decode_batch_amortized_seconds": 0.037916458,
+          "gpu_decode_seconds": null,
+          "gpu_encode_seconds": null,
+          "peak_footprint_bytes": 247088016,
+          "max_rss_bytes": 523223040,
+          "instructions_retired": 50746953300
+        },
+        "state_before": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 12.182,
+          "load_5": 9.884,
+          "load_15": 9.178,
+          "probe_ns": 17074833,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "state_after": {
+          "thermal_state": "fair",
+          "low_power_mode": false,
+          "power_source": "ac",
+          "cpu_speed_limit": "not_recorded",
+          "load_1": 11.527,
+          "load_5": 9.786,
+          "load_15": 9.147,
+          "probe_ns": 17029542,
+          "probe_iterations": 8000000,
+          "probe_reference_ns": 0,
+          "probe_ratio": 0.0,
+          "active_processors": 10,
+          "physical_memory": 17179869184
+        },
+        "selected_backends": [
+          "cpu.bnns",
+          "cpu.neon.reference"
+        ],
+        "region": {
+          "decode_device_seconds": 0.0,
+          "decode_encode_seconds": 0.0,
+          "decode_submission_seconds": 0.0,
+          "decode_chained_steps": 0,
+          "decode_nodes": 0,
+          "prefill_device_seconds": 0.0,
+          "prefill_widths": []
+        }
+      }
+    }
+  ],
+  "soak_actual_seconds": 91.42622062499868,
+  "work_equivalent": true,
+  "artifacts_stable": true,
+  "metrics": {
+    "wall_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.8043758405074367,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.8043758405074367,
+        "q1": 0.7440700798882982,
+        "q3": 0.8831540974218014,
+        "iqr": 0.1390840175335032,
+        "p95": 0.9782497473179274,
+        "p99": 0.981614918957719
+      },
+      "bootstrap_95_percent_interval": [
+        0.7461273291815409,
+        0.8824770433038283
+      ],
+      "before": {
+        "n": 16,
+        "median": 4.366712479008129,
+        "q1": 4.142634718271438,
+        "q3": 4.787387739721453,
+        "iqr": 0.6447530214500148,
+        "p95": 5.567790687753586,
+        "p99": 6.250228637544205
+      },
+      "after": {
+        "n": 16,
+        "median": 3.6099641880136915,
+        "q1": 3.323085416748654,
+        "q3": 3.866950572526548,
+        "iqr": 0.543865155777894,
+        "p95": 4.378569594002329,
+        "p99": 4.550787418824621
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.7553541099555707,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.7553541099555707,
+            "q1": 0.715357099947594,
+            "q3": 0.7917951679092277,
+            "iqr": 0.07643806796163366,
+            "p95": 0.9252889501005583,
+            "p99": 0.966535863994523
+          },
+          "bootstrap_95_percent_interval": [
+            0.7150535252317604,
+            0.8295371857038548
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.8704312663256988,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.8704312663256988,
+            "q1": 0.8206363762659007,
+            "q3": 0.8954926616558703,
+            "iqr": 0.07485628538996958,
+            "p95": 0.962841741267695,
+            "p99": 0.9785333177476725
+          },
+          "bootstrap_95_percent_interval": [
+            0.7916855286512954,
+            0.9264148672963184
+          ]
+        }
+      }
+    },
+    "cpu_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.8471491576074899,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.8471491576074899,
+        "q1": 0.8173669878104008,
+        "q3": 0.8772828582237636,
+        "iqr": 0.05991587041336277,
+        "p95": 0.9174893987586508,
+        "p99": 0.9393053525326939
+      },
+      "bootstrap_95_percent_interval": [
+        0.8222486023231304,
+        0.8767978090642443
+      ],
+      "before": {
+        "n": 16,
+        "median": 3.9912899999999945,
+        "q1": 3.9056760000000024,
+        "q3": 4.114241249999993,
+        "iqr": 0.2085652499999906,
+        "p95": 4.253309499999997,
+        "p99": 4.278966700000002
+      },
+      "after": {
+        "n": 16,
+        "median": 3.3690805000000004,
+        "q1": 3.2721320000000094,
+        "q3": 3.536913999999994,
+        "iqr": 0.26478199999998475,
+        "p95": 3.692784249999991,
+        "p99": 3.707172849999997
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.8483467607029129,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.8483467607029129,
+            "q1": 0.8157528015086766,
+            "q3": 0.8754522695151575,
+            "iqr": 0.05969946800648096,
+            "p95": 0.8962570872621256,
+            "p99": 0.9038037685494259
+          },
+          "bootstrap_95_percent_interval": [
+            0.7962653990653152,
+            0.8787380057023214
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.8468926256771718,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.8468926256771718,
+            "q1": 0.8224336290228729,
+            "q3": 0.8846982113030498,
+            "iqr": 0.06226458228017695,
+            "p95": 0.9320333679413462,
+            "p99": 0.942214146369233
+          },
+          "bootstrap_95_percent_interval": [
+            0.8103718807794558,
+            0.9083994180194662
+          ]
+        }
+      }
+    },
+    "driver_process_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.801712925709968,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.801712925709968,
+        "q1": 0.7438817097293455,
+        "q3": 0.8830750607436912,
+        "iqr": 0.1391933510143457,
+        "p95": 0.978939223770351,
+        "p99": 0.9819520822469753
+      },
+      "bootstrap_95_percent_interval": [
+        0.7455558238401075,
+        0.882045630255287
+      ],
+      "before": {
+        "n": 16,
+        "median": 4.3349147079999995,
+        "q1": 4.11111308325,
+        "q3": 4.75127347925,
+        "iqr": 0.6401603959999997,
+        "p95": 5.5285958955000005,
+        "p99": 6.1811314455
+      },
+      "after": {
+        "n": 16,
+        "median": 3.586465021,
+        "q1": 3.298559333,
+        "q3": 3.8244340625,
+        "iqr": 0.5258747294999999,
+        "p95": 4.346891010749999,
+        "p99": 4.51469053575
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.7545556244328667,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.7545556244328667,
+            "q1": 0.7171771757943517,
+            "q3": 0.7881733137343467,
+            "iqr": 0.07099613793999504,
+            "p95": 0.9255717653280662,
+            "p99": 0.9672614459230193
+          },
+          "bootstrap_95_percent_interval": [
+            0.7140193051953824,
+            0.8287921496612107
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.8727734195317549,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.8727734195317549,
+            "q1": 0.8206127836533239,
+            "q3": 0.8967692498896565,
+            "iqr": 0.07615646623633254,
+            "p95": 0.9637638729891554,
+            "p99": 0.9789170120907362
+          },
+          "bootstrap_95_percent_interval": [
+            0.7922455688273943,
+            0.9285869429319145
+          ]
+        }
+      }
+    },
+    "generation_ttft_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.8726272619904202,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.8726272619904202,
+        "q1": 0.8299880303038087,
+        "q3": 0.9542856756307416,
+        "iqr": 0.12429764532693288,
+        "p95": 1.0805957576609124,
+        "p99": 1.1236855915650408
+      },
+      "bootstrap_95_percent_interval": [
+        0.834136567519352,
+        0.9500342144510789
+      ],
+      "before": {
+        "n": 16,
+        "median": 2.462467687,
+        "q1": 2.20405288525,
+        "q3": 2.633387302,
+        "iqr": 0.42933441675000017,
+        "p95": 3.272404698,
+        "p99": 4.0514334731999995
+      },
+      "after": {
+        "n": 16,
+        "median": 2.1559986044999997,
+        "q1": 1.9207676980000001,
+        "q3": 2.39646496875,
+        "iqr": 0.47569727075,
+        "p95": 2.5251198649999997,
+        "p99": 2.7626012402
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.8509609268687905,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.8509609268687905,
+            "q1": 0.7711734149828133,
+            "q3": 0.8833132373844703,
+            "iqr": 0.11213982240165699,
+            "p95": 1.0060129118180747,
+            "p99": 1.051315910524302
+          },
+          "bootstrap_95_percent_interval": [
+            0.749087051804359,
+            0.9008452362500475
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.945802858224234,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.945802858224234,
+            "q1": 0.8585087252649848,
+            "q3": 0.9676174033587689,
+            "iqr": 0.1091086780937841,
+            "p95": 1.0766700351007574,
+            "p99": 1.12290044705301
+          },
+          "bootstrap_95_percent_interval": [
+            0.8386342075090732,
+            0.969349435925886
+          ]
+        }
+      }
+    },
+    "generation_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.8213932604546337,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.8213932604546337,
+        "q1": 0.7408206973119881,
+        "q3": 0.8859088159135641,
+        "iqr": 0.145088118601576,
+        "p95": 0.9485276857555338,
+        "p99": 0.9907012714187188
+      },
+      "bootstrap_95_percent_interval": [
+        0.7412090173623271,
+        0.8883298103359538
+      ],
+      "before": {
+        "n": 16,
+        "median": 3.798898083,
+        "q1": 3.57585286425,
+        "q3": 4.12175334375,
+        "iqr": 0.5459004795000002,
+        "p95": 4.7478870207499995,
+        "p99": 5.56205677055
+      },
+      "after": {
+        "n": 16,
+        "median": 3.1543013335000003,
+        "q1": 2.8980534895,
+        "q3": 3.3731326357499998,
+        "iqr": 0.4750791462499997,
+        "p95": 3.78500599975,
+        "p99": 3.7857770999500002
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.7495174245365015,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.7495174245365015,
+            "q1": 0.7234863152885165,
+            "q3": 0.8105015684618276,
+            "iqr": 0.08701525317331116,
+            "p95": 0.9077570849832106,
+            "p99": 0.9263157037133408
+          },
+          "bootstrap_95_percent_interval": [
+            0.6988704074314671,
+            0.8617740023508614
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.8820224628873057,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.8820224628873057,
+            "q1": 0.823059220864914,
+            "q3": 0.9016587362778621,
+            "iqr": 0.07859951541294807,
+            "p95": 0.9729929359405785,
+            "p99": 0.9955943214557277
+          },
+          "bootstrap_95_percent_interval": [
+            0.7949991795967069,
+            0.9205254338518393
+          ]
+        }
+      }
+    },
+    "decode_batch_amortized_seconds": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.6542855579441057,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.6542855579441057,
+        "q1": 0.6187158186682068,
+        "q3": 0.6935092246742021,
+        "iqr": 0.07479340600599527,
+        "p95": 0.7976548328068928,
+        "p99": 0.8135067107087022
+      },
+      "bootstrap_95_percent_interval": [
+        0.6204395856685553,
+        0.6881496272548338
+      ],
+      "before": {
+        "n": 16,
+        "median": 0.042135208,
+        "q1": 0.04043937475,
+        "q3": 0.04362735375,
+        "iqr": 0.0031879790000000005,
+        "p95": 0.046592688,
+        "p99": 0.0478427376
+      },
+      "after": {
+        "n": 16,
+        "median": 0.027422396,
+        "q1": 0.025718281750000002,
+        "q3": 0.02922660425,
+        "iqr": 0.0035083224999999975,
+        "p95": 0.031192781500000002,
+        "p99": 0.0314351563
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.6265729159052542,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.6265729159052542,
+            "q1": 0.6030149529574047,
+            "q3": 0.6766931136181907,
+            "iqr": 0.07367816066078603,
+            "p95": 0.7826662165483504,
+            "p99": 0.8105089874569937
+          },
+          "bootstrap_95_percent_interval": [
+            0.5918655853812983,
+            0.7180312126532858
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.6713019992130312,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.6713019992130312,
+            "q1": 0.6407712346931418,
+            "q3": 0.6935092246742021,
+            "iqr": 0.052737989981060274,
+            "p95": 0.7625382303190475,
+            "p99": 0.7853475530087206
+          },
+          "bootstrap_95_percent_interval": [
+            0.6296009431411069,
+            0.7095880169323068
+          ]
+        }
+      }
+    },
+    "gpu_decode_seconds": {
+      "n": 0,
+      "missing_pairs": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "median_after_over_before": null,
+      "ratio_distribution": {
+        "n": 0
+      },
+      "bootstrap_95_percent_interval": null,
+      "before": {
+        "n": 0
+      },
+      "after": {
+        "n": 0
+      },
+      "by_order": {
+        "before": {
+          "n": 0,
+          "missing_pairs": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "median_after_over_before": null,
+          "ratio_distribution": {
+            "n": 0
+          },
+          "bootstrap_95_percent_interval": null
+        },
+        "after": {
+          "n": 0,
+          "missing_pairs": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "median_after_over_before": null,
+          "ratio_distribution": {
+            "n": 0
+          },
+          "bootstrap_95_percent_interval": null
+        }
+      }
+    },
+    "gpu_encode_seconds": {
+      "n": 0,
+      "missing_pairs": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "median_after_over_before": null,
+      "ratio_distribution": {
+        "n": 0
+      },
+      "bootstrap_95_percent_interval": null,
+      "before": {
+        "n": 0
+      },
+      "after": {
+        "n": 0
+      },
+      "by_order": {
+        "before": {
+          "n": 0,
+          "missing_pairs": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "median_after_over_before": null,
+          "ratio_distribution": {
+            "n": 0
+          },
+          "bootstrap_95_percent_interval": null
+        },
+        "after": {
+          "n": 0,
+          "missing_pairs": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "median_after_over_before": null,
+          "ratio_distribution": {
+            "n": 0
+          },
+          "bootstrap_95_percent_interval": null
+        }
+      }
+    },
+    "peak_footprint_bytes": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.42556302230381116,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.42556302230381116,
+        "q1": 0.4195645922646305,
+        "q3": 0.4391950789865437,
+        "iqr": 0.0196304867219132,
+        "p95": 0.45192719542148496,
+        "p99": 0.45212206601959376
+      },
+      "bootstrap_95_percent_interval": [
+        0.41992069999684506,
+        0.4390309615685911
+      ],
+      "before": {
+        "n": 16,
+        "median": 246989712.0,
+        "q1": 245769104.0,
+        "q3": 249951114.0,
+        "iqr": 4182010.0,
+        "p95": 252752778.0,
+        "p99": 254040546.0
+      },
+      "after": {
+        "n": 16,
+        "median": 106152740.0,
+        "q1": 104571672.0,
+        "q3": 107959064.0,
+        "iqr": 3387392.0,
+        "p95": 110281496.0,
+        "p99": 110360139.2
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.42078242687636214,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.42078242687636214,
+            "q1": 0.41821916866629977,
+            "q3": 0.42883573220945825,
+            "iqr": 0.010616563543158486,
+            "p95": 0.44504636564189126,
+            "p99": 0.450745900063675
+          },
+          "bootstrap_95_percent_interval": [
+            0.41738786746123874,
+            0.4318153035913219
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.43285623609380297,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.43285623609380297,
+            "q1": 0.42327498673663194,
+            "q3": 0.44888855618138945,
+            "iqr": 0.02561356944475751,
+            "p95": 0.4513005790249288,
+            "p99": 0.45173691527613746
+          },
+          "bootstrap_95_percent_interval": [
+            0.4232494383701717,
+            0.450287655584623
+          ]
+        }
+      }
+    },
+    "max_rss_bytes": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 0.7260427439122423,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 0.7260427439122423,
+        "q1": 0.7161802095703265,
+        "q3": 0.7417629788348945,
+        "iqr": 0.02558276926456804,
+        "p95": 0.7492404736462406,
+        "p99": 0.7551126243096494
+      },
+      "bootstrap_95_percent_interval": [
+        0.7176452168467199,
+        0.741475196237328
+      ],
+      "before": {
+        "n": 16,
+        "median": 517898240.0,
+        "q1": 510664704.0,
+        "q3": 520634368.0,
+        "iqr": 9969664.0,
+        "p95": 524877824.0,
+        "p99": 525624934.4
+      },
+      "after": {
+        "n": 16,
+        "median": 375619584.0,
+        "q1": 368914432.0,
+        "q3": 380542976.0,
+        "iqr": 11628544.0,
+        "p95": 382939136.0,
+        "p99": 383833702.4
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.7248226975648737,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.7248226975648737,
+            "q1": 0.7072644220257988,
+            "q3": 0.7436681810214838,
+            "iqr": 0.03640375899568504,
+            "p95": 0.7531552407551798,
+            "p99": 0.7558955777314373
+          },
+          "bootstrap_95_percent_interval": [
+            0.698836639201117,
+            0.7467937442031535
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 0.7274313490618358,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 0.7274313490618358,
+            "q1": 0.7199320489428018,
+            "q3": 0.7387349470428188,
+            "iqr": 0.018802898100017007,
+            "p95": 0.7423686491984018,
+            "p99": 0.7427535212431722
+          },
+          "bootstrap_95_percent_interval": [
+            0.7176452168467199,
+            0.741475196237328
+          ]
+        }
+      }
+    },
+    "instructions_retired": {
+      "n": 16,
+      "missing_pairs": [],
+      "median_after_over_before": 1.0165207162156134,
+      "ratio_distribution": {
+        "n": 16,
+        "median": 1.0165207162156134,
+        "q1": 1.013276082123034,
+        "q3": 1.0183367244087087,
+        "iqr": 0.00506064228567471,
+        "p95": 1.0201533044319735,
+        "p99": 1.0205972467171558
+      },
+      "bootstrap_95_percent_interval": [
+        1.0132806756065758,
+        1.0182858727225932
+      ],
+      "before": {
+        "n": 16,
+        "median": 50999824946.5,
+        "q1": 50861730523.0,
+        "q3": 51137759029.25,
+        "iqr": 276028506.25,
+        "p95": 51298661468.5,
+        "p99": 51491657793.7
+      },
+      "after": {
+        "n": 16,
+        "median": 51822689674.5,
+        "q1": 51782846765.25,
+        "q3": 51854892208.75,
+        "iqr": 72045443.5,
+        "p95": 51995408898.75,
+        "p99": 52178595106.95
+      },
+      "by_order": {
+        "before": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 1.0168177595898067,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 1.0168177595898067,
+            "q1": 1.013276082123034,
+            "q3": 1.0178155751777658,
+            "iqr": 0.00453949305473178,
+            "p95": 1.0194506613253487,
+            "p99": 1.019864795048921
+          },
+          "bootstrap_95_percent_interval": [
+            1.013262301672409,
+            1.0184892794670557
+          ]
+        },
+        "after": {
+          "n": 8,
+          "missing_pairs": [],
+          "median_after_over_before": 1.0159810356745809,
+          "ratio_distribution": {
+            "n": 8,
+            "median": 1.0159810356745809,
+            "q1": 1.0143822617167246,
+            "q3": 1.0185220938096669,
+            "iqr": 0.004139832092942219,
+            "p95": 1.0201911159623043,
+            "p99": 1.0206048090232218
+          },
+          "bootstrap_95_percent_interval": [
+            1.0131939086140824,
+            1.019230757070888
+          ]
+        }
+      }
+    }
+  },
+  "pairs_with_regime_changes": [],
+  "interval_note": "95% percentile bootstrap of observed paired medians, seed 0; not proof of causality",
+  "finished_at_unix_seconds": 1792853145.731531
+}

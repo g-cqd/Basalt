@@ -71,7 +71,8 @@ class LoadedComparisonTests(unittest.TestCase):
         args = SimpleNamespace(
             before=str(root / "before"), after=str(root / "after"), models=[str(root / "model.gguf")],
             prompt=str(root / "prompt.txt"), output=str(root / "result.json"), repetitions=6,
-            soak=90, tokens=2, context=32, batch=2, decode_batch=8, timeout=120)
+            soak=90, tokens=2, context=32, batch=2, decode_batch=8, timeout=120,
+            backends="bnns,reference")
         fake = SimpleNamespace(
             Refusal=RuntimeError, BASALT_ROOT=root, RESULTS=root, __file__=__file__,
             sha256=lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest(),
@@ -79,7 +80,9 @@ class LoadedComparisonTests(unittest.TestCase):
             read_die_state=lambda: {"load_1": 100, "thermal_state": "nominal"})
 
         def runner(argv, **kwargs):
+            self.assertEqual(argv[argv.index("--backends") + 1], args.backends)
             record = self.record()
+            record["config"]["requested_backends"] = args.backends
             if Path(argv[2]) == Path(args.after).resolve():
                 if mismatch:
                     record["generated"]["tokens"] = [3, 5]

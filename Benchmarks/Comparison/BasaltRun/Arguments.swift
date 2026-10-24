@@ -76,7 +76,7 @@ struct Arguments {
                                 one-at-a-time path, unchanged)
               --bos/--no-bos    override the checkpoint's own BOS preference
               --ignore-eos      keep generating past a terminator, so the token count is fixed
-              --backends LIST   comma-separated from metal,reference,sme (default metal,reference)
+              --backends LIST   comma-separated from metal,reference,sme,bnns (default metal,reference)
               --cache-budget N  KV cache byte ceiling (default 2 GiB)
               --json FILE       write the machine-readable record here
               --label TEXT      free-form tag copied into the record

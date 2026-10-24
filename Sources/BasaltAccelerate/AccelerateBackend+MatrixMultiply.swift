@@ -26,12 +26,15 @@ extension AccelerateBackend {
         let half =
             request.input.quantisation == .none(.float16)
             && request.weights.quantisation == .none(.float16)
+        let halfWeights =
+            request.weights.quantisation == .none(.float16)
+            && (half || supportsMixedOperands)
         let activations =
             half
             ? try Self.materialise(request.input, as: .float16)
             : try Self.materialise(request.input, as: .float32)
         let weights =
-            half
+            halfWeights
             ? request.weights.bytes
             : try Self.materialise(request.weights, as: .float32)
 
@@ -43,9 +46,15 @@ extension AccelerateBackend {
                         let c = destination.baseAddress
                     else { return Int32(-1) }
                     let out = unsafe c.assumingMemoryBound(to: Float.self)
-                    return half
-                        ? unsafe basalt_bnns_matmul_f16(
+                    if half {
+                        return unsafe basalt_bnns_matmul_f16(
                             a.assumingMemoryBound(to: Float16.self),
+                            b.assumingMemoryBound(to: Float16.self),
+                            out, rows, columns, inner)
+                    }
+                    return halfWeights
+                        ? unsafe basalt_bnns_matmul_f32_f16(
+                            a.assumingMemoryBound(to: Float.self),
                             b.assumingMemoryBound(to: Float16.self),
                             out, rows, columns, inner)
                         : unsafe basalt_bnns_matmul_f32(

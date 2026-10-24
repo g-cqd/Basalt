@@ -194,7 +194,8 @@ def command_compare_loaded(args, bench):
         argv = ["/usr/bin/time", "-l", str(binaries[arm]), "--model", str(model),
                 "--prompt-file", str(prompt), "--tokens", str(args.tokens), "--ctx", str(args.context),
                 "--prefill-chunk", str(args.batch), "--decode-batch", str(args.decode_batch),
-                "--ignore-eos", "--profile-host", "1", "--label", "under-load-paired-v1",
+                "--ignore-eos", "--profile-host", "1", "--backends", args.backends,
+                "--label", "under-load-paired-v1",
                 "--json", str(destination)]
         state_before = bench.read_die_state()
         cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
