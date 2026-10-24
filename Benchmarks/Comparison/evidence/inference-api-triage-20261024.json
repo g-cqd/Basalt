@@ -1,0 +1,108 @@
+{
+  "scope": "diagnostic warm-resident kernel triage only; no real-inference or quiet-performance claim",
+  "machine": "Apple M2 Pro / Mac14,9 / 16 GiB / 26B5112a",
+  "graph": {
+    "graph_build_seconds": 0.033656292000000004,
+    "graph_error": 0,
+    "k": 1024,
+    "load": "17:42  up 6 days, 16:24, 13 users, load averages: 7.10 13.16 20.53",
+    "m": 512,
+    "metal_error": 0,
+    "n": 3584,
+    "samples": [
+      {
+        "graph": 0.003245459,
+        "legacy": 0.0037339170000000002,
+        "metal": 0.002570166
+      },
+      {
+        "graph": 0.003873,
+        "legacy": 0.0030060000000000004,
+        "metal": 0.001633667
+      },
+      {
+        "graph": 0.00372775,
+        "legacy": 0.002293958,
+        "metal": 0.001718583
+      },
+      {
+        "graph": 0.0041903750000000005,
+        "legacy": 0.002617958,
+        "metal": 0.0011686250000000002
+      },
+      {
+        "graph": 0.003751541,
+        "legacy": 0.0033685420000000004,
+        "metal": 0.001627958
+      },
+      {
+        "graph": 0.0035792500000000004,
+        "legacy": 0.0028888750000000004,
+        "metal": 0.001172667
+      },
+      {
+        "graph": 0.004329584,
+        "legacy": 0.0027656660000000004,
+        "metal": 0.0030748330000000003
+      },
+      {
+        "graph": 0.002327458,
+        "legacy": 0.002331834,
+        "metal": 0.001102666
+      },
+      {
+        "graph": 0.003161042,
+        "legacy": 0.002805,
+        "metal": 0.0018832500000000002
+      },
+      {
+        "graph": 0.003488834,
+        "legacy": 0.002404916,
+        "metal": 0.00221025
+      },
+      {
+        "graph": 0.004386458,
+        "legacy": 0.0021534170000000004,
+        "metal": 0.0015585000000000002
+      },
+      {
+        "graph": 0.002562333,
+        "legacy": 0.0021606670000000002,
+        "metal": 0.002853042
+      },
+      {
+        "graph": 0.0026642080000000004,
+        "legacy": 0.0016912090000000002,
+        "metal": 0.001694958
+      },
+      {
+        "graph": 0.0031120830000000003,
+        "legacy": 0.001938833,
+        "metal": 0.002026625
+      },
+      {
+        "graph": 0.0040502080000000005,
+        "legacy": 0.001975708,
+        "metal": 0.001321417
+      },
+      {
+        "graph": 0.003477042,
+        "legacy": 0.002667792,
+        "metal": 0.001256834
+      }
+    ],
+    "scope": "diagnostic warm-resident kernel comparison under shared load; not real inference proof",
+    "compile_options": {
+      "useSingleThread": false
+    },
+    "legacy_threading": "default BNNS filter parameters",
+    "source": "/tmp/q4-main-integration/bnns-graph-auto.swift"
+  },
+  "workspace": {
+    "load": "17:31  up 6 days, 16:13, 13 users, load averages: 20.93 29.65 28.88",
+    "source": "/tmp/q4-main-integration/bnns-workspace.c",
+    "precision": "float32 activation / float16 weights / float32 output",
+    "samples_note": "20 alternating pairs, first four warmup; exact output check on every pair; no 90-second soak",
+    "raw": "workspace 1 1536 576 384\nsample 0 0 0.009066000 0.000195000 0\nsample 0 1 0.000121000 0.000159000 0\nsample 0 2 0.000115000 0.000116000 0\nsample 0 3 0.001369000 0.000174000 0\nsample 0 4 0.000389000 0.000325000 0\nsample 0 5 0.000419000 0.000367000 0\nsample 0 6 0.000320000 0.000339000 0\nsample 0 7 0.000390000 0.000387000 0\nsample 0 8 0.000515000 0.000439000 0\nsample 0 9 0.000335000 0.000536000 0\nsample 0 10 0.000404000 0.000444000 0\nsample 0 11 0.000361000 0.000439000 0\nsample 0 12 0.000315000 0.000288000 0\nsample 0 13 0.000435000 0.000267000 0\nsample 0 14 0.000364000 0.000397000 0\nsample 0 15 0.000340000 0.000344000 0\nsample 0 16 0.000191000 0.000131000 0\nsample 0 17 0.000140000 0.000125000 0\nsample 0 18 0.000144000 0.000129000 0\nsample 0 19 0.000129000 0.000151000 0\nworkspace 1 49152 576 384\nsample 1 0 0.004793000 0.004889000 0\nsample 1 1 0.008078000 0.005649000 0\nsample 1 2 0.005879000 0.004726000 0\nsample 1 3 0.005698000 0.006761000 0\nsample 1 4 0.008120000 0.004577000 0\nsample 1 5 0.005090000 0.019424000 0\nsample 1 6 0.007325000 0.004226000 0\nsample 1 7 0.007612000 0.007622000 0\nsample 1 8 0.006807000 0.004628000 0\nsample 1 9 0.008172000 0.018870000 0\nsample 1 10 0.004282000 0.003789000 0\nsample 1 11 0.008634000 0.011696000 0\nsample 1 12 0.005317000 0.021915000 0\nsample 1 13 0.013979000 0.006050000 0\nsample 1 14 0.011547000 0.003603000 0\nsample 1 15 0.010041000 0.014326000 0\nsample 1 16 0.019472000 0.003943000 0\nsample 1 17 0.003907000 0.013477000 0\nsample 1 18 0.005736000 0.007797000 0\nsample 1 19 0.003637000 0.006433000 0\nworkspace 128 1536 576 442752\nworkspace 512 3584 1024 4194688\n"
+  }
+}

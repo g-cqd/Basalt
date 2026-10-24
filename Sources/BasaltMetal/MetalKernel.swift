@@ -45,7 +45,6 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemmFloat32NarrowGated = "gemm_f32_narrow_gated"
 
     case gemvQ4_0 = "gemv_q4_0"
-    case gemvQ4_0Block = "gemv_q4_0_blk"
     case gemvQ4_1 = "gemv_q4_1"
     case gemvQ5_0 = "gemv_q5_0"
     case gemvQ5_1 = "gemv_q5_1"
@@ -67,7 +66,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
 
     case gemvMLX4OneRow = "gemv_mlx4_r1"
 
-    case gemv2Q4_0 = "gemv2_q4_0_blk"
+    case gemv2Q4_0 = "gemv2_q4_0"
     case gemv2Q8_0 = "gemv2_q8_0_blk"
     case gemv2Q4_K = "gemv2_q4_K"
     case gemv2Q5_K = "gemv2_q5_K"
@@ -76,7 +75,6 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemv2Q6_KBlock = "gemv2_q6_K_blk"
 
     case gemvQ4_0Normalising = "gemv_q4_0_norm"
-    case gemvQ4_0BlockNormalising = "gemv_q4_0_blk_norm"
     case gemvQ4_1Normalising = "gemv_q4_1_norm"
     case gemvQ5_0Normalising = "gemv_q5_0_norm"
     case gemvQ5_1Normalising = "gemv_q5_1_norm"
@@ -211,8 +209,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
         switch self {
             case .gemvMLX4, .gemvMLX4Normalising: 4
             case .gemvQ4_KBlock, .gemvQ4_KBlockNormalising, .gemvQ5_KBlock, .gemvQ5_KBlockNormalising,
-                .gemvQ8_0Block, .gemvQ8_0BlockNormalising, .gemv2Q8_0,
-                .gemvQ4_0Block, .gemvQ4_0BlockNormalising, .gemv2Q4_0:
+                .gemvQ8_0Block, .gemvQ8_0BlockNormalising, .gemv2Q8_0:
                 2
             default: 1
         }
@@ -237,12 +234,6 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     @TaskLocal static var savesStateAfterFirstToken = false
 
     /// The two-position GEMV for `scheme`, or `nil` for a packing that has none.
-    /// Whether the two-position kernel for `scheme` runs the one-position block body in independent position groups (height two,
-    /// the weights read twice), so that each position's total is exactly a decode step's.
-    static func twoPositionRunsPositionGroups(for scheme: QuantisationScheme) -> Bool {
-        scheme == .q8_0 || scheme == .q4_0
-    }
-
     static func twoPositionGEMV(for scheme: QuantisationScheme) -> MetalKernel? {
         switch scheme {
             case .q4_0: .gemv2Q4_0

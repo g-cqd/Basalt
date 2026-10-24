@@ -21,11 +21,9 @@ struct MetalPacking: Sendable {
     /// weightsPerUnit is always the weights four packed bytes decode to — sized at four bytes so lane l reads contiguously after lane l-1 (one 128-byte run instead of 32 scattered reads).
     static func of(_ scheme: QuantisationScheme) -> MetalPacking? {
         switch scheme {
-            // A 32-weight block is 16 nibble bytes read by four lanes; see `gemv_q4_0_blk`. The dequantise and gather paths keep
-            // the per-unit decoder.
             case .q4_0:
                 MetalPacking(
-                    gemv: .gemvQ4_0Block, dequantise: .dequantiseQ4_0,
+                    gemv: .gemvQ4_0, dequantise: .dequantiseQ4_0,
                     dequantiseHalf: .dequantiseHalfQ4_0, gather: .gatherQ4_0, weightsPerUnit: 8,
                     hasSiblingPlanes: false)
             case .q4_1:

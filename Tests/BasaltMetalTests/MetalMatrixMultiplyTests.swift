@@ -124,12 +124,41 @@ struct MetalMatrixMultiplyTests {
         #expect(worstRelativeError(gpu, reference) < 1e-5)
     }
 
-    /// The block GEMVs for `q8_0` and `q4_0` cover sixteen rows to a threadgroup (two to a simdgroup, sharing one set of
-    /// activation registers) and read a block with a few lanes: four for `q8_0`, eight blocks in flight; two for `q4_0`,
-    /// sixteen. So the row counts that catch an off-by-one differ from the ones above: an odd count leaves a pair whose second
-    /// row is clamped to the last real one and its store dropped, 17 puts one row in a threadgroup otherwise past the end, and
-    /// a width of fewer, as many and more blocks than the blocks in flight leaves lanes idle or makes one stream loop. The
-    /// tensor starts three bytes into its backing in half the cases: neither block size keeps an alignment above two.
+    @Test(arguments: [1024, 4096])
+    func `zero products in q4_0 do not inherit cancellation from the unsigned offset`(inner: Int) throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        var input = MutableTensor(dataType: .float32, shape: try TensorShape([inner, 1]))
+        input.withMutableSpan(of: Float.self) { values in
+            for index in 0 ..< inner {
+                values[index] = index % 32 == 0 ? 0 : Float((index * 17 + 3) % 251 - 125) / 137
+            }
+        }
+        let stride = inner / 32 * 18
+        var bytes = Data(repeating: 0x88, count: 2 * stride)
+        for block in 0 ..< inner / 32 {
+            let start = block * 18
+            // Row zero is canonical: one -8 and 31 zero weights per block, with the -8 meeting an exact zero input.
+            bytes[start] = 0
+            bytes[start + 1] = 0x3C
+            bytes[start + 2] = 0x80
+            bytes[stride + start] = 0
+            bytes[stride + start + 1] = 0
+        }
+        // A nonzero sentinel row also exercises the existing relative-error metric instead of its all-zero shortcut.
+        bytes[stride + 1] = 0x30
+        bytes[stride + 3] = 0x80
+        let descriptor = try TensorDescriptor(
+            name: "cancellation", shape: try TensorShape([inner, 2]), quantisation: .q4_0, dataOffset: 0)
+        let weights = try TensorView(descriptor: descriptor, bytes: bytes)
+        let (gpu, reference) = try compare(input: input.view(), weights: weights, backend: backend)
+        #expect(reference[0] == 0)
+        #expect(gpu[0] == reference[0])
+        #expect(worstRelativeError(gpu, reference) < 1e-5)
+    }
+
+    /// The `q8_0` block GEMV covers sixteen rows per threadgroup and eight blocks in flight; `q4_0` keeps its per-unit decoder.
+    /// Odd rows, overhanging groups and widths around the stream count are exercised for both packings. Some tensors start
+    /// three bytes into their backing, so the packed loads must also respect arbitrary byte alignment.
     @Test(
         arguments: [1, 2, 3, 15, 16, 17, 33, 71],
         [
@@ -137,7 +166,7 @@ struct MetalMatrixMultiplyTests {
             (.q8_0, 256, true), (.q8_0, 288, false), (.q8_0, 1024, true),
             (.q4_0, 96, true), (.q4_0, 512, false), (.q4_0, 576, true), (.q4_0, 1024, false)
         ])
-    func `a block GEMV whose rows and blocks do not fill its geometry is right`(
+    func `a packed GEMV whose rows and blocks do not fill its geometry is right`(
         rows: Int, width: (scheme: QuantisationScheme, inner: Int, misaligned: Bool)
     ) throws {
         guard let backend = MetalFixtures.backend() else { return }

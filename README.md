@@ -42,3 +42,5 @@ not a release dependency.
 The comparison driver can select CPU BNNS with `BasaltRun --backends bnns,reference`.
 `bench.py compare-loaded --backends bnns,reference` applies that same selection to both release
 executables; its default remains `metal,reference`.
+A [ranked inference API inventory](docs/diary/2026-10-24-06.md) covers Metal 4, quantized MPS,
+BNNS/Accelerate, Core ML and private routes, with measured results distinguished from candidates.

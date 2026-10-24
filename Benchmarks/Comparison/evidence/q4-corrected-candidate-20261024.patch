@@ -1,0 +1,340 @@
+diff --git a/basalt/.dolly-baseline.json b/basalt/.dolly-baseline.json
+index 30adf69..e77f708 100644
+--- a/basalt/.dolly-baseline.json
++++ b/basalt/.dolly-baseline.json
+@@ -47,7 +47,6 @@
+     "40ecd142149e0dc6",
+     "4218727e89cf8ba8",
+     "424fd24cf9c021d6",
+-    "42d09ddc55790996",
+     "45fcc7ff4ca78e37",
+     "46728471974ad8b4",
+     "4678fd9b434e02d4",
+@@ -100,8 +99,8 @@
+     "7b17b73d00fd3a7f",
+     "7b79152f1672e9a5",
+     "7befdc780889cc6",
++    "7c553793843f0c04",
+     "826e7c0ac43dad38",
+-    "82a0e79a4cd31606",
+     "833e7fbfefad1f0c",
+     "83d6ae999a46f6f9",
+     "84ef1e824524e27b",
+@@ -123,7 +122,6 @@
+     "a02b643987e71c43",
+     "a0c3f82faedf764f",
+     "a2c7df1f53c0a253",
+-    "a2e66802869af5a5",
+     "a623ef0ac05de17c",
+     "a67a32149beaedc7",
+     "a779ae1ad29ee0ff",
+@@ -131,6 +129,7 @@
+     "aae7235f564c1d49",
+     "ab84f530ef6f4614",
+     "ac0012ab03c1514f",
++    "ae7267a994a2dfc",
+     "af002d2b2aed97e2",
+     "afb5f3a7e2902702",
+     "affd475740a3fcce",
+@@ -160,6 +159,7 @@
+     "d0edc96ba1c946ca",
+     "d1b0ddcdcddae928",
+     "d2f6dfe24f397d4e",
++    "d4098924775ec01b",
+     "d720d5d0d7a66480",
+     "d8b380a772b54a8d",
+     "d94d844ece469c1",
+diff --git a/basalt/Sources/BasaltMetal/Graph/MetalGraphBuilder+Projections.swift b/basalt/Sources/BasaltMetal/Graph/MetalGraphBuilder+Projections.swift
+index 8ef8650..38aaf8d 100644
+--- a/basalt/Sources/BasaltMetal/Graph/MetalGraphBuilder+Projections.swift
++++ b/basalt/Sources/BasaltMetal/Graph/MetalGraphBuilder+Projections.swift
+@@ -125,7 +125,7 @@ extension MetalGraphBuilder {
+                     ? .fixed(inner * MemoryLayout<Float>.stride) : .none))
+     }
+ 
+-    /// A two-position projection. Most packings share weight reads; q8_0 uses independent position groups to keep the
++    /// A two-position projection. Most packings share weight reads; q8_0 and q4_0 use independent position groups to keep the
+     /// one-position block kernel's exact arithmetic. Neither residual nor gain folds here.
+     private mutating func emitTwoPositionGEMV(
+         _ node: GraphNode, weights: TensorView, inner: Int
+@@ -140,12 +140,13 @@ extension MetalGraphBuilder {
+         let source = try binding(of: node.inputs[0]).at(1)
+         let weightBinding = try wrap(weights)
+         let destination = try activation(node.output)
++        let grouped = MetalKernel.twoPositionRunsPositionGroups(for: scheme)
+         var bindings = [
+             MetalGraphStep.Binding(.buffer(weightBinding.buffer), at: 0), source,
+             MetalGraphStep.Binding(.buffer(destination), at: 2)
+         ]
+-        // The exact q8_0 body declares its residual argument, but hasResidual stays zero for both positions.
+-        if scheme == .q8_0 { bindings.append(source.at(6)) }
++        // The exact block bodies declare their residual argument, but hasResidual stays zero for both positions.
++        if grouped { bindings.append(source.at(6)) }
+         steps.append(
+             MetalGraphStep(
+                 kernel: .fixed(kernel),
+@@ -160,7 +161,7 @@ extension MetalGraphBuilder {
+                 payloadIndex: 3,
+                 threadgroups: MTLSize(
+                     width: columns.dividedRoundingUp(by: kernel.rowsPerThreadgroup),
+-                    height: scheme == .q8_0 ? 2 : 1, depth: 1),
++                    height: grouped ? 2 : 1, depth: 1),
+                 writes: [.buffer(destination)]))
+     }
+ 
+diff --git a/basalt/Sources/BasaltMetal/MetalKernel+Normalising.swift b/basalt/Sources/BasaltMetal/MetalKernel+Normalising.swift
+index 1f18265..20f3e4d 100644
+--- a/basalt/Sources/BasaltMetal/MetalKernel+Normalising.swift
++++ b/basalt/Sources/BasaltMetal/MetalKernel+Normalising.swift
+@@ -15,6 +15,7 @@ extension MetalKernel {
+     var normalising: MetalKernel? {
+         switch self {
+             case .gemvQ4_0: .gemvQ4_0Normalising
++            case .gemvQ4_0Block: .gemvQ4_0BlockNormalising
+             case .gemvQ4_1: .gemvQ4_1Normalising
+             case .gemvQ5_0: .gemvQ5_0Normalising
+             case .gemvQ5_1: .gemvQ5_1Normalising
+@@ -40,7 +41,7 @@ extension MetalKernel {
+     /// `rows`: the projection's output rows. Every threadgroup of a normalising GEMV recomputes the normalisation it folds, so the cost of the fold grows with how many there are.
+     func normalisingFoldPays(rows: Int) -> Bool {
+         switch self {
+-            case .gemvQ4_0, .gemvQ4_1, .gemvQ5_0, .gemvQ5_1, .gemvQ4_K,
++            case .gemvQ4_0, .gemvQ4_0Block, .gemvQ4_1, .gemvQ5_0, .gemvQ5_1, .gemvQ4_K,
+                 .gemvQ5_K, .gemvQ5_KBlock, .gemvMLX4, .gemvMLX4OneRow:
+                 false
+             // The refusal was priced against the per-unit kernel; the super-block
+diff --git a/basalt/Sources/BasaltMetal/MetalKernel.swift b/basalt/Sources/BasaltMetal/MetalKernel.swift
+index f2a80ef..e8424a9 100644
+--- a/basalt/Sources/BasaltMetal/MetalKernel.swift
++++ b/basalt/Sources/BasaltMetal/MetalKernel.swift
+@@ -45,6 +45,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
+     case gemmFloat32NarrowGated = "gemm_f32_narrow_gated"
+ 
+     case gemvQ4_0 = "gemv_q4_0"
++    case gemvQ4_0Block = "gemv_q4_0_blk"
+     case gemvQ4_1 = "gemv_q4_1"
+     case gemvQ5_0 = "gemv_q5_0"
+     case gemvQ5_1 = "gemv_q5_1"
+@@ -66,7 +67,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
+ 
+     case gemvMLX4OneRow = "gemv_mlx4_r1"
+ 
+-    case gemv2Q4_0 = "gemv2_q4_0"
++    case gemv2Q4_0 = "gemv2_q4_0_blk"
+     case gemv2Q8_0 = "gemv2_q8_0_blk"
+     case gemv2Q4_K = "gemv2_q4_K"
+     case gemv2Q5_K = "gemv2_q5_K"
+@@ -75,6 +76,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
+     case gemv2Q6_KBlock = "gemv2_q6_K_blk"
+ 
+     case gemvQ4_0Normalising = "gemv_q4_0_norm"
++    case gemvQ4_0BlockNormalising = "gemv_q4_0_blk_norm"
+     case gemvQ4_1Normalising = "gemv_q4_1_norm"
+     case gemvQ5_0Normalising = "gemv_q5_0_norm"
+     case gemvQ5_1Normalising = "gemv_q5_1_norm"
+@@ -209,7 +211,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
+         switch self {
+             case .gemvMLX4, .gemvMLX4Normalising: 4
+             case .gemvQ4_KBlock, .gemvQ4_KBlockNormalising, .gemvQ5_KBlock, .gemvQ5_KBlockNormalising,
+-                .gemvQ8_0Block, .gemvQ8_0BlockNormalising, .gemv2Q8_0:
++                .gemvQ8_0Block, .gemvQ8_0BlockNormalising, .gemv2Q8_0,
++                .gemvQ4_0Block, .gemvQ4_0BlockNormalising, .gemv2Q4_0:
+                 2
+             default: 1
+         }
+@@ -233,6 +236,12 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
+     /// checkpoint, which a speculative verify pass returns to when its second token is rejected. Off by default.
+     @TaskLocal static var savesStateAfterFirstToken = false
+ 
++    /// Whether the two-position kernel for `scheme` runs the one-position block body in independent position groups (height two,
++    /// the weights read twice), so that each position's total is exactly a decode step's.
++    static func twoPositionRunsPositionGroups(for scheme: QuantisationScheme) -> Bool {
++        scheme == .q8_0 || scheme == .q4_0
++    }
++
+     /// The two-position GEMV for `scheme`, or `nil` for a packing that has none.
+     static func twoPositionGEMV(for scheme: QuantisationScheme) -> MetalKernel? {
+         switch scheme {
+diff --git a/basalt/Sources/BasaltMetal/MetalPacking.swift b/basalt/Sources/BasaltMetal/MetalPacking.swift
+index d33232d..f14b491 100644
+--- a/basalt/Sources/BasaltMetal/MetalPacking.swift
++++ b/basalt/Sources/BasaltMetal/MetalPacking.swift
+@@ -21,9 +21,11 @@ struct MetalPacking: Sendable {
+     /// weightsPerUnit is always the weights four packed bytes decode to — sized at four bytes so lane l reads contiguously after lane l-1 (one 128-byte run instead of 32 scattered reads).
+     static func of(_ scheme: QuantisationScheme) -> MetalPacking? {
+         switch scheme {
++            // A 32-weight block is 16 nibble bytes read by two lanes; see `gemv_q4_0_blk`. The dequantise and gather paths keep
++            // the per-unit decoder.
+             case .q4_0:
+                 MetalPacking(
+-                    gemv: .gemvQ4_0, dequantise: .dequantiseQ4_0,
++                    gemv: .gemvQ4_0Block, dequantise: .dequantiseQ4_0,
+                     dequantiseHalf: .dequantiseHalfQ4_0, gather: .gatherQ4_0, weightsPerUnit: 8,
+                     hasSiblingPlanes: false)
+             case .q4_1:
+diff --git a/basalt/Sources/BasaltMetal/Quantised.metal b/basalt/Sources/BasaltMetal/Quantised.metal
+index b81e6da..c4e2d9e 100644
+--- a/basalt/Sources/BasaltMetal/Quantised.metal
++++ b/basalt/Sources/BasaltMetal/Quantised.metal
+@@ -166,7 +166,6 @@ struct DequantiseParams {
+         }                                                                           \
+     }
+ 
+-GEMV2_KERNEL(gemv2_q4_0, decodeQ4_0)
+ GEMV2_KERNEL(gemv2_q8_0, decodeQ8_0)
+ GEMV2_KERNEL(gemv2_q4_K, decodeQ4_K)
+ GEMV2_KERNEL(gemv2_q5_K, decodeQ5_K)
+@@ -405,6 +404,117 @@ kernel void gemv_q8_0_blk_norm(
+ 
+ #undef LOAD_ACTIVATION
+ 
++/// `q4_0` in the super-block form `q8_0` and `q4_K` take. A block is `{ half d; uint8 qs[16] }`: weight `j` of the first half is
++/// the low nibble of byte `j` and weight `16 + j` its high nibble, both minus eight. `LANES` lanes cover a block, each a run of
++/// `16 / LANES` consecutive bytes (two lanes, eight bytes each: raced cold at the 0.8B's shapes against four lanes, which was
++/// within a few percent of it, and one lane, which lost; diary 2026-10-23-16): that run's low nibbles meet the activations at its own offset, its high nibbles those sixteen
++/// further on, and `d` is read once for the whole run where the per-unit decoder read it once for eight weights.
++///
++/// Decode signed integer nibbles before multiplication: subtracting `8 * sum(y)` after an unsigned dot introduced rounding
++/// residues even when every nonzero coefficient met an exact-zero input. Two rows share one set of activation registers,
++/// the second clamped to the last real row where the matrix
++/// ends and its store dropped. Byte-granular loads (`packed_uchar4`): a block is 18 bytes, so no block keeps an alignment above
++/// two, and `weightOffset` is whatever survives page rounding. Not bit-identical to the per-unit kernel (the order differs).
++#define GEMV_Q4_0_BLOCK_BODY(LANES)                                                 \
++    constexpr ushort bytesPerLane = 16 / (LANES);                                   \
++    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 2;               \
++    if (base >= p.rowCount) { return; }                                             \
++    const uint spare = p.rowCount - 1 - base;                                       \
++    const ushort it = lane % (LANES), stream = lane / (LANES);                      \
++    const uint blocks = p.unitsPerRow / 4;                                          \
++    device const uchar *rows[2];                                                    \
++    for (short r = 0; r < 2; ++r) {                                                 \
++        rows[r] = weightBytes + p.weightOffset                                      \
++            + (ulong)(base + min((uint)r, spare)) * p.rowStride;                    \
++    }                                                                               \
++    float sumf[2] = {0.0f, 0.0f};                                                   \
++    for (uint ib = stream; ib < blocks; ib += 32 / (LANES)) {                       \
++        const uint at = ib * 32 + bytesPerLane * it;                                \
++        float4 yl[bytesPerLane / 4], yh[bytesPerLane / 4];                          \
++        for (short k = 0; k < bytesPerLane / 4; ++k) {                              \
++            yl[k] = ACTIVATION4(at + 4 * k);                                        \
++            yh[k] = ACTIVATION4(at + 16 + 4 * k);                                   \
++        }                                                                           \
++        for (short r = 0; r < 2; ++r) {                                             \
++            device const uchar *b = rows[r] + (ulong)ib * 18;                       \
++            const float d = loadHalf(b);                                            \
++            float4 sum = 0.0f;                                                      \
++            for (short k = 0; k < bytesPerLane / 4; ++k) {                          \
++                const uchar4 q = load4(b + 2 + bytesPerLane * it + 4 * k);          \
++                sum = fma(float4(int4(q & 0x0F) - 8), yl[k], sum);                  \
++                sum = fma(float4(int4(q >> 4) - 8), yh[k], sum);                    \
++            }                                                                       \
++            sumf[r] += d * dot(sum, 1.0f);                                          \
++        }                                                                           \
++    }                                                                               \
++    for (short r = 0; r < 2; ++r) {                                                 \
++        const float total = simd_sum(sumf[r]);                                      \
++        const uint row = base + (uint)r;                                            \
++        if (lane == 0 && row < p.rowCount) {                                        \
++            y[row] = add_residual(total, residual, row, p.hasResidual);             \
++        }                                                                           \
++    }
++
++#define ACTIVATION4(at) (*(device const float4 *)(x + (at)))
++
++kernel void gemv_q4_0_blk(
++    device const uchar *weightBytes [[buffer(0)]],
++    device const float *x [[buffer(1)]],
++    device float *y [[buffer(2)]],
++    constant GEMVParams &p [[buffer(3)]],
++    device const float *residual [[buffer(6)]],
++    uint group [[threadgroup_position_in_grid]],
++    uint simdgroup [[simdgroup_index_in_threadgroup]],
++    uint lane [[thread_index_in_simdgroup]]) {
++    GEMV_Q4_0_BLOCK_BODY(2)
++}
++
++/// Two positions use independent threadgroups running the same body as the one-position kernel, so each position's total is
++/// exactly a decode step's. This reads the weights twice: the optional verify path keeps the decoder's accumulation instead of
++/// reassociating it (`gemv2_q8_0_blk` does the same).
++kernel void gemv2_q4_0_blk(
++    device const uchar *weightBytes [[buffer(0)]],
++    device const float *activations [[buffer(1)]],
++    device float *destination [[buffer(2)]],
++    constant GEMVParams &p [[buffer(3)]],
++    device const float *residual [[buffer(6)]],
++    uint2 tile [[threadgroup_position_in_grid]],
++    uint simdgroup [[simdgroup_index_in_threadgroup]],
++    uint lane [[thread_index_in_simdgroup]]) {
++    if (tile.y >= 2) { return; }
++    const uint group = tile.x;
++    device const float *x = activations + (ulong)tile.y * p.columns;
++    device float *y = destination + (ulong)tile.y * p.rowCount;
++    GEMV_Q4_0_BLOCK_BODY(2)
++}
++
++#undef ACTIVATION4
++
++/// The normalising twin: every threadgroup reduces the activation's sum of squares first, then reads each activation through
++/// the scale and gain. Never dispatched while `normalisingFoldPays` is false for `q4_0`, but the plain-to-twin relation is total.
++#define ACTIVATION4(at)                                                             \
++    rms_apply4(*(device const float4 *)(x + (at)), scale, rms_gain4(gain, (at), p.hasGain))
++
++kernel void gemv_q4_0_blk_norm(
++    device const uchar *weightBytes [[buffer(0)]],
++    device const float *x [[buffer(1)]],
++    device float *y [[buffer(2)]],
++    constant GEMVParams &p [[buffer(3)]],
++    device const float *residual [[buffer(6)]],
++    device const float *gain [[buffer(7)]],
++    uint group [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]],
++    uint simdgroup [[simdgroup_index_in_threadgroup]],
++    uint lane [[thread_index_in_simdgroup]]) {
++    threadgroup float partial[RMS_SIMDGROUPS];
++    const float scale = rms_scale(
++        rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),
++        p.columns, p.epsilon);
++    GEMV_Q4_0_BLOCK_BODY(2)
++}
++
++#undef ACTIVATION4
++
+ GEMV_NORM_KERNEL(gemv_q4_0_norm, decodeQ4_0)
+ GEMV_NORM_KERNEL(gemv_q4_1_norm, decodeQ4_1)
+ GEMV_NORM_KERNEL(gemv_q5_0_norm, decodeQ5_0)
+diff --git a/basalt/Tests/BasaltMetalTests/MetalKernelOccupancyTests.swift b/basalt/Tests/BasaltMetalTests/MetalKernelOccupancyTests.swift
+index 09bafcd..ed4d90a 100644
+--- a/basalt/Tests/BasaltMetalTests/MetalKernelOccupancyTests.swift
++++ b/basalt/Tests/BasaltMetalTests/MetalKernelOccupancyTests.swift
+@@ -31,7 +31,10 @@ struct MetalKernelOccupancyTests {
+             .gemvQ5_KBlock: 640,
+             .gemvQ4_KBlockNormalising: 512,
+             .gemvQ5_KBlockNormalising: 576,
+-            .gemvQ6_KBlockNormalising: 832
++            .gemvQ6_KBlockNormalising: 832,
++            // The `q4_0` twin carries the rms reduction's registers beside the block body's two activation arrays. It is never
++            // dispatched (`normalisingFoldPays` is false for `q4_0`); the plain kernel it pairs with holds 1024.
++            .gemvQ4_0BlockNormalising: 832
+         ]
+         var below: [MetalKernel: Int] = [:]
+         for kernel in MetalKernel.allCases where kernel.rawValue.hasPrefix("gemv_") {
+diff --git a/basalt/Tests/BasaltMetalTests/MetalNormalisedGEMVTests.swift b/basalt/Tests/BasaltMetalTests/MetalNormalisedGEMVTests.swift
+index c8654da..3833bb9 100644
+--- a/basalt/Tests/BasaltMetalTests/MetalNormalisedGEMVTests.swift
++++ b/basalt/Tests/BasaltMetalTests/MetalNormalisedGEMVTests.swift
+@@ -347,13 +347,13 @@ struct MetalNormalisedGEMVTests {
+                 "\(kernel.rawValue) binds a gain it does not declare")
+             paired += 1
+         }
+-        // Nineteen: fifteen, plus the four super-block forms a `q4_K`, a
++        // Twenty: fifteen, plus the five super-block forms a `q4_0`, a `q4_K`, a
+         // `q5_K`, a `q6_K` and a `q8_0` projection now dispatch. All are plain GEMVs like any other
+         // and carry twins like any other — `q4_K`'s and `q5_K`'s twins are never
+         // dispatched, since `normalisingFoldPays` is false for them, while `q6_K`'s is (below 32768 rows). A
+         // kernel added without a twin is the omission this count exists to
+         // catch, and it has caught exactly that four times now.
+-        #expect(paired == 19, "\(paired) plain GEMVs were reached, not nineteen")
++        #expect(paired == 20, "\(paired) plain GEMVs were reached, not twenty")
+         // A twin is never itself somebody's plain form, so the relation has no
+         // cycle and `normalisesItsActivation` and `normalising` cannot both hold.
+         for kernel in MetalKernel.allCases where kernel.normalisesItsActivation {

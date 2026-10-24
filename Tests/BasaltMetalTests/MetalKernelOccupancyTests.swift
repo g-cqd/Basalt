@@ -31,10 +31,7 @@ struct MetalKernelOccupancyTests {
             .gemvQ5_KBlock: 640,
             .gemvQ4_KBlockNormalising: 512,
             .gemvQ5_KBlockNormalising: 576,
-            .gemvQ6_KBlockNormalising: 832,
-            // The `q4_0` twin carries the rms reduction's registers beside the block body's two activation arrays. It is never
-            // dispatched (`normalisingFoldPays` is false for `q4_0`); the plain kernel it pairs with holds 1024.
-            .gemvQ4_0BlockNormalising: 832
+            .gemvQ6_KBlockNormalising: 832
         ]
         var below: [MetalKernel: Int] = [:]
         for kernel in MetalKernel.allCases where kernel.rawValue.hasPrefix("gemv_") {

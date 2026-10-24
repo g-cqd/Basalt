@@ -1,0 +1,15 @@
+{
+  "apple8" : true,
+  "apple9" : false,
+  "apple10" : false,
+  "device" : "Apple M2 Pro",
+  "metal3" : true,
+  "metal4" : true,
+  "metal4_allocator_created" : true,
+  "metal4_queue_created" : true,
+  "os" : "Version 27.2 (Build 26B5112a)",
+  "physical_memory_bytes" : 17179869184,
+  "residency_set_created" : true,
+  "scope" : "feature\/creation probes only; no execution correctness or performance claim",
+  "tensor_created" : true
+}

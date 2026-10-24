@@ -15,7 +15,6 @@ extension MetalKernel {
     var normalising: MetalKernel? {
         switch self {
             case .gemvQ4_0: .gemvQ4_0Normalising
-            case .gemvQ4_0Block: .gemvQ4_0BlockNormalising
             case .gemvQ4_1: .gemvQ4_1Normalising
             case .gemvQ5_0: .gemvQ5_0Normalising
             case .gemvQ5_1: .gemvQ5_1Normalising
@@ -41,7 +40,7 @@ extension MetalKernel {
     /// `rows`: the projection's output rows. Every threadgroup of a normalising GEMV recomputes the normalisation it folds, so the cost of the fold grows with how many there are.
     func normalisingFoldPays(rows: Int) -> Bool {
         switch self {
-            case .gemvQ4_0, .gemvQ4_0Block, .gemvQ4_1, .gemvQ5_0, .gemvQ5_1, .gemvQ4_K,
+            case .gemvQ4_0, .gemvQ4_1, .gemvQ5_0, .gemvQ5_1, .gemvQ4_K,
                 .gemvQ5_K, .gemvQ5_KBlock, .gemvMLX4, .gemvMLX4OneRow:
                 false
             // The refusal was priced against the per-unit kernel; the super-block

@@ -70,24 +70,26 @@ struct MetalTwoPositionGEMVTests {
         return (try #require(outputs[output.name]).toFloat32Array().map(\.bitPattern), kernels)
     }
 
-    @Test(arguments: [1, 17, 71])
-    func `both q8_0 position groups preserve exact output on a partial row pair`(rows: Int) async throws {
+    @Test(arguments: [1, 17, 71], [QuantisationScheme.q8_0, .q4_0])
+    func `both positions preserve exact output on partial rows`(
+        rows: Int, scheme: QuantisationScheme
+    ) async throws {
         guard let backend = MetalFixtures.backend() else { return }
         let inner = 96
         let input = GraphFixtures.values(count: 2 * inner, seed: 43, scale: 2)
         let pair = try await run(
-            graph(.q8_0, tokens: 2, inner: inner, columns: rows), input: input, tokens: 2, backend: backend)
+            graph(scheme, tokens: 2, inner: inner, columns: rows), input: input, tokens: 2, backend: backend)
         var expected: [UInt32] = []
         for position in 0 ..< 2 {
             let row = Array(input[(position * inner) ..< ((position + 1) * inner)])
             expected += try await run(
-                graph(.q8_0, tokens: 1, inner: inner, columns: rows), input: row, tokens: 1, backend: backend
+                graph(scheme, tokens: 1, inner: inner, columns: rows), input: row, tokens: 1, backend: backend
             )
             .bits
         }
         #expect(pair.bits.count == 2 * rows)
         #expect(pair.bits == expected)
-        #expect(pair.kernels.contains("gemv2_q8_0_blk"))
+        #expect(pair.kernels.contains(scheme == .q8_0 ? "gemv2_q8_0_blk" : "gemv2_q4_0"))
     }
 
     @Test(arguments: schemes)
