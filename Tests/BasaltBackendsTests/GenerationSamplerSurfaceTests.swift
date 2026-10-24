@@ -62,6 +62,25 @@ struct GenerationSamplerSurfaceTests {
         #expect(only == [9, 9, 9])
     }
 
+    /// Found in review: a banned token that is also in the prompt, under a repetition penalty below one (which the documentation
+    /// permits), was revived by the penalty's own arithmetic (`-infinity * -1` is `+infinity`) and then chosen.
+    @Test func `a banned prompt token stays banned under a negative repetition penalty`() async throws {
+        let options = GenerationOptions(
+            maximumTokens: 8, penalties: RepetitionPenalties(repetition: -1, window: 64),
+            logitBias: LogitBias([17: -.infinity]))
+        let tokens = try await generate(options)
+        #expect(tokens.count == 8)
+        #expect(!tokens.contains(17))
+        // A token the model itself chooses first, banned the same way.
+        let free = try await generate(
+            GenerationOptions(maximumTokens: 8, penalties: RepetitionPenalties(repetition: -1)))
+        let banned = try await generate(
+            GenerationOptions(
+                maximumTokens: 8, penalties: RepetitionPenalties(repetition: -1),
+                logitBias: LogitBias([free[0]: -.infinity])))
+        #expect(!banned.contains(free[0]))
+    }
+
     @Test func `inactive options change nothing`() async throws {
         let plain = try await generate(GenerationOptions(maximumTokens: 6))
         let inert = try await generate(

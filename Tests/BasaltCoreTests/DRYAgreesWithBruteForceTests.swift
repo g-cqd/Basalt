@@ -6,6 +6,11 @@ import Testing
 /// `DRYPenalty.apply` finds every repeat length with one Z-algorithm pass over the reversed context, clamped to the breaker limit.
 /// This compares it with the definition: the repeat length at a position is the longest common suffix of the context up to that
 /// position and of the whole context. A Z pass with a clamp is easy to get subtly wrong, and none of the wrong versions looks wrong.
+///
+/// The reference records a candidate even when its repeat is zero long (`?? -1`, not `?? 0`), because llama.cpp does: at an allowed
+/// length of zero it penalises every token that follows another by `multiplier`. The first version of this reference, and the
+/// implementation, both discarded those, so they agreed with each other and not with llama.cpp. This is a definition-based check; the
+/// independent oracle is `DRYLlamaOracleTests`.
 @Suite("DRY's linear pass agrees with the brute-force definition")
 struct DRYAgreesWithBruteForceTests {
     private struct Random {
@@ -30,7 +35,7 @@ struct DRYAgreesWithBruteForceTests {
             var length = 0
             while length <= position, context[position - length] == context[count - 1 - length] { length += 1 }
             length = min(length, limit)
-            if length >= penalty.allowedLength, (longest[context[position + 1]] ?? 0) < length {
+            if length >= penalty.allowedLength, (longest[context[position + 1]] ?? -1) < length {
                 longest[context[position + 1]] = length
             }
         }

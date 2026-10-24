@@ -225,7 +225,7 @@ struct SamplerSurfaceTests {
         let history = (0 ..< 20 + seed % 40).map { _ in Int(generator.next() % UInt64(alphabet)) }
         let breakers: [[[Int]]] = [[], [[0]], [[1, 0]], [[0], [2, 1]]]
         let penalty = DRYPenalty(
-            multiplier: 0.5 + Float(seed % 3), base: 1.5 + Float(seed % 2) * 0.25, allowedLength: 1 + seed % 3,
+            multiplier: 0.5 + Float(seed % 3), base: 1.5 + Float(seed % 2) * 0.25, allowedLength: seed % 4,
             window: seed % 5 == 0 ? 12 : nil, sequenceBreakers: breakers[seed % breakers.count])
         var logits = [Float](repeating: 0, count: alphabet + 1)
         penalty.apply(to: &logits, history: history)
@@ -233,5 +233,112 @@ struct SamplerSurfaceTests {
         for token in logits.indices {
             #expect(abs(logits[token] - expected[token]) < 1e-4, "token \(token), seed \(seed)")
         }
+    }
+
+    // MARK: - Invalid configuration, which the public mutable properties can hold
+
+    @Test(arguments: [Int.min, -1_000_000, -1])
+    func `a negative allowed length is read as zero, at construction and after mutation`(length: Int) {
+        let history = [1, 1, 1]
+        var zero = [Float](repeating: 0, count: 2)
+        DRYPenalty(multiplier: 1, base: 2, allowedLength: 0).apply(to: &zero, history: history)
+        var built = [Float](repeating: 0, count: 2)
+        DRYPenalty(multiplier: 1, base: 2, allowedLength: length).apply(to: &built, history: history)
+        #expect(built == zero)
+        var penalty = DRYPenalty(multiplier: 1, base: 2, allowedLength: 2)
+        penalty.allowedLength = length
+        var mutated = [Float](repeating: 0, count: 2)
+        penalty.apply(to: &mutated, history: history)
+        #expect(mutated == zero)
+        #expect(zero[1] < 0)
+    }
+
+    @Test func `an allowed length past the history, or the largest Int, penalises nothing and does not overflow`() {
+        for length in [10, Int.max] {
+            var row = [Float](repeating: 0, count: 2)
+            DRYPenalty(multiplier: 1, allowedLength: length).apply(to: &row, history: [1, 1, 1])
+            #expect(row == [0, 0])
+        }
+    }
+
+    @Test func `a multiplier or base that is not a finite number leaves the row alone`() {
+        for penalty in [
+            DRYPenalty(multiplier: .nan), DRYPenalty(multiplier: .infinity), DRYPenalty(multiplier: -.infinity),
+            DRYPenalty(multiplier: 1, base: .nan), DRYPenalty(multiplier: 1, base: .infinity)
+        ] {
+            #expect(!penalty.isActive)
+            var row: [Float] = [0, 0, 0]
+            penalty.apply(to: &row, history: [1, 1, 1, 1])
+            #expect(row == [0, 0, 0])
+        }
+    }
+
+    /// With nothing free, a token that follows another in the history is penalised even though no repeat precedes it, as llama.cpp
+    /// does (checked against its own code in `DRYLlamaOracleTests`): history 0 1 2 gives tokens 1 and 2 `multiplier * base^0`.
+    @Test func `at an allowed length of zero every token that follows another is penalised by the multiplier`() {
+        var row = [Float](repeating: 0, count: 3)
+        DRYPenalty(multiplier: 1, base: 2, allowedLength: 0).apply(to: &row, history: [0, 1, 2])
+        #expect(row == [0, -1, -1])
+    }
+
+    // MARK: - A ban is a mask, not arithmetic on infinity
+
+    /// Found in review: logits [0, 0], a ban on token 0, then a repetition penalty of -1 over a history containing token 0 gave
+    /// [+infinity, 0]: `-infinity * -1` is `+infinity`, so greedy choice picked the banned token. The documentation permits a
+    /// repetition penalty below one, so a ban cannot rely on infinities surviving the arithmetic that follows it.
+    @Test func `a ban survives a negative repetition penalty applied after it`() {
+        var logits: [Float] = [0, 0]
+        let bias = LogitBias([0: -.infinity])
+        bias.apply(to: &logits)
+        RepetitionPenalties(repetition: -1).apply(to: &logits, history: [0])
+        #expect(logits[0] == .infinity, "the premise: the penalty alone revives the token")
+        bias.enforceBans(on: &logits)
+        #expect(logits[0] == -.infinity)
+        #expect(SamplingPolicy.argmax(logits) == 1)
+    }
+
+    @Test func `a ban is not undone, or turned into NaN, by a logit that is already infinite`() {
+        var logits: [Float] = [.infinity, 0, .nan]
+        let bias = LogitBias([0: -.infinity, 2: -.infinity])
+        bias.apply(to: &logits)
+        #expect(logits == [-.infinity, 0, -.infinity])
+        // +infinity plus -infinity is NaN; assigning the ban is what keeps it a ban.
+        #expect(!logits.contains { $0.isNaN })
+    }
+
+    @Test func `a finite bias is added and a bias that is not a number is ignored`() {
+        var logits: [Float] = [1, 2, 3]
+        LogitBias([0: 0.5, 1: .nan, 2: .infinity]).apply(to: &logits)
+        #expect(logits[0] == 1.5)
+        #expect(logits[1] == 2)
+        #expect(logits[2] == .infinity)
+    }
+
+    @Test func `no ban means no bans to enforce, and the row is left alone`() {
+        var logits: [Float] = [.infinity, 1]
+        let bias = LogitBias([1: 4])
+        #expect(!bias.hasBans)
+        bias.enforceBans(on: &logits)
+        #expect(logits == [.infinity, 1])
+        #expect(LogitBias([3: -.infinity]).hasBans)
+    }
+
+    /// With a ban or a mask in play, a NaN is not a token to choose: the argmax of a row with no maximum is token 0, which may be
+    /// exactly the banned one. Without either, the row is the model's own and keeps its documented NaN behaviour.
+    private static let choiceCases: [(row: [Float], strict: Bool, leaves: Bool)] = {
+        let nan = Float.nan
+        let off = -Float.infinity
+        return [
+            ([nan, nan], true, false), ([nan, off], true, false), ([nan, 1], true, true),
+            ([off, off], true, false), ([off, 2], true, true),
+            ([nan, nan], false, true), ([off, off], false, false), ([off, nan], false, true)
+        ]
+    }()
+
+    @Test(arguments: choiceCases)
+    func `a row leaves a choice only if something other than a ban or, under a ban, a NaN remains`(
+        row: [Float], strict: Bool, leaves: Bool
+    ) {
+        #expect(LogitBias.leavesAChoice(in: row, strict: strict) == leaves)
     }
 }

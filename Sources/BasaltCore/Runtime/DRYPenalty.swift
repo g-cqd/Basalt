@@ -18,7 +18,10 @@ public struct DRYPenalty: Sendable, Hashable {
     /// Growth per extra repeated token; below `1` is off.
     public var base: Float
 
-    /// The longest repeat that is free.
+    /// The longest repeat that is free. Below zero is read as zero, whenever it is set (a repeat cannot be shorter than nothing, and
+    /// llama.cpp's own `int` arithmetic on a negative value is undefined at the extreme): this property is public and mutable, so the
+    /// clamp is applied each time the penalty is, not once at construction. At zero every token that already follows another in the
+    /// history is penalised by `multiplier`, as in llama.cpp.
     public var allowedLength: Int
 
     /// How many of the most recent tokens to look at; `nil` is all of them, zero or less is off.
@@ -39,8 +42,10 @@ public struct DRYPenalty: Sendable, Hashable {
 
     public static let none = DRYPenalty(multiplier: 0)
 
+    /// Off for a zero multiplier, a base below one, a window of zero or less, and for a multiplier or base that is not a finite number
+    /// (a NaN would turn every logit into NaN, an infinity into a ban the bias mask is meant to own).
     public var isActive: Bool {
-        multiplier != 0 && base >= 1 && (window ?? 1) > 0
+        multiplier != 0 && multiplier.isFinite && base >= 1 && base.isFinite && (window ?? 1) > 0
     }
 
     /// The tail of a breaker, past its head token, is limited to this many tokens.
@@ -51,9 +56,12 @@ public struct DRYPenalty: Sendable, Hashable {
 
     /// Subtracts the penalties from `logits`. Tokens outside the row are ignored.
     ///
-    /// - Complexity: O(*window* + *breakers*), the repeat lengths coming from one linear Z-algorithm pass over the reversed context.
+    /// - Complexity: the repeat lengths come from one linear Z-algorithm pass, O(*window*). Finding where a breaker limits them is not
+    ///   linear: for each position it compares every breaker that starts with that token, each tail up to 20 tokens, so the worst case
+    ///   (breakers that all share the tokens the context is made of) is O(*window* · *breakers* · 20); with no breakers it is O(*window*).
     public func apply(to logits: inout [Float], history: some BidirectionalCollection<Int>) {
         guard isActive, !logits.isEmpty else { return }
+        let allowedLength = Swift.max(self.allowedLength, 0)
         let context = Array(history.suffix(window ?? history.count))
         let count = context.count
         guard count > allowedLength else { return }
@@ -94,9 +102,11 @@ public struct DRYPenalty: Sendable, Hashable {
 
         // The token after a repeated suffix is the one that would extend it; keep the longest repeat per token.
         var longest: [Int: Int] = [:]
+        // A repeat of length zero counts when the free length is zero: llama.cpp records the token with no repeat and penalises it by
+        // `multiplier`, so "no entry yet" and "an entry of zero" must stay different here.
         for position in 0 ..< count - 1 where repeats[position] >= allowedLength {
             let next = context[position + 1]
-            if (longest[next] ?? 0) < repeats[position] { longest[next] = repeats[position] }
+            if (longest[next] ?? -1) < repeats[position] { longest[next] = repeats[position] }
         }
 
         var ceiling = 0

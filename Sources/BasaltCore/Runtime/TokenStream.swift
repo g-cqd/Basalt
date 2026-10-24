@@ -146,13 +146,15 @@ public struct TokenStream: AsyncSequence, Sendable {
             if covered == 0 { try cache.requireEmptyForGeneration() }
         }
 
-        /// Everything done to a row of logits before the policy sees it, in order: the bias, the repetition penalties, DRY, and last the constraint's mask, so that nothing after it can lift a forbidden token back above negative infinity. Throws `noTokenAllowed` if that leaves nothing to choose: a policy always returns something, and with every logit banned that is token 0, which a ban or a mask has just removed. The check ends at the first logit that is not banned, so on a normal row it reads one value.
+        /// Everything done to a row of logits before the policy sees it, in order: the bias, the repetition penalties, DRY, then the bias's bans once more (a penalty below one revives a banned logit, so a ban is a mask applied last, not arithmetic on infinity), and last the constraint's mask, so that nothing after it can lift a forbidden token back above negative infinity. Throws `noTokenAllowed` if that leaves nothing to choose: a policy always returns something, and with every logit banned that is token 0, which a ban or a mask has just removed.
         private func adjust(_ logits: inout [Float]) throws(EngineError) {
             options.logitBias.apply(to: &logits)
             options.penalties.apply(to: &logits, history: tokens)
             options.dry.apply(to: &logits, history: tokens)
+            options.logitBias.enforceBans(on: &logits)
             if let constraint { try constraint.mask(&logits) }
-            guard logits.contains(where: { $0 != -.infinity }) else { throw EngineError.noTokenAllowed }
+            let strict = options.logitBias.hasBans || constraint != nil
+            guard LogitBias.leavesAChoice(in: logits, strict: strict) else { throw EngineError.noTokenAllowed }
         }
 
         /// `emitted` counts only the model's own tokens, not the prompt's, so a prompt that happens to end with a stop sequence doesn't stop the generation before it starts.
