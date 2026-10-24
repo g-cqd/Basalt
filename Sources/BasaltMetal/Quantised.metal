@@ -167,7 +167,6 @@ struct DequantiseParams {
     }
 
 GEMV2_KERNEL(gemv2_q4_0, decodeQ4_0)
-GEMV2_KERNEL(gemv2_q8_0, decodeQ8_0)
 GEMV2_KERNEL(gemv2_q4_K, decodeQ4_K)
 GEMV2_KERNEL(gemv2_q5_K, decodeQ5_K)
 GEMV2_KERNEL(gemv2_q6_K, decodeQ6_K)
