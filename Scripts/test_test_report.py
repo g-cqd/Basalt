@@ -41,6 +41,37 @@ class TestReportTests(unittest.TestCase):
                 self.assertEqual(result.returncode, status, result.stdout + result.stderr)
                 self.assertIn("Tests.Suite/example()", result.stdout)
 
+    def test_complete_check_refuses_missing_run_end_and_names_unfinished_tests(self):
+        result = self.report([
+            {"kind": "runStarted"},
+            {"kind": "testStarted", "testID": "Tests.Suite/unfinished()"},
+        ], "--require-complete")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("unfinished()", result.stdout)
+
+    def test_complete_check_refuses_empty_stream_and_unknown_issues(self):
+        for events in [[], [
+            {"kind": "runStarted"},
+            {"kind": "issueRecorded", "testID": "Tests.Suite/broken()", "issue": {"isKnown": False}},
+            {"kind": "runEnded"},
+        ]]:
+            with self.subTest(events=events):
+                result = self.report(events, "--require-complete")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_complete_check_keeps_known_issues_and_fixture_cancellations_visible(self):
+        result = self.report([
+            {"kind": "runStarted"},
+            {"kind": "testStarted", "testID": "Tests.Suite/fixture()"},
+            {"kind": "testCancelled", "testID": "Tests.Suite/fixture()"},
+            {"kind": "testEnded", "testID": "Tests.Suite/fixture()"},
+            {"kind": "issueRecorded", "issue": {"isKnown": True}},
+            {"kind": "runEnded"},
+        ], "--require-complete")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("known issues 1", result.stdout)
+        self.assertIn("cancelled 1", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

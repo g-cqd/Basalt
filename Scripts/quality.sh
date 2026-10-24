@@ -57,6 +57,7 @@ Scripts/analyzers.sh || fail "static analyzer findings"
 printf '==> coverage report regression\n'
 need python3 "Install Python 3 to report test coverage exclusions."
 python3 Scripts/test_test_report.py || fail "coverage report regression"
+python3 Scripts/test_run_tests.py || fail "test launcher regression"
 python3 -m unittest discover -s Benchmarks/Comparison -p 'test_*.py' || fail "comparison protocol regression"
 
 printf '==> native workspace (rustfmt, clippy, tests)\n'
@@ -78,12 +79,8 @@ printf '==> build and test (release)\n'
 # Optimized tests with testability explicitly enabled: a debug build measures a program nobody ships.
 # A test whose checkpoint is absent is cancelled with its path, not failed, so this is green on a
 # machine that has not downloaded the fixtures and complete on one that has (Scripts/fixtures.sh).
-events=$(mktemp)
-trap 'rm -f "$events"' EXIT
-swift test -c release --enable-testable-imports \
-    --event-stream-output-path "$events" --event-stream-version 0
-# The console folds a cancelled test into "passed"; this says how many there were and which, so a green run
-# on a machine without the checkpoints is not mistaken for a run that checked them.
-python3 Scripts/test-report.py "$events"
+# Retain console/events/status on every outcome, and report exclusions even after a test failure.
+# Missing completion records are not a green run. The launcher prints its artifact directory.
+python3 Scripts/run-tests.py
 
 printf '\n[OK] clean\n'
