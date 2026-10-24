@@ -43,4 +43,7 @@ public enum EngineError: Error, Sendable, Hashable {
 
     /// A forward failed after sequence state could change. Reset before further inference.
     case cacheStateInvalid
+
+    /// Every token's logit is `-infinity` once the bias, the penalties and the constraint have been applied, so there is nothing to choose and a ban cannot hold. A sampler would otherwise answer with token 0.
+    case noTokenAllowed
 }

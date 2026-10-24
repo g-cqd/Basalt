@@ -1,5 +1,6 @@
 /// A fixed adjustment added to chosen tokens' logits before anything else sees them: `-infinity` bans a token, a positive value
 /// favours it. Applied before the repetition penalties and the policy, so a ban holds under greedy choice and every truncation.
+/// If the bans leave no token at all the generation throws ``EngineError/noTokenAllowed`` rather than answer with a banned one.
 public struct LogitBias: Sendable, Hashable {
     /// Token identifier to the amount added to its logit.
     public var biases: [Int: Float]

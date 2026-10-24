@@ -47,6 +47,21 @@ struct GenerationSamplerSurfaceTests {
         #expect(broken[3] != 7)
     }
 
+    /// Found by differential fuzzing (the basalt-formal-report): a bias that bans every token used to be answered with token 0, a
+    /// banned token, because the policies always return something. The ban must hold, so the generation refuses by name instead.
+    @Test func `a bias that bans every token is refused, not answered with a banned token`() async throws {
+        let everything = LogitBias(
+            Dictionary(uniqueKeysWithValues: (0 ..< HybridModelFixture.vocabulary).map { ($0, -Float.infinity) }))
+        await #expect(throws: EngineError.noTokenAllowed) {
+            _ = try await generate(GenerationOptions(maximumTokens: 3, logitBias: everything))
+        }
+        // One token left is not an error: it is the only choice, and it is chosen.
+        var allButOne = everything
+        allButOne.biases[9] = 0
+        let only = try await generate(GenerationOptions(maximumTokens: 3, logitBias: allButOne))
+        #expect(only == [9, 9, 9])
+    }
+
     @Test func `inactive options change nothing`() async throws {
         let plain = try await generate(GenerationOptions(maximumTokens: 6))
         let inert = try await generate(
