@@ -102,7 +102,7 @@ public struct LanguageModel: Sendable {
     ) throws(EngineError) -> MutableTensor {
         let normalised = try normalisedStates(
             tokens: tokens, positions: positions, cache: cache, scratch: scratch)
-        return try project(try normalised.view(named: "normalised"), scratch: scratch)
+        return try projectAfterForward(try normalised.view(named: "normalised"), cache: cache, scratch: scratch)
     }
 
     /// The residual stream after every block and the final normalisation. Internal (not private): this is exactly the computation a compiled prefill region replaces, so the fallback path must stay identical to it.
@@ -119,19 +119,26 @@ public struct LanguageModel: Sendable {
                 expected: [slots], actual: [cache.shape.layerCount])
         }
         try cache.requireCapacity(for: tokens.count, layerCount: slots)
+        let recurrent = cache.recurrentState
+        guard recurrent?.isIntact != false else { throw EngineError.cacheStateInvalid }
         var hidden = try embed(tokens, scratch: scratch)
-        for layer in layers {
-            let next = try layer.forward(
-                hidden: try hidden.view(named: "hidden"), positions: positions, cache: cache,
-                scratch: scratch)
+        do throws(EngineError) {
+            for layer in layers {
+                let next = try layer.forward(
+                    hidden: try hidden.view(named: "hidden"), positions: positions, cache: cache,
+                    scratch: scratch)
+                scratch?.give(hidden)
+                hidden = next
+            }
+            // Once per sequence, after every block has folded these tokens into its state.
+            recurrent?.advance(by: tokens.count)
+            let normalised = try normalise(try hidden.view(named: "hidden"), scratch: scratch)
             scratch?.give(hidden)
-            hidden = next
+            return normalised
+        } catch {
+            recurrent?.invalidateAfterFailure()
+            throw error
         }
-        // Once per sequence, after every block has folded these tokens into its state.
-        cache.recurrentState?.advance(by: tokens.count)
-        let normalised = try normalise(try hidden.view(named: "hidden"), scratch: scratch)
-        scratch?.give(hidden)
-        return normalised
     }
 
     private func embed(

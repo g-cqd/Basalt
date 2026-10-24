@@ -1,9 +1,9 @@
-import BasaltCore
 import Foundation
 import Metal
 import Synchronization
 import Testing
 
+@testable import BasaltCore
 @testable import BasaltMetal
 
 /// The device mirror of a hybrid model's recurrent state against the host store, which stays the oracle.
@@ -67,6 +67,29 @@ struct MetalRecurrentStateTests {
                         }
                 }
             }
+    }
+
+    @Test
+    func `a host failure cannot be uploaded or checkpointed into a valid device state`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let cache = try MetalKeyValueCache(shape: try shape(), on: backend)
+        let store = try #require(cache.recurrentStore)
+        fill(store, seed: 19)
+        try cache.saveCheckpoint()
+        store.invalidateAfterFailure()
+        let before = bits(store)
+        #expect(!store.isIntact)
+        #expect(throws: EngineError.cacheStateInvalid) { try cache.claimRecurrentStateForDevice() }
+        #expect(throws: EngineError.cacheStateInvalid) { try cache.requireRecurrentStateIntact() }
+        #expect(throws: EngineError.cacheStateInvalid) { try cache.saveCheckpoint() }
+        #expect(throws: EngineError.cacheStateInvalid) { try cache.restoreCheckpoint() }
+        cache.uploadRecurrentState()
+        #expect(!store.isIntact)
+        #expect(throws: EngineError.cacheStateInvalid) { try cache.claimRecurrentStateForDevice() }
+        #expect(bits(store) == before)
+        cache.reset()
+        #expect(store.isIntact)
+        try cache.claimRecurrentStateForDevice()
     }
 
     @Test

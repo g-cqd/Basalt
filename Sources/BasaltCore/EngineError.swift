@@ -40,4 +40,7 @@ public enum EngineError: Error, Sendable, Hashable {
 
     /// A new generation starts at position zero. Reset the cache before reusing it for another sequence.
     case cacheNotEmpty
+
+    /// A forward failed after sequence state could change. Reset before further inference.
+    case cacheStateInvalid
 }

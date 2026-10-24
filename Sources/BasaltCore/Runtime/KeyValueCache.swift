@@ -32,7 +32,9 @@ public protocol KeyValueCache: AnyObject, Sendable {
 extension KeyValueCache {
     /// Generation entry points start a new sequence; resident, evicted and recurrent history must all be absent.
     func requireEmptyForGeneration() throws(EngineError) {
-        guard recurrentState?.consumedTokenCount ?? 0 == 0 else {
+        let recurrent = recurrentState
+        guard recurrent?.isIntact != false else { throw EngineError.cacheStateInvalid }
+        guard recurrent?.consumedTokenCount ?? 0 == 0 else {
             throw EngineError.cacheNotEmpty
         }
         for layer in 0 ..< shape.layerCount {

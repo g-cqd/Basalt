@@ -29,6 +29,7 @@ public final class RecurrentStateStore: Sendable {
         var convolution: [MutableTensor]
         var delta: [MutableTensor]
         var consumed = 0
+        var intact = true
     }
 
     private let storage: Mutex<Storage>
@@ -51,6 +52,12 @@ public final class RecurrentStateStore: Sendable {
 
     /// Tokens folded in so far, counted once per sequence and not once per block.
     public var consumedTokenCount: Int { storage.withLock { $0.consumed } }
+
+    /// False after a host forward failed with potentially partial writes. Tensors remain readable for diagnostics;
+    /// reset is required before inference. A device cache separately tracks failures of its submissions.
+    public var isIntact: Bool { storage.withLock { $0.intact } }
+
+    func invalidateAfterFailure() { storage.withLock { $0.intact = false } }
 
     /// Records that `count` tokens went through every block; the stack calls this once per forward pass.
     public func advance(by count: Int) { storage.withLock { $0.consumed += count } }
@@ -81,6 +88,7 @@ public final class RecurrentStateStore: Sendable {
                     }
             }
             state.consumed = 0
+            state.intact = true
         }
     }
 }

@@ -120,7 +120,7 @@ extension MetalKeyValueCache {
     }
 
     /// Copies the host store onto the device unconditionally and leaves the two coherent. The one way, beside a reset,
-    /// out of a lost state: the caller states what the state is.
+    /// out of a device-lost state: the caller states what the state is. An invalid host forward still requires reset.
     public func uploadRecurrentState() {
         recurrentAuthority.withLock { authority in
             copyHostStateToDevice()
@@ -132,6 +132,7 @@ extension MetalKeyValueCache {
     /// Called before a region that rewrites the state is submitted: brings the device current, and records that from
     /// here on the host copy is the stale one.
     func claimRecurrentStateForDevice() throws(EngineError) {
+        guard recurrentStore?.isIntact != false else { throw EngineError.cacheStateInvalid }
         let lost = recurrentAuthority.withLock { authority in
             guard authority != .lost else { return true }
             if authority == .host { copyHostStateToDevice() }
@@ -147,6 +148,7 @@ extension MetalKeyValueCache {
     /// neither path continues a sequence from a state that holds a token once, partly or not at all.
     func requireRecurrentStateIntact() throws(EngineError) {
         guard recurrentStore != nil else { return }
+        guard recurrentStore?.isIntact != false else { throw EngineError.cacheStateInvalid }
         if recurrentAuthority.withLock({ $0 == .lost }) { throw Self.lostState }
     }
 

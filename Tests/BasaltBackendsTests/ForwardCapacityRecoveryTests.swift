@@ -7,6 +7,7 @@ struct ForwardCapacityRecoveryTests {
     private struct Snapshot: Equatable {
         let lengths: [Int]
         let consumed: Int?
+        let intact: Bool?
         let evicted: [Int]
         let bits: [[UInt32]]
     }
@@ -39,7 +40,7 @@ struct ForwardCapacityRecoveryTests {
         }
         return Snapshot(
             lengths: (0 ..< cache.shape.layerCount).map { cache.length(ofLayer: $0) },
-            consumed: store?.consumedTokenCount,
+            consumed: store?.consumedTokenCount, intact: store?.isIntact,
             evicted: (0 ..< cache.shape.layerCount).map { cache.evictedCount(ofLayer: $0) }, bits: bits)
     }
 

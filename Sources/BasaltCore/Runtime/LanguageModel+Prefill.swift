@@ -19,7 +19,7 @@ extension LanguageModel {
         }
         let last = try normalised.view(named: "normalised")
             .rows((tokens.count - 1) ..< tokens.count)
-        let logits = try project(last, scratch: scratch)
+        let logits = try projectAfterForward(last, cache: cache, scratch: scratch)
         return try logits.toFloat32Array()
     }
 }
