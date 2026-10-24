@@ -21,7 +21,8 @@ public enum SamplingPolicy: Sendable, Hashable {
                 return probabilities
             case .configured(let configuration):
                 var probabilities = SamplingPolicy.temperature(configuration.temperature)
-                    .distribution(from: logits)
+                    .distribution(from: configuration.maskedByStandardDeviation(logits))
+                configuration.keepTypical(&probabilities)
                 configuration.truncate(&probabilities)
                 return probabilities
             case .temperature(let temperature):

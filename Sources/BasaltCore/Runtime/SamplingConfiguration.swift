@@ -1,4 +1,4 @@
-/// Truncations apply in a fixed order — temperature, top-k, top-p, min-p, renormalise — a deliberate contract, since `llama.cpp` orders differently and gets different output from the same seed; each step always keeps at least one token.
+/// Truncations apply in a fixed order — top-n-sigma (on the logits), temperature, typical-p, top-k, top-p, min-p, renormalise — a deliberate contract, since `llama.cpp` orders differently and gets different output from the same seed; each step always keeps at least one token. Every step is a function of the logits alone (no state, no draw), which is what speculation's "draft and target truncate identically" argument needs; mirostat and XTC are not, and are not offered.
 public struct SamplingConfiguration: Sendable, Hashable {
     /// `0` means greedy sampling, not division by zero.
     public var temperature: Float
@@ -10,13 +10,22 @@ public struct SamplingConfiguration: Sendable, Hashable {
     /// Keeps tokens at least this fraction as likely as the most likely token.
     public var minP: Float?
 
+    /// Locally typical sampling: keeps the tokens whose surprise, `-ln p`, is closest to the distribution's entropy, the fewest that reach this much mass. Applies for a value in `(0, 1)`; one or more is off.
+    public var typicalP: Float?
+
+    /// Keeps logits within this many standard deviations of the largest, measured over the candidates that are not banned (`-infinity`). Applies for a positive value.
+    public var topNSigma: Float?
+
     public init(
-        temperature: Float = 1, topK: Int? = nil, topP: Float? = nil, minP: Float? = nil
+        temperature: Float = 1, topK: Int? = nil, topP: Float? = nil, minP: Float? = nil,
+        typicalP: Float? = nil, topNSigma: Float? = nil
     ) {
         self.temperature = temperature
         self.topK = topK
         self.topP = topP
         self.minP = minP
+        self.typicalP = typicalP
+        self.topNSigma = topNSigma
     }
 
     public static let unrestricted = SamplingConfiguration()

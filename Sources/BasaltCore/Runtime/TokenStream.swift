@@ -121,7 +121,9 @@ public struct TokenStream: AsyncSequence, Sendable {
             }
             guard !logits.isEmpty else { return conclude(.budgetReached) }
 
+            options.logitBias.apply(to: &logits)
             options.penalties.apply(to: &logits, history: tokens)
+            options.dry.apply(to: &logits, history: tokens)
             // Applied last, so nothing after it can lift a grammar-forbidden token back above negative infinity.
             if let constraint { try constraint.mask(&logits) }
 
@@ -176,7 +178,8 @@ public struct TokenStream: AsyncSequence, Sendable {
         /// Every guard condition here exists so the device's on-chip argmax is provably the host's answer (greedy, no penalties, a fixed-or-no constraint) — a chained step picks its token before the host ever sees the row, so any future post-processing added to `next()` must also gate this path or chained decode silently diverges.
         private mutating func runBatch() throws(EngineError) -> Bool {
             guard options.decodeBatch > 1, covered >= 1, covered == tokens.count - 1,
-                options.policy == .greedy, !options.penalties.isActive,
+                options.policy == .greedy, !options.penalties.isActive, !options.logitBias.isActive,
+                !options.dry.isActive,
                 let decoder = model.compiledDecoder, decoder.chainedSteps >= 1
             else { return false }
             let forbidden: [Int]
