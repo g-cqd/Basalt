@@ -7,10 +7,7 @@ public final class InMemoryKeyValueCache: KeyValueCache {
     public let recurrentState: RecurrentStateStore?
 
     private struct Storage {
-        var keys: MutableTensor
-        var values: MutableTensor
-        var keyScales: MutableTensor
-        var valueScales: MutableTensor
+        var planes: HostKeyValueStorage
         var nextSlot: [Int]
         var length: [Int]
         var evicted: [Int]
@@ -18,54 +15,21 @@ public final class InMemoryKeyValueCache: KeyValueCache {
 
     private let state: Mutex<Storage>
 
-    private let quantised: QuantisedKeyValuePlane?
-
     /// Unrecognised packings are refused by name rather than silently substituted.
     public init(shape: KeyValueCacheShape) throws(EngineError) {
-        let element: TensorDataType
-        switch shape.storage {
-            case .none(let type) where type == .float16 || type == .float32:
-                element = type
-                self.quantised = nil
-            case .q8_0:
-                element = .int8
-                self.quantised = QuantisedKeyValuePlane(shape: shape)
-            default:
-                throw EngineError.unsupportedQuantisation(
-                    "key/value cache storage \(shape.storage)")
-        }
+        let planes = try HostKeyValueStorage(shape: shape)
         self.shape = shape
         self.recurrentState = try shape.recurrent.map { (recurrent) throws(EngineError) in
             try RecurrentStateStore(shape: recurrent)
         }
-        let keys = MutableTensor(
-            dataType: element,
-            shape: try TensorShape([
-                shape.headDimension, shape.capacity, shape.keyValueHeadCount, shape.layerCount
-            ]))
-        let values = MutableTensor(
-            dataType: element,
-            shape: try TensorShape([
-                shape.capacity, shape.headDimension, shape.keyValueHeadCount, shape.layerCount
-            ]))
-        // Empty (not absent) when unquantised, so `residentByteCount` stays accurate and every read path can treat the planes uniformly without a nil check.
-        let empty = try TensorShape([0])
-        let keyScales = MutableTensor(
-            dataType: .float16, shape: try quantised?.scaleShape(.keys) ?? empty)
-        let valueScales = MutableTensor(
-            dataType: .float16, shape: try quantised?.scaleShape(.values) ?? empty)
         let zeroes = [Int](repeating: 0, count: shape.layerCount)
-        self.state = Mutex(
-            Storage(
-                keys: keys, values: values, keyScales: keyScales, valueScales: valueScales,
-                nextSlot: zeroes, length: zeroes, evicted: zeroes))
+        self.state = Mutex(Storage(planes: planes, nextSlot: zeroes, length: zeroes, evicted: zeroes))
     }
 
     /// Scale planes are counted too — omitting them would under-report a quantised cache's footprint by ~6%, defeating the point of measuring it.
     public var residentByteCount: Int {
         state.withLock {
-            $0.keys.bytes.count + $0.values.bytes.count
-                + $0.keyScales.bytes.count + $0.valueScales.bytes.count
+            $0.planes.residentByteCount
         }
     }
 
@@ -114,82 +78,33 @@ public final class InMemoryKeyValueCache: KeyValueCache {
         guard tokenCount > 0 else {
             throw EngineError.shapeMismatch(expected: [1], actual: [tokenCount])
         }
-        let width = shape.keyValueHeadCount * shape.headDimension
-        let expected = tokenCount * width
+        let expected = try CacheSizeArithmetic.product([
+            tokenCount, shape.keyValueHeadCount, shape.headDimension
+        ])
         guard keys.elementCount == expected, values.elementCount == expected else {
             throw EngineError.shapeMismatch(
                 expected: [expected],
                 actual: [keys.elementCount == expected ? values.elementCount : keys.elementCount])
         }
-        // Refused regardless of eviction policy: a rolling window can forget the past, not the present (unlike the policy-gated check below).
         guard tokenCount <= shape.capacity else {
-            throw EngineError.cacheCapacityExceeded(
-                requested: tokenCount, capacity: shape.capacity)
+            throw EngineError.cacheCapacityExceeded(requested: tokenCount, capacity: shape.capacity)
         }
         let keyValues = try keys.materialisedFloat32()
         let valueValues = try values.materialisedFloat32()
 
-        let failure: EngineError? = state.withLock { storage in
+        try state.withLock { (storage) throws(EngineError) in
             let resident = storage.length[layer]
-            if shape.eviction == .refuse, resident + tokenCount > shape.capacity {
-                return EngineError.cacheCapacityExceeded(
-                    requested: resident + tokenCount, capacity: shape.capacity)
+            let total = resident + tokenCount
+            guard shape.eviction != .refuse || total <= shape.capacity else {
+                throw EngineError.cacheCapacityExceeded(requested: total, capacity: shape.capacity)
             }
             let startSlot = storage.nextSlot[layer]
-            let span = KeyValueRingSpan(layer: layer, start: startSlot, count: tokenCount)
-            switch (storage.keys.dataType, quantised) {
-                case (.int8, .some(let codec)):
-                    codec.scatter(
-                        keyValues, plane: .keys, into: &storage.keys,
-                        scales: &storage.keyScales, span: span)
-                    codec.scatter(
-                        valueValues, plane: .values, into: &storage.values,
-                        scales: &storage.valueScales, span: span)
-                case (.float32, _):
-                    scatter(
-                        keyValues, as: Float.self, plane: .keys, into: &storage.keys, span: span)
-                    scatter(
-                        valueValues, as: Float.self, plane: .values, into: &storage.values, span: span)
-                default:
-                    scatter(
-                        keyValues, as: Float16.self, plane: .keys, into: &storage.keys, span: span)
-                    scatter(
-                        valueValues, as: Float16.self, plane: .values, into: &storage.values, span: span)
-            }
+            try storage.planes.write(
+                keys: keyValues, values: valueValues,
+                span: KeyValueRingSpan(layer: layer, start: startSlot, count: tokenCount))
             storage.nextSlot[layer] = (startSlot + tokenCount) % shape.capacity
-            let total = resident + tokenCount
             storage.length[layer] = Swift.min(total, shape.capacity)
             storage.evicted[layer] += Swift.max(total - shape.capacity, 0)
-            return nil
-        }
-        if let failure { throw failure }
-    }
-
-    private func scatter<Element: BinaryFloatingPoint>(
-        _ source: [Float], as: Element.Type, plane: KeyValuePlane,
-        into tensor: inout MutableTensor, span: KeyValueRingSpan
-    ) {
-        let (layer, tokenCount, startSlot) = (span.layer, span.count, span.start)
-        let heads = shape.keyValueHeadCount
-        let dimension = shape.headDimension
-        let capacity = shape.capacity
-        let width = heads * dimension
-        tensor.withMutableSpan(of: Element.self) { destination in
-            for token in 0 ..< tokenCount {
-                let slot = (startSlot + token) % capacity
-                for head in 0 ..< heads {
-                    let base = (layer * heads + head)
-                    for element in 0 ..< dimension {
-                        let offset =
-                            switch plane {
-                                case .keys: (base * capacity + slot) * dimension + element
-                                case .values: (base * dimension + element) * capacity + slot
-                            }
-                        destination[offset] = Element(
-                            source[token * width + head * dimension + element])
-                    }
-                }
-            }
         }
     }
 
@@ -197,75 +112,13 @@ public final class InMemoryKeyValueCache: KeyValueCache {
         _ plane: KeyValuePlane, layer: Int, head: Int, into destination: inout MutableTensor
     ) throws(EngineError) {
         try validate(layer: layer, head: head)
-        guard destination.dataType == .float32 else {
-            throw EngineError.unsupportedQuantisation(
-                "key/value cache reads into f32, not \(destination.dataType.rawValue)")
-        }
-        let resident = length(ofLayer: layer)
-        let needed = resident * shape.headDimension
-        guard destination.elementCount >= needed else {
-            throw EngineError.shapeMismatch(
-                expected: [needed], actual: [destination.elementCount])
-        }
-        guard resident > 0 else { return }
-        state.withLock { storage in
+        // Length, ring origin and the bytes come from the same lock acquisition.
+        try state.withLock { (storage) throws(EngineError) in
+            let resident = storage.length[layer]
             let start = (storage.nextSlot[layer] + shape.capacity - resident) % shape.capacity
-            let window = KeyValueRingWindow(layer: layer, head: head, start: start, length: resident)
-            let source = plane == .keys ? storage.keys : storage.values
-            switch (source.dataType, quantised) {
-                case (.int8, .some(let codec)):
-                    codec.gather(
-                        source,
-                        scales: plane == .keys ? storage.keyScales : storage.valueScales,
-                        plane: plane, window: window, into: &destination)
-                case (.float32, _):
-                    gather(source, as: Float.self, plane: plane, window: window, into: &destination)
-                default:
-                    gather(
-                        source, as: Float16.self, plane: plane, window: window, into: &destination)
-            }
-        }
-    }
-
-    /// Two contiguous runs, not a per-element modulo+switch: the previous form did that 9.2 million times per token (795 positions × 3 kv heads), for addresses that were consecutive all along.
-    private func gather<Element: BinaryFloatingPoint>(
-        _ tensor: MutableTensor, as: Element.Type, plane: KeyValuePlane,
-        window: KeyValueRingWindow, into destination: inout MutableTensor
-    ) {
-        let (layer, head, start, length) = (window.layer, window.head, window.start, window.length)
-        let heads = shape.keyValueHeadCount
-        let dimension = shape.headDimension
-        let capacity = shape.capacity
-        let base = layer * heads + head
-        // `leading`: slots from `start` to the ring's end; `trailing`: the rest from slot zero. A read that doesn't wrap has an empty `trailing`.
-        let leading = Swift.min(length, capacity - start)
-        let trailing = length - leading
-        tensor.withSpan(of: Element.self) { source in
-            destination.withMutableSpan(of: Float.self) { out in
-                switch plane {
-                    case .keys:
-                        let oldest = (base * capacity + start) * dimension
-                        for index in 0 ..< (leading * dimension) {
-                            out[index] = Float(source[oldest + index])
-                        }
-                        let wrapped = base * capacity * dimension
-                        let seam = leading * dimension
-                        for index in 0 ..< (trailing * dimension) {
-                            out[seam + index] = Float(source[wrapped + index])
-                        }
-                    case .values:
-                        for element in 0 ..< dimension {
-                            let row = (base * dimension + element) * capacity
-                            let column = element * length
-                            for index in 0 ..< leading {
-                                out[column + index] = Float(source[row + start + index])
-                            }
-                            for index in 0 ..< trailing {
-                                out[column + leading + index] = Float(source[row + index])
-                            }
-                        }
-                }
-            }
+            try storage.planes.read(
+                plane, window: KeyValueRingWindow(layer: layer, head: head, start: start, length: resident),
+                into: &destination)
         }
     }
 

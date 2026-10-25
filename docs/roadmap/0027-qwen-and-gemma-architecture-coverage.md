@@ -64,8 +64,10 @@ are separate extensions; “unified” text-decoder coverage is not a claim of f
 | H | Accept checkpoint/backend/context combinations and measure representative workloads. | Small models locally, large models on sufficiently provisioned hardware. Tokenizer/template/greedy/sample/constraint coverage is explicit; timings include memory, TTFT, prefill and decode. |
 
 The first **B1 foundation** is recorded in diary 2026-10-24-10: typed geometry overrides and a checked
-mixed-layer KV plan. Actual heterogeneous cache storage, format import and execution are not enabled.
-The immediate continuation is **B1 storage/import migration, then B2 attention semantics**. Existing Qwen
+mixed-layer KV plan. Diary 2026-10-25-01 moves actual host float plane storage onto those spans, including
+unequal K/V widths and capacities; the public cache/decoder API remains uniform and mixed Q8 is refused.
+Format import and heterogeneous attention execution are not enabled. The immediate continuation is
+**B1 cache geometry/consumer API and import migration, then B2 attention semantics**. Existing Qwen
 acceptance and metadata work in A can proceed independently. Large-variant support is not contingent
 on downloading a multi-hundred-GB checkpoint to a 16 GiB machine.
 
