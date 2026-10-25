@@ -266,14 +266,15 @@ public struct TokenStream: AsyncSequence, Sendable {
             guard dropped > 0 else { return }
             covered -= dropped
             if cache.recurrentShape != nil {
-                try rewindAndReplay(steps: batchSteps, kept: kept)
+                try rewindAndReplay(keeping: kept)
             } else {
-                try cache.truncate(toPosition: covered)
+                try cache.truncate(
+                    toPosition: covered, layerCount: model.architecture.attentionLayerCount(upTo: model.layerCount))
             }
         }
 
         /// A recurrent state cannot be cut back by `dropped` tokens, so the batch is undone whole and its kept steps run again: the state goes back to the batch's start, the keys and values are truncated by every step the batch took, and the first `kept` steps are replayed through the single-step path. The result is the state a run that never batched would have, by construction and not by argument.
-        private mutating func rewindAndReplay(steps: Int, kept: Int) throws(EngineError) {
+        private mutating func rewindAndReplay(keeping kept: Int) throws(EngineError) {
             guard let rewinding = cache as? any RecurrentStateRewinding,
                 rewinding.holdsBatchStartState, let decoder = model.compiledDecoder
             else {
@@ -284,11 +285,11 @@ public struct TokenStream: AsyncSequence, Sendable {
                         + "cache holds no copy of it from before the batch")
             }
             try rewinding.rewindRecurrentStateToBatchStart()
-            for layer in 0 ..< cache.layerCount {
-                try cache.truncate(toLength: cache.length(ofLayer: layer) - steps, layer: layer)
-            }
-            // `covered` is already where the kept steps end; their inputs are the tokens from the batch's start.
+            // `covered` is already where the kept steps end; rewind only the model's active KV slots.
+            // Extra allocated slots were never appended by the submission and have no batch to undo.
             let start = covered - kept
+            try cache.truncate(
+                toPosition: start, layerCount: model.architecture.attentionLayerCount(upTo: model.layerCount))
             for offset in 0 ..< kept {
                 _ = try decoder.logits(
                     token: tokens[start + offset], position: start + offset, cache: rewinding)

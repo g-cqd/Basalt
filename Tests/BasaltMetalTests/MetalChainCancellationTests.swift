@@ -34,7 +34,7 @@ struct MetalChainCancellationTests {
         let continuation: [UInt32]
     }
 
-    private func setup(hybrid: Bool, sliding: Bool = false) async throws -> Setup? {
+    private func setup(hybrid: Bool, sliding: Bool = false, extraSlots: Int = 0) async throws -> Setup? {
         guard let backend = MetalFixtures.backend() else { return nil }
         var fixture: GraphFixtures
         if hybrid {
@@ -46,10 +46,14 @@ struct MetalChainCancellationTests {
             fixture.fill()
         }
         let weights = try fixture.build()
-        let shape = try KeyValueCacheShape(
+        let base = try KeyValueCacheShape(
             architecture: weights.architecture, capacity: sliding ? 12 : 64,
             storage: .none(.float32), eviction: sliding ? .slidingWindow : .refuse,
             budgetBytes: 1 << 24)
+        let shape = try KeyValueCacheShape(
+            layerCount: base.layerCount + extraSlots, keyValueHeadCount: base.keyValueHeadCount,
+            headDimension: base.headDimension, capacity: base.capacity, storage: base.storage,
+            eviction: base.eviction, recurrent: base.recurrent, budgetBytes: 1 << 24)
         let cache = try MetalKeyValueCache(shape: shape, on: backend)
         let model = try LanguageModel(
             weights: weights, dispatcher: BackendDispatcher(backends: [ReferenceBackend(), backend]))
@@ -135,6 +139,23 @@ struct MetalChainCancellationTests {
             tokens: tokens, reason: stream.outcome.reason, advanced: constraint.advanced.withLock { $0 },
             lengths: lengths, evicted: evicted,
             consumed: consumed, state: bits, continuation: continuation)
+    }
+
+    @Test(arguments: [false, true])
+    func `unused attention slots stay untouched during cancellation and buffered stops`(hybrid: Bool) async throws {
+        guard let setup = try await setup(hybrid: hybrid, extraSlots: 2) else { return }
+        let free = try await run(setup, batch: 1, cancelAfter: -1)
+        let sequence = Array(free.tokens.prefix(6))
+        try #require(sequence.count == 6)
+        for count in [2, 6] {
+            let one = try await run(setup, batch: 1, cancelAfter: count, stopSequence: sequence)
+            let eight = try await run(setup, batch: 8, cancelAfter: count, stopSequence: sequence)
+            #expect(one.tokens.count == count)
+            #expect(one.reason == (count == 6 ? .stopSequence(sequence) : .cancelled))
+            #expect(eight == one)
+            #expect(Array(eight.lengths.suffix(2)) == [0, 0])
+            #expect(Array(eight.evicted.suffix(2)) == [0, 0])
+        }
     }
 
     @Test(arguments: [false, true], [false, true])

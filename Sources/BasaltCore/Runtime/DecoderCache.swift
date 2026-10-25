@@ -61,9 +61,18 @@ extension DecoderCache {
     }
 
     public func truncate(toPosition position: Int) throws(EngineError) {
+        try truncate(toPosition: position, layerCount: layerCount)
+    }
+
+    /// Trims only a consumer's active slot prefix. Surplus allocated slots are not sequence history.
+    /// Requires exclusive ownership across the preflight and per-slot commits, like the public default.
+    func truncate(toPosition position: Int, layerCount count: Int) throws(EngineError) {
         guard layerCount >= 0 else { throw EngineError.invalidShape(dimensions: [layerCount]) }
-        let residents = (0 ..< layerCount).map { length(ofLayer: $0) }
-        let evicted = (0 ..< layerCount).map { evictedCount(ofLayer: $0) }
+        guard count >= 0, count <= layerCount else {
+            throw EngineError.invalidShape(dimensions: [count, layerCount])
+        }
+        let residents = (0 ..< count).map { length(ofLayer: $0) }
+        let evicted = (0 ..< count).map { evictedCount(ofLayer: $0) }
         let keeping = try KeyValueCacheTruncation.validatePosition(
             position, residents: residents, evicted: evicted,
             recurrentPosition: recurrentPositionForTruncation())
