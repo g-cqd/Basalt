@@ -47,5 +47,28 @@ struct MetalGeneralizedHostCacheTests {
         }
         #expect(cache.length(ofLayer: 0) == 3)
         #expect(cache.length(ofLayer: 1) == 3)
+
+        // Chaining is genuinely available on the prepared decoder, but neither generalized nor
+        // legacy host storage belongs to its device. Both must stream through ordinary forwards.
+        try #require(prepared.model.compiledDecoder?.chainedSteps ?? 0 > 1)
+        let legacy = try InMemoryKeyValueCache(shape: deviceShape)
+        for host in [cache as any DecoderCache, legacy as any DecoderCache] {
+            host.reset()
+            plain.reset()
+            let options = GenerationOptions(maximumTokens: 6, prefillChunk: 2, decodeBatch: 8)
+            let expectedStream = try model.stream(prompt: [3, 5], options: options, cache: plain)
+            var expected: [Int] = []
+            for try await token in expectedStream { expected.append(token) }
+            let actualStream = try prepared.model.stream(prompt: [3, 5], options: options, cache: host)
+            var actual: [Int] = []
+            for try await token in actualStream { actual.append(token) }
+            #expect(actual == expected)
+            #expect(actual.count == 6)
+            #expect(actualStream.outcome.reason == expectedStream.outcome.reason)
+            #expect(host.length(ofLayer: 0) == plain.length(ofLayer: 0))
+            let expectedNext = try model.logitsOfLastPosition(tokens: [7], positions: [7], cache: plain)
+            let actualNext = try prepared.model.logitsOfLastPosition(tokens: [7], positions: [7], cache: host)
+            #expect(actualNext.map(\.bitPattern) == expectedNext.map(\.bitPattern))
+        }
     }
 }

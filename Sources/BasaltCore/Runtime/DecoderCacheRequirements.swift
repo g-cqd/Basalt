@@ -43,7 +43,8 @@ struct DecoderCacheRequirements: Sendable {
         guard !rolls || sameRetention else {
             throw EngineError.unsupportedArchitecture(
                 feature: "per-layer attention retention",
-                detail: "different rolling histories are not the local attention masks this decoder has not implemented"
+                detail:
+                    "different rolling capacities or policies are refused until per-layer attention retention is implemented"
             )
         }
         if let recurrent { try Self.validateRecurrence(cache.recurrentShape, required: recurrent) }

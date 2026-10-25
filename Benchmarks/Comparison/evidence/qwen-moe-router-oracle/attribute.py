@@ -4,9 +4,10 @@
     uv run --no-project --with torch python attribute.py rows.txt
 
 For every row of rows.txt it compares, in binary32:
-  exp   torch's vectorised exp(x - max)  against the correctly rounded exp of the same float32 input;
+  exp   torch's vectorised exp(x - max) against Float32-rounded Python math.exp (binary64 libm);
   sum   torch.sum of torch's own exponentials against their sum added in index order, one float32 addition at a time.
 It reads no weights and no selection: only which stage of torch's softmax a straightforward float32 implementation can differ in.
+The libm reference is not a certification of correctly rounded real exponentials.
 """
 import math
 import struct
@@ -51,5 +52,5 @@ for line in open(sys.argv[1]):
     if torch_sum != sequential:
         sum_differs += 1
         worst_sum = max(worst_sum, ulps(torch_sum, sequential))
-print(f"exp: {differing} of {elements} torch exponentials differ from the correctly rounded value (worst {worst_exp} ulp)")
+print(f"exp: {differing} of {elements} torch exponentials differ from Float32-rounded math.exp (worst {worst_exp} ulp)")
 print(f"sum: {sum_differs} of {rows} rows: torch.sum differs from an index-order float32 sum (worst {worst_sum} ulp)")

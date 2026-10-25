@@ -70,8 +70,10 @@ struct QwenMoERoutingOracleTests {
         (6 + abs(Double(logit) - Double(maximum)) / 2) * 0x1p-23
     }
 
-    /// The error of one weight as a fraction of its allowance: at most one is accepted, zero means bit-for-bit parity.
+    /// The error of one weight as a fraction of its allowance: at most one is accepted; zero means numerical equality.
     static func errorRatio(actual: Float, expected: Float, logit: Float, maximum: Float) -> Double {
+        guard actual.isFinite, expected.isFinite, actual >= 0, expected >= 0 else { return .infinity }
+        if expected == 0 { return actual == 0 ? 0 : .infinity }
         let error =
             abs(Double(actual) - Double(expected)) / Swift.max(Double(expected), Double(Float.leastNormalMagnitude))
         return error / allowedRelativeError(logit: logit, maximum: maximum)
@@ -116,11 +118,23 @@ struct QwenMoERoutingOracleTests {
     @Test func `rows at the 512 expert width of the pinned Qwen3_8 configuration match the official router`() throws {
         let rows = Self.shapeRows.split(separator: "\n").compactMap { Row($0) }
         #expect(rows.count == Self.shapeRows.split(separator: "\n").count)
+        #expect(rows.count == 7)
         #expect(rows.allSatisfy { $0.logits.count == 512 && $0.topK == 10 })
         let report = try replay(rows)
         #expect(report.selectionMismatches.isEmpty, "rows with a different selection: \(report.selectionMismatches)")
         #expect(
             report.worstRatio <= 1, "weight error is \(report.worstRatio) of the allowance at row \(report.worstRow)")
+    }
+
+    @Test func `nonfinite and nonzero masked weights cannot evade the oracle`() {
+        #expect(
+            Self.errorRatio(
+                actual: -Float.leastNonzeroMagnitude, expected: Float.leastNonzeroMagnitude,
+                logit: -104, maximum: 0) == .infinity)
+        #expect(Self.errorRatio(actual: .nan, expected: 0.25, logit: 0, maximum: 0) == .infinity)
+        #expect(Self.errorRatio(actual: 0.25, expected: .nan, logit: 0, maximum: 0) == .infinity)
+        #expect(Self.errorRatio(actual: 0.25, expected: 0, logit: -.infinity, maximum: 0) == .infinity)
+        #expect(Self.errorRatio(actual: Float.leastNonzeroMagnitude, expected: 0, logit: -104, maximum: 0) == .infinity)
     }
 
     @Test func `a replay with exact bit parity is accepted and reports zero error`() {

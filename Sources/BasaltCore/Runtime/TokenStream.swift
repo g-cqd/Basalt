@@ -1,13 +1,13 @@
 import Synchronization
 
-/// A generation, delivered one token at a time. Cancellation ends the stream (returns `nil`, records `FinishReason.cancelled`) rather than throwing, since already-delivered tokens are real. `Sendable`, but its iterator is not — two iterators would share one cache and random stream, which `KeyValueCache`'s contract forbids.
+/// A generation, delivered one token at a time. Cancellation ends the stream (returns `nil`, records `FinishReason.cancelled`) rather than throwing, since already-delivered tokens are real. `Sendable`, but its iterator is not — two iterators would share one cache and random stream, which `DecoderCache`'s contract forbids.
 /// Undelivered chained work is rolled back on cancellation; a backend failure during recovery is surfaced like any other execution failure.
 public struct TokenStream: AsyncSequence, Sendable {
     public typealias Element = Int
     public typealias Failure = EngineError
 
     private let model: LanguageModel
-    private let cache: any KeyValueCache
+    private let cache: any DecoderCache
     private let prompt: [Int]
     private let options: GenerationOptions
     private let constraint: (any DecodingConstraint)?
@@ -18,7 +18,7 @@ public struct TokenStream: AsyncSequence, Sendable {
 
     init(
         model: LanguageModel,
-        cache: any KeyValueCache,
+        cache: any DecoderCache,
         prompt: [Int],
         options: GenerationOptions,
         constraint: (any DecodingConstraint)?,
@@ -45,7 +45,7 @@ public struct TokenStream: AsyncSequence, Sendable {
         public typealias Failure = EngineError
 
         private let model: LanguageModel
-        private let cache: any KeyValueCache
+        private let cache: any DecoderCache
         private let options: GenerationOptions
         private let arena: ScratchArena
         private let outcome: GenerationOutcome
@@ -72,7 +72,7 @@ public struct TokenStream: AsyncSequence, Sendable {
         public private(set) var batchTokens = 0
 
         init(
-            model: LanguageModel, cache: any KeyValueCache, tokens: [Int],
+            model: LanguageModel, cache: any DecoderCache, tokens: [Int],
             options: GenerationOptions, constraint: (any DecodingConstraint)?,
             arena: ScratchArena, outcome: GenerationOutcome
         ) {
@@ -187,7 +187,8 @@ public struct TokenStream: AsyncSequence, Sendable {
             guard options.decodeBatch > 1, covered >= 1, covered == tokens.count - 1,
                 options.policy == .greedy, !options.penalties.isActive, !options.logitBias.isActive,
                 !options.dry.isActive,
-                let decoder = model.compiledDecoder, decoder.chainedSteps >= 1
+                let uniform = cache as? any KeyValueCache,
+                let decoder = model.compiledDecoder, decoder.accepts(uniform), decoder.chainedSteps >= 1
             else { return false }
             let forbidden: [Int]
             if let constraint {
@@ -201,7 +202,7 @@ public struct TokenStream: AsyncSequence, Sendable {
             // Sized to the slots still free under every eviction policy: a batch that evicted the oldest positions to
             // make room has overwritten what a stop token inside it would need back, and cannot be wound back past
             // what it wrote.
-            let room = cache.shape.capacity - cache.length(ofLayer: 0)
+            let room = uniform.shape.capacity - uniform.length(ofLayer: 0)
             let steps = Swift.min(
                 decoder.chainedSteps, options.decodeBatch, options.maximumTokens - emitted,
                 room)
@@ -209,7 +210,7 @@ public struct TokenStream: AsyncSequence, Sendable {
 
             let produced = try decoder.chained(
                 firstToken: tokens[covered], firstPosition: covered, steps: steps,
-                forbidding: forbidden, cache: cache)
+                forbidding: forbidden, cache: uniform)
             covered += steps
             batchSteps = steps
             tokens.append(contentsOf: produced)
@@ -264,10 +265,10 @@ public struct TokenStream: AsyncSequence, Sendable {
             let dropped = batchSteps - kept
             guard dropped > 0 else { return }
             covered -= dropped
-            if cache.shape.recurrent != nil {
+            if cache.recurrentShape != nil {
                 try rewindAndReplay(steps: batchSteps, kept: kept)
             } else {
-                try cache.truncate(toLength: cache.length(ofLayer: 0) - dropped)
+                try cache.truncate(toPosition: covered)
             }
         }
 
@@ -283,14 +284,14 @@ public struct TokenStream: AsyncSequence, Sendable {
                         + "cache holds no copy of it from before the batch")
             }
             try rewinding.rewindRecurrentStateToBatchStart()
-            for layer in 0 ..< cache.shape.layerCount {
+            for layer in 0 ..< cache.layerCount {
                 try cache.truncate(toLength: cache.length(ofLayer: layer) - steps, layer: layer)
             }
             // `covered` is already where the kept steps end; their inputs are the tokens from the batch's start.
             let start = covered - kept
             for offset in 0 ..< kept {
                 _ = try decoder.logits(
-                    token: tokens[start + offset], position: start + offset, cache: cache)
+                    token: tokens[start + offset], position: start + offset, cache: rewinding)
             }
         }
 

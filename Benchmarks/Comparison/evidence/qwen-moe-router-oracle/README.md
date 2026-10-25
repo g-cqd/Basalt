@@ -49,12 +49,15 @@ corrected (diary 2026-10-25-12).
 - 743 of the 1189 weights are bit-identical to torch's. The rest differ by at most 0.43 of an allowance derived from upstream's
   arithmetic: a weight whose logit is `z` below the maximum is sensitive to the rounding of the `exp` input by about
   `|z| * 2^-24`, so the allowance is `(6 + |z|/2) * 2^-23` (before the correction, with double-precision arithmetic, the worst row
-  used 0.70 of the same allowance). The bound was not changed. A fixed ulp bound would be wrong: 57 binary32 steps at a weight
-  near 1e-36.
+  used 0.70 of the same allowance). The allowance was not changed. The earlier double-precision revision differed by 57
+  binary32 steps near 1e-36; that historical observation is not a universal error proof for the corrected float32 pipeline.
+  These fixtures establish agreement on the retained rows, not a worst-case bound for arbitrary expert counts/logits.
 - What remains is two things that reading the source cannot remove, measured by `attribute.py` on the same rows: torch's
-  vectorised `exp` differs from the correctly rounded value by 1 ulp on 313 of 4374 elements (7%), and `torch.sum` differs from
+  vectorised `exp` differs from Float32-rounded Python `math.exp` (a binary64 libm reference) by 1 ulp on 313 of 4374 elements
+  (7%), and `torch.sum` differs from
   an index-order float32 sum on 51 of 205 rows, by up to 5 ulp. This implementation uses the platform's `expf` (not measured
-  against the correctly rounded value) and adds in index order, then in ranking order.
+  against an exact exponential) and adds in index order, then in ranking order. Neither Python's libm reference nor this
+  comparison certifies correctly rounded real exponentials; the numerical attribution is relative to that named reference.
 - The allowance does not tell division from multiplication by a reciprocal (they differ by at most one step); the contract
   above is from the source, not from the test.
 - 57 generated rows were excluded because two selected probabilities, or the k-th and (k+1)-th, are equal in binary32. On them

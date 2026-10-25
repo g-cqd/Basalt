@@ -1,6 +1,6 @@
 /// The existing uniform cache contract, retained as a specialization of DecoderCache. Existing
 /// conformers keep their shape and operations; defaults supply the per-slot geometry interface.
-/// Streaming and compiled providers retain this contract; host forward validates per-slot geometry.
+/// Compiled providers retain this contract; host forward and streaming validate per-slot geometry.
 public protocol KeyValueCache: DecoderCache {
     var shape: KeyValueCacheShape { get }
 }

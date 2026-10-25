@@ -2,7 +2,7 @@ import Synchronization
 
 /// Caller-owned host sequence state with independent K/V widths, capacities and retention per slot.
 /// This implements storage/lifecycle, not model attention masks. Host forward/reference generation
-/// validate this contract; streaming and compiled providers still require the uniform specialization.
+/// and streaming validate this contract; compiled providers still require the uniform specialization.
 public final class HostKeyValueCache: DecoderCache {
     public let plan: KeyValueCachePlan
     public let recurrentShape: RecurrentStateShape?

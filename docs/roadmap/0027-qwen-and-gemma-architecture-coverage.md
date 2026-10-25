@@ -69,10 +69,11 @@ unequal K/V widths and capacities; the public cache/decoder API remains uniform 
 Diary 2026-10-25-02 imports GGUF KV arrays and explicit local/global geometry, validates scalar/array
 FFN declarations and refuses unimplemented variation. Diary 2026-10-25-03 adds the generalized cache
 contract and public mixed host lifecycle, preserving the old uniform specialization. Diary 2026-10-25-04
-widens host forward/reference generation with whole-forward cache preflight; streaming and compiled
-providers remain uniform. Nonuniform model attention and MLX import are not enabled. The immediate
-continuation is **B1 streaming/cache ownership and remaining format migration, then B2 attention
-semantics**. Existing Qwen
+widens host forward/reference generation with whole-forward cache preflight; diary 2026-10-25-05 adds
+streaming and an independently checked pure Qwen router. Compiled/speculative providers remain uniform;
+nonuniform model attention, MoE execution and MLX import are not enabled. The immediate continuation is
+**B1 remaining format migration, then B2 attention semantics**, with speculative ownership migrated
+separately before it can consume mixed caches. Existing Qwen
 acceptance and metadata work in A can proceed independently. Large-variant support is not contingent
 on downloading a multi-hundred-GB checkpoint to a 16 GiB machine.
 

@@ -75,6 +75,108 @@ struct DecoderConsumerCacheTests {
         return result
     }
 
+    private func streamed(
+        _ model: LanguageModel, cache: any DecoderCache, prompt: [Int] = [1, 2]
+    ) async throws -> ([Int], FinishReason?) {
+        let stream = try model.stream(
+            prompt: prompt,
+            options: GenerationOptions(
+                maximumTokens: 4, policy: .configured(SamplingConfiguration(temperature: 0.9, topK: 8)),
+                seed: 103, prefillChunk: 1), cache: cache)
+        var tokens: [Int] = []
+        for try await token in stream { tokens.append(token) }
+        return (tokens, stream.outcome.reason)
+    }
+
+    @Test(arguments: [false, true])
+    func `generalized streaming preserves sampled tokens state and reset reuse`(hybrid: Bool) async throws {
+        let weights = try hybrid ? HybridModelFixture(order: .tiled).model.build() : denseWeights()
+        let model = try model(weights)
+        let control = try legacy(weights.architecture, capacity: 8)
+        let cache = try host(weights.architecture, capacities: (0 ..< weights.architecture.layerCount).map { 8 + $0 })
+        let expected = try await streamed(model, cache: control)
+        let actual = try await streamed(model, cache: cache)
+        #expect(actual.0.count == 4)
+        #expect(actual.0 == expected.0)
+        #expect(actual.1 == expected.1)
+        #expect(actual.1 == .budgetReached)
+        #expect(try stateBits(cache) == stateBits(control))
+        cache.reset()
+        let repeated = try await streamed(model, cache: cache)
+        #expect(repeated.0 == expected.0)
+        #expect(repeated.1 == expected.1)
+        #expect(try stateBits(cache) == stateBits(control))
+    }
+
+    @Test func `a generalized stream checks freshness again at delayed iteration`() async throws {
+        let weights = try denseWeights()
+        let model = try model(weights)
+        let cache = try host(weights.architecture, capacities: [8, 10])
+        let stream = try model.stream(prompt: [1], options: GenerationOptions(maximumTokens: 2), cache: cache)
+        _ = try model.generate(prompt: [2], maximumTokens: 1, cache: cache)
+        let before = try stateBits(cache)
+        var iterator = stream.makeAsyncIterator()
+        await #expect(throws: EngineError.cacheNotEmpty) { try await iterator.next() }
+        #expect(try stateBits(cache) == before)
+        #expect(stream.outcome.reason == nil)
+    }
+
+    @Test func `a later refusing slot rejects the entire streamed prompt before mutation`() throws {
+        let weights = try denseWeights()
+        let model = try model(weights)
+        let cache = try host(weights.architecture, capacities: [8, 1])
+        let before = try stateBits(cache)
+        #expect(throws: EngineError.cacheCapacityExceeded(requested: 2, capacity: 1)) {
+            try model.stream(
+                prompt: [1, 2], options: GenerationOptions(maximumTokens: 2, prefillChunk: 1), cache: cache)
+        }
+        #expect(try stateBits(cache) == before)
+    }
+
+    @Test func `cancelling a generalized stream retains delivered history without more computation`() async throws {
+        let weights = try HybridModelFixture(order: .tiled).model.build()
+        let model = try model(weights)
+        let cache = try host(weights.architecture, capacities: [8, 9, 10, 11])
+        let stream = try model.stream(prompt: [1, 2], options: GenerationOptions(maximumTokens: 4), cache: cache)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var iterator = stream.makeAsyncIterator()
+                #expect(try await iterator.next() != nil)
+                let before = try stateBits(cache)
+                unsafe withUnsafeCurrentTask { unsafe $0?.cancel() }
+                #expect(try await iterator.next() == nil)
+                #expect(try stateBits(cache) == before)
+                #expect(cache.recurrentState?.isIntact == true)
+                #expect(stream.outcome.reason == .cancelled)
+            }
+            try await group.waitForAll()
+        }
+        cache.reset()
+        let control = try legacy(weights.architecture, capacity: 8)
+        let expected = try await streamed(model, cache: control)
+        let actual = try await streamed(model, cache: cache)
+        #expect(actual.0 == expected.0)
+        #expect(try stateBits(cache) == stateBits(control))
+    }
+
+    @Test func `uniform rolling host streams keep chunked prompts longer than their capacity`() async throws {
+        let weights = try denseWeights()
+        let model = try model(weights)
+        let plan = try KeyValueCachePlan(
+            architecture: weights.architecture, capacities: [2, 2], storage: .none(.float32), budgetBytes: 1 << 16)
+        let cache = try HostKeyValueCache(plan: plan, evictions: [.slidingWindow, .slidingWindow])
+        let control = try InMemoryKeyValueCache(
+            shape: KeyValueCacheShape(
+                architecture: weights.architecture, capacity: 2, storage: .none(.float32),
+                eviction: .slidingWindow, budgetBytes: 1 << 16))
+        let expected = try await streamed(model, cache: control, prompt: [1, 2, 3])
+        let actual = try await streamed(model, cache: cache, prompt: [1, 2, 3])
+        #expect(actual.0 == expected.0)
+        #expect(actual.1 == expected.1)
+        #expect(try stateBits(cache) == stateBits(control))
+        #expect(cache.evictedCount(ofLayer: 0) == control.evictedCount(ofLayer: 0))
+    }
+
     @Test func `a real small checkpoint generates the same complete output through both host cache contracts`() throws {
         let path = try ModelFixtures.require(ModelFixtures.gguf("f16"), "run the fixture download")
         let weights = try GGUFFormat.load(at: path)

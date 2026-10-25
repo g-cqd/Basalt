@@ -17,11 +17,12 @@ public final class GenerationOutcome: Sendable {
 
 extension LanguageModel {
     /// Starts a new sequence, delivered as tokens arrive. `cache` must be empty and exclusively used by this generation; call `reset()` before reusing it. A non-empty cache throws `EngineError.cacheNotEmpty` without resetting the caller's context.
+    /// Each refusing slot must hold the whole prompt. Rolling slots may consume longer prompts in fitting prefill chunks; heterogeneous rolling histories are not supported. Compiled chaining requires a cache accepted by that decoder, otherwise the ordinary host path runs.
     /// `arena` defaults to a fresh pool per call; pass a shared `ScratchArena` to pool buffers across generations too.
     public func stream(
         prompt: [Int],
         options: GenerationOptions,
-        cache: any KeyValueCache,
+        cache: any DecoderCache,
         constraint: (any DecodingConstraint)? = nil,
         arena: ScratchArena = ScratchArena()
     ) throws(EngineError) -> TokenStream {
@@ -29,14 +30,18 @@ extension LanguageModel {
             throw EngineError.shapeMismatch(expected: [1], actual: [0])
         }
         let slots = architecture.attentionLayerCount(upTo: layerCount)
-        guard cache.shape.layerCount >= slots else {
-            throw EngineError.shapeMismatch(
-                expected: [slots], actual: [cache.shape.layerCount])
+        guard cache.layerCount >= slots else {
+            throw EngineError.shapeMismatch(expected: [slots], actual: [cache.layerCount])
         }
         try cache.requireEmptyForGeneration()
-        if cache.shape.eviction == .refuse, prompt.count > cache.shape.capacity {
-            throw EngineError.cacheCapacityExceeded(
-                requested: prompt.count, capacity: cache.shape.capacity)
+        try cacheRequirements.validate(cache, tokenCount: 0)
+        // Refusing slots must fit the entire prompt, even when prefill is chunked. Rolling slots
+        // can consume a longer prompt in chunks; a forward still validates each actual chunk.
+        for layer in 0 ..< slots where try cache.eviction(ofLayer: layer) == .refuse {
+            let capacity = try cache.layerShape(at: layer).capacity
+            guard prompt.count <= capacity else {
+                throw EngineError.cacheCapacityExceeded(requested: prompt.count, capacity: capacity)
+            }
         }
         return TokenStream(
             model: self, cache: cache, prompt: prompt, options: options,
