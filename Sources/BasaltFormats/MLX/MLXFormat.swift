@@ -20,12 +20,18 @@ public enum MLXFormat: ModelFormat {
         let shardURLs = shards(in: url)
         guard !shardURLs.isEmpty else { throw EngineError.unrecognisedFormat(path: url.path) }
 
-        var entries: [String: (SafetensorsFile.Entry, SafetensorsFile)] = [:]
+        var entries: [String: Located] = [:]
         var order: [String] = []
-        for shardURL in shardURLs {
+        for (index, shardURL) in shardURLs.enumerated() {
             let shard = try SafetensorsFile(contentsOf: shardURL)
             for entry in shard.entries {
-                entries[entry.name] = (entry, shard)
+                // Which of two same-named tensors is the model's is not something order can decide.
+                if let first = entries[entry.name] {
+                    throw EngineError.malformedField(
+                        "tensor \(entry.name) is in both \(shardURLs[first.shardIndex].lastPathComponent) "
+                            + "and \(shardURL.lastPathComponent)")
+                }
+                entries[entry.name] = Located(entry: entry, shard: shard, shardIndex: index)
                 order.append(entry.name)
             }
         }
@@ -35,21 +41,17 @@ public enum MLXFormat: ModelFormat {
         for name in order {
             // ".scales"/".biases" tensors are companion planes, not standalone tensors — surfacing them separately would let a caller apply a scale twice.
             if name.hasSuffix(".scales") || name.hasSuffix(".biases") { continue }
-            guard let (entry, shard) = entries[name], name.hasSuffix(".weight") else {
-                if let (entry, shard) = entries[name] {
-                    placements.append(
-                        try placement(
-                            for: entry, in: shard, quantisation: nil, planes: nil))
+            guard let weight = entries[name], name.hasSuffix(".weight") else {
+                if let other = entries[name] {
+                    placements.append(try placement(for: other, quantisation: nil, planes: nil))
                 }
                 continue
             }
             let stem = name.dropLast("weight".count)
-            let scales = entries["\(stem)scales"]
-            let biases = entries["\(stem)biases"]
-            placements.append(
-                try placement(
-                    for: entry, in: shard, quantisation: config.quantisation,
-                    planes: try planes(weight: entry, scales: scales, biases: biases, name: name)))
+            let planes = try planes(
+                weight: weight, scales: entries["\(stem)scales"], biases: entries["\(stem)biases"],
+                shardNames: shardURLs.map(\.lastPathComponent))
+            placements.append(try placement(for: weight, quantisation: config.quantisation, planes: planes))
         }
 
         var metadata = config.metadata
@@ -64,47 +66,71 @@ public enum MLXFormat: ModelFormat {
             placements: placements)
     }
 
+    /// One tensor of a shard, and which shard that is.
+    private struct Located {
+        let entry: SafetensorsFile.Entry
+        let shard: SafetensorsFile
+        let shardIndex: Int
+    }
+
+    /// The scale and bias planes of a packed weight, with their declared shape for the size check in `placement`.
+    private struct Companion {
+        let planes: TensorPlacement.Planes
+        let shape: [Int]
+    }
+
     /// A tensor with one of the scale/bias planes and not the other is refused as malformed rather than half-decoded.
+    ///
+    /// A placement stores plane offsets relative to the weight's own file, so planes that sit in another shard cannot be
+    /// represented and are refused by name instead of being read from the wrong bytes. (`mlx_lm` cuts shards by cumulative size
+    /// over its tensors, so a cut between a weight and its scales is possible in a real export.) Header length equality, which an
+    /// earlier version compared, is not file identity.
     private static func planes(
-        weight: SafetensorsFile.Entry,
-        scales: (SafetensorsFile.Entry, SafetensorsFile)?,
-        biases: (SafetensorsFile.Entry, SafetensorsFile)?,
-        name: String
-    ) throws(EngineError) -> TensorPlacement.Planes? {
+        weight: Located, scales: Located?, biases: Located?, shardNames: [String]
+    ) throws(EngineError) -> Companion? {
+        let name = weight.entry.name
         switch (scales, biases) {
             case (nil, nil): return nil
             case (let scales?, let biases?):
-                guard scales.0.byteCount == biases.0.byteCount else {
-                    throw EngineError.malformedField(
-                        "\(name): scales are \(scales.0.byteCount) bytes and biases "
-                            + "\(biases.0.byteCount)")
+                for plane in [scales, biases] where plane.shardIndex != weight.shardIndex {
+                    throw EngineError.unsupportedQuantisation(
+                        "\(name) is in \(shardNames[weight.shardIndex]) but \(plane.entry.name) is in "
+                            + "\(shardNames[plane.shardIndex]); a placement reads its planes from its own shard")
                 }
-                guard scales.1.dataOffset == biases.1.dataOffset else {
-                    throw EngineError.malformedField("\(name): planes span two shards")
+                for plane in [scales, biases] where plane.entry.dtype != "F16" {
+                    throw EngineError.unsupportedQuantisation(
+                        "\(name): \(plane.entry.name) is \(plane.entry.dtype); the planes are read as fp16 halves")
+                }
+                guard scales.entry.byteCount == biases.entry.byteCount, scales.entry.shape == biases.entry.shape else {
+                    throw EngineError.malformedField(
+                        "\(name): scales are \(scales.entry.shape) in \(scales.entry.byteCount) bytes and biases "
+                            + "\(biases.entry.shape) in \(biases.entry.byteCount)")
                 }
                 // Odd plane offset is refused: GPU kernels read planes as typed halves, and a misaligned typed load is undefined behaviour.
-                guard scales.0.byteOffset % 2 == 0, biases.0.byteOffset % 2 == 0 else {
+                guard scales.entry.byteOffset % 2 == 0, biases.entry.byteOffset % 2 == 0 else {
                     throw EngineError.malformedField(
                         "\(name): a quantisation plane sits at an odd byte offset "
-                            + "(\(scales.0.byteOffset)/\(biases.0.byteOffset)); the engine "
+                            + "(\(scales.entry.byteOffset)/\(biases.entry.byteOffset)); the engine "
                             + "reads the planes as typed halves")
                 }
-                return TensorPlacement.Planes(
-                    scaleOffset: scales.0.byteOffset, biasOffset: biases.0.byteOffset,
-                    byteCount: scales.0.byteCount)
+                return Companion(
+                    planes: TensorPlacement.Planes(
+                        scaleOffset: scales.entry.byteOffset, biasOffset: biases.entry.byteOffset,
+                        byteCount: scales.entry.byteCount),
+                    shape: scales.entry.shape)
             default:
                 throw EngineError.malformedField("\(name) has one quantisation plane, not two")
         }
     }
 
     private static func placement(
-        for entry: SafetensorsFile.Entry, in shard: SafetensorsFile,
-        quantisation: QuantisationScheme?, planes: TensorPlacement.Planes?
+        for located: Located, quantisation: QuantisationScheme?, planes: Companion?
     ) throws(EngineError) -> TensorPlacement {
+        let entry = located.entry
         // Safetensors is outermost-first; the engine is innermost-first.
         var dimensions = Array(entry.shape.reversed())
         let scheme: QuantisationScheme
-        if planes != nil, let quantisation,
+        if let planes, let quantisation,
             case .mlxAffine(let bits, let groupSize) = quantisation
         {
             guard entry.dtype == "U32" else {
@@ -116,11 +142,20 @@ public enum MLXFormat: ModelFormat {
                 throw EngineError.unsupportedQuantisation(
                     "MLX affine group size \(groupSize); the engine requires a power of two")
             }
-            // A `U32` word holds `32 / bits` weights, so the contiguous extent in words is that many times smaller than in weights.
+            try MLXPackedLayout.requireDecodable(bits: bits)
             guard !dimensions.isEmpty else {
                 throw EngineError.invalidShape(dimensions: dimensions)
             }
-            dimensions[0] *= 32 / bits
+            // A `U32` word holds `32 / bits` weights, so the contiguous extent in words is that many times smaller than in weights.
+            dimensions[0] = try MLXPackedLayout.weightExtent(words: dimensions[0], bits: bits)
+            // The planes are sized from the weight, never trusted: a short plane would be sliced past its end by a row read.
+            let expected = try MLXPackedLayout.planeShape(
+                leading: Array(entry.shape.dropLast()), weightExtent: dimensions[0], groupSize: groupSize)
+            guard planes.shape == expected else {
+                throw EngineError.malformedField(
+                    "\(entry.name): scales and biases are \(planes.shape), a weight of \(dimensions[0]) at group "
+                        + "size \(groupSize) needs \(expected)")
+            }
             scheme = quantisation
         } else {
             guard let type = SafetensorsFile.dataType(for: entry.dtype) else {
@@ -136,8 +171,8 @@ public enum MLXFormat: ModelFormat {
                 expected: [descriptor.byteCount], actual: [entry.byteCount])
         }
         return TensorPlacement(
-            descriptor: descriptor, file: shard.file, baseOffset: shard.dataOffset,
-            planes: planes)
+            descriptor: descriptor, file: located.shard.file, baseOffset: located.shard.dataOffset,
+            planes: planes?.planes)
     }
 
     static func shards(in directory: URL) -> [URL] {
