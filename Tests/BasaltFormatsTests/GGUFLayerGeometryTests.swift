@@ -104,7 +104,6 @@ struct GGUFLayerGeometryTests {
         ("attention.head_count_kv", .array([.integer(2), .integer(2), .integer(2)])),
         ("attention.head_count_kv", .array([.integer(2), .float(2)])),
         ("attention.head_count_kv", .array([.integer(2), .unsignedInteger(.max)])),
-        ("attention.head_count_kv", .array([.integer(2), .integer(0)])),
         ("attention.head_count_kv", .string("2")),
         ("feed_forward_length", .array([.integer(32)])),
         ("feed_forward_length", .array([.integer(32), .boolean(true)])),
@@ -114,6 +113,74 @@ struct GGUFLayerGeometryTests {
     func `present malformed values never become scalar defaults`(field: (String, MetadataValue)) {
         #expect(throws: EngineError.self) {
             try GGUFArchitecture.metadata(from: geometryMetadata(fields: [field]))
+        }
+    }
+
+    /// llama.cpp's jamba, granite and kimi_linear converters write 0 for a layer without attention. That is a
+    /// declaration this runtime does not execute, not a malformed shape: it is refused by feature, key and layer.
+    @Test(arguments: [
+        (MetadataValue.array([.integer(2), .integer(0)]), 1),
+        (.array([.integer(0), .integer(2)]), 0),
+        (.array([.unsignedInteger(2), .unsignedInteger(0)]), 1)
+    ])
+    func `a zero KV head count is refused as an attention free layer naming its key and layer`(
+        declared: (MetadataValue, Int)
+    ) {
+        do {
+            _ = try GGUFArchitecture.metadata(from: geometryMetadata(fields: [("attention.head_count_kv", declared.0)]))
+            Issue.record("a layer without attention was accepted")
+        } catch {
+            guard case EngineError.unsupportedArchitecture(let feature, let detail) = error else {
+                Issue.record("unexpected refusal: \(error)")
+                return
+            }
+            #expect(feature == "attention-free layers")
+            #expect(detail.contains("llama.attention.head_count_kv"))
+            #expect(detail.contains("layer \(declared.1)"))
+        }
+    }
+
+    @Test func `the first attention free layer is the one named`() {
+        do {
+            _ = try GGUFArchitecture.metadata(
+                from: geometryMetadata(fields: [
+                    ("block_count", .integer(4)),
+                    ("attention.head_count_kv", .array([.integer(2), .integer(2), .integer(0), .integer(0)])),
+                    ("feed_forward_length", .array([.integer(32), .integer(32), .integer(32), .integer(32)]))
+                ]))
+            Issue.record("a layer without attention was accepted")
+        } catch {
+            guard case EngineError.unsupportedArchitecture(_, let detail) = error else {
+                Issue.record("unexpected refusal: \(error)")
+                return
+            }
+            #expect(detail.contains("layer 2"))
+            #expect(!detail.contains("layer 3"))
+        }
+    }
+
+    @Test func `a zero in a declared draft entry is not a trunk layer without attention`() throws {
+        let architecture = try GGUFArchitecture.metadata(
+            from: geometryMetadata(fields: [
+                ("block_count", .integer(3)), ("nextn_predict_layers", .integer(1)),
+                ("attention.head_count_kv", .array([.integer(2), .integer(1), .integer(0)]))
+            ]))
+        #expect(architecture.layerAttention?.map(\.keyValueHeadCount) == [2, 1])
+    }
+
+    @Test(arguments: [-1, Int.min])
+    func `a negative KV head count stays a malformed shape not an attention free layer`(count: Int) {
+        do {
+            _ = try GGUFArchitecture.metadata(
+                from: geometryMetadata(fields: [
+                    ("attention.head_count_kv", .array([.integer(2), .integer(Int64(count))]))
+                ]))
+            Issue.record("a negative head count was accepted")
+        } catch {
+            guard case EngineError.invalidShape = error else {
+                Issue.record("unexpected refusal: \(error)")
+                return
+            }
         }
     }
 

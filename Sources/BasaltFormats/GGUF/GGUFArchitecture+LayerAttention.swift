@@ -40,6 +40,15 @@ extension GGUFArchitecture {
                 detail: "independent scalar widths need a bounded layer declaration before geometry can be materialised"
             )
         }
+        if let layer = kv.perLayer?.firstIndex(of: 0) {
+            // llama.cpp spells "no attention in this layer" as a zero head count. That is a declaration this
+            // runtime does not execute, so it is refused by name instead of as a malformed shape, and no
+            // positive head count is invented for the layer.
+            throw EngineError.unsupportedArchitecture(
+                feature: "attention-free layers",
+                detail: "\(key("attention.head_count_kv")) is 0 at layer \(layer), which declares a block "
+                    + "without attention; this runtime has no execution for a block that carries none")
+        }
         var result: [AttentionLayerGeometry] = []
         result.reserveCapacity(count)
         for layer in 0 ..< count {
