@@ -30,7 +30,7 @@ extension LanguageModel {
     public func generate(
         prompt: [Int],
         maximumTokens: Int,
-        cache: any KeyValueCache,
+        cache: any DecoderCache,
         policy: SamplingPolicy = .greedy,
         seed: UInt64 = 0,
         stopTokens: Set<Int> = []

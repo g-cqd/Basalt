@@ -87,7 +87,7 @@ extension TransformerLayer {
     /// The linear-attention sub-block and its residual add: normalise, project, run the recurrence, project
     /// back. `normalised` is returned for the caller to give back once the whole block is done.
     func linearAttentionHalf(
-        hidden: TensorView, cache: any KeyValueCache, scratch: ScratchArena?
+        hidden: TensorView, cache: any DecoderCache, scratch: ScratchArena?
     ) throws(EngineError) -> (output: MutableTensor, normalised: MutableTensor?) {
         guard let network = linearAttention, let linear = names.linearAttention,
             let gain = names.attentionNorm, let slot = recurrentSlot

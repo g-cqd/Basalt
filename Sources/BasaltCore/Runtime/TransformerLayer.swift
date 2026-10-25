@@ -85,7 +85,7 @@ public struct TransformerLayer: Sendable {
 
     /// `hidden` is `positions.count` rows of `embeddingDimension`, fp32; a `cache` shaped for another model is refused rather than written into.
     public func forward(
-        hidden: TensorView, positions: [Int], cache: any KeyValueCache,
+        hidden: TensorView, positions: [Int], cache: any DecoderCache,
         scratch: ScratchArena? = nil
     ) throws(EngineError) -> MutableTensor {
         let attention: (output: MutableTensor, normalised: MutableTensor?)
@@ -102,9 +102,15 @@ public struct TransformerLayer: Sendable {
         return output
     }
 
-    private func requireCompatible(_ cache: any KeyValueCache) throws(EngineError) {
+    private func requireCompatible(_ cache: any DecoderCache) throws(EngineError) {
         let keyValueHeads = architecture.keyValueHeadCount
         let headDimension = architecture.headDimension
+        guard let cache = cache as? any KeyValueCache else {
+            try DecoderCacheRequirements.validateLayer(
+                cache, slot: cacheLayer, slots: architecture.attentionLayerCount(),
+                expected: (keyValueHeads, headDimension, headDimension))
+            return
+        }
         guard cache.shape.layerCount > cacheLayer,
             cache.shape.keyValueHeadCount == keyValueHeads,
             cache.shape.headDimension == headDimension
@@ -121,7 +127,7 @@ public struct TransformerLayer: Sendable {
     /// The attention sub-block and its residual add. `normalised` is the pre-norm buffer, returned for the
     /// caller to give back once the whole block is done.
     private func attentionHalf(
-        hidden: TensorView, positions: [Int], cache: any KeyValueCache, scratch: ScratchArena?
+        hidden: TensorView, positions: [Int], cache: any DecoderCache, scratch: ScratchArena?
     ) throws(EngineError) -> (output: MutableTensor, normalised: MutableTensor?) {
         let heads = architecture.headCount
         let keyValueHeads = architecture.keyValueHeadCount

@@ -9,6 +9,7 @@ public struct LanguageModel: Sendable {
     let weights: ModelWeights
     let dispatcher: BackendDispatcher
     private let layers: [TransformerLayer]
+    let cacheRequirements: DecoderCacheRequirements
 
     let embeddingName: String
 
@@ -66,6 +67,7 @@ public struct LanguageModel: Sendable {
                     layer: index, of: weights, dispatcher: dispatcher, support: support))
         }
 
+        self.cacheRequirements = try DecoderCacheRequirements(architecture: weights.architecture, depth: depth)
         self.architecture = weights.architecture
         self.support = support
         self.weights = weights
@@ -97,7 +99,7 @@ public struct LanguageModel: Sendable {
 
     /// Returns logits for every position, not just the last — needed for speculative verification; a prefill that only wants the last row should call `logitsOfLastPosition(tokens:positions:cache:scratch:)` instead, which is far cheaper.
     public func forward(
-        tokens: [Int], positions: [Int], cache: any KeyValueCache,
+        tokens: [Int], positions: [Int], cache: any DecoderCache,
         scratch: ScratchArena? = nil
     ) throws(EngineError) -> MutableTensor {
         let normalised = try normalisedStates(
@@ -107,20 +109,14 @@ public struct LanguageModel: Sendable {
 
     /// The residual stream after every block and the final normalisation. Internal (not private): this is exactly the computation a compiled prefill region replaces, so the fallback path must stay identical to it.
     func normalisedStates(
-        tokens: [Int], positions: [Int], cache: any KeyValueCache, scratch: ScratchArena?
+        tokens: [Int], positions: [Int], cache: any DecoderCache, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
         guard tokens.count == positions.count, !tokens.isEmpty else {
             throw EngineError.shapeMismatch(
                 expected: [positions.count], actual: [tokens.count])
         }
-        let slots = architecture.attentionLayerCount(upTo: layers.count)
-        guard cache.shape.layerCount >= slots else {
-            throw EngineError.shapeMismatch(
-                expected: [slots], actual: [cache.shape.layerCount])
-        }
-        try cache.requireCapacity(for: tokens.count, layerCount: slots)
-        let recurrent = cache.recurrentState
-        guard recurrent?.isIntact != false else { throw EngineError.cacheStateInvalid }
+        try cacheRequirements.validate(cache, tokenCount: tokens.count)
+        let recurrent = try cacheRequirements.hostRecurrentState(in: cache)
         var hidden = try embed(tokens, scratch: scratch)
         do throws(EngineError) {
             for layer in layers {

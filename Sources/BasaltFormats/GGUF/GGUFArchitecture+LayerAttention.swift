@@ -41,13 +41,14 @@ extension GGUFArchitecture {
             )
         }
         if let layer = kv.perLayer?.firstIndex(of: 0) {
-            // llama.cpp spells "no attention in this layer" as a zero head count. That is a declaration this
-            // runtime does not execute, so it is refused by name instead of as a malformed shape, and no
-            // positive head count is invented for the layer.
+            // Zero names an attention-free layer, but this importer cannot map those array entries to a
+            // supported recurrent block. Refuse the missing mapping, not recurrence in general, and do not
+            // invent a positive head count.
             throw EngineError.unsupportedArchitecture(
                 feature: "attention-free layers",
                 detail: "\(key("attention.head_count_kv")) is 0 at layer \(layer), which declares a block "
-                    + "without attention; this runtime has no execution for a block that carries none")
+                    + "without attention; this importer does not map zero-KV array entries to supported recurrent blocks"
+            )
         }
         var result: [AttentionLayerGeometry] = []
         result.reserveCapacity(count)

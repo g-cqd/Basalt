@@ -28,6 +28,20 @@ public struct KeyValueLayerShape: Sendable, Hashable {
         self.capacity = shape.capacity
     }
 
+    /// The descriptor already accounts for one key head. Price the remaining keys and all values at
+    /// this slot's packing, including quantized block headers, without using a different slot's stride.
+    func bytesReadBesideOneKeyPlane(length: Int, storage: QuantisationScheme) throws(EngineError) -> Int {
+        guard length >= 0, length <= capacity else {
+            throw EngineError.invalidShape(dimensions: [length, capacity])
+        }
+        let keyRow = try storage.byteCount(forElements: keyDimension)
+        let valueRow = try storage.byteCount(forElements: valueDimension)
+        let beside = try CacheSizeArithmetic.sum(
+            CacheSizeArithmetic.product([keyRow, keyValueHeadCount - 1]),
+            CacheSizeArithmetic.product([valueRow, keyValueHeadCount]))
+        return try CacheSizeArithmetic.product([beside, length])
+    }
+
     public init(geometry: AttentionLayerGeometry, capacity: Int) throws(EngineError) {
         try self.init(
             keyValueHeadCount: geometry.keyValueHeadCount, keyDimension: geometry.keyDimension,

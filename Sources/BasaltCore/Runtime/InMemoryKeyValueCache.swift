@@ -1,6 +1,6 @@
 /// Source-compatible uniform facade over the generalized host cache. The narrow adapter preserves
 /// shape, diagnostics and the existing Q8 path without duplicating ring algorithms or using unchecked
-/// Sendable inheritance. Model/compiled callers continue to require this uniform specialization.
+/// Sendable inheritance. Existing clients, streaming and compiled providers can keep this specialization.
 public final class InMemoryKeyValueCache: KeyValueCache {
     public let shape: KeyValueCacheShape
     private let cache: HostKeyValueCache

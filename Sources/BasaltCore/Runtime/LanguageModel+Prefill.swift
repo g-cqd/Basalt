@@ -1,18 +1,23 @@
 extension LanguageModel {
     /// The head runs over the last row only, not every row: for a 512-token prefill chunk that's one output projection instead of 512, 200 KB of logits instead of 100 MB — why a long prompt need not be fed in one enormous batch to stay cheap.
     public func logitsOfLastPosition(
-        tokens: [Int], positions: [Int], cache: any KeyValueCache,
+        tokens: [Int], positions: [Int], cache: any DecoderCache,
         scratch: ScratchArena? = nil
     ) throws(EngineError) -> [Float] {
-        // Which of three paths runs is decided by width alone: one token takes the decode region (the head IS one row there); a chunk takes a matching prefill region if compiled; anything else falls back to the slower per-operation loop, which is never wrong.
-        if tokens.count == 1, let decoder = compiledDecoder, decoder.accepts(cache) {
-            return try decoder.logits(
-                token: tokens[0], position: positions[0], cache: cache)
+        guard tokens.count == positions.count, !tokens.isEmpty else {
+            throw EngineError.shapeMismatch(expected: [positions.count], actual: [tokens.count])
+        }
+        // Compiled provider interfaces remain uniform. A generalized host cache never masquerades as
+        // that specialization, even when this model was prepared over another, device-owned cache.
+        let uniform = cache as? any KeyValueCache
+        if let uniform, tokens.count == 1, let decoder = compiledDecoder, decoder.accepts(uniform) {
+            try cacheRequirements.validate(cache, tokenCount: tokens.count)
+            return try decoder.logits(token: tokens[0], position: positions[0], cache: uniform)
         }
         let normalised: MutableTensor
-        if let prefill = compiledPrefills[tokens.count], prefill.accepts(cache) {
-            normalised = try prefill.normalisedStates(
-                tokens: tokens, positions: positions, cache: cache)
+        if let uniform, let prefill = compiledPrefills[tokens.count], prefill.accepts(uniform) {
+            try cacheRequirements.validate(cache, tokenCount: tokens.count)
+            normalised = try prefill.normalisedStates(tokens: tokens, positions: positions, cache: uniform)
         } else {
             normalised = try normalisedStates(
                 tokens: tokens, positions: positions, cache: cache, scratch: scratch)

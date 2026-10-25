@@ -2,7 +2,7 @@
 extension TransformerLayer {
     /// Causal masking is an offset, not a mask tensor: row r sees cache indices `0...r+causalOffset`, so both reductions stop at `visible` rather than computing a full row and discarding the softmax-zeroed tail (half the triangle at prefill).
     func attend(
-        queries: MutableTensor, cache: any KeyValueCache, tokens: Int,
+        queries: MutableTensor, cache: any DecoderCache, tokens: Int,
         heads: Int, headDimension: Int, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
         let outputShape = try TensorShape([heads * headDimension, tokens])
@@ -12,13 +12,15 @@ extension TransformerLayer {
         let length = cache.length(ofLayer: cacheLayer)
         guard length > 0, tokens > 0 else { return output }
 
+        let cacheGeometry = try cache.layerShape(at: cacheLayer)
         // Result discarded: this call exists only to throw if no backend's working set can hold the cache at this length — the loops below always run regardless, since this is the oracle path.
         _ = try dispatcher.backend(
             for: OperationDescriptor(
                 kind: tokens == 1 ? .gemv : .gemm,
                 rows: tokens, columns: length, inner: headDimension, batchCount: heads,
-                weightQuantisation: cache.shape.storage,
-                keyValueCacheByteCount: cache.shape.bytesReadBesideOnePlane(length: length)))
+                weightQuantisation: cache.storage,
+                keyValueCacheByteCount: cacheGeometry.bytesReadBesideOneKeyPlane(length: length, storage: cache.storage)
+            ))
 
         // `scale` folds YaRN's temperature into the usual `1/sqrt(d)` — YaRN's reference divides scores by `t`, equivalent to scaling query and key by `sqrt(1/t)` each, so one multiplication here needs no scheme-specific kernel.
         let scale = attentionScale / Float(headDimension).squareRoot()
@@ -42,7 +44,7 @@ extension TransformerLayer {
             heads: heads, headDimension: headDimension, tokens: tokens, length: length,
             causalOffset: length - tokens)
 
-        for keyValueHead in 0 ..< cache.shape.keyValueHeadCount {
+        for keyValueHead in 0 ..< cacheGeometry.keyValueHeadCount {
             try cache.read(.keys, layer: cacheLayer, head: keyValueHead, into: &keyScratch)
             try cache.read(.values, layer: cacheLayer, head: keyValueHead, into: &valueScratch)
 
