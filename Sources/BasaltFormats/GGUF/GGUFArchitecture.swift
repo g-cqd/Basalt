@@ -8,16 +8,24 @@ enum GGUFArchitecture {
 
         // Qwen3.5 stores its multi-token-prediction block after the trunk, in the same numbering. It is a draft
         // head, not part of the model's forward pass, and counting it would make a 32-block model 33.
-        let nextnBlocks = metadata.int([key("nextn_predict_layers")], default: 0)
-        let layerCount = try metadata.requireInt([key("block_count")]) - nextnBlocks
+        let nextnBlocks = try GGUFIntegerField.scalar(metadata, key: key("nextn_predict_layers"), fallback: 0)
+        let totalBlocks = try metadata.requireInt([key("block_count")])
+        guard totalBlocks >= 0, nextnBlocks >= 0, nextnBlocks <= totalBlocks else {
+            throw EngineError.invalidShape(dimensions: [totalBlocks, nextnBlocks])
+        }
+        let layerCount = totalBlocks - nextnBlocks
+        let blocks = (total: totalBlocks, trunk: layerCount)
         let embedding = try metadata.requireInt([key("embedding_length")])
         let heads = try metadata.requireInt([key("attention.head_count")])
         // Multi-head attention is the default when the key is absent — grouped-query attention was the later innovation, so files predating it omit it.
-        let kvHeads = metadata.int([key("attention.head_count_kv")], default: heads)
+        let kv = try GGUFIntegerField.read(
+            metadata, key: key("attention.head_count_kv"), fallback: heads, blocks: blocks)
         // Stated independently by Gemma; derived elsewhere.
-        let headDimension = metadata.int(
-            [key("attention.key_length")], default: heads > 0 ? embedding / heads : 0)
-        let feedForward = metadata.int([key("feed_forward_length")], default: 4 * embedding)
+        let headDimension = try GGUFIntegerField.scalar(
+            metadata, key: key("attention.key_length"), fallback: heads > 0 ? embedding / heads : 0)
+        let rotary = try GGUFIntegerField.scalar(metadata, key: key("rope.dimension_count"), fallback: headDimension)
+        let feedForward = try GGUFIntegerField.feedForward(
+            metadata, key: key("feed_forward_length"), embedding: embedding, blocks: blocks)
         let contextLength = metadata.int([key("context_length")], default: 4096)
         let normEpsilon = metadata.float(
             [
@@ -37,7 +45,7 @@ enum GGUFArchitecture {
             embeddingDimension: embedding,
             feedForwardDimension: feedForward,
             headCount: heads,
-            keyValueHeadCount: kvHeads,
+            keyValueHeadCount: kv.first,
             headDimension: headDimension,
             vocabularySize: vocabulary,
             contextLength: contextLength,
@@ -50,9 +58,12 @@ enum GGUFArchitecture {
             // llama.cpp emits no `output.weight` when the model ties embeddings, so the tensor's absence is the signal; the metadata key is preferred when present.
             tiesWordEmbeddings: metadata[key("tie_word_embeddings")]?.boolValue ?? false,
             sparsity: sparsity(from: metadata, key: key),
-            ropeDimension: metadata.int([key("rope.dimension_count")], default: headDimension),
+            ropeDimension: rotary,
             attentionOutputGate: GGUFFamily.gatedAttentionFamilies.contains(family),
-            hybrid: try hybridLayout(from: metadata, key: key, layerCount: layerCount))
+            hybrid: try hybridLayout(from: metadata, key: key, layerCount: layerCount),
+            layerAttention: try layerAttention(
+                metadata: metadata, family: family, blocks: blocks, heads: heads, kv: kv,
+                dimensions: (key: headDimension, rotary: rotary)))
     }
 
     /// Absent for a model with no state-space or linear-attention keys, which is every family but Qwen3.5.
