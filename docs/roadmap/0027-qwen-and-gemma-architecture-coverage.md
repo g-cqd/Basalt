@@ -71,8 +71,10 @@ FFN declarations and refuses unimplemented variation. Diary 2026-10-25-03 adds t
 contract and public mixed host lifecycle, preserving the old uniform specialization. Diary 2026-10-25-04
 widens host forward/reference generation with whole-forward cache preflight; diary 2026-10-25-05 adds
 streaming and an independently checked pure Qwen router. Compiled/speculative providers remain uniform;
-nonuniform model attention, MoE execution and MLX import are not enabled. The immediate continuation is
-**B1 remaining format migration, then B2 attention semantics**, with speculative ownership migrated
+nonuniform model attention, MoE execution and layer-aware MLX architecture import are not enabled.
+Diary 2026-10-25-07 hardens scalar MLX configuration and packed placement boundaries, not those execution
+features. The immediate continuation is **B1 remaining format migration, then B2 attention semantics**,
+with speculative ownership migrated
 separately before it can consume mixed caches. Existing Qwen
 acceptance and metadata work in A can proceed independently. Large-variant support is not contingent
 on downloading a multi-hundred-GB checkpoint to a 16 GiB machine.

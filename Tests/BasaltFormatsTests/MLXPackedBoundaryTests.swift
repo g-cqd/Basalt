@@ -185,6 +185,18 @@ struct MLXPackedBoundaryTests {
         #expect(try refusal(fixture) != nil)
     }
 
+    @Test func `a short byte range cannot hide behind the correct declared plane shape`() throws {
+        var fixture = baseline()
+        let tensors = MLXPackedFixture.quantised("m")
+        let shortened = { (plane: MLXPackedFixture.Tensor) in
+            MLXPackedFixture.Tensor(
+                name: plane.name, dtype: plane.dtype, shape: plane.shape,
+                data: plane.data.prefix(plane.data.count / 2))
+        }
+        fixture.shards = [[tensors.weight, shortened(tensors.scales), shortened(tensors.biases)]]
+        #expect(try refusal(fixture) != nil)
+    }
+
     @Test func `planes with the right byte count but another shape are refused`() throws {
         var fixture = baseline()
         let tensors = MLXPackedFixture.quantised("m")

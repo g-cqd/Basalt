@@ -85,27 +85,32 @@ struct MLXConfiguration: Sendable {
     }
 
     func architecture() throws(EngineError) -> ArchitectureMetadata {
-        let heads = payload.num_attention_heads
-        guard heads > 0, payload.hidden_size > 0, payload.num_hidden_layers > 0 else {
-            throw EngineError.malformedField(
-                "config.json states \(payload.num_hidden_layers) layers, "
-                    + "\(payload.hidden_size) hidden, \(heads) heads")
-        }
+        let embedding = try MLXConfigurationValidation.positive(payload.hidden_size, field: "hidden_size")
+        let layers = try MLXConfigurationValidation.positive(payload.num_hidden_layers, field: "num_hidden_layers")
+        let heads = try MLXConfigurationValidation.positive(payload.num_attention_heads, field: "num_attention_heads")
+        let keyValueHeads = try MLXConfigurationValidation.keyValueHeads(payload.num_key_value_heads, heads: heads)
+        let headDimension = try MLXConfigurationValidation.headDimension(
+            payload.head_dim, embedding: embedding, heads: heads)
+        _ = try MLXConfigurationValidation.product(heads, headDimension, field: "head_dim query projection")
+        _ = try MLXConfigurationValidation.product(keyValueHeads, headDimension, field: "head_dim KV projection")
         return ArchitectureMetadata(
             architecture: payload.model_type,
-            layerCount: payload.num_hidden_layers,
-            embeddingDimension: payload.hidden_size,
-            feedForwardDimension: payload.intermediate_size ?? 4 * payload.hidden_size,
+            layerCount: layers,
+            embeddingDimension: embedding,
+            feedForwardDimension: try MLXConfigurationValidation.feedForward(
+                payload.intermediate_size, embedding: embedding),
             headCount: heads,
-            keyValueHeadCount: payload.num_key_value_heads ?? heads,
-            headDimension: payload.head_dim ?? payload.hidden_size / heads,
-            vocabularySize: payload.vocab_size ?? 0,
-            contextLength: payload.max_position_embeddings ?? 4096,
-            normEpsilon: Float(payload.rms_norm_eps ?? 1e-5),
-            ropeTheta: Float(payload.rope_theta ?? 10000),
+            keyValueHeadCount: keyValueHeads,
+            headDimension: headDimension,
+            vocabularySize: try MLXConfigurationValidation.vocabulary(payload.vocab_size),
+            contextLength: try MLXConfigurationValidation.positive(
+                payload.max_position_embeddings ?? 4096, field: "max_position_embeddings"),
+            normEpsilon: try MLXConfigurationValidation.positiveFloat(
+                payload.rms_norm_eps ?? 1e-5, field: "rms_norm_eps"),
+            ropeTheta: try MLXConfigurationValidation.positiveFloat(payload.rope_theta ?? 10000, field: "rope_theta"),
             // MLX follows Hugging Face's (i, i+headDim/2) rotation, not GGUF's interleaved layout — wrong here is invisible in shape, audible in output.
             ropePairing: .halved,
-            activation: Self.activation(payload.hidden_act),
+            activation: try Self.activation(payload.hidden_act),
             tiesWordEmbeddings: payload.tie_word_embeddings ?? false,
             sparsity: sparsity())
     }
@@ -120,11 +125,14 @@ struct MLXConfiguration: Sendable {
             expertFeedForwardDimension: payload.moe_intermediate_size)
     }
 
-    private static func activation(_ name: String?) -> ActivationFunction {
+    private static func activation(_ name: String?) throws(EngineError) -> ActivationFunction {
         switch name {
-            case "gelu": .gelu
-            case "gelu_pytorch_tanh", "gelu_new": .geluTanh
-            default: .silu
+            case nil, "silu": return .silu
+            case "gelu": return .gelu
+            case "gelu_pytorch_tanh", "gelu_new": return .geluTanh
+            case let name?:
+                throw EngineError.unsupportedArchitecture(
+                    feature: "MLX activation", detail: "config.json: hidden_act \(name) is not implemented")
         }
     }
 

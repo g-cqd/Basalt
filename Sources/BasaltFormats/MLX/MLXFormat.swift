@@ -106,6 +106,14 @@ public enum MLXFormat: ModelFormat {
                         "\(name): scales are \(scales.entry.shape) in \(scales.entry.byteCount) bytes and biases "
                             + "\(biases.entry.shape) in \(biases.entry.byteCount)")
                 }
+                let expectedBytes = try QuantisationScheme.none(.float16)
+                    .byteCount(
+                        forElements: TensorShape(scales.entry.shape).elementCount)
+                guard scales.entry.byteCount == expectedBytes else {
+                    throw EngineError.malformedField(
+                        "\(name): plane shape \(scales.entry.shape) needs \(expectedBytes) fp16 bytes each, "
+                            + "but each plane has \(scales.entry.byteCount)")
+                }
                 // Odd plane offset is refused: GPU kernels read planes as typed halves, and a misaligned typed load is undefined behaviour.
                 guard scales.entry.byteOffset % 2 == 0, biases.entry.byteOffset % 2 == 0 else {
                     throw EngineError.malformedField(
