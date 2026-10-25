@@ -4,6 +4,7 @@
     curl -sS -o modeling_qwen3_5_moe.py \
       https://raw.githubusercontent.com/huggingface/transformers/a672eb5f474b8b30173e9f96eab66adf292da635/src/transformers/models/qwen3_5_moe/modeling_qwen3_5_moe.py
     uv run --no-project --with torch python generate.py modeling_qwen3_5_moe.py > rows.txt 2> tie-observations.txt
+    uv run --no-project --with torch python generate.py modeling_qwen3_5_moe.py --qwen38-shape > shape-rows.txt
 
 `Qwen3_5MoeTopKRouter` is extracted from the pinned file unedited and executed. Three names it uses are supplied here:
 `nn` and `torch` are the real modules; `F.softmax` is the real `torch.nn.functional.softmax`; `F.linear` is replaced by the
@@ -103,6 +104,22 @@ for _ in range(24):  # masked experts: -infinity in some positions, at least one
     for index in generator.sample(range(experts), generator.randint(1, experts - 1)):
         row[index] = float("-inf")
     cases.append((row, generator.randint(1, min(8, experts))))
+
+if len(sys.argv) > 2 and sys.argv[2] == "--qwen38-shape":
+    # Qwen3.8-2.4T-A95B's pinned config (huggingface.co/Qwen/Qwen3.8-2.4T-A95B @ 207bd685...) says qwen3_5_moe_text with
+    # num_experts = 512 and num_experts_per_tok = 10: the same router class, at that width. Separate seed, so the main rows
+    # above are not touched.
+    shaper = random.Random(20261026)
+    cases = []
+    for scale in (1.0, 5.0, 30.0):
+        for _ in range(2):
+            cases.append(([as_f32(shaper.gauss(0, scale)) for _ in range(512)], 10))
+    masked = [as_f32(shaper.gauss(0, 2)) for _ in range(512)]
+    for index in shaper.sample(range(512), 480):
+        masked[index] = float("-inf")
+    cases.append((masked, 10))
+    cases.append(([as_f32(shaper.choice(extremes) if shaper.random() < 0.5 else shaper.gauss(0, 3)) for _ in range(512)], 10))
+    cases.append(([as_f32(1.0e20 + shaper.gauss(0, 2)) for _ in range(512)], 10))
 
 written = 0
 tied = 0

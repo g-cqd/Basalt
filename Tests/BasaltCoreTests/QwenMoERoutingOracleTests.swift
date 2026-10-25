@@ -9,6 +9,9 @@ import Testing
 /// Rows whose selection depends on a tie are excluded by the generator: backends differ on those and nothing here asserts
 /// otherwise. Selected experts must match exactly; weights must agree to within the error upstream's own binary32
 /// arithmetic allows (see `allowedRelativeError`).
+///
+/// The semantic controls are the mutants recorded in docs/diary/2026-10-25-11.md and -12.md: no renormalisation, reversed tie
+/// order and a sigmoid gate each fail this suite or QwenMoERoutingTests.
 @Suite("Qwen MoE routing against the official router")
 struct QwenMoERoutingOracleTests {
     private struct Row {
@@ -59,40 +62,88 @@ struct QwenMoERoutingOracleTests {
         #expect(mismatches.isEmpty, "rows with a different selection: \(mismatches.prefix(10))")
     }
 
-    /// Upstream subtracts the row maximum in binary32, so a weight whose logit is `z` below the maximum carries an exponent
-    /// error of up to `|z| * 2^-24` (half a binary32 step of `z`), which is a relative error of that size in the weight; the
-    /// exponential, the sum and the division add a few steps of 2^-23. This code takes the difference in double precision, so
-    /// the distance to upstream is upstream's own error. The bound below is that analysis, and the second test requires it to
-    /// be tight enough to mean something.
-    private func allowedRelativeError(logit: Float, maximum: Float) -> Double {
+    /// Upstream's own arithmetic is binary32, and this code now follows its order (maximum, `exp(x - max)`, sum, one reciprocal,
+    /// multiply; then sum of the selected and a division). What remains different is torch's vectorised `exp` and its lane-wise
+    /// reductions. A weight whose logit is `z` below the maximum is sensitive to the `exp` input's rounding by about `|z| * 2^-24`,
+    /// so the allowance grows with `|z|`: a few steps of 2^-23 plus that term. Exact parity is inside it (error zero).
+    static func allowedRelativeError(logit: Float, maximum: Float) -> Double {
         (6 + abs(Double(logit) - Double(maximum)) / 2) * 0x1p-23
     }
 
-    private func worstRatio() throws -> (ratio: Double, row: Int) {
-        var worst = (ratio: 0.0, row: -1)
-        for (index, row) in Self.parsed.enumerated() {
+    /// The error of one weight as a fraction of its allowance: at most one is accepted, zero means bit-for-bit parity.
+    static func errorRatio(actual: Float, expected: Float, logit: Float, maximum: Float) -> Double {
+        let error =
+            abs(Double(actual) - Double(expected)) / Swift.max(Double(expected), Double(Float.leastNormalMagnitude))
+        return error / allowedRelativeError(logit: logit, maximum: maximum)
+    }
+
+    private struct Report {
+        var worstRatio = 0.0
+        var worstRow = -1
+        var exactWeights = 0
+        var weights = 0
+        var selectionMismatches: [Int] = []
+    }
+
+    private func replay(_ rows: [Row]) throws -> Report {
+        var report = Report()
+        for (index, row) in rows.enumerated() {
             let selection = try QwenMoERouting.route(logits: row.logits.span, topK: row.topK)
-            guard selection.experts == row.experts else { return (.infinity, index) }
+            guard selection.experts == row.experts else {
+                report.selectionMismatches.append(index)
+                continue
+            }
             let maximum = row.logits.max() ?? 0
             for ((expert, actual), expected) in zip(zip(selection.experts, selection.weights), row.weights) {
-                let error =
-                    abs(Double(actual) - Double(expected))
-                    / Swift.max(Double(expected), Double(Float.leastNormalMagnitude))
-                let ratio = error / allowedRelativeError(logit: row.logits[expert], maximum: maximum)
-                if ratio > worst.ratio { worst = (ratio, index) }
+                let ratio = Self.errorRatio(
+                    actual: actual, expected: expected, logit: row.logits[expert], maximum: maximum)
+                report.weights += 1
+                if actual.bitPattern == expected.bitPattern { report.exactWeights += 1 }
+                if ratio > report.worstRatio { (report.worstRatio, report.worstRow) = (ratio, index) }
             }
         }
-        return worst
+        return report
     }
 
     @Test func `every weight matches the official router within the error its binary32 arithmetic allows`() throws {
-        let worst = try worstRatio()
-        #expect(worst.ratio <= 1, "weight error is \(worst.ratio) of the allowance at row \(worst.row)")
+        let report = try replay(Self.parsed)
+        #expect(
+            report.worstRatio <= 1, "weight error is \(report.worstRatio) of the allowance at row \(report.worstRow)")
     }
 
-    /// A bound that nothing approaches would accept a wrong formula; the closest row must use at least a tenth of it.
-    @Test func `the allowance is not so loose that it would hide a different formula`() throws {
-        let worst = try worstRatio()
-        #expect(worst.ratio >= 0.1, "closest row uses only \(worst.ratio) of the allowance")
+    /// The pinned Qwen3.8-2.4T-A95B config (huggingface.co/Qwen/Qwen3.8-2.4T-A95B @ 207bd685, model type `qwen3_5_moe_text`)
+    /// has 512 experts and 10 selected per token: the same router class at that width.
+    @Test func `rows at the 512 expert width of the pinned Qwen3_8 configuration match the official router`() throws {
+        let rows = Self.shapeRows.split(separator: "\n").compactMap { Row($0) }
+        #expect(rows.count == Self.shapeRows.split(separator: "\n").count)
+        #expect(rows.allSatisfy { $0.logits.count == 512 && $0.topK == 10 })
+        let report = try replay(rows)
+        #expect(report.selectionMismatches.isEmpty, "rows with a different selection: \(report.selectionMismatches)")
+        #expect(
+            report.worstRatio <= 1, "weight error is \(report.worstRatio) of the allowance at row \(report.worstRow)")
+    }
+
+    @Test func `a replay with exact bit parity is accepted and reports zero error`() {
+        for expected: Float in [1, 0.5, 4.0e-7, 3.0e-36, Float.leastNonzeroMagnitude, 0] {
+            for logit: Float in [0, -3, -80] {
+                let ratio = Self.errorRatio(actual: expected, expected: expected, logit: logit, maximum: 0)
+                #expect(ratio == 0)
+                #expect(ratio <= 1)
+            }
+        }
+    }
+
+    @Test func `the allowance grows with the distance below the maximum and still rejects a real disagreement`() {
+        #expect(Self.allowedRelativeError(logit: 0, maximum: 0) == 6 * 0x1p-23)
+        #expect(Self.allowedRelativeError(logit: -80, maximum: 0) == 46 * 0x1p-23)
+        #expect(Self.allowedRelativeError(logit: -80, maximum: 0) > Self.allowedRelativeError(logit: -3, maximum: 0))
+        let allowance = Float(Self.allowedRelativeError(logit: 0, maximum: 0))
+        // A weight off by half the allowance is accepted, one off by twice the allowance is not.
+        #expect(Self.errorRatio(actual: 1 + allowance / 2, expected: 1, logit: 0, maximum: 0) < 1)
+        #expect(Self.errorRatio(actual: 1 + allowance * 2, expected: 1, logit: 0, maximum: 0) > 1)
+        // A 1 % error, the size a missing renormalisation or a wrong gate makes, is far outside it at every distance.
+        for logit: Float in [0, -3, -80] {
+            #expect(Self.errorRatio(actual: 1.01, expected: 1, logit: logit, maximum: 0) > 1)
+        }
     }
 }

@@ -17,6 +17,14 @@ import Foundation
 /// the sum of the selected probabilities is at least the largest probability, which is at least `1 / experts`. The scale is not
 /// part of the upstream router, so it is not applied here.
 ///
+/// Arithmetic: every step runs in binary32, in the order torch's CPU kernel performs it for a float32 row
+/// (pytorch v2.14.1, `aten/src/ATen/native/cpu/SoftMaxKernel.cpp`, `_vec_softmax_lastdim`): the row maximum; `exp(x - max)`;
+/// the sum of those; **one reciprocal** of the sum; each probability as `exp * reciprocal`. The selected probabilities are then
+/// summed and each is divided by that sum (`router_top_value /= router_top_value.sum(...)`, a true division). Two things stay
+/// different from torch and cannot be made equal by reading the source: its `exp` is a vectorised Sleef routine (this one is
+/// the platform's `expf`), and its reductions add in vector lanes (this one adds in index order, then in ranking order). Both
+/// are a few binary32 steps; the oracle tests bound them rather than hide them.
+///
 /// Upstream runs in the model's dtype and casts the weights back to it (bfloat16 for released checkpoints); that cast belongs
 /// to the checkpoint's precision, not to the routing, so the weights here keep binary32.
 public enum QwenMoERouting {
@@ -30,7 +38,7 @@ public enum QwenMoERouting {
     /// - Parameters:
     ///   - logits: One token's expert logits; at least one must be finite and the others finite or `-infinity`.
     ///   - topK: How many experts to select, from one to `logits.count`.
-    /// - Returns: The selected experts, largest probability first, and their weights, which sum to one.
+    /// - Returns: The selected experts, largest probability first, and their weights, which sum to one up to binary32 rounding.
     /// - Throws: `EngineError.invalidShape` for an empty row or a `topK` outside `1 ... logits.count`;
     ///   `EngineError.malformedField` for a NaN or `+infinity` logit (naming its position) or a row with no finite logit.
     ///   Nothing is returned and nothing is retained on a refusal.
@@ -55,23 +63,23 @@ public enum QwenMoERouting {
             throw EngineError.malformedField("MoE router row has no finite logit, so it has no probabilities")
         }
 
-        // The sum and the exponentials run in double precision and are rounded once to binary32, which is where upstream's
-        // single-precision softmax output lives; ranking compares those binary32 values, as `torch.topk` does.
-        let shift = Double(maximum)
-        var exponentials = [Double](repeating: 0, count: count)
-        var total = 0.0
+        // Binary32 throughout, in upstream's order. `logit - maximum` is at most zero, so `exp` cannot overflow, and the maximum
+        // itself contributes exactly 1, so the sum is at least 1 and its reciprocal is a normal number.
+        var exponentials = [Float](repeating: 0, count: count)
+        var total: Float = 0
         for index in 0 ..< count {
-            let value = exp(Double(logits[index]) - shift)
+            let value = exp(logits[index] - maximum)
             exponentials[index] = value
             total += value
         }
+        let reciprocal = 1 / total
 
         var experts: [Int] = []
         var probabilities: [Float] = []
         experts.reserveCapacity(topK + 1)
         probabilities.reserveCapacity(topK + 1)
         for index in 0 ..< count {
-            let probability = Float(exponentials[index] / total)
+            let probability = exponentials[index] * reciprocal
             if experts.count == topK, probability <= probabilities[topK - 1] { continue }
             // Strictly smaller entries are passed, so an equal earlier probability stays ahead of a later one.
             var position = experts.count
@@ -84,9 +92,10 @@ public enum QwenMoERouting {
             }
         }
 
-        // The largest probability is at least 1 / count, which is a normal number, so this sum is positive.
-        let selectedTotal = probabilities.reduce(0.0) { $0 + Double($1) }
-        let weights = probabilities.map { Float(Double($0) / selectedTotal) }
+        // The largest probability is at least about 1 / count, a normal number, so this sum is positive.
+        var selectedTotal: Float = 0
+        for probability in probabilities { selectedTotal += probability }
+        let weights = probabilities.map { $0 / selectedTotal }
         return MoERoutingSelection(experts: experts, weights: weights)
     }
 }
