@@ -60,6 +60,27 @@ struct MetalRecurrentTruncationTests {
         #expect(cache.statePosition == count)
     }
 
+    @Test(arguments: KeyValueCacheEviction.allCases)
+    func `the generalized absolute trim preserves device no ops and refuses stale recurrence`(
+        policy: KeyValueCacheEviction
+    ) throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let cache = try cache(policy, on: backend)
+        let count = policy == .slidingWindow ? 5 : 3
+        try fill(cache, count: count)
+        cache.uploadRecurrentState()
+        cache.noteBatchStart(consumed: count)
+        let interface: any DecoderCache = cache
+        try interface.truncate(toPosition: count)
+        #expect(cache.holdsBatchStartState)
+        #expect(cache.statePosition == count)
+        #expect(throws: EngineError.self) { try interface.truncate(toPosition: count - 1) }
+        #expect(cache.length(ofLayer: 0) == 3)
+        #expect(cache.length(ofLayer: 1) == 3)
+        #expect(cache.holdsBatchStartState)
+        #expect(cache.recurrentAuthority.withLock { $0 } == .coherent)
+    }
+
     @Test func `checkpoint restoration aligns recurrence before trimming attention`() throws {
         guard let backend = MetalFixtures.backend() else { return }
         let cache = try cache(.refuse, on: backend)

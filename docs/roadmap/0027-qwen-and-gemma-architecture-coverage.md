@@ -67,9 +67,11 @@ The first **B1 foundation** is recorded in diary 2026-10-24-10: typed geometry o
 mixed-layer KV plan. Diary 2026-10-25-01 moves actual host float plane storage onto those spans, including
 unequal K/V widths and capacities; the public cache/decoder API remains uniform and mixed Q8 is refused.
 Diary 2026-10-25-02 imports GGUF KV arrays and explicit local/global geometry, validates scalar/array
-FFN declarations and refuses unimplemented variation. MLX import and heterogeneous attention execution
-are not enabled. The immediate continuation is **B1 cache geometry/consumer API and remaining format
-migration, then B2 attention semantics**. Existing Qwen
+FFN declarations and refuses unimplemented variation. Diary 2026-10-25-03 adds the generalized cache
+contract and public mixed host lifecycle, preserving the old uniform specialization. Model/compiled
+consumers still require uniform caches; MLX import and heterogeneous attention execution are not enabled.
+The immediate continuation is **B1 model/cache consumer and remaining format migration, then B2
+attention semantics**. Existing Qwen
 acceptance and metadata work in A can proceed independently. Large-variant support is not contingent
 on downloading a multi-hundred-GB checkpoint to a 16 GiB machine.
 

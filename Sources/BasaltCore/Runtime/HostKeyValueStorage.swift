@@ -1,8 +1,8 @@
 /// Preallocated host KV planes. Floating-point arenas consume per-layer spans, independent K/V widths
-/// and capacities. The public cache/decoder API remains uniform; this is storage, not attention semantics.
+/// and capacities. Decoder execution remains uniform; storage/lifecycle do not implement attention semantics.
 /// Q8 retains its existing uniform codec and split data/scale planes until that codec is migrated too.
 struct HostKeyValueStorage: Sendable {
-    private let plan: KeyValueCachePlan
+    let plan: KeyValueCachePlan
     private let quantised: QuantisedKeyValuePlane?
     private var keys: MutableTensor
     private var values: MutableTensor

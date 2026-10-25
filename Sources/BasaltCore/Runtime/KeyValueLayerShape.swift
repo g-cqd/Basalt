@@ -19,6 +19,15 @@ public struct KeyValueLayerShape: Sendable, Hashable {
         self.capacity = capacity
     }
 
+    /// Copies extents already validated by the immutable uniform shape, without allocating a validation
+    /// array on every legacy cache geometry query.
+    init(uniform shape: KeyValueCacheShape) {
+        self.keyValueHeadCount = shape.keyValueHeadCount
+        self.keyDimension = shape.headDimension
+        self.valueDimension = shape.headDimension
+        self.capacity = shape.capacity
+    }
+
     public init(geometry: AttentionLayerGeometry, capacity: Int) throws(EngineError) {
         try self.init(
             keyValueHeadCount: geometry.keyValueHeadCount, keyDimension: geometry.keyDimension,
