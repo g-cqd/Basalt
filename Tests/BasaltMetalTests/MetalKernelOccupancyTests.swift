@@ -21,18 +21,23 @@ struct MetalKernelOccupancyTests {
     func pinnedBelowFull() throws {
         guard let backend = MetalFixtures.backend() else { return }
         let context = backend.context
-        // Measured on this machine's compiler; a macOS update that moves them
-        // is worth knowing about too, which is what the equality buys.
-        let chosen: [MetalKernel: Int] = [
-            .gemvMLX4Normalising: 832,
-            .gemvQ4_KBlock: 640,
-            // The `q5_K` super-block form is the `q4_K` one with a fifth-bit plane read beside the nibbles, and sits
-            // where it does: two row streams a lane, 640 threads resident.
-            .gemvQ5_KBlock: 640,
-            .gemvQ4_KBlockNormalising: 512,
-            .gemvQ5_KBlockNormalising: 576,
-            .gemvQ6_KBlockNormalising: 832
-        ]
+        // Measured per GPU generation:
+        // - Apple9+ (M3 / AGX3 and later, dynamic caching): every GEMV kernel holds full 1024-thread occupancy.
+        // - Apple7–Apple8 (M1/M2 / AGX2): these six multi-row-stream GEMV kernels trade occupancy for latency hiding,
+        //   measured and chosen on M2 Pro.
+        let chosen: [MetalKernel: Int] =
+            context.device.supportsFamily(.apple9)
+            ? [:]
+            : [
+                .gemvMLX4Normalising: 832,
+                .gemvQ4_KBlock: 640,
+                // The `q5_K` super-block form is the `q4_K` one with a fifth-bit plane read beside the nibbles, and
+                // sits where it does: two row streams a lane, 640 threads resident.
+                .gemvQ5_KBlock: 640,
+                .gemvQ4_KBlockNormalising: 512,
+                .gemvQ5_KBlockNormalising: 576,
+                .gemvQ6_KBlockNormalising: 832
+            ]
         var below: [MetalKernel: Int] = [:]
         for kernel in MetalKernel.allCases where kernel.rawValue.hasPrefix("gemv_") {
             let limit = context.pipeline(kernel).maxTotalThreadsPerThreadgroup

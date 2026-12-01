@@ -1,3 +1,4 @@
+import AemiJSON
 import AemiJSONCore
 import Foundation
 import Hub
@@ -58,6 +59,6 @@ enum HuggingFaceConfiguration {
     /// Config's null initializer is internal to its own module, so decoding "null" once (four bytes, once per process) is the only way to name one from outside; JSON null is common here (normalizer, dropout) and the tokenizer branches on isNull().
     /// The unreachable fallback is an empty object, not an empty string: an empty object also decodes to null, where Config("") would answer "" to string() instead.
     private static let null: Config =
-        (try? JSONDecoder().decode(Config.self, from: Data("null".utf8)))
+        (try? AemiJSON.JSONDecoder().decode(Config.self, from: Array("null".utf8)))
         ?? Config([BinaryDistinctString: Config]())
 }

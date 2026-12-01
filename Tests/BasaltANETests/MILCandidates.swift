@@ -223,7 +223,19 @@ extension MILCandidate {
         ]
     }
 
-    /// Spellings the compiler refuses, with the arity that was tried.
+    /// Spellings whose acceptance varies by ANE generation / OS build (refused on M1/M2 26A5388g, accepted on M3 26B131).
+    static var generationDependent: [MILCandidate] {
+        [
+            MILCandidate(
+                signature: "sin(x=)",
+                statements: [RawMILProbe.statement(full, "y", "sin(x=x)")]),
+            MILCandidate(
+                signature: "cos(x=)",
+                statements: [RawMILProbe.statement(full, "y", "cos(x=x)")])
+        ]
+    }
+
+    /// Spellings the compiler refuses across all tested Apple Silicon generations, with the arity that was tried.
     static var rejected: [MILCandidate] {
         [
             MILCandidate(
@@ -241,12 +253,6 @@ extension MILCandidate {
                     RawMILProbe.scalar("fp32", "seps", "0.00001"),
                     RawMILProbe.statement(full, "y", "sqrt(epsilon=seps,x=x)")
                 ]),
-            MILCandidate(
-                signature: "sin(x=)",
-                statements: [RawMILProbe.statement(full, "y", "sin(x=x)")]),
-            MILCandidate(
-                signature: "cos(x=)",
-                statements: [RawMILProbe.statement(full, "y", "cos(x=x)")]),
             MILCandidate(
                 signature: "gather(axis=,indices=,x=)",
                 statements: [

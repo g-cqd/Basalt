@@ -1,3 +1,4 @@
+import AemiJSON
 import BasaltCore
 import Foundation
 
@@ -51,7 +52,7 @@ struct MLXConfiguration: Sendable {
             throw EngineError.unreadableFile(path: url.path, errno: Int32((error as NSError).code))
         }
         do {
-            payload = try JSONDecoder().decode(Payload.self, from: data)
+            payload = try AemiJSON.JSONDecoder().decode(Payload.self, from: [UInt8](data))
         } catch let error as DecodingError {
             throw EngineError.malformedField("config.json: \(error)")
         } catch {
@@ -137,7 +138,7 @@ struct MLXConfiguration: Sendable {
     }
 
     private static func flatten(_ data: Data) -> ModelMetadata {
-        guard let root = try? JSONDecoder().decode(JSONValue.self, from: data),
+        guard let root = try? AemiJSON.JSONDecoder().decode(JSONValue.self, from: [UInt8](data)),
             case .object(let fields) = root
         else { return ModelMetadata() }
         var metadata = ModelMetadata()

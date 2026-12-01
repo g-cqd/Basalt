@@ -1,3 +1,4 @@
+import AemiJSON
 public import Foundation
 
 /// Measured backend performance, keyed by backend identifier; a backend absent here declares itself unmeasured and competes on capability alone.
@@ -35,15 +36,16 @@ public struct CalibrationProfile: Sendable, Equatable, Codable {
             throw EngineError.unreadableFile(path: url.path, errno: Int32((error as NSError).code))
         }
         do {
-            return try JSONDecoder().decode(CalibrationProfile.self, from: data)
+            return try AemiJSON.JSONDecoder().decode(CalibrationProfile.self, from: [UInt8](data))
         } catch {
             throw EngineError.invalidCalibration("\(url.lastPathComponent): \(error)")
         }
     }
 
     public func write(to url: URL) throws(EngineError) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        var encoder = AemiJSON.JSONEncoder()
+        encoder.prettyPrinted = true
+        encoder.options.keyOrder = .sorted
         do {
             try encoder.encode(self).write(to: url)
         } catch {

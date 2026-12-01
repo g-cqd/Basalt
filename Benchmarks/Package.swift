@@ -35,12 +35,12 @@ let package = Package(
         .executableTarget(
             name: "BasaltBenchmarks",
             dependencies: [
-                .product(name: "BasaltBackends", package: "basalt"),
-                .product(name: "BasaltCore", package: "basalt"),
-                .product(name: "BasaltFormats", package: "basalt"),
-                .product(name: "BasaltANE", package: "basalt"),
-                .product(name: "BasaltMetal", package: "basalt"),
-                .product(name: "CBasaltMeter", package: "basalt"),
+                .product(name: "BasaltBackends", package: "Basalt"),
+                .product(name: "BasaltCore", package: "Basalt"),
+                .product(name: "BasaltFormats", package: "Basalt"),
+                .product(name: "BasaltANE", package: "Basalt"),
+                .product(name: "BasaltMetal", package: "Basalt"),
+                .product(name: "CBasaltMeter", package: "Basalt"),
                 .product(name: "Benchmark", package: "benchmark")
             ],
             path: "BasaltBenchmarks",
@@ -52,13 +52,13 @@ let package = Package(
         .executableTarget(
             name: "BasaltRun",
             dependencies: [
-                .product(name: "BasaltAccelerate", package: "basalt"),
-                .product(name: "BasaltBackends", package: "basalt"),
-                .product(name: "BasaltCore", package: "basalt"),
-                .product(name: "BasaltFormats", package: "basalt"),
-                .product(name: "BasaltMetal", package: "basalt"),
-                .product(name: "BasaltText", package: "basalt"),
-                .product(name: "CBasaltMeter", package: "basalt")
+                .product(name: "BasaltAccelerate", package: "Basalt"),
+                .product(name: "BasaltBackends", package: "Basalt"),
+                .product(name: "BasaltCore", package: "Basalt"),
+                .product(name: "BasaltFormats", package: "Basalt"),
+                .product(name: "BasaltMetal", package: "Basalt"),
+                .product(name: "BasaltText", package: "Basalt"),
+                .product(name: "CBasaltMeter", package: "Basalt")
             ],
             path: "Comparison/BasaltRun",
             swiftSettings: strictSettings),

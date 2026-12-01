@@ -72,6 +72,14 @@ public enum ANEGraphConstraints {
             + "so a region whose positions never change could compile its rotary tables in"
     ]
 
+    /// Operations whose acceptance depends on the ANE silicon generation / OS compiler build:
+    /// rejected on M1/M2 (`h13g`/`h14g`, macOS 27.0 26A5388g), accepted and numerically exact on M3 (`h15g`, macOS 27.2 26B131).
+    /// The emitter continues to pass precomputed rotary tables as liveins so lowering stays portable across M1–M3+.
+    public static let generationDependentOperations: [String: String] = [
+        "sin(x=)": "absent on M1/M2 (26A5388g); compiles and evaluates on M3 h15g (26B131)",
+        "cos(x=)": "absent on M1/M2 (26A5388g); compiles and evaluates on M3 h15g (26B131)"
+    ]
+
     public static let rejectedOperations: [String: String] = [
         "rsqrt(x=)": "compiles only as rsqrt(epsilon=,x=)",
         "sqrt(epsilon=,x=)": "compiles only as sqrt(x=) — the reverse of rsqrt, so this is a "
@@ -79,8 +87,6 @@ public enum ANEGraphConstraints {
         "log(x=)": "compiles only as log(epsilon=,x=)",
         "neg(x=)": "genuinely absent; use mul by a -1 constant, which is what rotate_half's "
             + "constant-free form does",
-        "sin(x=)": "absent, so a rope cannot build its own tables on device",
-        "cos(x=)": "absent, for the same reason — the tables are liveins",
         "gather(axis=,indices=,x=)": "absent",
         "gather(axis=,batch_dims=,indices=,validate_indices=,x=)": "absent at full arity too",
         "gather_along_axis(axis=,indices=,x=)": "absent",

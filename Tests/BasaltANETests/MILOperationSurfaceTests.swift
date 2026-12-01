@@ -52,6 +52,11 @@ struct MILOperationSurfaceTests {
                 ANEGraphConstraints.rejectedOperations[candidate.recordedAs] != nil,
                 "\(candidate.signature) is refused, but nothing records \(candidate.recordedAs)")
         }
+        for candidate in MILCandidate.generationDependent {
+            #expect(
+                ANEGraphConstraints.generationDependentOperations[candidate.recordedAs] != nil,
+                "\(candidate.signature) is generation-dependent, but nothing records \(candidate.recordedAs)")
+        }
         // The four the prior notes had on the wrong side, named so that putting
         // any of them back is a failing test rather than a quiet regression —
         // and so that the one that cost the most, `slice_by_index`, cannot be
@@ -76,6 +81,17 @@ struct MILOperationSurfaceTests {
         // check exists.
         let outcome = try candidate.probe()
         #expect(!outcome.compiles, "\(candidate.signature) was accepted after all: \(outcome)")
+    }
+
+    @Test(.enabled(if: ANERuntime.isAvailable), arguments: MILCandidate.generationDependent)
+    func `generation-dependent spellings either fail at compile or evaluate cleanly`(
+        candidate: MILCandidate
+    ) throws {
+        // Never compile-then-crash at evaluate: either the compiler refuses (M1/M2) or it evaluates cleanly (M3+).
+        let outcome = try candidate.probe()
+        if outcome.compiles {
+            #expect(outcome.values != nil, "\(candidate.signature) compiled but failed to evaluate: \(outcome)")
+        }
     }
 
     // MARK: - The corrections, checked numerically

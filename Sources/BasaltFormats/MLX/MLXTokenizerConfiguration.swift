@@ -1,3 +1,4 @@
+import AemiJSON
 import BasaltCore
 import Foundation
 
@@ -75,7 +76,7 @@ struct MLXTokenizerConfiguration {
 
         let url = directory.appendingPathComponent("tokenizer_config.json")
         guard let data = try? Data(contentsOf: url),
-            let payload = try? JSONDecoder().decode(Payload.self, from: data)
+            let payload = try? AemiJSON.JSONDecoder().decode(Payload.self, from: [UInt8](data))
         else {
             guard let sidecarTemplate else { return nil }
             self.payload = Payload(

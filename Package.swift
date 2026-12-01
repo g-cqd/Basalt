@@ -132,17 +132,23 @@ let package = Package(
         // two revisions below are the ones AemiJSON's `main` names together.
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
-            revision: "e8a6b0e5db6671cb73ddd80348defd0c3275245e"),
+            revision: "9e7d2c6bfecc68f701a3038ea11e116860741486"),
         // Shared low-level primitives (`AemiKernel`'s UTF-8 validation, which
         // defines what a well-formed string is), and the `lint` and `format`
         // command plugins `Scripts/quality.sh` and the reusable workflow run.
         .package(
-            url: "https://github.com/Aemi-Studio/aemi.git",
-            revision: "08e7c649c013e43fad927e31c01cb7c925c50796")
+            url: "https://github.com/g-cqd/Aemi.git",
+            revision: "1171f9704d6558adf8c9d962736f9569baf88f8f")
     ],
     targets: [
-        .target(name: "BasaltCore", swiftSettings: .strict),
-        .target(name: "BasaltFormats", dependencies: ["BasaltCore"], swiftSettings: .strict),
+        .target(
+            name: "BasaltCore",
+            dependencies: [.product(name: "AemiJSON", package: "AemiJSON")],
+            swiftSettings: .strict),
+        .target(
+            name: "BasaltFormats",
+            dependencies: ["BasaltCore", .product(name: "AemiJSON", package: "AemiJSON")],
+            swiftSettings: .strict),
         .target(
             name: "BasaltText",
             dependencies: [
@@ -153,6 +159,7 @@ let package = Package(
                 // already on disk or from a header already in memory.
                 .product(name: "Hub", package: "swift-transformers"),
                 .product(name: "Jinja", package: "swift-jinja"),
+                .product(name: "AemiJSON", package: "AemiJSON"),
                 .product(name: "AemiJSONCore", package: "AemiJSON")
             ],
             swiftSettings: .strict),
@@ -161,7 +168,7 @@ let package = Package(
             dependencies: [
                 "BasaltCore",
                 .product(name: "AemiJSONCore", package: "AemiJSON"),
-                .product(name: "AemiKernel", package: "aemi")
+                .product(name: "AemiKernel", package: "Aemi")
             ],
             swiftSettings: .strict),
         .target(name: "BasaltBackends", dependencies: ["BasaltCore"], swiftSettings: .strict),
@@ -269,7 +276,7 @@ let package = Package(
             dependencies: [
                 "BasaltStructured", "BasaltCore", "BasaltFormats", "BasaltBackends",
                 .product(name: "AemiJSON", package: "AemiJSON"),
-                .product(name: "AemiKernel", package: "aemi")
+                .product(name: "AemiKernel", package: "Aemi")
             ],
             swiftSettings: .strict),
         .testTarget(

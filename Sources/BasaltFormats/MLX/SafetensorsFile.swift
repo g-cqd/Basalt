@@ -1,3 +1,4 @@
+import AemiJSON
 import BasaltCore
 import Foundation
 
@@ -44,7 +45,7 @@ struct SafetensorsFile: Sendable {
 
         let root: JSONValue
         do {
-            root = try JSONDecoder().decode(JSONValue.self, from: headerBytes)
+            root = try AemiJSON.JSONDecoder().decode(JSONValue.self, from: [UInt8](headerBytes))
         } catch {
             throw EngineError.malformedField("safetensors header is not JSON: \(error)")
         }

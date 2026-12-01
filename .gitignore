@@ -1,0 +1,15 @@
+.build
+.build/
+.DS_Store
+.swiftpm/
+*.xcodeproj
+Native/target
+Native/target/
+Benchmarks/.build
+Benchmarks/.build/
+Benchmarks/Comparison/diestate
+Benchmarks/Comparison/socwatt
+Benchmarks/Comparison/results/
+Benchmarks/KernelRace/results/
+__pycache__/
+*.pyc
