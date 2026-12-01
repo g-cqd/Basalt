@@ -132,7 +132,7 @@ public struct LanguageModel: Sendable {
             scratch?.give(hidden)
             return normalised
         } catch {
-            recurrent?.invalidateAfterFailure()
+            cache.invalidateAfterFailure()
             throw error
         }
     }

@@ -33,6 +33,8 @@ public final class InMemoryKeyValueCache: KeyValueCache {
     }
 
     public func truncate(toPosition position: Int) throws(EngineError) { try cache.truncate(toPosition: position) }
+    public var isIntact: Bool { cache.isIntact }
+    public func invalidateAfterFailure() { cache.invalidateAfterFailure() }
     public func reset() { cache.reset() }
 
     private func validate(layer: Int, head: Int) throws(EngineError) {

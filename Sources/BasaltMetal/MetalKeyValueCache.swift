@@ -29,6 +29,7 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
         var nextSlot: [Int]
         var length: [Int]
         var evicted: [Int]
+        var intact = true
     }
 
     private let state: Mutex<Bookkeeping>
@@ -97,6 +98,15 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
         return state.withLock { $0.nextSlot[layer] }
     }
 
+    public var isIntact: Bool {
+        state.withLock { $0.intact } && (recurrentStore?.isIntact ?? true)
+    }
+
+    public func invalidateAfterFailure() {
+        recurrentStore?.invalidateAfterFailure()
+        state.withLock { $0.intact = false }
+    }
+
     public func reset() {
         resetRecurrentState()
         state.withLock { book in
@@ -105,6 +115,7 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
                 book.length[layer] = 0
                 book.evicted[layer] = 0
             }
+            book.intact = true
         }
     }
 

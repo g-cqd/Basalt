@@ -21,6 +21,7 @@ struct DecoderCacheRequirements: Sendable {
     /// Metadata/capacity checks do not hand out mutable recurrent state, so compiled cache checkpoints
     /// remain untouched. A host forward separately validates the actual store before its first mutation.
     func validate(_ cache: any DecoderCache, tokenCount: Int) throws(EngineError) {
+        try cache.requireIntact()
         guard cache.layerCount >= attention.count else {
             throw EngineError.shapeMismatch(expected: [attention.count], actual: [cache.layerCount])
         }

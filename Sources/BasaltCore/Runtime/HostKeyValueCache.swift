@@ -14,6 +14,7 @@ public final class HostKeyValueCache: DecoderCache {
         var nextSlot: [Int]
         var length: [Int]
         var evicted: [Int]
+        var intact = true
     }
     private let state: Mutex<Storage>
 
@@ -177,6 +178,15 @@ public final class HostKeyValueCache: DecoderCache {
         storage.length[layer] = keeping
     }
 
+    public var isIntact: Bool {
+        state.withLock { $0.intact } && (recurrentState?.isIntact ?? true)
+    }
+
+    public func invalidateAfterFailure() {
+        recurrentState?.invalidateAfterFailure()
+        state.withLock { $0.intact = false }
+    }
+
     public func reset() {
         recurrentState?.reset()
         state.withLock { storage in
@@ -185,6 +195,7 @@ public final class HostKeyValueCache: DecoderCache {
                 storage.length[layer] = 0
                 storage.evicted[layer] = 0
             }
+            storage.intact = true
         }
     }
 }

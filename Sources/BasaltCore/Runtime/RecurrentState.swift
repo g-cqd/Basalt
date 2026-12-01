@@ -57,7 +57,7 @@ public final class RecurrentStateStore: Sendable {
     /// reset is required before inference. A device cache separately tracks failures of its submissions.
     public var isIntact: Bool { storage.withLock { $0.intact } }
 
-    func invalidateAfterFailure() { storage.withLock { $0.intact = false } }
+    public func invalidateAfterFailure() { storage.withLock { $0.intact = false } }
 
     /// Records that `count` tokens went through every block; the stack calls this once per forward pass.
     public func advance(by count: Int) { storage.withLock { $0.consumed += count } }

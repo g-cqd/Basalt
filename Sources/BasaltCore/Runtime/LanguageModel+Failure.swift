@@ -6,7 +6,7 @@ extension LanguageModel {
         do throws(EngineError) {
             return try project(input, scratch: scratch)
         } catch {
-            cache.recurrentState?.invalidateAfterFailure()
+            cache.invalidateAfterFailure()
             throw error
         }
     }

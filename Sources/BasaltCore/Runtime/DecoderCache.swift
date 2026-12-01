@@ -21,13 +21,25 @@ public protocol DecoderCache: AnyObject, Sendable {
     /// Keeps one absolute sequence end across slots whose resident counts/evicted prefixes may differ.
     /// The default preflights every slot, but requires exclusive ownership across its constituent calls.
     func truncate(toPosition position: Int) throws(EngineError)
+    /// False after a forward pass fails mid-flight (leaving earlier KV slots mutated relative to later ones).
+    /// Call `reset()` before reusing the cache for inference; defaults to `true` for custom conformers.
+    var isIntact: Bool { get }
+    /// Marks the cache invalid after a mid-forward failure so subsequent inference calls fail closed until `reset()`.
+    func invalidateAfterFailure()
     func reset()
 }
 
 extension DecoderCache {
+    public var isIntact: Bool { true }
+    public func invalidateAfterFailure() {}
+
+    func requireIntact() throws(EngineError) {
+        guard isIntact, recurrentState?.isIntact != false else { throw EngineError.cacheStateInvalid }
+    }
+
     func requireEmptyForGeneration() throws(EngineError) {
+        try requireIntact()
         let recurrent = recurrentState
-        guard recurrent?.isIntact != false else { throw EngineError.cacheStateInvalid }
         guard recurrent?.consumedTokenCount ?? 0 == 0 else { throw EngineError.cacheNotEmpty }
         guard layerCount >= 0 else { throw EngineError.invalidShape(dimensions: [layerCount]) }
         for layer in 0 ..< layerCount {
