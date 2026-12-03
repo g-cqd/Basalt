@@ -23,7 +23,7 @@ struct MetalPacking: Sendable {
         switch scheme {
             case .q4_0:
                 MetalPacking(
-                    gemv: .gemvQ4_0, dequantise: .dequantiseQ4_0,
+                    gemv: .gemvQ4_0Block, dequantise: .dequantiseQ4_0,
                     dequantiseHalf: .dequantiseHalfQ4_0, gather: .gatherQ4_0, weightsPerUnit: 8,
                     hasSiblingPlanes: false)
             case .q4_1:

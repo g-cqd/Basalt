@@ -144,8 +144,8 @@ extension MetalGraphBuilder {
             MetalGraphStep.Binding(.buffer(weightBinding.buffer), at: 0), source,
             MetalGraphStep.Binding(.buffer(destination), at: 2)
         ]
-        // The exact q8_0 body declares its residual argument, but hasResidual stays zero for both positions.
-        if scheme == .q8_0 { bindings.append(source.at(6)) }
+        // The exact q4_0 / q8_0 bodies declare a residual argument (hasResidual stays zero) and run one group per position.
+        if scheme == .q8_0 || scheme == .q4_0 { bindings.append(source.at(6)) }
         steps.append(
             MetalGraphStep(
                 kernel: .fixed(kernel),
@@ -160,7 +160,7 @@ extension MetalGraphBuilder {
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: kernel.rowsPerThreadgroup),
-                    height: scheme == .q8_0 ? 2 : 1, depth: 1),
+                    height: (scheme == .q8_0 || scheme == .q4_0) ? 2 : 1, depth: 1),
                 writes: [.buffer(destination)]))
     }
 

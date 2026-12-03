@@ -310,21 +310,21 @@ GEMV_KERNEL(gemv_q6_K, decodeQ6_K)
 /// row is clamped to the last real row and its store discarded. Not bit-identical to the per-unit kernel (the accumulation order
 /// differs) but equal to fp32 rounding.
 #define GEMV_Q8_BLOCK_BODY                                                          \
-    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 2;               \
+    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 4;               \
     if (base >= p.rowCount) { return; }                                             \
     const uint spare = p.rowCount - 1 - base;                                       \
     const ushort it = lane % 4, stream = lane / 4;                                  \
     const uint blocks = p.unitsPerRow / 8;                                          \
-    device const uchar *rows[2];                                                    \
-    for (short r = 0; r < 2; ++r) {                                                 \
+    device const uchar *rows[4];                                                    \
+    for (short r = 0; r < 4; ++r) {                                                 \
         rows[r] = weightBytes + p.weightOffset                                      \
             + (ulong)(base + min((uint)r, spare)) * p.rowStride;                    \
     }                                                                               \
-    float sumf[2] = {0.0f, 0.0f};                                                   \
+    float sumf[4] = {0.0f, 0.0f, 0.0f, 0.0f};                                       \
     for (uint ib = stream; ib < blocks; ib += 8) {                                  \
         const uint at = ib * 32 + 8 * it;                                           \
         LOAD_ACTIVATION(at)                                                         \
-        for (short r = 0; r < 2; ++r) {                                             \
+        for (short r = 0; r < 4; ++r) {                                             \
             device const uchar *b = rows[r] + (ulong)ib * 34;                       \
             const float d = loadHalf(b);                                            \
             const char4 a0 = char4(*(device const packed_char4 *)(b + 2 + 8 * it)); \
@@ -332,7 +332,7 @@ GEMV_KERNEL(gemv_q6_K, decodeQ6_K)
             sumf[r] += d * (dot(float4(a0), y0) + dot(float4(a1), y1));             \
         }                                                                           \
     }                                                                               \
-    for (short r = 0; r < 2; ++r) {                                                 \
+    for (short r = 0; r < 4; ++r) {                                                 \
         const float total = simd_sum(sumf[r]);                                      \
         const uint row = base + (uint)r;                                            \
         if (lane == 0 && row < p.rowCount) {                                        \
@@ -403,6 +403,125 @@ kernel void gemv_q8_0_blk_norm(
 }
 
 #undef LOAD_ACTIVATION
+
+/// Super-block `q4_0` GEMV: 4 rows per simdgroup (`32` rows per 8-simdgroup threadgroup), each lane reading
+/// one whole 18-byte `q4_0` block (32 weights = 16 nibble bytes + 2-byte fp16 scale) and sharing the 32
+/// activation floats + `sumY` across all 4 rows. Measured 88.4 GB/s vs 48.3 GB/s on M3 (1.83x; 95% DRAM roof).
+#define GEMV_Q40_BLOCK_BODY                                                         \
+    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 4;               \
+    if (base >= p.rowCount) { return; }                                             \
+    const uint spare = p.rowCount - 1 - base;                                       \
+    const uint blocks = p.columns / 32;                                             \
+    device const uchar *rows[4];                                                    \
+    for (short r = 0; r < 4; ++r) {                                                 \
+        rows[r] = weightBytes + p.weightOffset                                      \
+            + (ulong)(base + min((uint)r, spare)) * p.rowStride;                    \
+    }                                                                               \
+    float sumf[4] = {0.0f, 0.0f, 0.0f, 0.0f};                                       \
+    for (uint ib = lane; ib < blocks; ib += 32) {                                   \
+        const uint at = ib * 32;                                                    \
+        LOAD_Q40_ACTIVATION(at)                                                     \
+        for (short r = 0; r < 4; ++r) {                                             \
+            device const uchar *b = rows[r] + (ulong)ib * 18;                       \
+            const float d = loadHalf(b);                                            \
+            const uchar4 q0 = load4(b + 2), q1 = load4(b + 6);                      \
+            const uchar4 q2 = load4(b + 10), q3 = load4(b + 14);                    \
+            float acc = dot(float4(short4(q0 & 0x0F) - 8), yl0)                     \
+                      + dot(float4(short4(q1 & 0x0F) - 8), yl1)                     \
+                      + dot(float4(short4(q2 & 0x0F) - 8), yl2)                     \
+                      + dot(float4(short4(q3 & 0x0F) - 8), yl3)                     \
+                      + dot(float4(short4(q0 >> 4) - 8), yh0)                       \
+                      + dot(float4(short4(q1 >> 4) - 8), yh1)                       \
+                      + dot(float4(short4(q2 >> 4) - 8), yh2)                       \
+                      + dot(float4(short4(q3 >> 4) - 8), yh3);                      \
+            sumf[r] += d * acc;                                                     \
+        }                                                                           \
+    }                                                                               \
+    for (short r = 0; r < 4; ++r) {                                                 \
+        const float total = simd_sum(sumf[r]);                                      \
+        const uint row = base + (uint)r;                                            \
+        if (lane == 0 && row < p.rowCount) {                                        \
+            y[row] = add_residual(total, residual, row, p.hasResidual);             \
+        }                                                                           \
+    }
+
+#define LOAD_Q40_ACTIVATION(at)                                                     \
+    const float4 yl0 = *(device const float4 *)(x + (at) + 0);                      \
+    const float4 yl1 = *(device const float4 *)(x + (at) + 4);                      \
+    const float4 yl2 = *(device const float4 *)(x + (at) + 8);                      \
+    const float4 yl3 = *(device const float4 *)(x + (at) + 12);                     \
+    const float4 yh0 = *(device const float4 *)(x + (at) + 16);                     \
+    const float4 yh1 = *(device const float4 *)(x + (at) + 20);                     \
+    const float4 yh2 = *(device const float4 *)(x + (at) + 24);                     \
+    const float4 yh3 = *(device const float4 *)(x + (at) + 28);
+
+kernel void gemv_q4_0_blk(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    GEMV_Q40_BLOCK_BODY
+}
+
+kernel void gemv2_q4_0_blk(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *activations [[buffer(1)]],
+    device float *destination [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    uint2 tile [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    if (tile.y >= 2) { return; }
+    const uint group = tile.x;
+    device const float *x = activations + (ulong)tile.y * p.columns;
+    device float *y = destination + (ulong)tile.y * p.rowCount;
+    GEMV_Q40_BLOCK_BODY
+}
+
+#undef LOAD_Q40_ACTIVATION
+
+#define LOAD_Q40_ACTIVATION(at)                                                     \
+    const float4 yl0 = rms_apply4(*(device const float4 *)(x + (at) + 0),           \
+        scale, rms_gain4(gain, (at) + 0, p.hasGain));                               \
+    const float4 yl1 = rms_apply4(*(device const float4 *)(x + (at) + 4),           \
+        scale, rms_gain4(gain, (at) + 4, p.hasGain));                               \
+    const float4 yl2 = rms_apply4(*(device const float4 *)(x + (at) + 8),           \
+        scale, rms_gain4(gain, (at) + 8, p.hasGain));                               \
+    const float4 yl3 = rms_apply4(*(device const float4 *)(x + (at) + 12),          \
+        scale, rms_gain4(gain, (at) + 12, p.hasGain));                              \
+    const float4 yh0 = rms_apply4(*(device const float4 *)(x + (at) + 16),          \
+        scale, rms_gain4(gain, (at) + 16, p.hasGain));                              \
+    const float4 yh1 = rms_apply4(*(device const float4 *)(x + (at) + 20),          \
+        scale, rms_gain4(gain, (at) + 20, p.hasGain));                              \
+    const float4 yh2 = rms_apply4(*(device const float4 *)(x + (at) + 24),          \
+        scale, rms_gain4(gain, (at) + 24, p.hasGain));                              \
+    const float4 yh3 = rms_apply4(*(device const float4 *)(x + (at) + 28),          \
+        scale, rms_gain4(gain, (at) + 28, p.hasGain));
+
+kernel void gemv_q4_0_blk_norm(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    device const float *gain [[buffer(7)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),
+        p.columns, p.epsilon);
+    GEMV_Q40_BLOCK_BODY
+}
+
+#undef LOAD_Q40_ACTIVATION
 
 GEMV_NORM_KERNEL(gemv_q4_0_norm, decodeQ4_0)
 GEMV_NORM_KERNEL(gemv_q4_1_norm, decodeQ4_1)

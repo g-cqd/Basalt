@@ -43,6 +43,12 @@ public struct BackendDispatcher: Sendable {
                 let rhsMatches = rhs.affinity == preferred
                 if lhsMatches != rhsMatches { return lhsMatches }
                 if lhs.isMeasured != rhs.isMeasured { return lhs.isMeasured }
+                // Equal unmeasured predictions with neither matching the preferred affinity: prefer a dedicated
+                // device accelerator (GPU / ANE, `.perDevice`) over a general CPU fallback (`.perCore`) so an
+                // uncalibrated Metal backend still runs the prefill LM head on GPU instead of scalar CPU!
+                if lhs.isDeviceAccelerated != rhs.isDeviceAccelerated {
+                    return lhs.isDeviceAccelerated
+                }
                 // Last resort: stable, so a dispatch decision is reproducible.
                 return lhs.backend.rawValue < rhs.backend.rawValue
             }

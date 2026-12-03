@@ -89,7 +89,7 @@ struct MetalTwoPositionGEMVTests {
         }
         #expect(pair.bits.count == 2 * rows)
         #expect(pair.bits == expected)
-        #expect(pair.kernels.contains(scheme == .q8_0 ? "gemv2_q8_0_blk" : "gemv2_q4_0"))
+        #expect(pair.kernels.contains(scheme == .q8_0 ? "gemv2_q8_0_blk" : "gemv2_q4_0_blk"))
     }
 
     @Test(arguments: schemes)

@@ -54,7 +54,11 @@ public struct TransformerLayer: Sendable {
         self.architecture = weights.architecture
         self.names = try LayerTensorNames(layer: index, in: weights)
         self.weights = weights
-        let geom = try weights.architecture.attentionGeometry(atLayer: index)
+        // Extra post-trunk draft-head blocks (e.g. Qwen3.5 `blk.32.nextn.*` where `index == layerCount`)
+        // inherit uniform attention geometry rather than indexing past `layerCount`.
+        let geom: AttentionLayerGeometry? =
+            index < weights.architecture.layerCount
+            ? try weights.architecture.attentionGeometry(atLayer: index) : nil
         self.layerGeometry = geom
         self.localSlidingWindow = resolved.localWindow(ofLayer: index)
         self.tiesKeyAndValue = !weights.contains(names.value) && weights.contains(names.key)

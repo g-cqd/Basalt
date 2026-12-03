@@ -38,14 +38,16 @@ extension ComputeBackend {
     /// Priced at infinity (not refused) when capable but unmeasured — loses to any measured candidate, wins when it's the only option; this is what lets a new backend be used before it's benchmarked.
     public func estimatedCost(of operation: OperationDescriptor) -> OperationCost? {
         guard capabilities.supports(operation) else { return nil }
+        let deviceAccelerated: Bool =
+            if case .perDevice = capabilities.execution { true } else { false }
         guard let seconds = capabilities.performance.estimatedSeconds(for: operation) else {
             return OperationCost(
                 backend: identifier, estimatedSeconds: .infinity, isMeasured: false,
-                affinity: capabilities.affinity)
+                affinity: capabilities.affinity, isDeviceAccelerated: deviceAccelerated)
         }
         return OperationCost(
             backend: identifier, estimatedSeconds: seconds, isMeasured: true,
-            affinity: capabilities.affinity)
+            affinity: capabilities.affinity, isDeviceAccelerated: deviceAccelerated)
     }
 
     public func prewarm(_ operations: [OperationDescriptor]) async throws(EngineError) {}
@@ -60,14 +62,17 @@ public struct OperationCost: Sendable, Equatable {
 
     public let affinity: WorkloadAffinity
 
+    public let isDeviceAccelerated: Bool
+
     public init(
         backend: BackendIdentifier, estimatedSeconds: Double, isMeasured: Bool,
-        affinity: WorkloadAffinity
+        affinity: WorkloadAffinity, isDeviceAccelerated: Bool = false
     ) {
         self.backend = backend
         self.estimatedSeconds = estimatedSeconds
         self.isMeasured = isMeasured
         self.affinity = affinity
+        self.isDeviceAccelerated = isDeviceAccelerated
     }
 }
 

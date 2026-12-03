@@ -353,7 +353,7 @@ struct MetalNormalisedGEMVTests {
         // dispatched, since `normalisingFoldPays` is false for them, while `q6_K`'s is (below 32768 rows). A
         // kernel added without a twin is the omission this count exists to
         // catch, and it has caught exactly that four times now.
-        #expect(paired == 19, "\(paired) plain GEMVs were reached, not nineteen")
+        #expect(paired == 20, "\(paired) plain GEMVs were reached, not twenty")
         // A twin is never itself somebody's plain form, so the relation has no
         // cycle and `normalisesItsActivation` and `normalising` cannot both hold.
         for kernel in MetalKernel.allCases where kernel.normalisesItsActivation {

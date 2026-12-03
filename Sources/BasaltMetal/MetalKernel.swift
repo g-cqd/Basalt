@@ -42,11 +42,20 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemmQ6_KFloat16Tall = "gemm_q6_K_f16a_tall"
     case gemmQ6_KFloat32GatedTall = "gemm_q6_K_f32a_gated_tall"
     case gemmQ6_KFloat16GatedTall = "gemm_q6_K_f16a_gated_tall"
+    case gemmQ8_0Float32 = "gemm_q8_0_f32a"
+    case gemmQ8_0Float16 = "gemm_q8_0_f16a"
+    case gemmQ8_0Float32Gated = "gemm_q8_0_f32a_gated"
+    case gemmQ8_0Float16Gated = "gemm_q8_0_f16a_gated"
+    case gemmQ4_0Float32 = "gemm_q4_0_f32a"
+    case gemmQ4_0Float16 = "gemm_q4_0_f16a"
+    case gemmQ4_0Float32Gated = "gemm_q4_0_f32a_gated"
+    case gemmQ4_0Float16Gated = "gemm_q4_0_f16a_gated"
 
     case gemmFloat32Gated = "gemm_f32_gated"
     case gemmFloat32NarrowGated = "gemm_f32_narrow_gated"
 
     case gemvQ4_0 = "gemv_q4_0"
+    case gemvQ4_0Block = "gemv_q4_0_blk"
     case gemvQ4_1 = "gemv_q4_1"
     case gemvQ5_0 = "gemv_q5_0"
     case gemvQ5_1 = "gemv_q5_1"
@@ -68,7 +77,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
 
     case gemvMLX4OneRow = "gemv_mlx4_r1"
 
-    case gemv2Q4_0 = "gemv2_q4_0"
+    case gemv2Q4_0 = "gemv2_q4_0_blk"
     case gemv2Q8_0 = "gemv2_q8_0_blk"
     case gemv2Q4_K = "gemv2_q4_K"
     case gemv2Q5_K = "gemv2_q5_K"
@@ -77,6 +86,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemv2Q6_KBlock = "gemv2_q6_K_blk"
 
     case gemvQ4_0Normalising = "gemv_q4_0_norm"
+    case gemvQ4_0BlockNormalising = "gemv_q4_0_blk_norm"
     case gemvQ4_1Normalising = "gemv_q4_1_norm"
     case gemvQ5_0Normalising = "gemv_q5_0_norm"
     case gemvQ5_1Normalising = "gemv_q5_1_norm"
@@ -189,6 +199,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
                 .gemmFloat32Gated, .gemmFloat32NarrowGated,
                 .gemmQ4_KFloat32, .gemmQ4_KFloat16, .gemmQ4_KFloat32Gated, .gemmQ4_KFloat16Gated,
                 .gemmQ6_KFloat32, .gemmQ6_KFloat16, .gemmQ6_KFloat32Gated, .gemmQ6_KFloat16Gated,
+                .gemmQ8_0Float32, .gemmQ8_0Float16, .gemmQ8_0Float32Gated, .gemmQ8_0Float16Gated,
+                .gemmQ4_0Float32, .gemmQ4_0Float16, .gemmQ4_0Float32Gated, .gemmQ4_0Float16Gated,
                 .deltaRuleChunked:
                 128
             case .attentionFlashFloat16, .attentionFlashFloat32, .flashDecodeCombine:
@@ -230,9 +242,11 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// with `GEMV_Q4K_BLOCK_BODY`'s hard-coded pair in Quantised.metal.
     var rowsPerSimdgroup: Int {
         switch self {
-            case .gemvMLX4, .gemvMLX4Normalising: 4
-            case .gemvQ4_KBlock, .gemvQ4_KBlockNormalising, .gemvQ5_KBlock, .gemvQ5_KBlockNormalising,
+            case .gemvMLX4, .gemvMLX4Normalising,
+                .gemvQ4_0Block, .gemvQ4_0BlockNormalising, .gemv2Q4_0,
                 .gemvQ8_0Block, .gemvQ8_0BlockNormalising, .gemv2Q8_0:
+                4
+            case .gemvQ4_KBlock, .gemvQ4_KBlockNormalising, .gemvQ5_KBlock, .gemvQ5_KBlockNormalising:
                 2
             default: 1
         }
@@ -303,6 +317,16 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
                     .gemmQ6_KFloat32, .gemmQ6_KFloat16, .gemmQ6_KFloat32Gated, .gemmQ6_KFloat16Gated,
                     .gemmQ6_KFloat32Tall, .gemmQ6_KFloat16Tall, .gemmQ6_KFloat32GatedTall,
                     .gemmQ6_KFloat16GatedTall
+                ]
+            case .q8_0:
+                table = [
+                    .gemmQ8_0Float32, .gemmQ8_0Float16, .gemmQ8_0Float32Gated, .gemmQ8_0Float16Gated,
+                    .gemmQ8_0Float32, .gemmQ8_0Float16, .gemmQ8_0Float32Gated, .gemmQ8_0Float16Gated
+                ]
+            case .q4_0:
+                table = [
+                    .gemmQ4_0Float32, .gemmQ4_0Float16, .gemmQ4_0Float32Gated, .gemmQ4_0Float16Gated,
+                    .gemmQ4_0Float32, .gemmQ4_0Float16, .gemmQ4_0Float32Gated, .gemmQ4_0Float16Gated
                 ]
             default: return nil
         }
