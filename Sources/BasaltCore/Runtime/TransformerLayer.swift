@@ -20,6 +20,15 @@ public struct TransformerLayer: Sendable {
 
     let attentionSoftcap: Float?
 
+    /// The attention geometry of this block (`nil` for recurrent blocks).
+    let layerGeometry: AttentionLayerGeometry?
+
+    /// Local sliding-window width for this block (`nil` when global / full-context).
+    let localSlidingWindow: Int?
+
+    /// Whether `attention_k_eq_v` ties `V := K_pre_rope` when `v_proj` is absent on this layer!
+    let tiesKeyAndValue: Bool
+
     /// Which block this is, counting every block.
     let index: Int
 
@@ -45,8 +54,19 @@ public struct TransformerLayer: Sendable {
         self.architecture = weights.architecture
         self.names = try LayerTensorNames(layer: index, in: weights)
         self.weights = weights
-        self.inverseFrequencies = resolved.rotary.table(ofLayer: index)
-        self.ropeTheta = resolved.rotary.base(ofLayer: index)
+        let geom = try weights.architecture.attentionGeometry(atLayer: index)
+        self.layerGeometry = geom
+        self.localSlidingWindow = resolved.localWindow(ofLayer: index)
+        self.tiesKeyAndValue = !weights.contains(names.value) && weights.contains(names.key)
+        let rotDim = geom?.ropeDimension ?? weights.architecture.ropeDimension
+        let layerBase = resolved.rotary.base(ofLayer: index)
+        if rotDim != weights.architecture.ropeDimension {
+            self.inverseFrequencies = resolved.scaling.inverseFrequencies(
+                headDimension: rotDim, theta: layerBase)
+        } else {
+            self.inverseFrequencies = resolved.rotary.table(ofLayer: index)
+        }
+        self.ropeTheta = layerBase
         self.attentionScale = resolved.attentionScale
         self.attentionSoftcap = resolved.attentionLogitSoftcap
         self.index = index
@@ -84,9 +104,10 @@ public struct TransformerLayer: Sendable {
     }
 
     /// `hidden` is `positions.count` rows of `embeddingDimension`, fp32; a `cache` shaped for another model is refused rather than written into.
+    /// When `isBidirectional` is `true` (encoder embedding models such as ModernBERT, Nomic, BGE), every query position attends to all `length` keys in `cache`.
     public func forward(
         hidden: TensorView, positions: [Int], cache: any DecoderCache,
-        scratch: ScratchArena? = nil
+        scratch: ScratchArena? = nil, isBidirectional: Bool = false
     ) throws(EngineError) -> MutableTensor {
         let attention: (output: MutableTensor, normalised: MutableTensor?)
         if linearAttention != nil {
@@ -94,29 +115,33 @@ public struct TransformerLayer: Sendable {
         } else {
             try requireCompatible(cache)
             attention = try attentionHalf(
-                hidden: hidden, positions: positions, cache: cache, scratch: scratch)
+                hidden: hidden, positions: positions, cache: cache, scratch: scratch,
+                isBidirectional: isBidirectional)
         }
         let output = try feedForwardHalf(afterAttention: attention.output, scratch: scratch)
         // Given last, as it always was, so the arena hands buffers back in the same order.
         if let normalised = attention.normalised { scratch?.give(normalised) }
         return output
     }
+}
 
+extension TransformerLayer {
     private func requireCompatible(_ cache: any DecoderCache) throws(EngineError) {
-        let keyValueHeads = architecture.keyValueHeadCount
-        let headDimension = architecture.headDimension
+        let keyValueHeads = layerGeometry?.keyValueHeadCount ?? architecture.keyValueHeadCount
+        let keyDim = layerGeometry?.keyDimension ?? architecture.headDimension
+        let valDim = layerGeometry?.valueDimension ?? architecture.headDimension
         guard let cache = cache as? any KeyValueCache else {
             try DecoderCacheRequirements.validateLayer(
                 cache, slot: cacheLayer, slots: architecture.attentionLayerCount(),
-                expected: (keyValueHeads, headDimension, headDimension))
+                expected: (keyValueHeads, keyDim, valDim))
             return
         }
         guard cache.shape.layerCount > cacheLayer,
             cache.shape.keyValueHeadCount == keyValueHeads,
-            cache.shape.headDimension == headDimension
+            cache.shape.headDimension == keyDim, keyDim == valDim
         else {
             throw EngineError.shapeMismatch(
-                expected: [architecture.attentionLayerCount(), keyValueHeads, headDimension],
+                expected: [architecture.attentionLayerCount(), keyValueHeads, keyDim],
                 actual: [
                     cache.shape.layerCount, cache.shape.keyValueHeadCount,
                     cache.shape.headDimension
@@ -127,15 +152,14 @@ public struct TransformerLayer: Sendable {
     /// The attention sub-block and its residual add. `normalised` is the pre-norm buffer, returned for the
     /// caller to give back once the whole block is done.
     private func attentionHalf(
-        hidden: TensorView, positions: [Int], cache: any DecoderCache, scratch: ScratchArena?
+        hidden: TensorView, positions: [Int], cache: any DecoderCache, scratch: ScratchArena?,
+        isBidirectional: Bool = false
     ) throws(EngineError) -> (output: MutableTensor, normalised: MutableTensor?) {
-        let heads = architecture.headCount
-        let keyValueHeads = architecture.keyValueHeadCount
-        let headDimension = architecture.headDimension
+        let heads = layerGeometry?.headCount ?? architecture.headCount
+        let keyValueHeads = layerGeometry?.keyValueHeadCount ?? architecture.keyValueHeadCount
+        let keyDimension = layerGeometry?.keyDimension ?? architecture.headDimension
+        let valueDimension = layerGeometry?.valueDimension ?? architecture.headDimension
         let tokens = positions.count
-        // A pre-norm-absent block (OLMo 2, EXAONE 4) reads the residual stream
-        // unnormalised. Left `nil` rather than copied so the arena is never
-        // handed a buffer it did not issue.
         var normalised: MutableTensor?
         if let gain = names.attentionNorm {
             normalised = try normalise(hidden, gain: gain, scratch: scratch)
@@ -143,7 +167,6 @@ public struct TransformerLayer: Sendable {
         let normalisedView = try normalised?.view() ?? hidden
         var projectedQueries = try project(
             normalisedView, by: names.query, bias: names.queryBias, scratch: scratch)
-        // Qwen3.5's query projection carries the attention output's gate beside each head's query.
         var outputGate: MutableTensor?
         if architecture.attentionOutputGate {
             let split = try splitGatedQueries(projectedQueries, tokens: tokens, scratch: scratch)
@@ -152,22 +175,30 @@ public struct TransformerLayer: Sendable {
         }
         let projectedKeys = try project(
             normalisedView, by: names.key, bias: names.keyBias, scratch: scratch)
-        let values = try project(
-            normalisedView, by: names.value, bias: names.valueBias, scratch: scratch)
+        var values: MutableTensor
+        if tiesKeyAndValue {
+            values = MutableTensor(dataType: projectedKeys.dataType, shape: projectedKeys.shape)
+            let kArr = try projectedKeys.toFloat32Array()
+            values.withMutableSpan(of: Float.self) { dst in
+                for i in 0 ..< kArr.count { dst[i] = kArr[i] }
+            }
+        } else {
+            values = try project(
+                normalisedView, by: names.value, bias: names.valueBias, scratch: scratch)
+        }
 
-        // Per-head norm before rotation — RoPE preserves norm only under a *uniform* gain, and these checkpoints ship non-uniform ones, so the order changes the answer; must match `TransformerBlockLowering`'s order.
         let normalisedQueries = try normalisePerHead(
-            projectedQueries, gain: names.queryNorm, heads: heads, headDimension: headDimension,
+            projectedQueries, gain: names.queryNorm, heads: heads, headDimension: keyDimension,
             tokens: tokens, scratch: scratch)
         let normalisedKeys = try normalisePerHead(
-            projectedKeys, gain: names.keyNorm, heads: keyValueHeads, headDimension: headDimension,
+            projectedKeys, gain: names.keyNorm, heads: keyValueHeads, headDimension: keyDimension,
             tokens: tokens, scratch: scratch)
 
         let queries = try rotate(
-            normalisedQueries, positions: positions, heads: heads, dim: headDimension,
+            normalisedQueries, positions: positions, heads: heads, dim: keyDimension,
             scratch: scratch)
         let keys = try rotate(
-            normalisedKeys, positions: positions, heads: keyValueHeads, dim: headDimension,
+            normalisedKeys, positions: positions, heads: keyValueHeads, dim: keyDimension,
             scratch: scratch)
         try cache.append(
             keys: try keys.view(named: "keys"), values: try values.view(named: "values"),
@@ -177,7 +208,8 @@ public struct TransformerLayer: Sendable {
 
         var attended = try attend(
             queries: queries, cache: cache, tokens: tokens,
-            heads: heads, headDimension: headDimension, scratch: scratch)
+            geometry: (heads: heads, keyDim: keyDimension, valueDim: valueDimension),
+            scratch: scratch, isBidirectional: isBidirectional)
         scratch?.give(queries)
         if let outputGate {
             applyOutputGate(outputGate, to: &attended)
@@ -210,6 +242,23 @@ public struct TransformerLayer: Sendable {
             againView = try normalisedAgain.view()
         } else {
             againView = try afterAttention.view()
+        }
+        if let moe = names.moe {
+            guard let topK = architecture.sparsity?.activeExpertCount, topK >= 1 else {
+                throw EngineError.unsupportedArchitecture(
+                    feature: "mixture-of-experts routing",
+                    detail: "block \(index) carries MoE tensors without an activeExpertCount")
+            }
+            let moeWeights = try moe.buildWeights(from: weights)
+            let down = try QwenMoEFeedForward.forward(
+                input: againView, weights: moeWeights, topK: topK,
+                activation: architecture.activation, dispatcher: dispatcher)
+            if let normalisedAgain { scratch?.give(normalisedAgain) }
+            let output = try add(
+                try afterAttention.view(),
+                try postNormalise(down, gain: names.feedForwardPostNorm, scratch: scratch))
+            scratch?.give(afterAttention)
+            return output
         }
         // Gate's bias is added by the projection, before the activation — `silu(Wx + b)` and `silu(Wx) + b` have the same shape and magnitude and are different models.
         let gate = try project(againView, by: names.gate, bias: names.gateBias, scratch: scratch)
@@ -319,10 +368,11 @@ public struct TransformerLayer: Sendable {
         _ input: consuming MutableTensor, positions: [Int], heads: Int, dim: Int,
         scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
-        // A rotation of part of a head is not a request the backends take: they rotate the whole of it.
-        if architecture.ropeDimension < dim {
+        let rotDim = layerGeometry?.ropeDimension ?? architecture.ropeDimension
+        if rotDim < dim {
             return try rotatePartially(
-                input, positions: positions, heads: heads, headDimension: dim, scratch: scratch)
+                input, positions: positions, heads: heads, headDimension: dim,
+                rotaryDimension: rotDim, scratch: scratch)
         }
         let shape = input.shape
         let request = try RotaryRequest(

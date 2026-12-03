@@ -178,14 +178,21 @@ extension MetalGraphBuilder {
             MetalGraphStep.Binding(.recurrentDelta, at: 6)
         ]
         let saving = savesFirstToken(of: tokens)
+        let useChunked =
+            !saving && tokens >= MetalKernel.chunkedDeltaMinimumTokens
+            && geometry.keyHeadDimension % 8 == 0
+            && geometry.keyHeadDimension <= RecurrentKernelLimits.maximumKeyHeadDimension
+        let rowsPerGroup =
+            useChunked ? DeltaParams.chunkedRowsPerThreadgroup : DeltaParams.rowsPerThreadgroup
         try append(
-            .deltaRule, reading: bindings, writing: node, state: .recurrentDelta,
+            useChunked ? .deltaRuleChunked : .deltaRule, reading: bindings, writing: node,
+            state: .recurrentDelta,
             payload: .delta(
                 DeltaParams(
                     geometry: geometry, slot: slot, tokens: tokens,
                     saveAfter: saving ? 0 : ConvolutionParams.none)),
             over: MTLSize(
-                width: geometry.valueHeadDimension.dividedRoundingUp(by: DeltaParams.rowsPerThreadgroup),
+                width: geometry.valueHeadDimension.dividedRoundingUp(by: rowsPerGroup),
                 height: heads, depth: 1),
             saving: (saving ? .checkpointDelta : .recurrentDelta, 9))
     }

@@ -70,6 +70,24 @@ struct MILEmitter {
                 + "offset=uint64(\(headerOffset))))];")
     }
 
+    /// Emits a per-channel (`axis = 0`) INT8 -> FP16 compile-time dequantized weight constant
+    /// (`constexpr_affine_dequantize`), halving the resident blob footprint of quantized weights
+    /// (`q8_0`, `.none(.int8)`) while keeping 1D `tensor<fp16, [Cout]>` scales along axis 0!
+    mutating func affineDequantizeConstant(
+        identifier: String, dimensions: [Int], quantizedOffset: UInt64, scaleOffset: UInt64
+    ) {
+        let fpType = "tensor<fp16, \(ANETensorLayout.milShape(dimensions))>"
+        let qType = "tensor<int8, \(ANETensorLayout.milShape(dimensions))>"
+        let scaleType = "tensor<fp16, [\(dimensions[0])]>"
+        statements.append(
+            "\(fpType) \(identifier) = constexpr_affine_dequantize()"
+                + "[axis=int32(0), name=string(\"\(identifier)\"), "
+                + "quantized_data=\(qType)(BLOBFILE(path=string(\"\(Self.weightsPath)\"), "
+                + "offset=uint64(\(quantizedOffset)))), "
+                + "scale=\(scaleType)(BLOBFILE(path=string(\"\(Self.weightsPath)\"), "
+                + "offset=uint64(\(scaleOffset)))), zero_point=int8(0)];")
+    }
+
     /// `@model_path` resolves against the bundle directory the runtime materialises.
     static let weightsPath = "@model_path/weights/weight.bin"
 

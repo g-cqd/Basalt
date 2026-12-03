@@ -36,7 +36,7 @@ public struct ANEGraphBackend: GraphBackend, ProbeableBackend {
                 capabilities: BackendCapabilities(
                     supportedKinds: [],
                     supportedActivationTypes: [ANEGraphConstraints.boundaryDataType, .float32],
-                    supportedQuantisations: [.none(.float16), .none(.float32)],
+                    supportedQuantisations: [.none(.float16), .none(.float32), .q8_0, .none(.int8)],
                     maxWorkingSetBytes: 512 << 20,
                     maxAllocationBytes: 512 << 20,
                     execution: .perDevice,

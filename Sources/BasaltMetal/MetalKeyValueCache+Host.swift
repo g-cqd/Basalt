@@ -18,15 +18,23 @@ extension MetalKeyValueCache {
         let plan = try plan(layer: layer, tokenCount: tokenCount)
         let keyValues = try keys.materialisedFloat32()
         let valueValues = try values.materialisedFloat32()
-        switch elementType {
-            case .float16:
-                scatter(
-                    keyValues, valueValues, as: Float16.self, layer: layer,
-                    tokenCount: tokenCount, startSlot: plan.slot)
-            default:
-                scatter(
-                    keyValues, valueValues, as: Float.self, layer: layer,
-                    tokenCount: tokenCount, startSlot: plan.slot)
+        if let kiviOffsets {
+            MetalKIVILayout.scatter(
+                keys: keyValues, values: valueValues,
+                into: MetalKIVILayout.Buffers(
+                    shape: shape, offsets: kiviOffsets, keys: planes.keys, values: planes.values),
+                span: KeyValueRingSpan(layer: layer, start: plan.slot, count: tokenCount))
+        } else {
+            switch elementType {
+                case .float16:
+                    scatter(
+                        keyValues, valueValues, as: Float16.self, layer: layer,
+                        tokenCount: tokenCount, startSlot: plan.slot)
+                default:
+                    scatter(
+                        keyValues, valueValues, as: Float.self, layer: layer,
+                        tokenCount: tokenCount, startSlot: plan.slot)
+            }
         }
         commit(layer: layer, tokenCount: tokenCount)
     }
@@ -50,9 +58,17 @@ extension MetalKeyValueCache {
         let window = KeyValueRingWindow(
             layer: layer, head: head, start: oldestSlot(ofLayer: layer, resident: resident),
             length: resident)
-        switch elementType {
-            case .float16: gather(plane, as: Float16.self, window: window, into: &destination)
-            default: gather(plane, as: Float.self, window: window, into: &destination)
+        if let kiviOffsets {
+            MetalKIVILayout.gather(
+                plane,
+                from: MetalKIVILayout.Buffers(
+                    shape: shape, offsets: kiviOffsets, keys: planes.keys, values: planes.values),
+                window: window, into: &destination)
+        } else {
+            switch elementType {
+                case .float16: gather(plane, as: Float16.self, window: window, into: &destination)
+                default: gather(plane, as: Float.self, window: window, into: &destination)
+            }
         }
     }
 

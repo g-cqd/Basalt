@@ -98,11 +98,12 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
     ) throws(EngineError) -> (device: Double, encode: Double) {
         let encodeStart = ContinuousClock.now
         let capacity = UInt32(cache?.shape.capacity ?? 0)
+        let layerCount = UInt32(cache?.shape.layerCount ?? 0)
         // Safe to patch here: nothing is in flight (previous submission was already waited on) and nothing of this one is submitted until the patch is done — including a stashed encode, whose ring state is written here too.
         for step in 0 ..< steps {
             patch(
                 chain.dynamicPayloads[step], into: chain.constants.buffer,
-                plans: plans[step], capacity: capacity)
+                plans: plans[step], capacity: capacity, layerCount: layerCount)
         }
         let commands: any MTLCommandBuffer
         if let stashed = take(steps: steps, cache: cache) {

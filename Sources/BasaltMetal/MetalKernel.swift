@@ -139,15 +139,23 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case convolution = "conv1d_silu"
     case l2Norm = "l2norm_heads"
     case deltaRule = "delta_rule"
+    case deltaRuleChunked = "delta_rule_chunked"
     case querySplit = "split_query_gate"
     case elementwise = "elementwise"
     case appendCacheFloat16 = "kv_append_f16"
     case appendCacheFloat32 = "kv_append_f32"
+    case appendCacheKIVI4 = "kv_append_kivi4"
+    case appendCacheKIVI2 = "kv_append_kivi2"
     case attentionSplitFloat16 = "attention_split2_f16"
     case attentionSplitFloat32 = "attention_split2_f32"
+    case attentionSplitKIVI4 = "attention_split_kivi4"
+    case attentionSplitKIVI2 = "attention_split_kivi2"
 
     case attentionFlashFloat16 = "attention_flash_f16"
     case attentionFlashFloat32 = "attention_flash_f32"
+    case flashDecodeFloat16 = "flash_decode_f16"
+    case flashDecodeFloat32 = "flash_decode_f32"
+    case flashDecodeCombine = "flash_decode_combine"
 
     case argmax = "argmax_f32"
     case gatherQ4_0 = "gather_q4_0"
@@ -180,9 +188,10 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
                 .gemmFloat16ActivationExactGated,
                 .gemmFloat32Gated, .gemmFloat32NarrowGated,
                 .gemmQ4_KFloat32, .gemmQ4_KFloat16, .gemmQ4_KFloat32Gated, .gemmQ4_KFloat16Gated,
-                .gemmQ6_KFloat32, .gemmQ6_KFloat16, .gemmQ6_KFloat32Gated, .gemmQ6_KFloat16Gated:
+                .gemmQ6_KFloat32, .gemmQ6_KFloat16, .gemmQ6_KFloat32Gated, .gemmQ6_KFloat16Gated,
+                .deltaRuleChunked:
                 128
-            case .attentionFlashFloat16, .attentionFlashFloat32:
+            case .attentionFlashFloat16, .attentionFlashFloat32, .flashDecodeCombine:
                 FlashAttentionLayout.simdgroups * 32
             default: 256
         }
@@ -190,13 +199,24 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
 
     /// Flash/split kernels need a compile-time head-dimension function constant; an unresolved constant fails pipeline creation, so these are skipped at probe time.
     var specialisesOnHeadDimension: Bool {
-        self == .attentionFlashFloat16 || self == .attentionFlashFloat32
-            || self == .attentionSplitFloat16 || self == .attentionSplitFloat32
+        switch self {
+            case .attentionFlashFloat16, .attentionFlashFloat32,
+                .attentionSplitFloat16, .attentionSplitFloat32,
+                .attentionSplitKIVI4, .attentionSplitKIVI2,
+                .flashDecodeFloat16, .flashDecodeFloat32:
+                true
+            default: false
+        }
     }
 
-    /// One namespace per library: Flash.metal uses index 0, so Attention.metal's SPLIT_HEAD is 1.
+    /// One namespace per library: Flash.metal=0, Attention.metal=1, AttentionKIVI.metal=2, FlashDecode.metal=3.
     var headDimensionConstantIndex: Int {
-        self == .attentionSplitFloat16 || self == .attentionSplitFloat32 ? 1 : 0
+        switch self {
+            case .attentionSplitFloat16, .attentionSplitFloat32: 1
+            case .attentionSplitKIVI4, .attentionSplitKIVI2: 2
+            case .flashDecodeFloat16, .flashDecodeFloat32: 3
+            default: 0
+        }
     }
 
     /// Index 6 (residual) is declared by every GEMV kernel whether or not a residual fold exists — an unbound declared buffer fails Metal's validation layer.
@@ -235,6 +255,11 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     /// Whether a chunk's convolution and delta rule also write the state after the chunk's first token into the cache's
     /// checkpoint, which a speculative verify pass returns to when its second token is rejected. Off by default.
     @TaskLocal static var savesStateAfterFirstToken = false
+
+    /// Minimum chunk width at which `emitDeltaRule` dispatches `delta_rule_chunked` (WY chunkwise `simdgroup_float8x8`,
+    /// Yang et al., ICLR 2025) when `keyHeadDimension % 8 == 0` and no first-token checkpoint is requested.
+    /// Measured crossover on Apple M3 (`128 × 128`, 16 and 32 heads): `T = 128` is 0.95x, `T = 256` is 1.26x, `T = 512` is 1.44x.
+    @TaskLocal static var chunkedDeltaMinimumTokens = 160
 
     /// The two-position GEMV for `scheme`, or `nil` for a packing that has none.
     static func twoPositionGEMV(for scheme: QuantisationScheme) -> MetalKernel? {

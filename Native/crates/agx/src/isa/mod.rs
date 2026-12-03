@@ -15,6 +15,7 @@ pub mod agx2_kernel;
 pub mod agx2_kernel_assembly;
 pub mod agx2_operand;
 mod agx2_table;
+pub mod agx3;
 pub mod table;
 
 pub use agx2_table::SOURCE_COMMIT as AGX2_SOURCE_COMMIT;

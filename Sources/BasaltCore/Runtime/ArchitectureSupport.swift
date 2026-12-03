@@ -19,6 +19,22 @@ public struct ArchitectureSupport: Sendable, Hashable {
     /// Applied inside the softmax reduction via `SoftmaxRequest.softcap`, not by the block — no point in the block's own code holds raw scores before the softmax runs.
     public let attentionLogitSoftcap: Float?
 
+    /// Per-block sliding-window width (`nil` when no local window is active; for alternating local/global models,
+    /// `localWindow(ofLayer:)` returns `slidingWindow` on local blocks and `nil` on global blocks).
+    public let slidingWindow: Int?
+
+    /// `true` on local sliding-window layers (`sliding_window_pattern` / `layer_types`), empty when all layers share `slidingWindow`.
+    public let localWindowLayers: [Bool]
+
+    /// Per-layer attention geometry resolved across all trunk blocks.
+    public let layerGeometries: [AttentionLayerGeometry?]
+
+    public func localWindow(ofLayer layer: Int) -> Int? {
+        guard let window = slidingWindow, window > 0 else { return nil }
+        if localWindowLayers.isEmpty { return window }
+        return layer >= 0 && layer < localWindowLayers.count && localWindowLayers[layer] ? window : nil
+    }
+
     /// Every feature this runtime refuses, in the wording its refusals use; kept in sync with the actual throw sites by a set-equality test.
     public static let refusableFeatures: [String] =
         [
@@ -37,8 +53,10 @@ public struct ArchitectureSupport: Sendable, Hashable {
         ] + RotaryScaling.refusableFeatures
 
     /// Decides whether this runtime can run `weights`; `scaling`, if given, overrides the checkpoint's own declared scheme.
+    /// Set `allowLayerVariation: true` to enable Roadmap 0027 host execution of per-layer attention geometry and per-layer sliding-window masks.
     public init(
-        of weights: ModelWeights, scaling: RotaryScaling? = nil
+        of weights: ModelWeights, scaling: RotaryScaling? = nil,
+        allowLayerVariation: Bool = false
     ) throws(EngineError) {
         let architecture = weights.architecture
         let family = architecture.architecture
@@ -58,8 +76,8 @@ public struct ArchitectureSupport: Sendable, Hashable {
 
         try Self.refuseScalarFeatures(
             metadata: metadata, key: key, family: family.lowercased(), architecture: architecture,
-            weightsCarry: weights.contains)
-        try Self.refuseTensorFeatures(in: weights)
+            weightsCarry: weights.contains, allowLayerVariation: allowLayerVariation)
+        try Self.refuseTensorFeatures(in: weights, family: family.lowercased())
         try Self.refuseUndiscoverableBias(in: weights)
         try Self.refuseUnnormalisedBlocks(in: weights)
         // Last: a checkpoint with a named shape is refused by that name, not by an incidental missing tensor.
@@ -91,6 +109,22 @@ public struct ArchitectureSupport: Sendable, Hashable {
         self.attentionLogitSoftcap =
             metadata.first(of: [key("attn_logit_softcapping"), "attn_logit_softcapping"])?
             .floatValue
+        let rawWin = metadata.first(of: [key("attention.sliding_window"), "sliding_window"])?.intValue
+        let swEnabled = metadata.first(of: ["use_sliding_window"])?.boolValue != false
+        if let rawWin, rawWin > 0, rawWin < architecture.contextLength, swEnabled {
+            self.slidingWindow = rawWin
+        } else {
+            self.slidingWindow = nil
+        }
+        self.localWindowLayers =
+            LayerRotaryFrequencies.localLayers(
+                metadata: metadata, key: key, layerCount: architecture.layerCount) ?? []
+        var geoms: [AttentionLayerGeometry?] = []
+        geoms.reserveCapacity(architecture.layerCount)
+        for l in 0 ..< architecture.layerCount {
+            geoms.append(try architecture.attentionGeometry(atLayer: l))
+        }
+        self.layerGeometries = geoms
     }
 
     private static func applyPrecomputedMultipliers(

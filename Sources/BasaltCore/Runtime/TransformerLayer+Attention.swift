@@ -3,9 +3,13 @@ extension TransformerLayer {
     /// Causal masking is an offset, not a mask tensor: row r sees cache indices `0...r+causalOffset`, so both reductions stop at `visible` rather than computing a full row and discarding the softmax-zeroed tail (half the triangle at prefill).
     func attend(
         queries: MutableTensor, cache: any DecoderCache, tokens: Int,
-        heads: Int, headDimension: Int, scratch: ScratchArena?
+        geometry: (heads: Int, keyDim: Int, valueDim: Int),
+        scratch: ScratchArena?, isBidirectional: Bool = false
     ) throws(EngineError) -> MutableTensor {
-        let outputShape = try TensorShape([heads * headDimension, tokens])
+        let heads = geometry.heads
+        let keyDimension = geometry.keyDim
+        let valueDimension = geometry.valueDim
+        let outputShape = try TensorShape([heads * valueDimension, tokens])
         var output =
             scratch?.take(dataType: .float32, shape: outputShape)
             ?? MutableTensor(dataType: .float32, shape: outputShape)
@@ -13,19 +17,22 @@ extension TransformerLayer {
         guard length > 0, tokens > 0 else { return output }
 
         let cacheGeometry = try cache.layerShape(at: cacheLayer)
-        // Result discarded: this call exists only to throw if no backend's working set can hold the cache at this length — the loops below always run regardless, since this is the oracle path.
+        let pricingScheme: QuantisationScheme =
+            switch cache.storage {
+                case .kivi4, .kivi2: .q4_0
+                default: cache.storage
+            }
         _ = try dispatcher.backend(
             for: OperationDescriptor(
                 kind: tokens == 1 ? .gemv : .gemm,
-                rows: tokens, columns: length, inner: headDimension, batchCount: heads,
-                weightQuantisation: cache.storage,
+                rows: tokens, columns: length, inner: keyDimension, batchCount: heads,
+                weightQuantisation: pricingScheme,
                 keyValueCacheByteCount: cacheGeometry.bytesReadBesideOneKeyPlane(length: length, storage: cache.storage)
             ))
 
-        // `scale` folds YaRN's temperature into the usual `1/sqrt(d)` — YaRN's reference divides scores by `t`, equivalent to scaling query and key by `sqrt(1/t)` each, so one multiplication here needs no scheme-specific kernel.
-        let scale = attentionScale / Float(headDimension).squareRoot()
-        let keyShape = try TensorShape([headDimension, length])
-        let valueShape = try TensorShape([length, headDimension])
+        let scale = attentionScale / Float(keyDimension).squareRoot()
+        let keyShape = try TensorShape([keyDimension, length])
+        let valueShape = try TensorShape([length, valueDimension])
         let scoreShape = try TensorShape([length, tokens])
         var keyScratch =
             scratch?.take(dataType: .float32, shape: keyShape)
@@ -41,18 +48,22 @@ extension TransformerLayer {
             ?? MutableTensor(dataType: .float32, shape: scoreShape)
 
         let walk = AttentionWalk(
-            heads: heads, headDimension: headDimension, tokens: tokens, length: length,
-            causalOffset: length - tokens)
+            heads: heads, keyDimension: keyDimension, valueDimension: valueDimension,
+            tokens: tokens, length: length,
+            causalOffset: isBidirectional ? length : (length - tokens),
+            slidingWindow: isBidirectional ? nil : localSlidingWindow)
 
-        for keyValueHead in 0 ..< cacheGeometry.keyValueHeadCount {
+        let kvCount = cacheGeometry.keyValueHeadCount
+        for keyValueHead in 0 ..< kvCount {
             try cache.read(.keys, layer: cacheLayer, head: keyValueHead, into: &keyScratch)
             try cache.read(.values, layer: cacheLayer, head: keyValueHead, into: &valueScratch)
 
             for head in 0 ..< heads
-            where architecture.keyValueHead(forQueryHead: head) == keyValueHead {
+            where Swift.min(head * kvCount / heads, kvCount - 1) == keyValueHead {
                 walk.score(head: head, queries: queries, keys: keyScratch, into: &scores)
                 try weightScores(
-                    scores, into: &weighted, scale: scale, causalOffset: walk.causalOffset)
+                    scores, into: &weighted, scale: scale,
+                    causalOffset: isBidirectional ? nil : walk.causalOffset)
                 walk.mix(head: head, weights: weighted, values: valueScratch, into: &output)
             }
         }
@@ -119,7 +130,7 @@ extension TransformerLayer {
     /// `scale` carries YaRN's temperature beside the usual `1/sqrt(d)`; `attentionSoftcap` carries Gemma 2's `tanh` squash, which must be applied inside the softmax — it belongs between the scores and their maximum, and there's nowhere else it can go.
     private func weightScores(
         _ scores: MutableTensor, into weighted: inout MutableTensor, scale: Float,
-        causalOffset: Int
+        causalOffset: Int?
     ) throws(EngineError) {
         let request = try SoftmaxRequest(
             input: try scores.view(named: "scores"), scale: scale, softcap: attentionSoftcap,
@@ -132,13 +143,15 @@ extension TransformerLayer {
 /// arguments.
 struct AttentionWalk {
     let heads: Int
-    let headDimension: Int
+    let keyDimension: Int
+    let valueDimension: Int
     let tokens: Int
     let length: Int
-    /// Row r sees cache indices `0...r+causalOffset`.
+    /// Row r sees cache indices `windowStart ... r+causalOffset`.
     let causalOffset: Int
+    let slidingWindow: Int?
 
-    /// Query-key dot products for one head, up to each row's visible length.
+    /// Query-key dot products for one head, up to each row's visible length (and `-infinity` prior to `slidingWindow`).
     @inline(__always)
     func score(
         head: Int, queries: MutableTensor, keys: MutableTensor, into scores: inout MutableTensor
@@ -147,16 +160,21 @@ struct AttentionWalk {
             keys.withSpan(of: Float.self) { keyValues in
                 scores.withMutableSpan(of: Float.self) { destination in
                     for query in 0 ..< tokens {
-                        let queryBase = (query * heads + head) * headDimension
+                        let queryBase = (query * heads + head) * keyDimension
                         let queryHead = queryValues.extracting(
-                            queryBase ..< (queryBase + headDimension))
+                            queryBase ..< (queryBase + keyDimension))
                         let row = query * length
                         let visible = Swift.min(length, query + causalOffset + 1)
-                        for key in 0 ..< visible {
-                            let keyBase = key * headDimension
+                        let windowStart =
+                            slidingWindow.map { Swift.max(0, visible - $0) } ?? 0
+                        for key in 0 ..< windowStart {
+                            destination[row + key] = -Float.infinity
+                        }
+                        for key in windowStart ..< visible {
+                            let keyBase = key * keyDimension
                             destination[row + key] = TransformerLayer.dot(
                                 queryHead,
-                                keyValues.extracting(keyBase ..< (keyBase + headDimension)))
+                                keyValues.extracting(keyBase ..< (keyBase + keyDimension)))
                         }
                     }
                 }
@@ -174,10 +192,10 @@ struct AttentionWalk {
                 output.withMutableSpan(of: Float.self) { destination in
                     for query in 0 ..< tokens {
                         let row = query * length
-                        let outputBase = (query * heads + head) * headDimension
+                        let outputBase = (query * heads + head) * valueDimension
                         let visible = Swift.min(length, query + causalOffset + 1)
                         let weightRow = attentionWeights.extracting(row ..< (row + visible))
-                        for element in 0 ..< headDimension {
+                        for element in 0 ..< valueDimension {
                             // Values are stored element-major, so this walk over positions is contiguous.
                             let valueBase = element * length
                             destination[outputBase + element] = TransformerLayer.dot(

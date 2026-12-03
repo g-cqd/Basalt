@@ -190,6 +190,7 @@ public final class HostKeyValueCache: DecoderCache {
     public func reset() {
         recurrentState?.reset()
         state.withLock { storage in
+            storage.planes.reset()
             for layer in 0 ..< layerCount {
                 storage.nextSlot[layer] = 0
                 storage.length[layer] = 0

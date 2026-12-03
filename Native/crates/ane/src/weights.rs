@@ -45,3 +45,51 @@ pub fn dense256(input: &[u8], direction: Direction) -> Result<Vec<u8>, Error> {
     }
     Ok(output)
 }
+
+/// Exact packed byte length of a `256 × 256` per-channel INT8 weight bank (`constexpr_affine_dequantize`,
+/// verified byte-for-byte on `h14g` and `h15g` ANEC 10.x / macOS 27.2.1 26B131):
+/// 16 banks × `0x1040` (4,160) bytes = 66,560 bytes (`32 B` fp16 scales + `4,096 B` transposed int8 + `32 B` zero pad).
+pub const DENSE256_INT8_PACKED_BYTES: usize = 66_560;
+
+/// Packs a `256 × 256` row-major INT8 matrix (`weights`, 65,536 bytes) and 256 per-output-channel FP16
+/// scales (`scales_fp16`, 512 bytes) into the exact 16-bank `__KERN_0` layout emitted by ANEC for
+/// `constexpr_affine_dequantize` on both `h14g` (M2) and `h15g` (M3).
+///
+/// # Errors
+/// Refuses any wrong buffer length.
+pub fn pack_dense256_int8(weights: &[u8], scales_fp16: &[u8]) -> Result<Vec<u8>, Error> {
+    if weights.len() != 65_536 {
+        return Err(malformed("dense256 int8 weights", "expected exactly 65536 int8 weight bytes"));
+    }
+    if scales_fp16.len() != 512 {
+        return Err(malformed("dense256 int8 scales", "expected exactly 512 fp16 scale bytes"));
+    }
+    let mut output = Vec::with_capacity(DENSE256_INT8_PACKED_BYTES);
+    for bank in 0_usize..16 {
+        let scale_start = bank.checked_mul(32).ok_or_else(|| malformed("dense256 int8 scales", "overflow"))?;
+        let scale_end = scale_start.checked_add(32).ok_or_else(|| malformed("dense256 int8 scales", "overflow"))?;
+        output.extend_from_slice(
+            scales_fp16
+                .get(scale_start..scale_end)
+                .ok_or_else(|| malformed("dense256 int8 scales", "bank scale slice out of bounds"))?,
+        );
+        for col in 0_usize..256 {
+            for r in 0_usize..16 {
+                let row = bank
+                    .checked_mul(16)
+                    .and_then(|v| v.checked_add(r))
+                    .ok_or_else(|| malformed("dense256 int8 weights", "row overflow"))?;
+                let idx = row
+                    .checked_mul(256)
+                    .and_then(|v| v.checked_add(col))
+                    .ok_or_else(|| malformed("dense256 int8 weights", "index overflow"))?;
+                let b = *weights
+                    .get(idx)
+                    .ok_or_else(|| malformed("dense256 int8 weights", "weight index out of bounds"))?;
+                output.push(b);
+            }
+        }
+        output.extend_from_slice(&[0_u8; 32]);
+    }
+    Ok(output)
+}

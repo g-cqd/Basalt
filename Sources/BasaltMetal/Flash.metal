@@ -90,8 +90,9 @@ constant bool FLASH_IN_REGISTERS =
         const ulong plane =                                                         \
             (ulong)(p.layer * p.keyValueHeadCount + kvHead) * p.capacity * hd;      \
         const uint base = p.length - p.tokenCount;                                  \
-        const uint upto = min(p.length, base + row0 + FLASH_ROWS);                  \
-        const uint visible = base + query + 1;                                      \
+        const uint upto = p.bidirectional != 0u                                     \
+            ? p.length : min(p.length, base + row0 + FLASH_ROWS);                   \
+        const uint visible = p.bidirectional != 0u ? p.length : (base + query + 1); \
                                                                                     \
         float runningMax = -INFINITY;                                               \
         float runningSum = 0.0f;                                                    \

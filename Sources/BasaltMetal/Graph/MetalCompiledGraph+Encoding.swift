@@ -14,6 +14,7 @@ extension MetalCompiledGraph {
         let savedConvolution: (any MTLBuffer)?
         let savedDelta: (any MTLBuffer)?
         let element: TensorDataType
+        let storage: QuantisationScheme
         let capacity: UInt32
 
         init(_ cache: MetalKeyValueCache?) {
@@ -25,6 +26,7 @@ extension MetalCompiledGraph {
             savedConvolution = saved?.0
             savedDelta = saved?.1
             element = cache?.elementType ?? .float32
+            storage = cache?.shape.storage ?? .none(.float32)
             capacity = UInt32(cache?.shape.capacity ?? 0)
         }
     }
@@ -39,7 +41,7 @@ extension MetalCompiledGraph {
         let payloads = table ?? program.constants.buffer
         let encoding = (plan ?? program.encodings)[index]
         if let pipeline = encoding.pipeline {
-            encoder.setComputePipelineState(pipeline.of(residency.element))
+            encoder.setComputePipelineState(pipeline.of(residency.storage))
         }
         for binding in encoding.bindings {
             let buffer: (any MTLBuffer)?

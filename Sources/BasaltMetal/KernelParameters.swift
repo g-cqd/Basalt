@@ -108,9 +108,12 @@ struct CacheParams: Sendable {
     var interleaved: UInt32 = 0
 
     var tableOffset: UInt32 = 0
+
+    /// Total layers in the bound cache (patched per submission; read by KIVI sub-arena offsets).
+    var layerCount: UInt32 = 0
 }
 
-/// length, start and capacity are patched per token; the rest is fixed when the region is compiled.
+/// length, start, capacity and layerCount are patched per token; the rest is fixed when the region is compiled.
 struct AttentionParams: Sendable {
     var headCount: UInt32
     var keyValueHeadCount: UInt32
@@ -121,6 +124,9 @@ struct AttentionParams: Sendable {
     var start: UInt32
     var layer: UInt32
     var scale: Float
+    var layerCount: UInt32 = 0
+    var splitCount: UInt32 = 1
+    var bidirectional: UInt32 = 0
 }
 
 /// The hybrid kernels' parameters, each the C twin of a struct in `Hybrid.metal`, field for field.
@@ -169,6 +175,8 @@ struct DeltaParams: Sendable {
 extension DeltaParams {
     /// Rows of a head's matrix one threadgroup covers: eight simdgroups of `DELTA_SIMDGROUP_ROWS` in `Hybrid.metal`.
     static let rowsPerThreadgroup = 8
+    /// Rows of a head's matrix one threadgroup covers in `delta_rule_chunked` (`HybridChunked.metal`, 4 × 8).
+    static let chunkedRowsPerThreadgroup = 32
 
     /// The parameters of block `slot` over `tokens` positions, in a delta plane that holds one block's matrices after another.
     init(geometry: LinearAttentionGeometry, slot: Int, tokens: Int, saveAfter: UInt32 = ConvolutionParams.none) {

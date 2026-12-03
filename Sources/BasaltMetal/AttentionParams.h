@@ -13,6 +13,7 @@ struct CacheParams {
     uint hasRope;       // whether buffers 5 and 6 are this step's rotation tables
     uint interleaved;   // (i, i+1) rather than (i, i + headDimension/2)
     uint tableOffset;   // element offset at which this step's tables begin
+    uint layerCount;    // total cache layers (patched per cache; used by KIVI arena layout)
 };
 
 struct AttentionParams {
@@ -25,6 +26,9 @@ struct AttentionParams {
     uint start;      // ring slot of the oldest resident position
     uint layer;
     float scale;
+    uint layerCount; // total cache layers (patched per cache; used by KIVI arena layout)
+    uint splitCount; // Flash-Decoding split-K partition count (1 when unpartitioned)
+    uint bidirectional; // 1 when encoder attention sees all `p.length` keys without causal mask
 };
 
 #endif

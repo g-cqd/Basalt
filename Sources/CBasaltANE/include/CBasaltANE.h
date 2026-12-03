@@ -34,6 +34,13 @@ int32_t basalt_ane_model_read_output(
 /// Not thread-safe (one model, one caller at a time); the Swift wrapper holds a mutex over this call.
 int32_t basalt_ane_model_evaluate(BasaltANEModel *model, char *error, size_t error_capacity);
 
+/// Whether `model` mapped its IOSurfaces for `_ANEClient` direct evaluation (`doEvaluateDirectWithModel:`) rather than XPC.
+int32_t basalt_ane_model_uses_direct_evaluate(const BasaltANEModel *model);
+
+/// Page-aligned base address and allocation size of an input (`is_output == 0`) or output (`is_output != 0`) IOSurface,
+/// enabling zero-copy `MTLDevice.makeBuffer(bytesNoCopy:length:options:.storageModeShared, deallocator: nil)` sharing between Metal and ANE!
+void *basalt_ane_model_surface_base(const BasaltANEModel *model, int32_t is_output, int32_t index, size_t *out_alloc_size);
+
 void basalt_ane_model_destroy(BasaltANEModel *model);
 
 #endif  // CBASALT_ANE_H

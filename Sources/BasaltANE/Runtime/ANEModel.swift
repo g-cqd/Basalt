@@ -96,6 +96,20 @@ import struct Foundation.Data
         guard status == 0 else { throw refusal(Self.text(message)) }
     }
 
+    var usesDirectEvaluate: Bool {
+        unsafe basalt_ane_model_uses_direct_evaluate(handle) != 0
+    }
+
+    func surfaceRegion(isOutput: Bool, index: Int) -> (base: UnsafeMutableRawPointer, allocBytes: Int)? {
+        var allocSize: Int = 0
+        guard
+            let base = unsafe basalt_ane_model_surface_base(
+                handle, isOutput ? 1 : 0, Int32(index), &allocSize),
+            allocSize > 0
+        else { return nil }
+        return unsafe (base, allocSize)
+    }
+
     private static func text(_ buffer: [CChar]) -> String {
         String(
             decoding: buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) },

@@ -13,15 +13,24 @@ extension AMXBackend {
                 expected: [shape.rows * shape.columns], actual: [output.elementCount])
         }
         guard shape.rows > 0, shape.columns > 0, shape.inner > 0 else { return }
-        guard request.weights.quantisation == .none(Self.kernelType) else {
-            throw EngineError.unsupportedQuantisation(
-                "the coprocessor multiplies f16 only, and these weights are "
-                    + "\(request.weights.quantisation)")
-        }
-        guard request.input.quantisation == .none(Self.kernelType) else {
+        let isFP16 =
+            request.weights.quantisation == .none(.float16)
+            && request.input.quantisation == .none(.float16)
+        let isINT8 =
+            request.weights.quantisation == .none(.int8)
+            && request.input.quantisation == .none(.int8)
+        guard isFP16 || isINT8 else {
+            if request.weights.quantisation != .none(.float16)
+                && request.weights.quantisation != .none(.int8)
+            {
+                throw EngineError.unsupportedQuantisation(
+                    "the coprocessor multiplies f16 or s8 only, and these weights are "
+                        + "\(request.weights.quantisation)")
+            }
             throw EngineError.unsupportedOperation(
                 backend: identifier.rawValue,
-                operation: "AMX requires fp16 activations; refusing to narrow \(request.input.quantisation)")
+                operation: "AMX requires matching fp16×fp16 or int8×int8 operands; refusing "
+                    + "\(request.input.quantisation) × \(request.weights.quantisation)")
         }
         // The C entry points index with `int`; checked rather than assumed, because a shape outside Int32 range would otherwise truncate silently.
         guard let rows = Int32(exactly: shape.rows),
@@ -37,9 +46,14 @@ extension AMXBackend {
         let panels = try packed.panels(
             for: request.weights, columns: shape.columns, inner: shape.inner)
 
-        // `token.multiply` is the module's only call into the microkernel and is spellable only inside this closure: the token cannot be constructed anywhere else and cannot escape.
+        // `token.multiply` / `token.multiplyInt8Data` are the module's only calls into the microkernel.
         let produced = try AMXWorker.shared.run { token throws(EngineError) -> Data in
-            try token.multiply(
+            if isINT8 {
+                return try token.multiplyInt8Data(
+                    activations: activations, panels: panels,
+                    rows: rows, columns: columns, inner: inner)
+            }
+            return try token.multiply(
                 activations: activations, panels: panels,
                 rows: rows, columns: columns, inner: inner)
         }

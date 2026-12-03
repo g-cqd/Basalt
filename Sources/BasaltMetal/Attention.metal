@@ -89,7 +89,8 @@ constant uint SPLIT_HEAD [[function_constant(1)]];
             acc[k] = float2(0.0f);                                                  \
         }                                                                           \
                                                                                     \
-        const uint visible = min(p.length, token + (p.length - p.tokenCount) + 1);  \
+        const uint visible = p.bidirectional != 0u                                  \
+            ? p.length : min(p.length, token + (p.length - p.tokenCount) + 1);      \
         const ulong plane =                                                         \
             (ulong)(p.layer * p.keyValueHeadCount + kvHead) * p.capacity * pairs;   \
         device const type2 *keys2 = (device const type2 *)keyStore + plane;         \

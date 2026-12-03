@@ -6,7 +6,10 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#import <fcntl.h>
 #import <pthread.h>
+#import <sys/stat.h>
+#import <unistd.h>
 
 // The four classes this bridge drives, resolved once.
 static Class descriptorClass, modelClass, requestClass, surfaceObjectClass;
@@ -73,7 +76,11 @@ const char *basalt_ane_probe_detail(void) { return probeDetail; }
 /// ARC manages the graph of them and a malloc'd struct does not have to.
 @interface BasaltANEModelBox : NSObject
 @property(nonatomic, strong) id model;
+@property(nonatomic, strong) id sharedClient;
+@property(nonatomic, strong) id innerModel;
 @property(nonatomic, strong) id request;
+@property(nonatomic, assign) BOOL surfacesMapped;
+@property(nonatomic, assign) BOOL canEvaluateDirect;
 /// `(__bridge id)IOSurfaceRef`, retained by the arrays.
 @property(nonatomic, strong) NSMutableArray *inputSurfaces;
 @property(nonatomic, strong) NSMutableArray *outputSurfaces;
@@ -106,6 +113,21 @@ static void copyError(char *buffer, size_t capacity, NSString *phase, NSError *e
 /// A linear IOSurface of `bytes`, which is how a compiled region's liveins and
 /// liveouts are handed over. One byte per element and one row keeps the surface
 /// a flat buffer; the compiled program owns the interpretation of the layout.
+static BOOL writeNoFollow(NSString *path, const void *bytes, size_t length) {
+    int fd = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return NO;
+    const uint8_t *p = (const uint8_t *)bytes;
+    size_t rem = length;
+    while (rem > 0) {
+        ssize_t w = write(fd, p, rem);
+        if (w <= 0) { close(fd); return NO; }
+        p += (size_t)w;
+        rem -= (size_t)w;
+    }
+    close(fd);
+    return YES;
+}
+
 static IOSurfaceRef makeSurface(size_t bytes) {
     if (bytes == 0) bytes = 1;
     return IOSurfaceCreate((__bridge CFDictionaryRef) @{
@@ -131,6 +153,11 @@ BasaltANEModel *basalt_ane_model_create(
     if (input_count <= 0 || output_count <= 0) {
         if (error && error_capacity)
             strlcpy(error, "a region needs at least one input and one output", error_capacity);
+        return NULL;
+    }
+    if (weights_length > (size_t)UINT32_MAX) {
+        if (error && error_capacity)
+            strlcpy(error, "weights blob exceeds 4 GiB MILBlob uint32 size limit", error_capacity);
         return NULL;
     }
     pthread_mutex_lock(&lifecycleLock);
@@ -175,15 +202,30 @@ BasaltANEModel *basalt_ane_model_create(
         NSString *bundlePath =
             [NSTemporaryDirectory() stringByAppendingPathComponent:identifier];
         NSFileManager *files = NSFileManager.defaultManager;
+        [files removeItemAtPath:bundlePath error:nil];
 
-        [files createDirectoryAtPath:[bundlePath stringByAppendingPathComponent:@"weights"]
-            withIntermediateDirectories:YES
-                             attributes:nil
-                                  error:nil];
-        [milData writeToFile:[bundlePath stringByAppendingPathComponent:@"model.mil"]
-                  atomically:YES];
-        [weightData writeToFile:[bundlePath stringByAppendingPathComponent:@"weights/weight.bin"]
-                     atomically:YES];
+        struct stat st;
+        if (mkdir(bundlePath.fileSystemRepresentation, 0700) != 0
+            || lstat(bundlePath.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            copyError(error, error_capacity, @"bundle-mkdir", nil);
+            pthread_mutex_unlock(&lifecycleLock);
+            return NULL;
+        }
+        NSString *weightsDir = [bundlePath stringByAppendingPathComponent:@"weights"];
+        if (mkdir(weightsDir.fileSystemRepresentation, 0700) != 0
+            || lstat(weightsDir.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            [files removeItemAtPath:bundlePath error:nil];
+            copyError(error, error_capacity, @"weights-mkdir", nil);
+            pthread_mutex_unlock(&lifecycleLock);
+            return NULL;
+        }
+        if (!writeNoFollow([bundlePath stringByAppendingPathComponent:@"model.mil"], mil_text, mil_length)
+            || !writeNoFollow([weightsDir stringByAppendingPathComponent:@"weight.bin"], weights, weights_length)) {
+            [files removeItemAtPath:bundlePath error:nil];
+            copyError(error, error_capacity, @"bundle-write", nil);
+            pthread_mutex_unlock(&lifecycleLock);
+            return NULL;
+        }
         BOOL ok = ((BOOL(*)(id, SEL, unsigned, id, NSError **))objc_msgSend)(
             model, @selector(compileWithQoS:options:error:), kQoS, @{}, &nsError);
         NSString *phase = @"compile";
@@ -247,6 +289,26 @@ BasaltANEModel *basalt_ane_model_create(
             copyError(error, error_capacity, @"request", nil);
             pthread_mutex_unlock(&lifecycleLock);
             return NULL;
+        }
+        SEL connSel = @selector(sharedConnection);
+        SEL innerSel = @selector(model);
+        SEL mapSel = @selector(mapIOSurfacesWithModel:request:cacheInference:error:);
+        SEL directSel = @selector(doEvaluateDirectWithModel:options:request:qos:error:);
+        if ([model respondsToSelector:connSel] && [model respondsToSelector:innerSel]) {
+            id client = ((id(*)(id, SEL))objc_msgSend)(model, connSel);
+            id inner = ((id(*)(id, SEL))objc_msgSend)(model, innerSel);
+            if (client && inner && [client respondsToSelector:mapSel]
+                && [client respondsToSelector:directSel]) {
+                NSError *mapErr = nil;
+                BOOL mapped = ((BOOL(*)(id, SEL, id, id, BOOL, NSError **))objc_msgSend)(
+                    client, mapSel, inner, box.request, YES, &mapErr);
+                if (mapped) {
+                    box.sharedClient = client;
+                    box.innerModel = inner;
+                    box.surfacesMapped = YES;
+                    box.canEvaluateDirect = YES;
+                }
+            }
         }
         BasaltANEModel *handle = (BasaltANEModel *)CFBridgingRetain(box);
         pthread_mutex_unlock(&lifecycleLock);
@@ -324,6 +386,14 @@ int32_t basalt_ane_model_evaluate(BasaltANEModel *model, char *error, size_t err
     @autoreleasepool {
         BasaltANEModelBox *box = (__bridge BasaltANEModelBox *)model;
         NSError *nsError = nil;
+        if (box.canEvaluateDirect && box.sharedClient && box.innerModel) {
+            BOOL ok = ((BOOL(*)(id, SEL, id, id, id, unsigned, NSError **))objc_msgSend)(
+                box.sharedClient, @selector(doEvaluateDirectWithModel:options:request:qos:error:),
+                box.innerModel, @{}, box.request, kQoS, &nsError);
+            if (ok) return 0;
+            box.canEvaluateDirect = NO;
+            nsError = nil;
+        }
         BOOL ok = ((BOOL(*)(id, SEL, unsigned, id, id, NSError **))objc_msgSend)(
             box.model, @selector(evaluateWithQoS:options:request:error:), kQoS, @{}, box.request,
             &nsError);
@@ -335,6 +405,24 @@ int32_t basalt_ane_model_evaluate(BasaltANEModel *model, char *error, size_t err
     }
 }
 
+int32_t basalt_ane_model_uses_direct_evaluate(const BasaltANEModel *model) {
+    if (!model) return 0;
+    BasaltANEModelBox *box = (__bridge BasaltANEModelBox *)model;
+    return box.canEvaluateDirect ? 1 : 0;
+}
+
+void *basalt_ane_model_surface_base(
+    const BasaltANEModel *model, int32_t is_output, int32_t index, size_t *out_alloc_size
+) {
+    if (!model) return NULL;
+    BasaltANEModelBox *box = (__bridge BasaltANEModelBox *)model;
+    NSArray *arr = is_output ? box.outputSurfaces : box.inputSurfaces;
+    if (index < 0 || (NSUInteger)index >= arr.count) return NULL;
+    IOSurfaceRef surface = (__bridge IOSurfaceRef)arr[index];
+    if (out_alloc_size) *out_alloc_size = IOSurfaceGetAllocSize(surface);
+    return IOSurfaceGetBaseAddress(surface);
+}
+
 void basalt_ane_model_destroy(BasaltANEModel *model) {
     if (!model) return;
     // Under the same lock as creation: an unload racing another model's compile
@@ -342,6 +430,12 @@ void basalt_ane_model_destroy(BasaltANEModel *model) {
     pthread_mutex_lock(&lifecycleLock);
     @autoreleasepool {
         BasaltANEModelBox *box = CFBridgingRelease(model);
+        SEL unmapSel = @selector(unmapIOSurfacesWithModel:request:);
+        if (box.surfacesMapped && box.sharedClient && box.innerModel
+            && [box.sharedClient respondsToSelector:unmapSel]) {
+            ((void(*)(id, SEL, id, id))objc_msgSend)(
+                box.sharedClient, unmapSel, box.innerModel, box.request);
+        }
         NSError *unloadError = nil;
         // No bundle to clean up: it was removed as soon as `load` returned,
         // which is the last moment anything reads it.

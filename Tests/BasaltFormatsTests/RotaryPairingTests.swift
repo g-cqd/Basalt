@@ -115,7 +115,7 @@ struct RotaryPairingTests {
         #expect(outcome(of: "dflash") == "rotary pairing")
     }
 
-    @Test(arguments: ["qwen2vl", "qwen3vl", "qwen35moe", "paddleocr"])
+    @Test(arguments: ["qwen2vl", "qwen3vl", "paddleocr"])
     func `a family whose position is split into sections is refused`(family: String) throws {
         // These sat in the halved list, which is closer to right than
         // interleaved and still not right: m-RoPE turns different slices of the
@@ -124,11 +124,14 @@ struct RotaryPairingTests {
         #expect(outcome(of: family) == "sectioned rotary positions")
     }
 
-    /// Qwen3.5 splits its position into sections, one per axis of an image or video. A text token has one axis,
+    /// Qwen3.5 (dense and MoE) splits its position into sections, one per axis of an image or video. A text token has one axis,
     /// so every section carries the same position and the rotation is plain NeoX over the rotated slice. That is
     /// only so while no section is left for an axis that text does not have.
-    @Test func `a sectioned family whose sections all carry the text position runs as halved`() {
-        #expect(outcome(of: "qwen35") == "halved")
+    @Test(arguments: ["qwen35", "qwen35moe"])
+    func `a sectioned family whose sections all carry the text position runs as halved`(
+        family: String
+    ) {
+        #expect(outcome(of: family) == "halved")
     }
 
     @Test(arguments: [[11, 11, 10, 0], [11, 11, 9, 1], [8, 8, 8, 8]])

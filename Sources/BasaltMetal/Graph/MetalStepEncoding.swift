@@ -20,10 +20,33 @@ struct MetalStepEncoding: @unchecked Sendable {
         case constant(Int)
     }
 
-    /// Two pipelines, not one: four of this module's kernels come in fp16 and fp32 forms chosen by the cache, which is a per-call argument not known at compile time.
+    /// Pipelines keyed by the bound cache's storage scheme (`f32`, `f16`, `kivi4`, `kivi2`).
     struct Pipeline {
         let float32: any MTLComputePipelineState
         let float16: any MTLComputePipelineState
+        let kivi4: (any MTLComputePipelineState)?
+        let kivi2: (any MTLComputePipelineState)?
+
+        init(
+            float32: any MTLComputePipelineState,
+            float16: any MTLComputePipelineState,
+            kivi4: (any MTLComputePipelineState)? = nil,
+            kivi2: (any MTLComputePipelineState)? = nil
+        ) {
+            self.float32 = float32
+            self.float16 = float16
+            self.kivi4 = kivi4
+            self.kivi2 = kivi2
+        }
+
+        func of(_ storage: QuantisationScheme) -> any MTLComputePipelineState {
+            switch storage {
+                case .none(.float16): float16
+                case .kivi4: kivi4 ?? float32
+                case .kivi2: kivi2 ?? float32
+                default: float32
+            }
+        }
 
         func of(_ element: TensorDataType) -> any MTLComputePipelineState {
             element == .float32 ? float32 : float16
@@ -146,9 +169,16 @@ struct MetalStepEncoding: @unchecked Sendable {
             return specialised
         }
         let kernels = variants(of: kernel)
+        let kiviPipelines: (kivi4: (any MTLComputePipelineState)?, kivi2: (any MTLComputePipelineState)?) =
+            switch kernel {
+                case .cacheAppend:
+                    (context.pipeline(.appendCacheKIVI4), context.pipeline(.appendCacheKIVI2))
+                default: (nil, nil)
+            }
         return Pipeline(
             float32: context.pipeline(kernels.float32),
-            float16: context.pipeline(kernels.float16))
+            float16: context.pipeline(kernels.float16),
+            kivi4: kiviPipelines.kivi4, kivi2: kiviPipelines.kivi2)
     }
 
     static func variants(

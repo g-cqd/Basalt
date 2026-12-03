@@ -7,6 +7,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 bool camx_available(void);
 
@@ -26,6 +27,20 @@ int amx_gemm_fp16_bt(const _Float16 *A, const _Float16 *W, float *C,
                      int M, int N, int K, int lda, int ldw, int ldc);
 
 int amx_gemm_fp16_packed_bt(const _Float16 *A, const void *Wp, float *C,
+                            int M, int N, int K, int lda, int ldc);
+
+/* Hardware-verified signed `int8 × int8 -> int32` outer-product GEMM on Apple AMX (`matint` op 20,
+   encoding `0x8004280004000000`, `16 × 64` int32 tile per cycle = 1,024 int8 MACs/instruction).
+   Exact integer accumulation with zero rounding; serves both quantized W8A8 GEMM and Ozaki-II RNS
+   modular GEMM emulation (Mazumder, Calotoiu & Hoefler, arXiv:2609.37693). */
+size_t amx_packed_int8_b_bytes(int N, int K);
+
+void amx_pack_int8_bt(const int8_t *W, void *dst, int N, int K, int ldw);
+
+int amx_gemm_int8_bt(const int8_t *A, const int8_t *W, int32_t *C,
+                     int M, int N, int K, int lda, int ldw, int ldc);
+
+int amx_gemm_int8_packed_bt(const int8_t *A, const void *Wp, int32_t *C,
                             int M, int N, int K, int lda, int ldc);
 
 #endif

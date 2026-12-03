@@ -19,6 +19,11 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
     /// Parameters carried rather than enumerated: MLX writes them into `config.json` as free integers, and pinning the popular pair as a case would make an unusual export unloadable for no gain.
     case mlxAffine(bits: Int, groupSize: Int)
 
+    /// KIVI asymmetric KV-cache packing (Liu et al., ICML 2024): 4-bit (16 B + fp16 scale + fp16 min = 20 B per 32 elements)
+    /// and 2-bit (8 B + fp16 scale + fp16 min = 12 B per 32 elements), with per-channel residual window for keys and per-token groups for values.
+    case kivi4
+    case kivi2
+
     /// A packing whose size is known but not implemented: the file still loads, and only reading this tensor's values fails (naming the type), rather than refusing a whole model over one exotic tensor.
     case opaque(name: String, blockElementCount: Int, blockByteCount: Int)
 
@@ -31,7 +36,7 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
     public var blockElementCount: Int {
         switch self {
             case .none: 1
-            case .q4_0, .q4_1, .q5_0, .q5_1, .q8_0: 32
+            case .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .kivi4, .kivi2: 32
             case .q2_K, .q3_K, .q4_K, .q5_K, .q6_K: 256
             case .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS: 256
             case .mlxAffine(_, let groupSize): groupSize
@@ -48,6 +53,8 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
             case .q5_0: 2 + 4 + 16
             case .q5_1: 2 + 2 + 4 + 16
             case .q8_0: 2 + 32
+            case .kivi4: 2 + 2 + 16
+            case .kivi2: 2 + 2 + 8
             case .q2_K: 16 + 64 + 2 + 2
             case .q3_K: 32 + 64 + 12 + 2
             case .q4_K: 2 + 2 + 12 + 128

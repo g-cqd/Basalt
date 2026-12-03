@@ -12,16 +12,14 @@ public struct AMXBackend: ComputeBackend, ProbeableBackend {
 
     let packed: PackedWeightCache
 
-    static let kernelType: TensorDataType = .float16
-
     init(calibration: CalibrationProfile) {
         let memory = HardwareProbe.physicalMemoryBytes
         packed = PackedWeightCache(budgetBytes: memory / 8)
         capabilities = BackendCapabilities(
             supportedKinds: [.gemm],
-            // The kernel consumes fp16 operands; fp32 storage is not permission to narrow.
-            supportedActivationTypes: [.float16],
-            supportedQuantisations: [.none(.float16)],
+            // The kernel consumes fp16 or int8 operands directly; fp32 storage is not permission to narrow.
+            supportedActivationTypes: [.float16, .int8],
+            supportedQuantisations: [.none(.float16), .none(.int8)],
             // Coprocessor reads ordinary memory, so the machine's memory is the limit.
             maxWorkingSetBytes: memory,
             maxAllocationBytes: memory,
@@ -49,7 +47,10 @@ public struct AMXBackend: ComputeBackend, ProbeableBackend {
     // Dense (non-quantised) weights skip the `supportedQuantisations` gate entirely, so the first guard below is the only thing stopping an fp32 weight matrix from reaching an fp16-only kernel.
     // GEMV is declined, not mispriced: the 32x32 tile is zero-padded for m=1, so a one-row product costs the full 32-row tile and the roofline would underprice it by 32x.
     public func estimatedCost(of operation: OperationDescriptor) -> OperationCost? {
-        guard operation.weightQuantisation == .none(Self.kernelType) else { return nil }
+        let validPair =
+            (operation.weightQuantisation == .none(.float16) && operation.activationType == .float16)
+            || (operation.weightQuantisation == .none(.int8) && operation.activationType == .int8)
+        guard validPair else { return nil }
         guard operation.rows > 1 else { return nil }
         guard capabilities.supports(operation) else { return nil }
         guard let seconds = capabilities.performance.estimatedSeconds(for: operation) else {

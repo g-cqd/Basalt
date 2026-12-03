@@ -128,6 +128,22 @@ public struct TensorView: Sendable {
             descriptor: sliced, bytes: bytes[start ..< (start + range.count * rowBytes)],
             scales: slicePlane(scales), biases: slicePlane(biases))
     }
+
+    /// Zero-copy 2D view of single expert `index` out of a 3D stacked expert tensor (`[cols, rows, expertCount]`),
+    /// stripping the outermost expert axis `[..., 1]` -> `[cols, rows]` without faulting non-selected experts!
+    public func expertSlice(_ index: Int) throws(EngineError) -> TensorView {
+        let one = try rows(index ..< (index + 1))
+        guard one.shape.rank == 3, one.shape.dimensions[2] == 1 else {
+            return one
+        }
+        let desc2D = try TensorDescriptor(
+            name: one.descriptor.name,
+            shape: try TensorShape([one.shape.dimensions[0], one.shape.dimensions[1]]),
+            quantisation: one.quantisation,
+            dataOffset: one.descriptor.dataOffset)
+        return try TensorView(
+            descriptor: desc2D, bytes: one.bytes, scales: one.scales, biases: one.biases)
+    }
 }
 
 /// Owned, unquantised, writable tensor storage. Deliberately `Data`-backed rather than `[Float]`: a non-CPU backend needs the bytes at a stable address, and on Apple silicon's unified memory a page-aligned host allocation is directly wrappable as an `MTLBuffer` with `bytesNoCopy`.

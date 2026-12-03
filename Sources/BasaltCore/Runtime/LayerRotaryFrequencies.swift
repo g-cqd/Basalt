@@ -90,7 +90,7 @@ public struct LayerRotaryFrequencies: Sendable, Hashable {
     }
 
     /// Reads any of three spellings a checkpoint may use (a per-block flag array, a Hugging Face period, or `transformers`' layer-type strings). A pattern of the wrong length is treated as unreadable rather than padded.
-    private static func localLayers(
+    static func localLayers(
         metadata: ModelMetadata, key: (String) -> String, layerCount: Int
     ) -> [Bool]? {
         let keys = [key("attention.sliding_window_pattern"), "sliding_window_pattern"]

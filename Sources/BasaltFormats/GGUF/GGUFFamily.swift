@@ -51,16 +51,16 @@ enum GGUFFamily {
     ]
 
     static let sectionedFamilies: Set<String> = [
-        "paddleocr", "qwen2vl", "qwen35moe", "qwen3tts", "qwen3vl", "qwen3vlmoe"
+        "paddleocr", "qwen2vl", "qwen3tts", "qwen3vl", "qwen3vlmoe"
     ]
 
     /// Sectioned families this runtime runs, because its one position per token is every section's position.
     /// The text path of such a model is exactly what this engine computes; an image or a video is not, and has
     /// no way in.
-    static let textOnlySectionedFamilies: Set<String> = ["qwen35"]
+    static let textOnlySectionedFamilies: Set<String> = ["qwen35", "qwen35moe"]
 
     /// Blocks whose query projection is twice as wide, the second half gating the attention output.
-    static let gatedAttentionFamilies: Set<String> = ["qwen35"]
+    static let gatedAttentionFamilies: Set<String> = ["qwen35", "qwen35moe"]
 
     static let unrotatedFamilies: Set<String> = [
         "arwkv7", "bloom", "gpt2", "gptj", "jais", "jamba", "jina-bert-v2", "kimi-k3",

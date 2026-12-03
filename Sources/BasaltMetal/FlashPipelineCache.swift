@@ -58,6 +58,19 @@ final class FlashPipelineCache: Sendable {
             let float32 = pipeline(.attentionSplitFloat32, headDimension: headDimension),
             let float16 = pipeline(.attentionSplitFloat16, headDimension: headDimension)
         else { return nil }
+        let kivi4 =
+            headDimension % 32 == 0 ? pipeline(.attentionSplitKIVI4, headDimension: headDimension) : nil
+        let kivi2 =
+            headDimension % 32 == 0 ? pipeline(.attentionSplitKIVI2, headDimension: headDimension) : nil
+        return MetalStepEncoding.Pipeline(
+            float32: float32, float16: float16, kivi4: kivi4, kivi2: kivi2)
+    }
+
+    func flashDecodePair(headDimension: Int) -> MetalStepEncoding.Pipeline? {
+        guard headDimension % 2 == 0, headDimension <= Self.widestSplitHead,
+            let float32 = pipeline(.flashDecodeFloat32, headDimension: headDimension),
+            let float16 = pipeline(.flashDecodeFloat16, headDimension: headDimension)
+        else { return nil }
         return MetalStepEncoding.Pipeline(float32: float32, float16: float16)
     }
 }

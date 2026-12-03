@@ -1,20 +1,29 @@
 /// Refusals for `ArchitectureSupport`: scalar refusals read a header key; tensor refusals read tensor presence, since some checkpoints announce a feature only by shipping its tensor.
 extension ArchitectureSupport {
+    static let supportedMoEFamilies: Set<String> = [
+        "qwen3moe", "qwen3_moe", "qwen35moe", "qwen3_5_moe_text"
+    ]
+
     static func refuseScalarFeatures(
         metadata: ModelMetadata, key: (String) -> String, family: String,
-        architecture: ArchitectureMetadata, weightsCarry: (String) -> Bool
+        architecture: ArchitectureMetadata, weightsCarry: (String) -> Bool,
+        allowLayerVariation: Bool = false
     ) throws(EngineError) {
-        try architecture.requireUniformAttentionGeometry()
-        if let localWidth = metadata.first(of: [key("attention.key_length_swa")])?.intValue,
-            localWidth != architecture.headDimension
-        {
-            throw EngineError.unsupportedArchitecture(
-                feature: "per-layer attention geometry",
-                detail:
-                    "\(key("attention.key_length_swa")) is \(localWidth) against a head width of "
-                    + "\(architecture.headDimension), so the local and global blocks have "
-                    + "different head widths, different rotary tables and different cache "
-                    + "planes. This runtime carries one of each")
+        if !allowLayerVariation {
+            try architecture.requireUniformAttentionGeometry()
+            if let localWidth = metadata.first(of: [key("attention.key_length_swa")])?.intValue,
+                localWidth != architecture.headDimension
+            {
+                throw EngineError.unsupportedArchitecture(
+                    feature: "per-layer attention geometry",
+                    detail:
+                        "\(key("attention.key_length_swa")) is \(localWidth) against a head width of "
+                        + "\(architecture.headDimension), so the local and global blocks have "
+                        + "different head widths, different rotary tables and different cache "
+                        + "planes. This runtime carries one of each")
+            }
+        } else {
+            try architecture.validateLayerAttentionCount()
         }
 
         for name in ["per_layer_token_embd.weight", "per_layer_model_proj.weight"]
@@ -38,8 +47,9 @@ extension ArchitectureSupport {
                     + "wrote. Every block here writes and reads its own")
         }
 
-        if let window = metadata.first(of: [key("attention.sliding_window"), "sliding_window"])?
-            .intValue, window > 0, window < architecture.contextLength,
+        if !allowLayerVariation,
+            let window = metadata.first(of: [key("attention.sliding_window"), "sliding_window"])?
+                .intValue, window > 0, window < architecture.contextLength,
             metadata.first(of: ["use_sliding_window"])?.boolValue != false
         {
             throw EngineError.unsupportedArchitecture(
@@ -76,7 +86,24 @@ extension ArchitectureSupport {
             throw EngineError.invalidShape(dimensions: [architecture.ropeDimension])
         }
 
-        if architecture.sparsity?.isSparse == true {
+        try Self.refuseSparsityIfUnsupported(
+            family: family, architecture: architecture, weightsCarry: weightsCarry)
+    }
+
+    private static func refuseSparsityIfUnsupported(
+        family: String, architecture: ArchitectureMetadata, weightsCarry: (String) -> Bool
+    ) throws(EngineError) {
+        guard architecture.sparsity?.isSparse == true else { return }
+        let validQwenMoE =
+            supportedMoEFamilies.contains(family)
+            && (architecture.sparsity?.activeExpertCount ?? 0) >= 1
+            && (architecture.sparsity?.expertCount ?? 0) >= 1
+            && (0 ..< architecture.layerCount)
+                .contains {
+                    weightsCarry("blk.\($0).ffn_gate_inp.weight")
+                        || weightsCarry("model.layers.\($0).mlp.gate.weight")
+                }
+        if !validQwenMoE {
             throw EngineError.unsupportedArchitecture(
                 feature: "mixture-of-experts routing",
                 detail:
@@ -103,9 +130,16 @@ extension ArchitectureSupport {
     ]
 
     /// Checks every block, not just block zero: Gemma3 alternates local/global attention and Mixtral's router is per layer, so block 11 can differ from block 0.
-    static func refuseTensorFeatures(in weights: ModelWeights) throws(EngineError) {
+    static func refuseTensorFeatures(in weights: ModelWeights, family: String) throws(EngineError) {
         for layer in 0 ..< weights.architecture.layerCount {
             for extra in extraSuffixes {
+                if extra.feature == "mixture-of-experts routing",
+                    supportedMoEFamilies.contains(family),
+                    (weights.architecture.sparsity?.activeExpertCount ?? 0) >= 1,
+                    MoELayerTensorNames.resolve(layer: layer, in: weights) != nil
+                {
+                    continue
+                }
                 for suffix in extra.names {
                     let candidates = ["blk.\(layer).\(suffix)", "model.layers.\(layer).\(suffix)"]
                     guard let found = candidates.first(where: weights.contains) else { continue }
@@ -159,7 +193,7 @@ extension ArchitectureSupport {
     static func refuseUnresolvableTensors(in weights: ModelWeights) throws(EngineError) {
         for layer in 0 ..< weights.architecture.layerCount {
             let names = try LayerTensorNames(layer: layer, in: weights)
-            for name in names.required where !weights.contains(name) {
+            for name in names.requiredTensors(in: weights) where !weights.contains(name) {
                 throw EngineError.missingTensor(name: name)
             }
         }

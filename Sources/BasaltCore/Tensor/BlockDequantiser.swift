@@ -2,6 +2,27 @@ import Foundation
 
 /// Unpacks block-quantised weights into fp32, matching `ggml`'s layouts byte for byte. Layouts are stated as arithmetic on offsets rather than as Swift structs so nothing depends on Swift's layout rules agreeing with the file's — `block_q6_K` ends with an fp16 after 208 bytes of integers, and a struct field here would be aligned differently and read every tensor wrong.
 public enum BlockDequantiser {
+    private static func validateScheme(_ scheme: QuantisationScheme) throws(EngineError) {
+        switch scheme {
+            case .none(.float32), .none(.float16), .none(.bfloat16),
+                .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q2_K, .q3_K, .q4_K, .q5_K, .q6_K,
+                .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS:
+                return
+            case .none(let type):
+                throw EngineError.unsupportedQuantisation(
+                    "dequantise \(type.rawValue) is not implemented")
+            case .mlxAffine(let bits, _):
+                guard bits > 0, bits <= 8, 32 % bits == 0 else {
+                    throw EngineError.unsupportedQuantisation("MLX affine at \(bits) bits")
+                }
+            case .kivi4, .kivi2:
+                throw EngineError.unsupportedQuantisation(
+                    "KIVI (\(scheme)) is an asymmetric KV-cache storage scheme, not a flat weight tensor")
+            case .opaque(let name, _, _):
+                throw EngineError.unsupportedQuantisation(name)
+        }
+    }
+
     public static func dequantise(
         _ view: TensorView, into output: inout MutableTensor
     ) throws(EngineError) {
@@ -15,22 +36,7 @@ public enum BlockDequantiser {
         }
         let scheme = view.quantisation
         let count = view.elementCount
-        // Every refusal is settled before a pointer exists, so the unsafe region below cannot throw — typed throws do not survive `withUnsafeBytes`, which is `rethrows` over `any Error`.
-        switch scheme {
-            case .none(.float32), .none(.float16), .none(.bfloat16),
-                .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q2_K, .q3_K, .q4_K, .q5_K, .q6_K,
-                .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS:
-                break
-            case .none(let type):
-                throw EngineError.unsupportedQuantisation(
-                    "dequantise \(type.rawValue) is not implemented")
-            case .mlxAffine(let bits, _):
-                guard bits > 0, bits <= 8, 32 % bits == 0 else {
-                    throw EngineError.unsupportedQuantisation("MLX affine at \(bits) bits")
-                }
-            case .opaque(let name, _, _):
-                throw EngineError.unsupportedQuantisation(name)
-        }
+        try validateScheme(scheme)
 
         // MLX keeps scales/biases in sibling tensors and needs three spans; handled separately so the common path below stays a single walk of one mapping.
         if case .mlxAffine(let bits, let groupSize) = scheme {

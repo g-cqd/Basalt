@@ -3,7 +3,8 @@ public enum DecodeGraph {
     /// `head`: the head's weights (or the tied embedding tensor), or `nil` to end the region at the normalisation and output the residual stream instead.
     public static func lower(
         of weights: ModelWeights, support: ArchitectureSupport, layerCount: Int,
-        outputNorm: String, head: String?, tokenCount: Int = 1
+        outputNorm: String, head: String?, tokenCount: Int = 1,
+        isBidirectional: Bool = false
     ) throws(EngineError) -> ComputeGraph {
         let architecture = weights.architecture
         guard tokenCount >= 1 else {
@@ -29,7 +30,8 @@ public enum DecodeGraph {
             let lowering = TransformerBlockLowering(
                 index: index, names: try LayerTensorNames(layer: index, in: weights),
                 architecture: architecture, attentionScale: support.attentionScale,
-                attentionSoftcap: support.attentionLogitSoftcap)
+                attentionSoftcap: support.attentionLogitSoftcap,
+                isBidirectional: isBidirectional)
             stream = try lowering.emit(
                 into: &builder, reading: stream, rotary: tables, of: weights)
         }

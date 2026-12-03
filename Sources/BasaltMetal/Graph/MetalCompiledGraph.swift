@@ -82,6 +82,11 @@ public final class MetalCompiledGraph: CompiledGraph {
         }
         // A region of linear-attention blocks alone attends over nothing, and asks nothing of the keys and values.
         guard requirement.layerCount > 0 else { return true }
+        let usesFlash = program.steps.contains {
+            if case .attentionFlash = $0.kernel { return true }
+            return false
+        }
+        if usesFlash, device.kiviOffsets != nil { return false }
         return device.shape.layerCount >= requirement.layerCount
             && device.shape.keyValueHeadCount == requirement.keyValueHeadCount
             && device.shape.headDimension == requirement.headDimension
@@ -171,7 +176,9 @@ public final class MetalCompiledGraph: CompiledGraph {
     ) throws(EngineError) -> (device: Double, encode: Double) {
         let encodeStart = ContinuousClock.now
         // Must run before commit: the constant table is a single bound buffer the whole region reads, so a write after commit would race the GPU's read.
-        patch(plans: plans, capacity: UInt32(cache?.shape.capacity ?? 0))
+        patch(
+            plans: plans, capacity: UInt32(cache?.shape.capacity ?? 0),
+            layerCount: UInt32(cache?.shape.layerCount ?? 0))
         // Unretained is safe only because this function blocks until the GPU is done and everything it names (buffers owned by `program`, cache planes owned by the caller) outlives the call by construction.
         guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
             let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)

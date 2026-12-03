@@ -19,8 +19,13 @@ struct MLXConfiguration: Sendable {
         let tie_word_embeddings: Bool?
         let quantization: Quantisation?
         let num_local_experts: Int?
+        let num_experts: Int?
         let num_experts_per_tok: Int?
         let moe_intermediate_size: Int?
+        let partial_rotary_factor: Double?
+        let global_head_dim: Int?
+        let num_global_key_value_heads: Int?
+        let layer_types: [String]?
         let rope_scaling: RopeScaling?
 
         struct Quantisation: Decodable, Sendable {
@@ -38,7 +43,15 @@ struct MLXConfiguration: Sendable {
         }
     }
 
+    private struct WrapperPayload: Decodable, Sendable {
+        let text_config: Payload
+        let quantization: Payload.Quantisation?
+        let tie_word_embeddings: Bool?
+    }
+
     private let payload: Payload
+    private let quantizationOverride: Payload.Quantisation?
+    private let tieOverride: Bool?
 
     let metadata: ModelMetadata
 
@@ -51,12 +64,21 @@ struct MLXConfiguration: Sendable {
         } catch {
             throw EngineError.unreadableFile(path: url.path, errno: Int32((error as NSError).code))
         }
-        do {
-            payload = try AemiJSON.JSONDecoder().decode(Payload.self, from: [UInt8](data))
-        } catch let error as DecodingError {
-            throw EngineError.malformedField("config.json: \(error)")
-        } catch {
-            throw EngineError.malformedField("config.json: \(error)")
+        let raw = [UInt8](data)
+        if let wrapped = try? AemiJSON.JSONDecoder().decode(WrapperPayload.self, from: raw) {
+            payload = wrapped.text_config
+            quantizationOverride = wrapped.quantization
+            tieOverride = wrapped.tie_word_embeddings
+        } else {
+            do {
+                payload = try AemiJSON.JSONDecoder().decode(Payload.self, from: raw)
+            } catch let error as DecodingError {
+                throw EngineError.malformedField("config.json: \(error)")
+            } catch {
+                throw EngineError.malformedField("config.json: \(error)")
+            }
+            quantizationOverride = nil
+            tieOverride = nil
         }
         var flattened = MLXConfiguration.flatten(data)
         MLXConfiguration.publish(payload.rope_scaling, into: &flattened)
@@ -81,7 +103,7 @@ struct MLXConfiguration: Sendable {
     }
 
     var quantisation: QuantisationScheme? {
-        guard let quantisation = payload.quantization else { return nil }
+        guard let quantisation = quantizationOverride ?? payload.quantization else { return nil }
         return .mlxAffine(bits: quantisation.bits, groupSize: quantisation.group_size)
     }
 
@@ -94,6 +116,15 @@ struct MLXConfiguration: Sendable {
             payload.head_dim, embedding: embedding, heads: heads)
         _ = try MLXConfigurationValidation.product(heads, headDimension, field: "head_dim query projection")
         _ = try MLXConfigurationValidation.product(keyValueHeads, headDimension, field: "head_dim KV projection")
+        let rotaryDim: Int
+        if let frac = payload.partial_rotary_factor, frac > 0, frac < 1 {
+            rotaryDim = Int((Double(headDimension) * frac).rounded())
+        } else {
+            rotaryDim = headDimension
+        }
+        let layerAtt = try buildLayerAttention(
+            layers: layers, heads: heads, localKV: keyValueHeads,
+            localDim: headDimension, localRotary: rotaryDim)
         return ArchitectureMetadata(
             architecture: payload.model_type,
             layerCount: layers,
@@ -112,16 +143,51 @@ struct MLXConfiguration: Sendable {
             // MLX follows Hugging Face's (i, i+headDim/2) rotation, not GGUF's interleaved layout — wrong here is invisible in shape, audible in output.
             ropePairing: .halved,
             activation: try Self.activation(payload.hidden_act),
-            tiesWordEmbeddings: payload.tie_word_embeddings ?? false,
-            sparsity: sparsity())
+            tiesWordEmbeddings: payload.tie_word_embeddings ?? tieOverride ?? false,
+            sparsity: sparsity(),
+            ropeDimension: rotaryDim,
+            layerAttention: layerAtt)
+    }
+
+    private func buildLayerAttention(
+        layers: Int, heads: Int, localKV: Int, localDim: Int, localRotary: Int
+    ) throws(EngineError) -> [AttentionLayerGeometry]? {
+        guard let types = payload.layer_types,
+            payload.global_head_dim != nil || payload.num_global_key_value_heads != nil
+        else { return nil }
+        guard types.count == layers else {
+            throw EngineError.shapeMismatch(expected: [layers], actual: [types.count])
+        }
+        let globalDim = payload.global_head_dim ?? localDim
+        let globalKV = payload.num_global_key_value_heads ?? localKV
+        let globalRot: Int
+        if let frac = payload.partial_rotary_factor, frac > 0, frac < 1 {
+            globalRot = Int((Double(globalDim) * frac).rounded())
+        } else {
+            globalRot = globalDim
+        }
+        var out: [AttentionLayerGeometry] = []
+        out.reserveCapacity(layers)
+        for kind in types {
+            let isLocal = kind.lowercased().contains("sliding")
+            out.append(
+                try AttentionLayerGeometry(
+                    headCount: heads,
+                    keyValueHeadCount: isLocal ? localKV : globalKV,
+                    keyDimension: isLocal ? localDim : globalDim,
+                    valueDimension: isLocal ? localDim : globalDim,
+                    ropeDimension: isLocal ? localRotary : globalRot))
+        }
+        return out
     }
 
     private func sparsity() -> SparseActivation? {
-        guard payload.num_local_experts != nil || payload.num_experts_per_tok != nil else {
+        let total = payload.num_local_experts ?? payload.num_experts
+        guard total != nil || payload.num_experts_per_tok != nil else {
             return nil
         }
         return SparseActivation(
-            expertCount: payload.num_local_experts,
+            expertCount: total,
             activeExpertCount: payload.num_experts_per_tok,
             expertFeedForwardDimension: payload.moe_intermediate_size)
     }
@@ -142,8 +208,14 @@ struct MLXConfiguration: Sendable {
             case .object(let fields) = root
         else { return ModelMetadata() }
         var metadata = ModelMetadata()
-        for key in fields.keys.sorted() {
-            guard let value = fields[key]?.metadataValue else { continue }
+        let sourceFields: [String: JSONValue]
+        if fields["hidden_size"] == nil, case .object(let inner)? = fields["text_config"] {
+            sourceFields = inner
+        } else {
+            sourceFields = fields
+        }
+        for key in sourceFields.keys.sorted() {
+            guard let value = sourceFields[key]?.metadataValue else { continue }
             metadata[key] = value
         }
         return metadata

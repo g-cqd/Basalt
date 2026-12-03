@@ -184,8 +184,10 @@ let package = Package(
                 .linkedFramework("IOKit")
             ]),
         .target(
-            name: "BasaltANE", dependencies: ["BasaltCore", "CBasaltANE"],
-            swiftSettings: .strict),
+            name: "BasaltANE",
+            dependencies: ["BasaltCore", "CBasaltANE"],
+            swiftSettings: .strict,
+            linkerSettings: [.linkedFramework("Metal")]),
         // The GPU. `.process` on the three `.metal` files compiles them into a
         // single `default.metallib` inside the target's resource bundle, which
         // `Bundle.module` finds; the headers are excluded because each is
@@ -197,10 +199,15 @@ let package = Package(
             dependencies: ["BasaltCore"],
             exclude: [
                 "QuantisedDecoders.h", "AttentionParams.h", "TiledStaging.h",
-                "TiledEpilogue.h", "Activation.h", "Normalisation.h"
+                "TiledEpilogue.h", "Activation.h", "Normalisation.h",
+                "Rotary.h", "HybridChunkedHelpers.h", "KIVIArena.h"
             ],
             resources: [
-                .process("Dense.metal"), .process("Quantised.metal"), .process("Fused.metal")
+                .process("Dense.metal"), .process("Quantised.metal"), .process("Fused.metal"),
+                .process("Attention.metal"), .process("AttentionKIVI.metal"),
+                .process("Flash.metal"), .process("FlashDecode.metal"),
+                .process("Hybrid.metal"), .process("HybridChunked.metal"),
+                .process("PackedGEMM.metal"), .process("Sampling.metal"), .process("Tiled.metal")
             ],
             swiftSettings: .strict),
         // The matrix coprocessor's microkernel. C because Swift cannot emit an

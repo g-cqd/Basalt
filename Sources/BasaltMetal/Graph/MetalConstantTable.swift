@@ -82,15 +82,15 @@ extension MetalCompiledGraph {
     }
 
     /// Safe to write directly into the buffer's CPU-visible memory only because a submission never starts until this returns, and the previous submission's GPU work is already done by the time `execute` returns.
-    func patch(plans: [MetalKeyValueCache.AppendPlan?], capacity: UInt32) {
+    func patch(plans: [MetalKeyValueCache.AppendPlan?], capacity: UInt32, layerCount: UInt32 = 0) {
         patch(
             program.dynamicPayloads, into: program.constants.buffer, plans: plans,
-            capacity: capacity)
+            capacity: capacity, layerCount: layerCount)
     }
 
     func patch(
         _ payloads: [DynamicPayload], into buffer: any MTLBuffer,
-        plans: [MetalKeyValueCache.AppendPlan?], capacity: UInt32
+        plans: [MetalKeyValueCache.AppendPlan?], capacity: UInt32, layerCount: UInt32 = 0
     ) {
         guard !payloads.isEmpty else { return }
         let table = unsafe buffer.contents()
@@ -100,11 +100,13 @@ extension MetalCompiledGraph {
                 case .append(var parameters):
                     parameters.capacity = capacity
                     parameters.slot = UInt32(plan?.slot ?? 0)
+                    parameters.layerCount = layerCount
                     unsafe write(parameters, to: table, at: dynamic.offset)
                 case .attention(var parameters):
                     parameters.capacity = capacity
                     parameters.length = UInt32(plan?.length ?? 0)
                     parameters.start = UInt32(plan?.start ?? 0)
+                    parameters.layerCount = layerCount
                     unsafe write(parameters, to: table, at: dynamic.offset)
                 default: continue
             }

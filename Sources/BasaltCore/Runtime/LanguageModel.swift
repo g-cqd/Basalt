@@ -34,13 +34,14 @@ public struct LanguageModel: Sendable {
     /// `layerCount` under the checkpoint's own count only makes sense for a speculative draft model: every proposal is reverified by the full model, so a truncated stack is a legitimate proposer but never a legitimate answer.
     public init(
         weights: ModelWeights, dispatcher: BackendDispatcher, layerCount: Int? = nil,
-        scaling: RotaryScaling? = nil
+        scaling: RotaryScaling? = nil, allowLayerVariation: Bool = false
     ) throws(EngineError) {
         let depth = layerCount ?? weights.architecture.layerCount
         guard depth > 0, depth <= weights.architecture.layerCount else {
             throw EngineError.invalidShape(dimensions: [depth, weights.architecture.layerCount])
         }
-        let support = try ArchitectureSupport(of: weights, scaling: scaling)
+        let support = try ArchitectureSupport(
+            of: weights, scaling: scaling, allowLayerVariation: allowLayerVariation)
 
         var resolved: (embedding: String, norm: String, head: String)?
         for convention in Self.conventions where weights.contains(convention.embedding) {

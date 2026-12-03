@@ -25,8 +25,13 @@ public struct MILLowering {
         try classifyInterior()
         let planned = try planConstants()
         var packed: [(name: String, bytes: Data)] = []
-        packed.reserveCapacity(planned.count)
-        for constant in planned { packed.append((constant.name, constant.bytes)) }
+        packed.reserveCapacity(planned.count * 2)
+        for constant in planned {
+            packed.append((constant.name, constant.bytes))
+            if let scales = constant.int8Scales {
+                packed.append(("\(constant.name).__ane_scale", scales))
+            }
+        }
         let blob = ANEWeightsBlob(constants: packed)
         try declareConstants(planned, blob: blob)
         for node in graph.nodes { try emit(node) }
@@ -111,22 +116,36 @@ public struct MILLowering {
                     continue
                 }
                 guard let view = graph.constants[entry.name] else { continue }
-                guard view.quantisation == .none(ANEGraphConstraints.constantDataType) else {
-                    throw refusal(
-                        "constant \(entry.name) is \(view.quantisation); the weights blob carries "
-                            + "one dtype tag for the whole file and only "
-                            + "\(ANEGraphConstraints.constantDataType.rawValue) compiles, so a "
-                            + "packed weight must be dequantised before it reaches this backend")
-                }
                 guard entry.dimensions.reduce(1, *) == view.elementCount else {
                     throw refusal(
                         "constant \(entry.name) holds \(view.elementCount) elements but is read "
                             + "as \(ANETensorLayout.milShape(entry.dimensions))")
                 }
-                seen[entry.name] = entry.dimensions
-                planned.append(
-                    PlannedConstant(
-                        name: entry.name, dimensions: entry.dimensions, bytes: view.bytes))
+                if view.quantisation == .none(ANEGraphConstraints.constantDataType) {
+                    seen[entry.name] = entry.dimensions
+                    planned.append(
+                        PlannedConstant(
+                            name: entry.name, dimensions: entry.dimensions, bytes: view.bytes))
+                    continue
+                }
+                if view.quantisation == .q8_0 || view.quantisation == .none(.int8),
+                    entry.dimensions.count == 4, entry.dimensions[2] == 1, entry.dimensions[3] == 1
+                {
+                    let (qBytes, sBytes) = try Self.packInt8PerChannel(
+                        view, outChannels: entry.dimensions[0], inChannels: entry.dimensions[1])
+                    seen[entry.name] = entry.dimensions
+                    planned.append(
+                        PlannedConstant(
+                            name: entry.name, dimensions: entry.dimensions, bytes: qBytes,
+                            int8Scales: sBytes))
+                    continue
+                }
+                throw refusal(
+                    "constant \(entry.name) is \(view.quantisation); the weights blob carries "
+                        + "one dtype tag for the whole file and only "
+                        + "\(ANEGraphConstraints.constantDataType.rawValue) (or per-channel q8_0/int8 "
+                        + "1x1 conv via constexpr_affine_dequantize) compiles, so a "
+                        + "packed weight must be dequantised before it reaches this backend")
             }
         }
         return planned
@@ -141,9 +160,57 @@ public struct MILLowering {
             }
             let identifier = emitter.symbols.identifier(for: constant.name)
             constantIdentifiers[constant.name] = identifier
-            emitter.blobConstant(
-                identifier: identifier, dimensions: constant.dimensions, headerOffset: offset)
+            if constant.int8Scales != nil {
+                guard let scaleOff = blob.headerOffset(of: "\(constant.name).__ane_scale") else {
+                    throw refusal("scale for \(constant.name) was planned but not packed")
+                }
+                emitter.affineDequantizeConstant(
+                    identifier: identifier, dimensions: constant.dimensions,
+                    quantizedOffset: offset, scaleOffset: scaleOff)
+            } else {
+                emitter.blobConstant(
+                    identifier: identifier, dimensions: constant.dimensions, headerOffset: offset)
+            }
         }
+    }
+
+    private static func packInt8PerChannel(
+        _ view: TensorView, outChannels: Int, inChannels: Int
+    ) throws(EngineError) -> (quantized: Data, scales: Data) {
+        if view.quantisation == .none(.int8) {
+            var scales = Data(capacity: outChannels * 2)
+            let one = Float16(1.0).bitPattern
+            for _ in 0 ..< outChannels {
+                scales.append(UInt8(truncatingIfNeeded: one))
+                scales.append(UInt8(truncatingIfNeeded: one >> 8))
+            }
+            return (view.bytes, scales)
+        }
+        var widened = MutableTensor(dataType: .float32, shape: view.shape)
+        try BlockDequantiser.dequantise(view, into: &widened)
+        let floats = try widened.toFloat32Array()
+        var qData = Data(capacity: outChannels * inChannels)
+        var sData = Data(capacity: outChannels * 2)
+        for r in 0 ..< outChannels {
+            let rowBase = r * inChannels
+            var peak: Float = 0
+            for c in 0 ..< inChannels {
+                let a = abs(floats[rowBase + c])
+                if a > peak { peak = a }
+            }
+            let sc16 = Float16(peak / 127.0)
+            let scF = Float(sc16)
+            let inv = scF > 0 ? 1.0 / scF : 0
+            let bits = sc16.bitPattern
+            sData.append(UInt8(truncatingIfNeeded: bits))
+            sData.append(UInt8(truncatingIfNeeded: bits >> 8))
+            for c in 0 ..< inChannels {
+                let q = (floats[rowBase + c] * inv).rounded(.toNearestOrAwayFromZero)
+                let i8 = Int8(Swift.min(Swift.max(q, -127), 127))
+                qData.append(UInt8(bitPattern: i8))
+            }
+        }
+        return (qData, sData)
     }
 
     private mutating func procedureSignature() throws(EngineError) -> [String] {
@@ -218,6 +285,7 @@ struct PlannedConstant {
     let name: String
     let dimensions: [Int]
     let bytes: Data
+    var int8Scales: Data? = nil
 }
 
 struct ConstantUse {

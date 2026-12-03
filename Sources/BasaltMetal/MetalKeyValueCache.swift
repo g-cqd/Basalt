@@ -24,6 +24,7 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
     let planes: Planes
 
     let elementType: TensorDataType
+    let kiviOffsets: MetalKIVILayout.Offsets?
 
     private struct Bookkeeping {
         var nextSlot: [Int]
@@ -34,31 +35,46 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
 
     private let state: Mutex<Bookkeeping>
 
-    /// Throws unsupportedQuantisation for anything but fp16/fp32 — refused by name rather than silently stored with the wrong group arithmetic.
+    /// Throws unsupportedQuantisation for anything other than fp16, fp32, kivi4, or kivi2.
     public init(shape: KeyValueCacheShape, on backend: MetalBackend) throws(EngineError) {
         let element: TensorDataType
+        let kivi: MetalKIVILayout.Offsets?
         switch shape.storage {
-            case .none(let type) where type == .float16 || type == .float32: element = type
+            case .none(let type) where type == .float16 || type == .float32:
+                element = type
+                kivi = nil
+            case .kivi4:
+                element = .uint8
+                kivi = MetalKIVILayout.offsets(of: shape, bits: 4)
+            case .kivi2:
+                element = .uint8
+                kivi = MetalKIVILayout.offsets(of: shape, bits: 2)
             default:
                 throw EngineError.unsupportedQuantisation(
-                    "a device-resident cache stores f16 or f32, not \(shape.storage)")
+                    "a device-resident cache stores f16, f32, kivi4 or kivi2, not \(shape.storage)")
         }
         let elements =
             shape.layerCount * shape.keyValueHeadCount * shape.headDimension
             * shape.capacity
-        let planeBytes = element.byteCount(forElements: elements + Self.slack(of: shape))
+        let keyBytes =
+            kivi?.keyArenaBytes ?? element.byteCount(forElements: elements + Self.slack(of: shape))
+        let valBytes =
+            kivi?.valArenaBytes ?? element.byteCount(forElements: elements + Self.slack(of: shape))
         let limit = backend.capabilities.maxAllocationBytes
-        guard planeBytes <= limit else {
-            throw EngineError.allocationTooLarge(requested: planeBytes, limit: limit)
+        guard keyBytes <= limit, valBytes <= limit else {
+            throw EngineError.allocationTooLarge(
+                requested: Swift.max(keyBytes, valBytes), limit: limit)
         }
-        guard let keys = backend.context.emptyBuffer(byteCount: planeBytes),
-            let values = backend.context.emptyBuffer(byteCount: planeBytes)
+        guard let keys = backend.context.emptyBuffer(byteCount: keyBytes),
+            let values = backend.context.emptyBuffer(byteCount: valBytes)
         else {
-            throw EngineError.allocationTooLarge(requested: planeBytes, limit: limit)
+            throw EngineError.allocationTooLarge(
+                requested: Swift.max(keyBytes, valBytes), limit: limit)
         }
         // Zeroed explicitly: Metal doesn't document makeBuffer(length:) as zero-filled, and an unwritten slot times a masked weight (0 * NaN = NaN) would silently poison attention output.
-        unsafe memset(keys.contents(), 0, planeBytes)
-        unsafe memset(values.contents(), 0, planeBytes)
+        unsafe memset(keys.contents(), 0, keyBytes)
+        unsafe memset(values.contents(), 0, valBytes)
+        if let kivi { MetalKIVILayout.resetOwners(in: keys, offsets: kivi) }
         self.shape = shape
         self.recurrentStore = try shape.recurrent.map { (recurrent) throws(EngineError) in
             try RecurrentStateStore(shape: recurrent)
@@ -67,6 +83,7 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
             try RecurrentPlanes(shape: recurrent, on: backend)
         }
         self.elementType = element
+        self.kiviOffsets = kivi
         self.planes = Planes(keys: keys, values: values)
         let zeroes = [Int](repeating: 0, count: shape.layerCount)
         self.state = Mutex(Bookkeeping(nextSlot: zeroes, length: zeroes, evicted: zeroes))
@@ -110,6 +127,9 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
     public func reset() {
         resetRecurrentState()
         state.withLock { book in
+            if let kiviOffsets {
+                MetalKIVILayout.resetOwners(in: planes.keys, offsets: kiviOffsets)
+            }
             for layer in 0 ..< shape.layerCount {
                 book.nextSlot[layer] = 0
                 book.length[layer] = 0

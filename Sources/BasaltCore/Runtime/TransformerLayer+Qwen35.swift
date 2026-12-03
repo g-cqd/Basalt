@@ -57,9 +57,9 @@ extension TransformerLayer {
     /// and leaves the rest of the head exactly as it was projected.
     func rotatePartially(
         _ input: consuming MutableTensor, positions: [Int], heads: Int, headDimension: Int,
-        scratch: ScratchArena?
+        rotaryDimension: Int? = nil, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
-        let rotated = architecture.ropeDimension
+        let rotated = rotaryDimension ?? architecture.ropeDimension
         let half = rotated / 2
         var output = input
         let frequencies = inverseFrequencies

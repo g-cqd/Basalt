@@ -152,12 +152,18 @@ public struct GraphAttributes: Sendable, Hashable {
     /// The block's shape, carried whole because a convolution, a normalisation and a recurrence all need parts of it and a lowering that restated each part could disagree with itself.
     public var linearGeometry: LinearAttentionGeometry?
 
+    /// On an `attention` node: `true` for bidirectional encoder attention (BERT, ModernBERT, Nomic, BGE) where every
+    /// query row attends to all `length` keys in the window rather than masking `k > q + causalOffset`. `nil` / `false`
+    /// preserves causal decoder masking.
+    public var isBidirectional: Bool?
+
     public init(
         epsilon: Float? = nil, axis: Int? = nil, scale: Float? = nil,
         transposeRight: Bool? = nil, theta: Float? = nil, pairing: RotaryPairing? = nil,
         headDimension: Int? = nil, headCount: Int? = nil, keyValueHeadCount: Int? = nil,
         layerIndex: Int? = nil, rowLength: Int? = nil, rotaryDimension: Int? = nil,
-        part: Int? = nil, recurrentSlot: Int? = nil, linearGeometry: LinearAttentionGeometry? = nil
+        part: Int? = nil, recurrentSlot: Int? = nil, linearGeometry: LinearAttentionGeometry? = nil,
+        isBidirectional: Bool? = nil
     ) {
         self.epsilon = epsilon
         self.axis = axis
@@ -174,5 +180,6 @@ public struct GraphAttributes: Sendable, Hashable {
         self.part = part
         self.recurrentSlot = recurrentSlot
         self.linearGeometry = linearGeometry
+        self.isBidirectional = isBidirectional
     }
 }

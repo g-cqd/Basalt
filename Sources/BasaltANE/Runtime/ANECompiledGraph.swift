@@ -1,4 +1,5 @@
 public import BasaltCore
+public import Metal
 import Synchronization
 
 import struct Foundation.Data
@@ -91,5 +92,53 @@ public final class ANECompiledGraph: CompiledGraph {
             outputs[binding.name] = targets[index]
         }
         if let result { throw result }
+    }
+
+    /// Whether the underlying ANE model mapped its IOSurfaces for `_ANEClient` direct evaluation (`doEvaluateDirectWithModel:`).
+    public var usesDirectEvaluate: Bool {
+        state.withLock { $0.model.usesDirectEvaluate }
+    }
+
+    /// Creates a zero-copy `MTLBuffer` (`MTLResourceStorageModeShared`) backed directly by the unified-memory
+    /// pages of the named input (`isOutput == false`) or output (`isOutput == true`) `IOSurface`.
+    public func makeZeroCopyMetalBuffer(
+        forInput name: String, device: any MTLDevice
+    ) -> (buffer: any MTLBuffer, layout: ANETensorLayout)? {
+        zeroCopyBuffer(named: name, isOutput: false, bindings: program.inputs, device: device)
+    }
+
+    public func makeZeroCopyMetalBuffer(
+        forOutput name: String, device: any MTLDevice
+    ) -> (buffer: any MTLBuffer, layout: ANETensorLayout)? {
+        zeroCopyBuffer(named: name, isOutput: true, bindings: program.outputs, device: device)
+    }
+
+    private func zeroCopyBuffer(
+        named name: String, isOutput: Bool, bindings: [MILBinding], device: any MTLDevice
+    ) -> (buffer: any MTLBuffer, layout: ANETensorLayout)? {
+        guard let idx = bindings.firstIndex(where: { $0.name == name }) else { return nil }
+        let layout = bindings[idx].layout
+        return state.withLock { state in
+            guard let region = unsafe state.model.surfaceRegion(isOutput: isOutput, index: idx),
+                let buf = unsafe device.makeBuffer(
+                    bytesNoCopy: region.base, length: region.allocBytes,
+                    options: .storageModeShared, deallocator: nil)
+            else { return nil }
+            return (buf, layout)
+        }
+    }
+
+    /// Executes the compiled ANE region assuming its `IOSurface`-backed `MTLBuffer` inputs have already
+    /// been populated in place by a completed GPU command buffer (zero CPU staging or `memcpy`!).
+    public func evaluateInPlace() throws(EngineError) {
+        let err = state.withLock { (state) -> EngineError? in
+            do throws(EngineError) {
+                try state.model.evaluate()
+                return nil
+            } catch {
+                return error
+            }
+        }
+        if let err { throw err }
     }
 }

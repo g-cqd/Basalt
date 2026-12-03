@@ -52,7 +52,7 @@ struct HybridKernelHarness {
         if extra.isEmpty, kernel == .convolution, buffers.count > 2 {
             encoder.setBuffer(buffers[2], offset: 0, index: 5)
         }
-        if extra.isEmpty, kernel == .deltaRule, buffers.count > 6 {
+        if extra.isEmpty, kernel == .deltaRule || kernel == .deltaRuleChunked, buffers.count > 6 {
             encoder.setBuffer(buffers[6], offset: 0, index: 9)
         }
         encoder.dispatchThreadgroups(

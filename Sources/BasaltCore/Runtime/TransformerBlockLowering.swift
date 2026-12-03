@@ -11,6 +11,8 @@ struct TransformerBlockLowering {
     /// Carried only to be *refused* — `GraphAttributes` has no slot for it beside `scale`, and a cap silently ignored by this path while applied by the per-operation one would make the two disagree about what the checkpoint means, both while producing fluent text.
     let attentionSoftcap: Float?
 
+    var isBidirectional: Bool = false
+
     func emit(
         into builder: inout DecodeGraphBuilder, reading input: String,
         rotary: DecodeGraphBuilder.RotaryTables, of weights: ModelWeights
@@ -90,7 +92,8 @@ struct TransformerBlockLowering {
                     scale: attentionScale / Float(headDimension).squareRoot(),
                     headDimension: headDimension, headCount: heads,
                     keyValueHeadCount: keyValueHeads,
-                    layerIndex: architecture.attentionSlot(ofLayer: index) ?? index)),
+                    layerIndex: architecture.attentionSlot(ofLayer: index) ?? index,
+                    isBidirectional: isBidirectional ? true : nil)),
             by: outputGate, into: &builder)
 
         let projected = try project(
@@ -112,6 +115,13 @@ struct TransformerBlockLowering {
         into builder: inout DecodeGraphBuilder, reading afterAttention: String,
         of weights: ModelWeights
     ) throws(EngineError) -> String {
+        if names.moe != nil {
+            throw EngineError.unsupportedArchitecture(
+                feature: "mixture-of-experts routing in a compiled region",
+                detail:
+                    "block \(index) routes dynamically per token across sparse experts; "
+                    + "it runs through the per-operation QwenMoEFeedForward path")
+        }
         let width = architecture.embeddingDimension
         let tokens = builder.tokenCount
         var normalisedAgain = afterAttention

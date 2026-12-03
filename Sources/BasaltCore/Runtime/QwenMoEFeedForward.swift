@@ -177,7 +177,18 @@ public enum QwenMoEFeedForward {
         gate: TensorView,
         dispatcher: BackendDispatcher
     ) throws(EngineError) -> Float {
-        let gateRequest = try MatrixMultiplyRequest(input: tokenInput, weights: gate)
+        let gateView: TensorView
+        if gate.shape.rank == 1 {
+            let desc2D = try TensorDescriptor(
+                name: gate.descriptor.name,
+                shape: try TensorShape([gate.shape.dimensions[0], 1]),
+                quantisation: gate.quantisation, dataOffset: gate.descriptor.dataOffset)
+            gateView = try TensorView(
+                descriptor: desc2D, bytes: gate.bytes, scales: gate.scales, biases: gate.biases)
+        } else {
+            gateView = gate
+        }
+        let gateRequest = try MatrixMultiplyRequest(input: tokenInput, weights: gateView)
         var out = MutableTensor(dataType: .float32, shape: gateRequest.outputShape)
         try dispatcher.backend(for: gateRequest.descriptor).matrixMultiply(gateRequest, into: &out)
         let values = try out.toFloat32Array()

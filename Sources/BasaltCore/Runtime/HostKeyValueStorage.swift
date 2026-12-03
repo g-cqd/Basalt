@@ -1,13 +1,15 @@
 /// Preallocated host KV planes. Floating-point arenas consume per-layer spans, independent K/V widths
-/// and capacities. Decoder execution remains uniform; storage/lifecycle do not implement attention semantics.
-/// Q8 retains its existing uniform codec and split data/scale planes until that codec is migrated too.
+/// and capacities. Q8 and KIVI (4-bit / 2-bit asymmetric per-channel K + per-token V) use dedicated codecs.
 struct HostKeyValueStorage: Sendable {
     let plan: KeyValueCachePlan
     private let quantised: QuantisedKeyValuePlane?
+    private let kivi: KIVIKeyValueCodec?
     private var keys: MutableTensor
     private var values: MutableTensor
     private var keyScales: MutableTensor
     private var valueScales: MutableTensor
+    private var keyResidual: MutableTensor
+    private var keyOwners: MutableTensor
 
     init(plan: KeyValueCachePlan) throws(EngineError) {
         switch plan.storage {
@@ -15,23 +17,57 @@ struct HostKeyValueStorage: Sendable {
             default:
                 throw EngineError.unsupportedQuantisation("mixed host KV storage for \(plan.storage)")
         }
-        try self.init(plan: plan, quantised: nil)
+        try self.init(plan: plan, quantised: nil, kivi: nil)
     }
 
     init(shape: KeyValueCacheShape) throws(EngineError) {
         let quantised: QuantisedKeyValuePlane?
+        let kivi: KIVIKeyValueCodec?
         switch shape.storage {
-            case .none(.float16), .none(.float32): quantised = nil
-            case .q8_0: quantised = QuantisedKeyValuePlane(shape: shape)
+            case .none(.float16), .none(.float32):
+                quantised = nil
+                kivi = nil
+            case .q8_0:
+                quantised = QuantisedKeyValuePlane(shape: shape)
+                kivi = nil
+            case .kivi4:
+                quantised = nil
+                kivi = KIVIKeyValueCodec(shape: shape, bits: 4)
+            case .kivi2:
+                quantised = nil
+                kivi = KIVIKeyValueCodec(shape: shape, bits: 2)
             default:
                 throw EngineError.unsupportedQuantisation("key/value cache storage \(shape.storage)")
         }
-        try self.init(plan: KeyValueCachePlan(uniform: shape), quantised: quantised)
+        try self.init(plan: KeyValueCachePlan(uniform: shape), quantised: quantised, kivi: kivi)
     }
 
-    private init(plan: KeyValueCachePlan, quantised: QuantisedKeyValuePlane?) throws(EngineError) {
+    private init(
+        plan: KeyValueCachePlan, quantised: QuantisedKeyValuePlane?, kivi: KIVIKeyValueCodec?
+    ) throws(EngineError) {
         self.plan = plan
         self.quantised = quantised
+        self.kivi = kivi
+        let empty = try TensorShape([0])
+        if let kivi {
+            self.keys = MutableTensor(
+                dataType: .uint8, shape: try TensorShape([kivi.keyPackedByteCount]))
+            self.values = MutableTensor(
+                dataType: .uint8, shape: try TensorShape([kivi.valuePackedByteCount]))
+            self.keyScales = MutableTensor(
+                dataType: .float16, shape: try TensorShape([kivi.keyParamHalfCount]))
+            self.valueScales = MutableTensor(
+                dataType: .float16, shape: try TensorShape([kivi.valueParamHalfCount]))
+            self.keyResidual = MutableTensor(
+                dataType: .float16, shape: try TensorShape([kivi.keyResidualHalfCount]))
+            var owners = MutableTensor(
+                dataType: .int32, shape: try TensorShape([kivi.keyResidualOwnerCount]))
+            owners.withMutableSpan(of: Int32.self) { span in
+                for i in 0 ..< span.count { span[i] = -1 }
+            }
+            self.keyOwners = owners
+            return
+        }
         let element: TensorDataType
         let block: Int
         let bytes: Int
@@ -46,18 +82,24 @@ struct HostKeyValueStorage: Sendable {
         } else {
             throw EngineError.unsupportedQuantisation("host KV storage for \(plan.storage)")
         }
-        // The checked plan guarantees exact divisibility. Q8 headers live in the separate scale arenas;
-        // floating-point offsets are byte spans divided by the element stride, with no per-layer padding.
         self.keys = MutableTensor(dataType: element, shape: try TensorShape([plan.keyByteCount / bytes * block]))
         self.values = MutableTensor(dataType: element, shape: try TensorShape([plan.valueByteCount / bytes * block]))
-        let empty = try TensorShape([0])
         self.keyScales = MutableTensor(dataType: .float16, shape: try quantised?.scaleShape(.keys) ?? empty)
         self.valueScales = MutableTensor(dataType: .float16, shape: try quantised?.scaleShape(.values) ?? empty)
+        self.keyResidual = MutableTensor(dataType: .float16, shape: empty)
+        self.keyOwners = MutableTensor(dataType: .int32, shape: empty)
     }
 
-    /// Plane allocation only; recurrent state is owned separately by the cache, not duplicated here.
     var residentByteCount: Int {
         keys.bytes.count + values.bytes.count + keyScales.bytes.count + valueScales.bytes.count
+            + keyResidual.bytes.count + keyOwners.bytes.count
+    }
+
+    mutating func reset() {
+        guard kivi != nil else { return }
+        keyOwners.withMutableSpan(of: Int32.self) { span in
+            for i in 0 ..< span.count { span[i] = -1 }
+        }
     }
 
     mutating func write(keys: [Float], values: [Float], span: KeyValueRingSpan) throws(EngineError) {
@@ -69,7 +111,13 @@ struct HostKeyValueStorage: Sendable {
         guard keys.count == keyCount, values.count == valueCount else {
             throw EngineError.shapeMismatch(expected: [keyCount, valueCount], actual: [keys.count, values.count])
         }
-        // No throwing work follows validation: bad values' dimensions cannot leave the keys half-written.
+        if let kivi {
+            kivi.scatterKeys(
+                keys, into: &self.keys, params: &keyScales, residual: &keyResidual,
+                owners: &keyOwners, span: span)
+            kivi.scatterValues(values, into: &self.values, params: &valueScales, span: span)
+            return
+        }
         switch (self.keys.dataType, quantised) {
             case (.int8, .some(let codec)):
                 codec.scatter(keys, plane: .keys, into: &self.keys, scales: &keyScales, span: span)
@@ -101,6 +149,17 @@ struct HostKeyValueStorage: Sendable {
             throw EngineError.shapeMismatch(expected: [needed], actual: [destination.elementCount])
         }
         guard window.length > 0 else { return }
+        if let kivi {
+            switch plane {
+                case .keys:
+                    kivi.gatherKeys(
+                        keys, params: keyScales, residual: keyResidual, owners: keyOwners,
+                        window: window, into: &destination)
+                case .values:
+                    kivi.gatherValues(values, params: valueScales, window: window, into: &destination)
+            }
+            return
+        }
         let source = plane == .keys ? keys : values
         switch (source.dataType, quantised) {
             case (.int8, .some(let codec)):

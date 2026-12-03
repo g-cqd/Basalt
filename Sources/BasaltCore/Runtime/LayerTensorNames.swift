@@ -41,6 +41,9 @@ public struct LayerTensorNames: Sendable, Hashable {
     /// them when this is set.
     public let linearAttention: LinearAttentionTensorNames?
 
+    /// Present for a sparse Mixture-of-Experts block (`qwen3moe`, `qwen35moe`), replacing `gate` / `up` / `down`.
+    public let moe: MoELayerTensorNames?
+
     private struct Convention {
         let attentionNorm: String
         let query: String
@@ -120,7 +123,9 @@ public struct LayerTensorNames: Sendable, Hashable {
     }
 
     /// Families whose `post_attention_norm` is the gain applied before the feed-forward.
-    static let postAttentionNormPrecedesFeedForward: Set<String> = ["qwen35"]
+    static let postAttentionNormPrecedesFeedForward: Set<String> = [
+        "qwen35", "qwen35moe", "qwen3_5_text", "qwen3_5_moe_text"
+    ]
 
     /// Derived rather than listed a second time per convention: both spell it as the weight name with `.bias` for `.weight`, and a duplicated table is a table that drifts.
     public static func biasName(besides weight: String) -> String {
@@ -175,15 +180,33 @@ public struct LayerTensorNames: Sendable, Hashable {
             self.downBias = bias(of: convention.down)
             self.linearAttention =
                 weights.contains(convention.linear.qkv) ? convention.linear : nil
+            self.moe = MoELayerTensorNames.resolve(layer: index, in: weights)
             return
         }
         throw EngineError.missingTensor(name: "blk.\(index).attn_q.weight")
     }
 
     /// Resolved by convention (only ``query`` is checked for presence before a convention is chosen), so a name here isn't necessarily one the file contains — ``ArchitectureSupport`` closes that gap at the gate, before a checkpoint dies on its first forward pass naming a tensor it never had.
+    public func requiredTensors(in weights: ModelWeights) -> [String] {
+        let kvList: [String]
+        if let linear = linearAttention {
+            kvList = linear.required
+        } else {
+            let kEqV =
+                (weights.metadata["attention_k_eq_v"]?.boolValue == true
+                    || weights.metadata["\(weights.architecture.architecture).attention.k_eq_v"]?
+                        .boolValue == true)
+                && !weights.contains(value)
+            kvList = kEqV ? [query, key, attentionOutput] : [query, key, value, attentionOutput]
+        }
+        let ffn = moe?.required ?? [gate, up, down]
+        return kvList + ffn + [attentionNorm, feedForwardNorm].compactMap(\.self)
+    }
+
     public var required: [String] {
         let mixer = linearAttention?.required ?? [query, key, value, attentionOutput]
-        return mixer + [gate, up, down] + [attentionNorm, feedForwardNorm].compactMap(\.self)
+        let ffn = moe?.required ?? [gate, up, down]
+        return mixer + ffn + [attentionNorm, feedForwardNorm].compactMap(\.self)
     }
 
     public var all: [String] {
