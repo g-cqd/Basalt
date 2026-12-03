@@ -132,13 +132,13 @@ let package = Package(
         // two revisions below are the ones AemiJSON's `main` names together.
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
-            revision: "9e7d2c6bfecc68f701a3038ea11e116860741486"),
+            revision: "802354620baa8b884688636accab9bbcef15d1f0"),
         // Shared low-level primitives (`AemiKernel`'s UTF-8 validation, which
         // defines what a well-formed string is), and the `lint` and `format`
         // command plugins `Scripts/quality.sh` and the reusable workflow run.
         .package(
             url: "https://github.com/g-cqd/Aemi.git",
-            revision: "1171f9704d6558adf8c9d962736f9569baf88f8f")
+            revision: "bd30a75a6b9e49254d4f4349daf21aa6bf1fd202")
     ],
     targets: [
         .target(

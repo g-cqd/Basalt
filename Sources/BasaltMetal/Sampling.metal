@@ -72,6 +72,52 @@ kernel void argmax_f32(
     }
 }
 
+struct MinPMaskParams {
+    uint count;
+    float temperature;
+    float logMinP;
+    uint forbiddenCount;
+};
+
+/// GPU-native Min-P logit masking (Nguyen et al., ICLR 2025): single 256-threadgroup dispatch
+/// computes `maxLogit`, derives the exact log-space threshold `maxLogit + temperature * log(minP)`
+/// (zero `exp` calls!), and masks sub-threshold & forbidden logits to `-INFINITY` in place.
+kernel void min_p_mask_f32(
+    device float *logits [[buffer(0)]],
+    constant MinPMaskParams &p [[buffer(1)]],
+    device const uint *forbidden [[buffer(2)]],
+    uint lane [[thread_position_in_threadgroup]],
+    uint width [[threads_per_threadgroup]]) {
+    threadgroup float maxima[ARGMAX_THREADS];
+
+    float best = -INFINITY;
+    for (uint index = lane; index < p.count; index += width) {
+        if (argmax_forbidden(index, forbidden, p.forbiddenCount)) {
+            logits[index] = -INFINITY;
+            continue;
+        }
+        const float value = logits[index];
+        if (value > best) { best = value; }
+    }
+    maxima[lane] = best;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (uint stride = width / 2; stride > 0; stride >>= 1) {
+        if (lane < stride && maxima[lane + stride] > maxima[lane]) {
+            maxima[lane] = maxima[lane + stride];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    const float maxLogit = maxima[0];
+    if (!isfinite(maxLogit)) { return; }
+    // p_i < minP * p_max  <==>  (z_i - z_max) / T < log(minP)  <==>  z_i < z_max + T * log(minP).
+    const float threshold = maxLogit + p.temperature * p.logMinP;
+    for (uint index = lane; index < p.count; index += width) {
+        if (logits[index] < threshold) { logits[index] = -INFINITY; }
+    }
+}
+
 struct GatherParams {
     /// Units one row decodes into: blocks-worth for a packed table, elements for a dense one.
     uint unitCount;

@@ -37,13 +37,37 @@ extension JSONObjectSchema: ByteGrammar {
 /// mask is computed once per state and reused. The cache is bounded by token count, not entries, because one
 /// entry in a string body holds most of a vocabulary; past the bound it is emptied rather than evicted piecemeal,
 /// which costs one recompute per live state and no bookkeeping.
+/// Compact XGrammar-style bitset mask (Dong et al., MLSys 2025): 1 bit per vocabulary token
+/// (19 KiB for a 151,936-token vocabulary) alongside the sparse allowed list, allowing zero-allocation
+/// 64-tokens-per-word masking of logits in place.
+@usableFromInline
+struct CachedTokenMask: Sendable {
+    @usableFromInline let allowed: [Int32]
+    @usableFromInline let bitset: [UInt64]
+
+    @usableFromInline
+    init(allowed: [Int32], vocabularySize: Int) {
+        self.allowed = allowed
+        let wordCount = (vocabularySize + 63) >> 6
+        var words = [UInt64](repeating: 0, count: wordCount)
+        words.withUnsafeMutableBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            for token in allowed {
+                let idx = Int(token)
+                unsafe base[idx &>> 6] |= (UInt64(1) &<< UInt64(idx & 63))
+            }
+        }
+        self.bitset = words
+    }
+}
+
 @usableFromInline
 final class MaskCache<State: Hashable & Sendable>: Sendable {
     /// 4 million token identifiers: 16 MB of `Int32`.
     private static var tokenLimit: Int { 4_000_000 }
 
     private struct Storage {
-        var masks: [State: [Int32]] = [:]
+        var masks: [State: CachedTokenMask] = [:]
         var tokenCount = 0
     }
 
@@ -54,18 +78,22 @@ final class MaskCache<State: Hashable & Sendable>: Sendable {
     /// Not inlinable: the lock and the dictionary are once per mask, and it is `compute`, the trie walk, that
     /// must be compiled where the grammar is known.
     @usableFromInline
-    func mask(for state: State, computing compute: () -> [Int32]) -> [Int32] {
+    func mask(
+        for state: State,
+        vocabularySize: Int,
+        computing compute: () -> [Int32]
+    ) -> CachedTokenMask {
         if let known = storage.withLock({ $0.masks[state] }) { return known }
         // Computed outside the lock: a trie walk is the expensive part, and a second thread asking the same
         // question at worst repeats it once.
-        let computed = compute()
+        let computed = CachedTokenMask(allowed: compute(), vocabularySize: vocabularySize)
         storage.withLock { storage in
-            if storage.tokenCount + computed.count > Self.tokenLimit {
+            if storage.tokenCount + computed.allowed.count > Self.tokenLimit {
                 storage.masks.removeAll(keepingCapacity: true)
                 storage.tokenCount = 0
             }
             if storage.masks.updateValue(computed, forKey: state) == nil {
-                storage.tokenCount += computed.count
+                storage.tokenCount += computed.allowed.count
             }
         }
         return computed
@@ -98,11 +126,16 @@ public struct GrammarConstraint<Grammar: ByteGrammar>: DecodingConstraint {
     }
 
     @inlinable
-    func allowed() -> [Int32] {
-        guard !grammar.isComplete(state) else { return [] }
-        return cache.mask(for: state) {
+    func cachedMask() -> CachedTokenMask? {
+        guard !grammar.isComplete(state) else { return nil }
+        return cache.mask(for: state, vocabularySize: alphabet.vocabularySize) {
             alphabet.trie.allowedTokens(from: state, under: grammar)
         }
+    }
+
+    @inlinable
+    func allowed() -> [Int32] {
+        cachedMask()?.allowed ?? []
     }
 
     @inlinable
@@ -111,17 +144,46 @@ public struct GrammarConstraint<Grammar: ByteGrammar>: DecodingConstraint {
             throw EngineError.shapeMismatch(
                 expected: [alphabet.vocabularySize], actual: [logits.count])
         }
-        let allowed = allowed()
-        guard !allowed.isEmpty else {
+        guard let cached = cachedMask(), !cached.allowed.isEmpty else {
             throw EngineError.malformedField(
                 "the schema constraint admits no token here: no spelling in the alphabet "
                     + "continues the object. A vocabulary missing the characters the schema "
                     + "needs — most often the quote or the brace — is the usual cause")
         }
-        // Survivors are lifted out, the row flooded with -infinity, then survivors restored — a per-entry membership test would be a set lookup over 128256 entries.
-        let kept = allowed.map { logits[Int($0)] }
-        for index in 0 ..< logits.count { logits[index] = -.infinity }
-        for (index, token) in allowed.enumerated() { logits[Int(token)] = kept[index] }
+        // XGrammar zero-allocation 64-bit word mask (Dong et al., MLSys 2025): skips full all-1 words
+        // in 1 cycle, floods all-0 words in a contiguous block, and clears forbidden bits via ctz.
+        let vocabCount = logits.count
+        logits.withUnsafeMutableBufferPointer { lBuf in
+            guard let lBase = lBuf.baseAddress else { return }
+            cached.bitset.withUnsafeBufferPointer { bBuf in
+                guard let bBase = bBuf.baseAddress else { return }
+                let fullWords = vocabCount &>> 6
+                for w in 0 ..< fullWords {
+                    let word = unsafe bBase[w]
+                    if word == ~UInt64(0) { continue }
+                    let base = w &<< 6
+                    if word == 0 {
+                        for k in 0 ..< 64 { unsafe lBase[base &+ k] = -.infinity }
+                        continue
+                    }
+                    var forbidden = ~word
+                    while forbidden != 0 {
+                        unsafe lBase[base &+ forbidden.trailingZeroBitCount] = -.infinity
+                        forbidden &= forbidden &- 1
+                    }
+                }
+                let rem = vocabCount & 63
+                if rem > 0 {
+                    let base = fullWords &<< 6
+                    let tailMask = (UInt64(1) &<< UInt64(rem)) &- 1
+                    var forbidden = (~(unsafe bBase[fullWords])) & tailMask
+                    while forbidden != 0 {
+                        unsafe lBase[base &+ forbidden.trailingZeroBitCount] = -.infinity
+                        forbidden &= forbidden &- 1
+                    }
+                }
+            }
+        }
     }
 
     @inlinable
