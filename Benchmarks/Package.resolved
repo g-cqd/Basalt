@@ -1,12 +1,12 @@
 {
-  "originHash" : "e388ca9491e602074e692fcd942e344e16fef416e2a2c620130bd96608081f29",
+  "originHash" : "f68b30677d5f9d772ab85e287b9fa628eb018cc7ba240643917d31f8624c2d26",
   "pins" : [
     {
       "identity" : "aemi",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Aemi-Studio/aemi.git",
+      "location" : "https://github.com/g-cqd/Aemi.git",
       "state" : {
-        "revision" : "08e7c649c013e43fad927e31c01cb7c925c50796"
+        "revision" : "c9d567f6784b644631f69ca8625b137dadc64e9d"
       }
     },
     {
@@ -14,7 +14,15 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiJSON.git",
       "state" : {
-        "revision" : "e8a6b0e5db6671cb73ddd80348defd0c3275245e"
+        "revision" : "9eb6718cca61363d93ecbaf577b1b349dfd68c59"
+      }
+    },
+    {
+      "identity" : "aemiregex",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/g-cqd/AemiRegex.git",
+      "state" : {
+        "revision" : "9d5a37c68e4e4baa113018945407d23397b4c67c"
       }
     },
     {
@@ -123,6 +131,15 @@
       "state" : {
         "revision" : "0c0290ff6b24942dadb83a929ffaaa1481df04a2",
         "version" : "1.1.1"
+      }
+    },
+    {
+      "identity" : "swift-runtime-interposer",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ordo-one/swift-runtime-interposer.git",
+      "state" : {
+        "revision" : "7631b4611a446868f1ecc94fde10b4b14c41f711",
+        "version" : "2.0.0"
       }
     },
     {
