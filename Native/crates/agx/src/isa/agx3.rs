@@ -70,6 +70,18 @@ pub enum BitwiseOp {
     Or,
 }
 
+/// Matrix multiply-accumulate (`simdgroup_multiply_accumulate`, 8×8 tile) precision combination
+/// in AGX3's 12-byte `0xcf` HMMA instruction (`docs/domain/agx/0017-agx3-hmma-and-scoreboard-waits.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatrixDtype {
+    /// `half8x8 × half8x8 + float8x8 → float8x8` (`b1 = 0x02`, `b5_low = 0x08`, `b11 = 0x01`).
+    HalfToFloat,
+    /// `half8x8 × half8x8 + half8x8 → half8x8` (`b1 = 0x00`, `b5_low = 0x08`, `b11 = 0x00`).
+    HalfToHalf,
+    /// `float8x8 × float8x8 + float8x8 → float8x8` (`b1 = 0x02`, `b5_low = 0x04`, `b11 = 0x01`).
+    FloatToFloat,
+}
+
 /// Recognised AGX3 (G15+) instruction forms verified on Apple M3 (`applegpu_g15g`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instruction {
@@ -93,6 +105,11 @@ pub enum Instruction {
         /// Encoded register operand byte (byte 3).
         src: u8,
     },
+    /// 8-byte 32-bit fused multiply-add `fma32` (`b0 = 0x09`, `b2 = 0x1e`, `b7 = 0xc0`).
+    Fma32 {
+        /// Exact 6 payload bytes (`b1..=b6`) carrying destination, sources, and operand modifiers.
+        payload: [u8; 6],
+    },
     /// 6-byte `fmax32` / `fmin32` (`b0 = 0x12`, `op = 0x1e`, `byte4 in {0x00, 0x01}`).
     MinMaxFloat {
         /// Min/max operation (`Max` or `Min`).
@@ -111,6 +128,21 @@ pub enum Instruction {
         /// Encoded second source register byte (byte 3).
         src_b: u8,
     },
+    /// 12-byte 8×8 hardware matrix multiply-accumulate (`b0 = 0xcf`, `b2 & 0xfc == 0x54`),
+    /// hardware-verified on Apple M3 (`applegpu_g15g`) by live `MTLBinaryArchive` patching
+    /// (replacing a second HMMA with `6 × Wait(0)` reduced `16.0 → 8.0`).
+    SimdgroupMma {
+        /// Input/accumulator data-type combination (`HalfToFloat`, `HalfToHalf`, or `FloatToFloat`).
+        dtype: MatrixDtype,
+        /// Exact 12-byte encoding for lossless round-trip and checked patching.
+        raw: [u8; 12],
+    },
+    /// 2-byte scoreboard wait / pipeline sync (`0x06 <mask>`; `0x06 0x00` is a 2-byte hardware no-op,
+    /// `0x06 0x80` waits on memory/load scoreboard completion before dependent ALU/HMMA).
+    Wait {
+        /// Scoreboard wait mask byte (`0x00` = nop/clear, `0x80` = wait memory scoreboard).
+        mask: u8,
+    },
     /// 2-byte threadgroup/execution termination (`0x0e 0x00`).
     Stop,
 }
@@ -121,6 +153,28 @@ impl Instruction {
     pub fn decode(bytes: &[u8]) -> Option<(Self, usize)> {
         if let [0x0e, 0x00, ..] = bytes {
             return Some((Self::Stop, 2));
+        }
+        if let [0x06, mask, ..] = *bytes {
+            return Some((Self::Wait { mask }, 2));
+        }
+        if let [0xcf, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, ..] = *bytes
+            && (b2 & 0xfc) == 0x54
+        {
+            let dtype = match (b1, b5 & 0x0c, b11) {
+                (0x02, 0x08, 0x01) => Some(MatrixDtype::HalfToFloat),
+                (0x00, 0x08, 0x00) => Some(MatrixDtype::HalfToHalf),
+                (0x02, 0x04, 0x01) => Some(MatrixDtype::FloatToFloat),
+                _ => None,
+            };
+            if let Some(dtype) = dtype {
+                return Some((
+                    Self::SimdgroupMma { dtype, raw: [0xcf, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11] },
+                    12,
+                ));
+            }
+        }
+        if let [0x09, b1, 0x1e, b3, b4, b5, b6, 0xc0, ..] = *bytes {
+            return Some((Self::Fma32 { payload: [b1, 0x1e, b3, b4, b5, b6] }, 8));
         }
         if let [0x09, b1, b2, b3, b4, b5, ..] = *bytes {
             match (b2, b4, b5 & 0xf7) {
@@ -194,6 +248,9 @@ impl Instruction {
                 };
                 vec![0x09, literal, op_byte, src, 0x80, 0xc0]
             }
+            Self::Fma32 { payload } => {
+                vec![0x09, payload[0], payload[1], payload[2], payload[3], payload[4], payload[5], 0xc0]
+            }
             Self::MinMaxFloat { op, src_a, src_b } => {
                 let sel = u8::from(op == BinaryFloatOp::Min);
                 vec![0x12, src_a, 0x1e, src_b, sel, 0xc0]
@@ -206,7 +263,45 @@ impl Instruction {
                 };
                 vec![0x0b, src_a, op_byte, src_b, s4, s5, 0x00, 0x80, 0x00, 0x00]
             }
+            Self::SimdgroupMma { raw, .. } => raw.to_vec(),
+            Self::Wait { mask } => vec![0x06, mask],
             Self::Stop => vec![0x0e, 0x00],
         }
     }
+}
+
+/// Counts hardware-verified AGX3 HMMA (`0xcf`), memory scoreboard wait (`0x06 0x80`), and 2-byte nop
+/// (`0x06 0x00`) patterns across a compiled `__TEXT,__text` slice for binary-archive auditing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ArchiveAudit {
+    /// Count of 12-byte `SimdgroupMma` (`0xcf`) instructions decoded.
+    pub hmma_count: usize,
+    /// Count of 2-byte `Wait { mask: 0x80 }` scoreboard barriers decoded.
+    pub wait_mem_count: usize,
+    /// Count of 2-byte `Wait { mask: 0x00 }` padding/nop slots decoded.
+    pub nop_count: usize,
+}
+
+/// Scans an AGX3 `__TEXT,__text` byte stream for HMMA and scoreboard-wait instruction density.
+#[must_use]
+pub fn audit_text(text: &[u8]) -> ArchiveAudit {
+    let mut audit = ArchiveAudit::default();
+    let mut i = 0_usize;
+    while let Some(slice) = text.get(i..) {
+        if slice.is_empty() {
+            break;
+        }
+        if let Some((inst, len)) = Instruction::decode(slice) {
+            match inst {
+                Instruction::SimdgroupMma { .. } => audit.hmma_count = audit.hmma_count.saturating_add(1),
+                Instruction::Wait { mask: 0x80 } => audit.wait_mem_count = audit.wait_mem_count.saturating_add(1),
+                Instruction::Wait { mask: 0x00 } => audit.nop_count = audit.nop_count.saturating_add(1),
+                _ => {}
+            }
+            i = i.saturating_add(len.max(2));
+        } else {
+            i = i.saturating_add(2);
+        }
+    }
+    audit
 }

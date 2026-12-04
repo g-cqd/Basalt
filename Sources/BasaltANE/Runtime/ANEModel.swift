@@ -96,6 +96,9 @@ import struct Foundation.Data
         guard status == 0 else { throw refusal(Self.text(message)) }
     }
 
+    /// Internal access for `ANESharedEventPair` hardware-event submission.
+    var rawHandle: OpaquePointer { unsafe handle }
+
     var usesDirectEvaluate: Bool {
         unsafe basalt_ane_model_uses_direct_evaluate(handle) != 0
     }

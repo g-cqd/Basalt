@@ -14,9 +14,9 @@ public final class ANECompiledGraph: CompiledGraph {
 
     public let program: MILProgram
 
-    private let state: Mutex<State>
+    let state: Mutex<State>
 
-    private struct State: ~Copyable {
+    struct State: ~Copyable {
         var model: ANEModel
         var inputStaging: [MutableTensor]
         var outputStaging: [MutableTensor]

@@ -22,6 +22,14 @@ public final class MetalCompiledGraph: CompiledGraph {
     let program: MetalGraphProgram
     let context: MetalContext
 
+    private struct ResidencyBox: @unchecked Sendable {
+        let set: any MTLResidencySet
+    }
+
+    /// Metal 3.2/4 explicit residency set pinning all constant & activation buffers on the command queue
+    /// once at region compile time, avoiding per-command-buffer kernel residency scanning.
+    private let residencySet: ResidencyBox?
+
     let submissions = Mutex(Accounting())
 
     let chained = Mutex<MetalDecodeChain?>(nil)
@@ -70,6 +78,26 @@ public final class MetalCompiledGraph: CompiledGraph {
         self.backend = MetalBackend.backendIdentifier
         self.coveredNodes = coveredNodes
         self.dispatchOverheadSeconds = dispatchOverheadSeconds
+        let desc = MTLResidencySetDescriptor()
+        desc.label = "basalt.region.residency"
+        desc.initialCapacity = program.buffers.count + 1
+        if let set = try? context.device.makeResidencySet(descriptor: desc) {
+            for box in program.buffers { set.addAllocation(box.buffer) }
+            set.addAllocation(program.constants.buffer)
+            set.commit()
+            set.requestResidency()
+            context.queue.addResidencySet(set)
+            self.residencySet = ResidencyBox(set: set)
+        } else {
+            self.residencySet = nil
+        }
+    }
+
+    deinit {
+        if let residencySet {
+            context.queue.removeResidencySet(residencySet.set)
+            residencySet.set.endResidency()
+        }
     }
 
     public func accepts(_ cache: any KeyValueCache) -> Bool {

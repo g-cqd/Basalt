@@ -1,3 +1,5 @@
+import AemiKernels
+
 import func Foundation.sqrt
 
 /// First-class dense text & multimodal-backbone embedding runtime across all Basalt backends
@@ -182,22 +184,22 @@ public struct EmbeddingModel: Sendable {
         return results
     }
 
-    /// Cosine similarity between two embeddings (or dot product when both are already L2-normalised).
+    /// Cosine similarity between two embeddings using `AemiKernels` NEON/AVX2 SIMD dot product and L2 norm.
     public static func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Float {
         let n = Swift.min(a.count, b.count)
         guard n > 0 else { return 0 }
-        var dot = 0.0
-        var na = 0.0
-        var nb = 0.0
-        for i in 0 ..< n {
-            let x = Double(a[i])
-            let y = Double(b[i])
-            dot += x * y
-            na += x * x
-            nb += y * y
+        let (dot, na, nb): (Float, Float, Float) = a.withUnsafeBufferPointer { aBuf in
+            b.withUnsafeBufferPointer { bBuf in
+                guard let ap = aBuf.baseAddress, let bp = bBuf.baseAddress else { return (0, 0, 0) }
+                return (
+                    unsafe AemiKernels.dotFloat(ap, bp, count: n),
+                    unsafe AemiKernels.l2NormSquaredFloat(ap, count: n),
+                    unsafe AemiKernels.l2NormSquaredFloat(bp, count: n)
+                )
+            }
         }
-        let denom = sqrt(na * nb)
-        return denom > 0 ? Float(dot / denom) : 0
+        let denom = sqrt(Double(na) * Double(nb))
+        return denom > 0 ? Float(Double(dot) / denom) : 0
     }
 
     private func contextualisedStates(

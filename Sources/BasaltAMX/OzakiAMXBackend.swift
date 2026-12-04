@@ -225,10 +225,13 @@ public struct OzakiAMXBackend: ComputeBackend, ProbeableBackend {
             }
             builtPanels.append(panel)
         }
-        let entry = CachedModulusPanels.Entry(
+        let built = CachedModulusPanels.Entry(
             scheme: scheme, colScales: qW.scales, panels: builtPanels)
-        cache.store.withLock { $0[key] = entry }
-        return entry
+        return cache.store.withLock { store in
+            if let existing = store[key] { return existing }
+            store[key] = built
+            return built
+        }
     }
 
     private static func materialise(_ view: TensorView) throws(EngineError) -> [Float] {

@@ -138,12 +138,22 @@ let package = Package(
         // command plugins `Scripts/quality.sh` and the reusable workflow run.
         .package(
             url: "https://github.com/g-cqd/Aemi.git",
-            revision: "c9d567f6784b644631f69ca8625b137dadc64e9d")
+            revision: "c9d567f6784b644631f69ca8625b137dadc64e9d"),
+        // Linear-time RE# symbolic derivative DFA engine (Varatalu, Veanes & Ernits, POPL 2025)
+        // for regex-constrained decoding and JSON Schema `pattern` enforcement in `BasaltStructured`.
+        // Already in the resolved graph beneath `AemiJSON`; pinned to the exact same revision.
+        .package(
+            url: "https://github.com/g-cqd/AemiRegex.git",
+            revision: "9d5a37c68e4e4baa113018945407d23397b4c67c")
     ],
     targets: [
         .target(
             name: "BasaltCore",
-            dependencies: [.product(name: "AemiJSON", package: "AemiJSON")],
+            dependencies: [
+                .product(name: "AemiJSON", package: "AemiJSON"),
+                .product(name: "AemiKernels", package: "Aemi"),
+                .product(name: "AemiIO", package: "Aemi")
+            ],
             swiftSettings: .strict),
         .target(
             name: "BasaltFormats",
@@ -168,7 +178,8 @@ let package = Package(
             dependencies: [
                 "BasaltCore",
                 .product(name: "AemiJSONCore", package: "AemiJSON"),
-                .product(name: "AemiKernel", package: "Aemi")
+                .product(name: "AemiKernel", package: "Aemi"),
+                .product(name: "AemiRegex", package: "AemiRegex")
             ],
             swiftSettings: .strict),
         .target(name: "BasaltBackends", dependencies: ["BasaltCore"], swiftSettings: .strict),
@@ -283,7 +294,8 @@ let package = Package(
             dependencies: [
                 "BasaltStructured", "BasaltCore", "BasaltFormats", "BasaltBackends",
                 .product(name: "AemiJSON", package: "AemiJSON"),
-                .product(name: "AemiKernel", package: "Aemi")
+                .product(name: "AemiKernel", package: "Aemi"),
+                .product(name: "AemiRegex", package: "AemiRegex")
             ],
             swiftSettings: .strict),
         .testTarget(

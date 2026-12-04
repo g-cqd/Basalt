@@ -423,6 +423,129 @@ void *basalt_ane_model_surface_base(
     return IOSurfaceGetBaseAddress(surface);
 }
 
+@interface BasaltANESharedEventBox : NSObject
+@property (nonatomic, strong) id ioWaitEvent;
+@property (nonatomic, strong) id ioSignalEvent;
+@property (nonatomic, strong) id mtlWaitEvent;
+@property (nonatomic, strong) id mtlSignalEvent;
+@property (nonatomic, strong) dispatch_semaphore_t completionSemaphore;
+@end
+
+@implementation BasaltANESharedEventBox
+@end
+
+BasaltANESharedEventPair *basalt_ane_shared_event_pair_create(void *mtl_device) {
+    if (!mtl_device) return NULL;
+    @autoreleasepool {
+        Class ioEvCls = objc_getClass("IOSurfaceSharedEvent");
+        Class evCls = objc_getClass("_ANESharedEvents");
+        Class waitCls = objc_getClass("_ANESharedWaitEvent");
+        Class sigCls = objc_getClass("_ANESharedSignalEvent");
+        if (!ioEvCls || !evCls || !waitCls || !sigCls) return NULL;
+        id dev = (__bridge id)mtl_device;
+        SEL newFromPort = @selector(newSharedEventWithMachPort:);
+        if (![dev respondsToSelector:newFromPort]) return NULL;
+
+        id ioWait = [[ioEvCls alloc] init];
+        id ioSig = [[ioEvCls alloc] init];
+        if (!ioWait || !ioSig) return NULL;
+        mach_port_t pWait = ((mach_port_t(*)(id, SEL))objc_msgSend)(ioWait, @selector(eventPort));
+        mach_port_t pSig = ((mach_port_t(*)(id, SEL))objc_msgSend)(ioSig, @selector(eventPort));
+        void *rawW = ((void *(*)(id, SEL, mach_port_t))objc_msgSend)(dev, newFromPort, pWait);
+        void *rawS = ((void *(*)(id, SEL, mach_port_t))objc_msgSend)(dev, newFromPort, pSig);
+        if (!rawW || !rawS) {
+            if (rawW) CFRelease(rawW);
+            if (rawS) CFRelease(rawS);
+            return NULL;
+        }
+        BasaltANESharedEventBox *box = [[BasaltANESharedEventBox alloc] init];
+        box.ioWaitEvent = ioWait;
+        box.ioSignalEvent = ioSig;
+        box.mtlWaitEvent = (__bridge_transfer id)rawW;
+        box.mtlSignalEvent = (__bridge_transfer id)rawS;
+        box.completionSemaphore = dispatch_semaphore_create(0);
+        return (BasaltANESharedEventPair *)CFBridgingRetain(box);
+    }
+}
+
+void *basalt_ane_shared_event_wait_metal(const BasaltANESharedEventPair *pair) {
+    if (!pair) return NULL;
+    BasaltANESharedEventBox *box = (__bridge BasaltANESharedEventBox *)pair;
+    return (__bridge void *)box.mtlWaitEvent;
+}
+
+void *basalt_ane_shared_event_signal_metal(const BasaltANESharedEventPair *pair) {
+    if (!pair) return NULL;
+    BasaltANESharedEventBox *box = (__bridge BasaltANESharedEventBox *)pair;
+    return (__bridge void *)box.mtlSignalEvent;
+}
+
+int32_t basalt_ane_model_evaluate_async_events(
+    BasaltANEModel *model, BasaltANESharedEventPair *pair, uint64_t wait_value,
+    uint64_t signal_value, char *error, size_t error_capacity
+) {
+    if (!model || !pair) return 1;
+    @autoreleasepool {
+        BasaltANEModelBox *box = (__bridge BasaltANEModelBox *)model;
+        BasaltANESharedEventBox *evBox = (__bridge BasaltANESharedEventBox *)pair;
+        if (!box.canEvaluateDirect || !box.sharedClient || !box.innerModel) {
+            copyError(error, error_capacity, @"shared-events require direct ANE evaluation", nil);
+            return 2;
+        }
+        Class evCls = objc_getClass("_ANESharedEvents");
+        Class waitCls = objc_getClass("_ANESharedWaitEvent");
+        Class sigCls = objc_getClass("_ANESharedSignalEvent");
+        if (!evCls || !waitCls || !sigCls) return 3;
+
+        id waitObj = ((id(*)(Class, SEL, uint64_t, id))objc_msgSend)(
+            waitCls, @selector(waitEventWithValue:sharedEvent:), wait_value, evBox.ioWaitEvent);
+        // eventType = 0 is verified on macOS 27.2.1 (26B131) to signal in ANE firmware on completion.
+        id sigObj = ((id(*)(Class, SEL, uint64_t, uint32_t, int64_t, id))objc_msgSend)(
+            sigCls, @selector(signalEventWithValue:symbolIndex:eventType:sharedEvent:),
+            signal_value, 0, 0, evBox.ioSignalEvent);
+        id sharedEv = ((id(*)(Class, SEL, id, id))objc_msgSend)(
+            evCls, @selector(sharedEventsWithSignalEvents:waitEvents:), @[sigObj], @[waitObj]);
+
+        ((void(*)(id, SEL, id))objc_msgSend)(box.request, @selector(setSharedEvents:), sharedEv);
+        // ANEServicesThread unconditionally invokes completionHandler when sharedEvents is non-nil.
+        dispatch_semaphore_t sem = evBox.completionSemaphore;
+        void (^handler)(BOOL, NSError *) = ^(BOOL ok, NSError *cbErr) {
+            (void)ok;
+            (void)cbErr;
+            dispatch_semaphore_signal(sem);
+        };
+        ((void(*)(id, SEL, id))objc_msgSend)(box.request, @selector(setCompletionHandler:), handler);
+
+        NSDictionary *opts = @{
+            @"kANEFDisableIOFencesUseSharedEventsKey": @YES,
+            @"kANEFEnableFWToFWSignal": @YES
+        };
+        NSError * __autoreleasing nsError = nil;
+        BOOL ok = ((BOOL(*)(id, SEL, id, id, id, unsigned, NSError * __autoreleasing *))objc_msgSend)(
+            box.sharedClient, @selector(doEvaluateDirectWithModel:options:request:qos:error:),
+            box.innerModel, opts, box.request, kQoS, &nsError);
+        if (!ok) {
+            copyError(error, error_capacity, @"evaluate_async_events", nsError);
+            return 4;
+        }
+        return 0;
+    }
+}
+
+int32_t basalt_ane_shared_event_wait_completion(BasaltANESharedEventPair *pair, uint64_t timeout_ms) {
+    if (!pair) return 1;
+    BasaltANESharedEventBox *box = (__bridge BasaltANESharedEventBox *)pair;
+    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout_ms * NSEC_PER_MSEC));
+    return dispatch_semaphore_wait(box.completionSemaphore, deadline) == 0 ? 0 : 1;
+}
+
+void basalt_ane_shared_event_pair_destroy(BasaltANESharedEventPair *pair) {
+    if (!pair) return;
+    @autoreleasepool {
+        (void)CFBridgingRelease(pair);
+    }
+}
+
 void basalt_ane_model_destroy(BasaltANEModel *model) {
     if (!model) return;
     // Under the same lock as creation: an unload racing another model's compile
