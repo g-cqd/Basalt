@@ -63,7 +63,9 @@ struct MetalHybridAttributionTests {
                 return (2 * matrices + streams) * float
             case .split(let p):
                 return 2 * Int(p.tokens) * Int(p.headCount) * Int(p.headDimension) * float
-            case .argmax, .gather: return 0
+            case .moeGatherMM(let p):
+                return Int(p.tokens * p.topK) * Int(p.outRows) * Int(p.rowStride)
+            case .moeRouter, .moeCombine, .argmax, .gather: return 0
         }
     }
 

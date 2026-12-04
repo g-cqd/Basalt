@@ -253,4 +253,162 @@ struct Frontier2026Tests {
             tokens: suffix, positions: Array(prefix.count ..< full.count), cache: cacheB)
         #expect(SamplingPolicy.argmax(restoredLogits) == oracleTop)
     }
+
+    @Test
+    func
+        `Compiled Metal MoE (Qwen3.5 sigmoid-gated shared + Gemma 4 per_expert_scale) matches host oracle across prefill and decode`()
+        async throws
+    {
+        guard let metal = MetalBackend.probe(calibration: .appleM1).backend as? MetalBackend else {
+            return
+        }
+        func pseudo(_ count: Int, seed: UInt64, scale: Float = 0.2) -> [Float] {
+            var s = seed &+ 0x9E37_79B9_7F4A_7C15
+            return (0 ..< count)
+                .map { _ in
+                    s = s &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                    return (Float((s >> 40) & 0xFFFFFF) / Float(0x100_0000) * 2 - 1) * scale
+                }
+        }
+        func makeWeights(
+            architecture: ArchitectureMetadata,
+            entries: [(String, [Int], [Float])]
+        ) throws -> ModelWeights {
+            var blob = Data()
+            var offsets: [Int] = []
+            for e in entries {
+                let pad = (64 - blob.count % 64) % 64
+                blob.append(Data(count: pad))
+                offsets.append(blob.count)
+                for v in e.2 {
+                    let b = v.bitPattern
+                    blob.append(UInt8(truncatingIfNeeded: b))
+                    blob.append(UInt8(truncatingIfNeeded: b >> 8))
+                    blob.append(UInt8(truncatingIfNeeded: b >> 16))
+                    blob.append(UInt8(truncatingIfNeeded: b >> 24))
+                }
+            }
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("basalt-metal-moe-\(UUID().uuidString).bin")
+            try blob.write(to: url)
+            let file = try MappedFile(contentsOf: url)
+            try? FileManager.default.removeItem(at: url)
+            let placements = try zip(entries, offsets)
+                .map { e, off in
+                    TensorPlacement(
+                        descriptor: try TensorDescriptor(
+                            name: e.0, shape: try TensorShape(e.1),
+                            quantisation: .none(.float32), dataOffset: off),
+                        file: file, baseOffset: 0)
+                }
+            return ModelWeights(
+                format: "handbuilt", sourcePath: url.path, architecture: architecture,
+                tokenizer: .absent, metadata: ModelMetadata(), placements: placements)
+        }
+
+        // Case A: Qwen3.5 MoE (stacked 3D experts + sigmoid-gated shared expert)
+        // Case B: Gemma 4 MoE (stacked 3D experts + per_expert_scale + ungated parallel dense FFN)
+        let hidden = 32
+        let vocab = 16
+        let experts = 4
+        let topK = 2
+        let expertFFN = 16
+        let ones = [Float](repeating: 1, count: hidden)
+
+        for isGemma in [false, true] {
+            let arch = ArchitectureMetadata(
+                architecture: isGemma ? "gemma4" : "qwen35moe",
+                layerCount: 1, embeddingDimension: hidden, feedForwardDimension: expertFFN,
+                headCount: 2, keyValueHeadCount: 1, headDimension: 16, vocabularySize: vocab,
+                contextLength: 64, normEpsilon: 1e-6, ropeTheta: 10000, ropePairing: .halved,
+                activation: isGemma ? .geluTanh : .silu, tiesWordEmbeddings: true,
+                sparsity: SparseActivation(
+                    expertCount: experts, activeExpertCount: topK,
+                    expertFeedForwardDimension: expertFFN))
+            var entries: [(String, [Int], [Float])] = [
+                ("token_embd.weight", [hidden, vocab], pseudo(hidden * vocab, seed: 401)),
+                ("output_norm.weight", [hidden], ones),
+                ("blk.0.attn_norm.weight", [hidden], ones),
+                ("blk.0.ffn_norm.weight", [hidden], ones),
+                ("blk.0.attn_q.weight", [hidden, 32], pseudo(hidden * 32, seed: 402)),
+                ("blk.0.attn_k.weight", [hidden, 16], pseudo(hidden * 16, seed: 403)),
+                ("blk.0.attn_v.weight", [hidden, 16], pseudo(hidden * 16, seed: 404)),
+                ("blk.0.attn_output.weight", [32, hidden], pseudo(32 * hidden, seed: 405)),
+                ("blk.0.ffn_gate_inp.weight", [hidden, experts], pseudo(hidden * experts, seed: 406)),
+                (
+                    "blk.0.ffn_gate_exps.weight", [hidden, expertFFN, experts],
+                    pseudo(hidden * expertFFN * experts, seed: 407)
+                ),
+                (
+                    "blk.0.ffn_up_exps.weight", [hidden, expertFFN, experts],
+                    pseudo(hidden * expertFFN * experts, seed: 408)
+                ),
+                (
+                    "blk.0.ffn_down_exps.weight", [expertFFN, hidden, experts],
+                    pseudo(expertFFN * hidden * experts, seed: 409)
+                )
+            ]
+            if isGemma {
+                entries += [
+                    ("blk.0.post_attention_norm.weight", [hidden], ones),
+                    ("blk.0.post_ffw_norm.weight", [hidden], ones),
+                    ("blk.0.ffn_exp_scale.weight", [experts], [1.25, 0.75, 1.4, 0.9]),
+                    ("blk.0.ffn_gate.weight", [hidden, expertFFN], pseudo(hidden * expertFFN, seed: 410)),
+                    ("blk.0.ffn_up.weight", [hidden, expertFFN], pseudo(hidden * expertFFN, seed: 411)),
+                    ("blk.0.ffn_down.weight", [expertFFN, hidden], pseudo(expertFFN * hidden, seed: 412))
+                ]
+            } else {
+                entries += [
+                    ("blk.0.ffn_gate_shexp.weight", [hidden, expertFFN], pseudo(hidden * expertFFN, seed: 413)),
+                    ("blk.0.ffn_up_shexp.weight", [hidden, expertFFN], pseudo(hidden * expertFFN, seed: 414)),
+                    ("blk.0.ffn_down_shexp.weight", [expertFFN, hidden], pseudo(expertFFN * hidden, seed: 415)),
+                    ("blk.0.ffn_gate_inp_shexp.weight", [hidden, 1], pseudo(hidden, seed: 416))
+                ]
+            }
+
+            let weights = try makeWeights(architecture: arch, entries: entries)
+            let refModel = try LanguageModel(
+                weights: weights, dispatcher: BackendDispatcher(backends: [ReferenceBackend()]),
+                allowLayerVariation: true)
+            let baseGPU = try LanguageModel(
+                weights: weights, dispatcher: BackendDispatcher(backends: [ReferenceBackend(), metal]),
+                allowLayerVariation: true)
+
+            let shape = try KeyValueCacheShape(
+                architecture: arch, capacity: 32, storage: .none(.float32),
+                eviction: .refuse, budgetBytes: 8 << 20)
+            let hostCache = try InMemoryKeyValueCache(shape: shape)
+            let gpuCache = try MetalKeyValueCache(shape: shape, on: metal)
+
+            // Compile BOTH decode (T=1) and prefill (T=3) regions onto Metal!
+            let (compiled1, decodeDeclined) = await baseGPU.preparingDecode(over: gpuCache, chaining: 1)
+            #expect(
+                decodeDeclined == nil,
+                "Expected compiled Metal MoE decode region for \(arch.architecture), declined: \(decodeDeclined ?? "")")
+            let (compiled, prefillDeclined) = await compiled1.preparingPrefill(widths: [3], over: gpuCache)
+            #expect(
+                prefillDeclined.isEmpty,
+                "Expected compiled Metal MoE prefill region for \(arch.architecture), declined: \(prefillDeclined)")
+
+            // Prefill 3 tokens + decode 2 tokens and assert tight numerical parity vs host oracle!
+            let prompt = [1, 4, 7]
+            let refPrefill = try refModel.logitsOfLastPosition(
+                tokens: prompt, positions: [0, 1, 2], cache: hostCache)
+            let gpuPrefill = try compiled.logitsOfLastPosition(
+                tokens: prompt, positions: [0, 1, 2], cache: gpuCache)
+            let prefillErr = zip(refPrefill, gpuPrefill).map { abs($0 - $1) }.max() ?? 1
+            #expect(prefillErr < 1e-3, "\(arch.architecture) compiled MoE prefill maxErr=\(prefillErr)")
+            #expect(SamplingPolicy.argmax(gpuPrefill) == SamplingPolicy.argmax(refPrefill))
+
+            var tok = SamplingPolicy.argmax(refPrefill)
+            for pos in 3 ..< 5 {
+                let refStep = try refModel.logitsOfLastPosition(tokens: [tok], positions: [pos], cache: hostCache)
+                let gpuStep = try compiled.logitsOfLastPosition(tokens: [tok], positions: [pos], cache: gpuCache)
+                let stepErr = zip(refStep, gpuStep).map { abs($0 - $1) }.max() ?? 1
+                #expect(stepErr < 1e-3, "\(arch.architecture) compiled MoE decode pos=\(pos) maxErr=\(stepErr)")
+                #expect(SamplingPolicy.argmax(gpuStep) == SamplingPolicy.argmax(refStep))
+                tok = SamplingPolicy.argmax(refStep)
+            }
+        }
+    }
 }

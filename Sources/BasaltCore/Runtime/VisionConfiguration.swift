@@ -32,6 +32,7 @@ public struct VisionConfiguration: Sendable, Equatable {
     public let projectorType: ProjectorType
     public let spatialMergeSize: Int
     public let hasClassToken: Bool
+    public let isIdeficsPixelShuffle: Bool
 
     public var imageMean: (Float, Float, Float) { (imageNorm.mean[0], imageNorm.mean[1], imageNorm.mean[2]) }
     public var imageStd: (Float, Float, Float) { (imageNorm.std[0], imageNorm.std[1], imageNorm.std[2]) }
@@ -44,7 +45,7 @@ public struct VisionConfiguration: Sendable, Equatable {
         layerCount: Int, headCount: Int, projectionDimension: Int,
         normEpsilon: Float = 1e-6, imageNorm: ImageNorm = ImageNorm(),
         activation: ActivationFunction = .geluTanh, projectorType: ProjectorType = .mlp,
-        spatialMergeSize: Int = 1, hasClassToken: Bool = false
+        spatialMergeSize: Int = 1, hasClassToken: Bool = false, isIdeficsPixelShuffle: Bool = false
     ) {
         // @dl:accept -- standard memberwise value-type initializer
         (self.imageSize, self.patchSize) = (imageSize, patchSize)
@@ -54,6 +55,7 @@ public struct VisionConfiguration: Sendable, Equatable {
         (self.projectorType, self.spatialMergeSize, self.hasClassToken) = (
             projectorType, Swift.max(1, spatialMergeSize), hasClassToken
         )
+        self.isIdeficsPixelShuffle = isIdeficsPixelShuffle
     }
 
     /// Extracts `VisionConfiguration` from a loaded GGUF `clip` projector `ModelWeights` bundle.
@@ -74,12 +76,13 @@ public struct VisionConfiguration: Sendable, Equatable {
             ["clip.vision.attention.layer_norm_epsilon", "vision_config.layer_norm_eps"], default: arch.normEpsilon)
         let mean = readTriple(meta["clip.vision.image_mean"], default: (0.5, 0.5, 0.5))
         let std = readTriple(meta["clip.vision.image_std"], default: (0.5, 0.5, 0.5))
-        let mergeSize = meta.int(["clip.vision.spatial_merge_size"], default: 1)
+        let mergeSize = meta.int(
+            ["clip.vision.spatial_merge_size", "clip.vision.projector.scale_factor"], default: 1)
         let projRaw = meta["clip.projector_type"]?.stringValue?.lowercased() ?? "mlp"
         let projType: ProjectorType
         if projRaw.contains("linear") || projRaw.contains("gemma") {
             projType = mergeSize > 1 ? .averagePool : .linear
-        } else if projRaw.contains("merge") || mergeSize > 1 {
+        } else if projRaw.contains("merge") || projRaw.contains("idefics") || mergeSize > 1 {
             projType = .spatialMerge
         } else {
             projType = .mlp
@@ -96,7 +99,8 @@ public struct VisionConfiguration: Sendable, Equatable {
             projectionDimension: projDim, normEpsilon: eps,
             imageNorm: ImageNorm(mean: [mean.0, mean.1, mean.2], std: [std.0, std.1, std.2]),
             activation: weights.architecture.activation,
-            projectorType: projType, spatialMergeSize: mergeSize, hasClassToken: hasCls)
+            projectorType: projType, spatialMergeSize: mergeSize, hasClassToken: hasCls,
+            isIdeficsPixelShuffle: projRaw.contains("idefics"))
     }
 
     private static func readTriple(

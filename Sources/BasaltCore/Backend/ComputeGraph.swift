@@ -112,7 +112,7 @@ public enum GraphOperation: String, Sendable, Hashable, Codable, CaseIterable {
     case deltaRule
 
     /// One half of a gated attention block's query projection — `[query | gate]` per head, head after head — as an ordinary `[heads · headDimension, tokens]` activation; `part` says which half.
-    case querySplit
+    case querySplit, moeRouter, moeGatherMatmul, moeCombine
 }
 
 public struct GraphAttributes: Sendable, Hashable {
@@ -169,6 +169,8 @@ public struct GraphAttributes: Sendable, Hashable {
     /// On an `attention` node: Flash-Decoding split-K partition count (`> 1` partitions the KV ring across
     /// `flashDecodeSplits` threadgroups per `(head, token)` for long-context decode on float16/float32 caches).
     public var flashDecodeSplits: Int?
+    public var topK: Int?
+    public var inputIsPerPair: Bool?
 
     public init(
         epsilon: Float? = nil, axis: Int? = nil, scale: Float? = nil,
@@ -177,7 +179,7 @@ public struct GraphAttributes: Sendable, Hashable {
         layerIndex: Int? = nil, rowLength: Int? = nil, rotaryDimension: Int? = nil,
         part: Int? = nil, recurrentSlot: Int? = nil, linearGeometry: LinearAttentionGeometry? = nil,
         isBidirectional: Bool? = nil, slidingWindow: Int? = nil, readsSharedCache: Bool? = nil,
-        flashDecodeSplits: Int? = nil
+        flashDecodeSplits: Int? = nil, topK: Int? = nil, inputIsPerPair: Bool? = nil
     ) {
         self.epsilon = epsilon
         self.axis = axis
@@ -197,6 +199,6 @@ public struct GraphAttributes: Sendable, Hashable {
         self.isBidirectional = isBidirectional
         self.slidingWindow = slidingWindow
         self.readsSharedCache = readsSharedCache
-        self.flashDecodeSplits = flashDecodeSplits
+        (self.flashDecodeSplits, self.topK, self.inputIsPerPair) = (flashDecodeSplits, topK, inputIsPerPair)
     }
 }

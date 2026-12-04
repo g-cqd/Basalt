@@ -64,6 +64,9 @@ struct MetalGraphStep: Sendable {
         case delta(DeltaParams)
         case split(SplitParams)
         case partialRope(PartialRopeParams)
+        case moeRouter(MoERouterParams)
+        case moeGatherMM(GatherMMParams)
+        case moeCombine(MoECombineParams)
     }
 
     let kernel: Kernel
@@ -125,11 +128,11 @@ struct MetalGraphStep: Sendable {
 
     var category: Category {
         switch payload {
-            case .gemv, .skinnyGEMV: .gemv
+            case .gemv, .skinnyGEMV, .moeGatherMM: .gemv
             case .gemm: .gemm
             case .norm: .normalisation
             case .rope, .partialRope: .rotation
-            case .elementwise, .split: .elementwise
+            case .elementwise, .split, .moeRouter, .moeCombine: .elementwise
             case .convolution, .l2Norm, .delta: .recurrence
             case .append: .cacheAppend
             case .attention: .attention

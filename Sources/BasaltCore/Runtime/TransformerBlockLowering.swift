@@ -163,13 +163,6 @@ struct TransformerBlockLowering {
         into builder: inout DecodeGraphBuilder, reading afterAttention: String,
         of weights: ModelWeights
     ) throws(EngineError) -> String {
-        if names.moe != nil {
-            throw EngineError.unsupportedArchitecture(
-                feature: "mixture-of-experts routing in a compiled region",
-                detail:
-                    "block \(index) routes dynamically per token across sparse experts; "
-                    + "it runs through the per-operation QwenMoEFeedForward path")
-        }
         let width = architecture.embeddingDimension
         let tokens = builder.tokenCount
         var normalisedAgain = afterAttention
@@ -179,20 +172,26 @@ struct TransformerBlockLowering {
                 named: local("ffn_norm"), shape: [width, tokens],
                 attributes: GraphAttributes(epsilon: architecture.normEpsilon))
         }
-        let feedForward = architecture.feedForwardDimension(atLayer: index)
-        // Gate's bias is added by the projection, before the activation — `silu(Wx + b)` and `silu(Wx) + b` have the same shape and magnitude and are different models.
-        let gate = try project(
-            &builder, normalisedAgain, by: (names.gate, names.gateBias), named: local("gate"),
-            width: feedForward, of: weights)
-        let up = try project(
-            &builder, normalisedAgain, by: (names.up, names.upBias), named: local("up"),
-            width: feedForward, of: weights)
-        let gated = try emitGate(
-            &builder, activating: gate, by: Self.activation(architecture.activation),
-            times: up, named: ("activated", "gated"), width: feedForward)
-        let down = try project(
-            &builder, gated, by: (names.down, names.downBias), named: local("down"), width: width,
-            of: weights)
+        let down: String
+        if let moe = names.moe {
+            down = try emitMoEFeedForward(
+                into: &builder, reading: normalisedAgain, moe: moe, of: weights)
+        } else {
+            let feedForward = architecture.feedForwardDimension(atLayer: index)
+            // Gate's bias is added by the projection, before the activation — `silu(Wx + b)` and `silu(Wx) + b` have the same shape and magnitude and are different models.
+            let gate = try project(
+                &builder, normalisedAgain, by: (names.gate, names.gateBias), named: local("gate"),
+                width: feedForward, of: weights)
+            let up = try project(
+                &builder, normalisedAgain, by: (names.up, names.upBias), named: local("up"),
+                width: feedForward, of: weights)
+            let gated = try emitGate(
+                &builder, activating: gate, by: Self.activation(architecture.activation),
+                times: up, named: ("activated", "gated"), width: feedForward)
+            down = try project(
+                &builder, gated, by: (names.down, names.downBias), named: local("down"),
+                width: width, of: weights)
+        }
         return try builder.emit(
             .add,
             [

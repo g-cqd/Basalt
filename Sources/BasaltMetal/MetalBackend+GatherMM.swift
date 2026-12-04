@@ -1,18 +1,8 @@
 public import BasaltCore
 import Metal
 
-/// GPU-native MoE stacked-expert gather matrix multiply (`gather_mm_f16` / `gather_mm_q4_0`).
+/// GPU-native MoE stacked-expert gather matrix multiply (`gather_mm_*`).
 extension MetalBackend {
-    private struct GatherMMParams: Sendable {
-        var tokens: UInt32
-        var topK: UInt32
-        var outRows: UInt32
-        var innerCols: UInt32
-        var expertStride: UInt64
-        var rowStride: UInt64
-        var inputStride: UInt32
-    }
-
     /// Executes `output[token, slot] = experts[expertIndices[token, slot]] · input[token or pair]`
     /// in a single Metal dispatch over a 3D stacked expert tensor `[K, N, E]`.
     public func gatherMatrixMultiply(
@@ -36,32 +26,42 @@ extension MetalBackend {
         for e in expertIndices where e < 0 || e >= expertCount {
             throw EngineError.shapeMismatch(expected: [expertCount], actual: [e])
         }
-        let (kernelName, rowStride) = try Self.gatherKernel(
+        let (kernel, rowStride) = try Self.gatherKernel(
             quantisation: stackedWeights.quantisation, innerCols: innerCols)
-        guard let fn = context.library.makeFunction(name: kernelName),
-            let pso = try? context.device.makeComputePipelineState(function: fn)
-        else {
-            throw EngineError.unsupportedOperation(backend: identifier.rawValue, operation: kernelName)
-        }
-        let params = GatherMMParams(
-            tokens: UInt32(tokens), topK: UInt32(topK), outRows: UInt32(outRows),
-            innerCols: UInt32(innerCols), expertStride: UInt64(rowStride * outRows),
-            rowStride: UInt64(rowStride), inputStride: inputIsPerPair ? UInt32(topK) : 1)
+        let pso = context.pipeline(kernel)
+        let params = makeGatherMMParams(
+            tokens: tokens, topK: topK, outRows: outRows, innerCols: innerCols,
+            rowStride: rowStride, inputIsPerPair: inputIsPerPair)
         return try dispatchGatherMM(
             pso: pso, weights: stackedWeights, input: try input.materialisedFloat32(),
             indices: expertIndices.map { UInt32($0) }, params: params)
     }
 
-    private static func gatherKernel(
+    static func gatherKernel(
         quantisation: QuantisationScheme, innerCols: Int
-    ) throws(EngineError) -> (name: String, rowStride: Int) {
+    ) throws(EngineError) -> (kernel: MetalKernel, rowStride: Int) {
         switch quantisation {
-            case .none(.float16): ("gather_mm_f16", innerCols * 2)
-            case .q4_0: ("gather_mm_q4_0", (innerCols / 32) * 18)
+            case .none(.float32): (.gatherMMFloat32, innerCols * 4)
+            case .none(.float16): (.gatherMMFloat16, innerCols * 2)
+            case .q4_0: (.gatherMMQ4_0, (innerCols / 32) * 18)
+            case .q8_0: (.gatherMMQ8_0, (innerCols / 32) * 34)
+            case .q4_K: (.gatherMMQ4_K, (innerCols / 256) * 144)
+            case .q5_K: (.gatherMMQ5_K, (innerCols / 256) * 176)
+            case .q6_K: (.gatherMMQ6_K, (innerCols / 256) * 210)
             default:
                 throw EngineError.unsupportedQuantisation(
-                    "gather_mm supports float16 and q4_0, not \(quantisation)")
+                    "gather_mm supports f32/f16/q4_0/q8_0/q4_K/q5_K/q6_K, not \(quantisation)")
         }
+    }
+
+    private func makeGatherMMParams(
+        tokens: Int, topK: Int, outRows: Int, innerCols: Int, rowStride: Int, inputIsPerPair: Bool
+    ) -> GatherMMParams {
+        GatherMMParams(
+            tokens: UInt32(tokens), topK: UInt32(topK), outRows: UInt32(outRows),
+            innerCols: UInt32(innerCols), expertStride: UInt64(rowStride * outRows),
+            rowStride: UInt64(rowStride), inputStride: inputIsPerPair ? UInt32(topK) : 1,
+            weightOffset: 0, routeStride: UInt32(topK))
     }
 
     private func dispatchGatherMM(

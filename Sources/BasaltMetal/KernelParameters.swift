@@ -100,6 +100,7 @@ struct ElementwiseParams: Sendable {
         case sigmoidGated = 9
         case geluTanh = 10
         case geluTanhGated = 11
+        case multiplyPerRowScalar = 12
     }
 }
 
@@ -222,4 +223,30 @@ struct PartialRopeParams: Sendable {
     var headCount: UInt32
     var tokenCount: UInt32
     var tableOffset: UInt32 = 0
+}
+
+/// Parameters for `GatherMM.metal` (`moe_route_topk`, `moe_combine`, `gather_mm_*`).
+struct MoERouterParams: Sendable {
+    var expertCount: UInt32
+    var topK: UInt32
+    var tokens: UInt32
+    var hasScale: UInt32
+}
+
+struct MoECombineParams: Sendable {
+    var hidden: UInt32
+    var topK: UInt32
+    var tokens: UInt32
+}
+
+struct GatherMMParams: Sendable {
+    var tokens: UInt32
+    var topK: UInt32
+    var outRows: UInt32
+    var innerCols: UInt32
+    var expertStride: UInt64
+    var rowStride: UInt64
+    var inputStride: UInt32
+    var weightOffset: UInt32 = 0
+    var routeStride: UInt32
 }

@@ -6,7 +6,8 @@ extension MetalBackend: GraphBackend {
     public var supportedOperations: Set<GraphOperation> {
         [
             .matmul, .rmsNorm, .rope, .attention, .add, .subtract, .multiply, .silu, .gelu,
-            .geluTanh, .identity, .sigmoid, .convolution, .l2Norm, .deltaRule, .querySplit
+            .geluTanh, .identity, .sigmoid, .convolution, .l2Norm, .deltaRule, .querySplit,
+            .moeRouter, .moeGatherMatmul, .moeCombine
         ]
     }
 

@@ -65,6 +65,9 @@ struct MetalConstantTable {
             case .delta(let parameters): slot(parameters)
             case .split(let parameters): slot(parameters)
             case .partialRope(let parameters): slot(parameters)
+            case .moeRouter(let parameters): slot(parameters)
+            case .moeGatherMM(let parameters): slot(parameters)
+            case .moeCombine(let parameters): slot(parameters)
         }
     }
 

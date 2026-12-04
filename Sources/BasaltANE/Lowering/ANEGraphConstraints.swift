@@ -16,7 +16,7 @@ public enum ANEGraphConstraints {
 
     /// The operations that read or rewrite state the arithmetic must sit beside.
     public static let stateful: Set<GraphOperation> = [
-        .attention, .convolution, .l2Norm, .deltaRule, .querySplit
+        .attention, .convolution, .l2Norm, .deltaRule, .querySplit, .moeRouter, .moeGatherMatmul, .moeCombine
     ]
 
     public static func unsupportedReason(for operation: GraphOperation) -> String {

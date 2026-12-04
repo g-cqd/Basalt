@@ -53,7 +53,7 @@ extension MILLowering {
             case .attention:
                 throw refusal(ANEGraphConstraints.unsupportedReason(for: .attention))
             // A recurrence rewrites state the way attention rewrites a cache, and this backend streams every boundary value per evaluate.
-            case .convolution, .l2Norm, .deltaRule, .querySplit:
+            case .convolution, .l2Norm, .deltaRule, .querySplit, .moeRouter, .moeGatherMatmul, .moeCombine:
                 throw refusal(ANEGraphConstraints.unsupportedReason(for: node.operation))
         }
     }

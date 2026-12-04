@@ -126,10 +126,10 @@ struct ReferenceGraphEvaluator {
                 // real cache.
                 throw EngineError.unsupportedOperation(
                     backend: "reference.graph", operation: "attention holds a key/value cache")
-            case .convolution, .l2Norm, .deltaRule, .querySplit:
+            case .convolution, .l2Norm, .deltaRule, .querySplit, .moeRouter, .moeGatherMatmul, .moeCombine:
                 throw EngineError.unsupportedOperation(
                     backend: "reference.graph",
-                    operation: "\(node.operation.rawValue) belongs to a block with recurrent state")
+                    operation: "\(node.operation.rawValue) belongs to a block with recurrent or MoE state")
         }
     }
 

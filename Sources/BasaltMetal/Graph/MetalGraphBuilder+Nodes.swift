@@ -36,6 +36,7 @@ extension MetalGraphBuilder {
             case .l2Norm: try emitL2Norm(node)
             case .deltaRule: try emitDeltaRule(node)
             case .querySplit: try emitQuerySplit(node)
+            case .moeRouter, .moeGatherMatmul, .moeCombine: try emitMoE(node)
             case .sigmoid:
                 try emitActivation(node, .sigmoid, gated: fold == .gate ? absorbed.first : nil)
             case .silu: try emitActivation(node, .silu, gated: fold == .gate ? absorbed.first : nil)
@@ -241,9 +242,14 @@ extension MetalGraphBuilder {
                 }
                 right = MetalGraphStep.Binding(.buffer(try materialise(view)), at: 1)
             } else {
-                guard try elementCount(of: name) == count else {
-                    throw EngineError.shapeMismatch(
-                        expected: [count], actual: [try elementCount(of: name)])
+                let rhsCount = try elementCount(of: name)
+                if mode == .multiply, rhsCount == count / rowLength {
+                    // Per-token scalar broadcast `[1, tokens]` over `[rowLength, tokens]` (e.g. MoE shared-expert sigmoid gate).
+                    return try emitElementwiseScalarBroadcast(
+                        node, left: left, rhsName: name, count: count, rowLength: rowLength)
+                }
+                guard rhsCount == count else {
+                    throw EngineError.shapeMismatch(expected: [count], actual: [rhsCount])
                 }
                 right = try binding(of: name).at(1)
             }

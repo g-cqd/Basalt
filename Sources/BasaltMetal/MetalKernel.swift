@@ -205,11 +205,23 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gatherMLX8 = "gather_mlx8"
     case gatherFloat32 = "gather_f32"
     case gatherFloat16 = "gather_f16"
+    case moeRouteTopK = "moe_route_topk"
+    case moeCombine = "moe_combine"
+    case gatherMMFloat32 = "gather_mm_f32"
+    case gatherMMFloat16 = "gather_mm_f16"
+    case gatherMMQ4_0 = "gather_mm_q4_0"
+    case gatherMMQ8_0 = "gather_mm_q8_0"
+    case gatherMMQ4_K = "gather_mm_q4_K"
+    case gatherMMQ5_K = "gather_mm_q5_K"
+    case gatherMMQ6_K = "gather_mm_q6_K"
+}
 
+extension MetalKernel {
     /// Load-bearing: 256 = 8 simdgroups * 32 for GEMV/rms_norm/split reduction; 128 = 4 simdgroups for tiled GEMMs;
     /// 64 = 2 simdgroups for skinny multi-position MMA (`SkinnyGEMV.metal`, `BM = 8, BN = 16`).
     var threadsPerThreadgroup: Int {
         switch self {
+            case .moeRouteTopK: 32
             case .gemvMultiQ8_0, .gemvMultiQ4_0, .gemvMultiQ4_K, .gemvMultiQ5_K, .gemvMultiQ6_K,
                 .gemvMultiFloat16:
                 64
@@ -229,7 +241,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
                 .gemmQ6_KFloat32, .gemmQ6_KFloat16, .gemmQ6_KFloat32Gated, .gemmQ6_KFloat16Gated,
                 .gemmQ8_0Float32, .gemmQ8_0Float16, .gemmQ8_0Float32Gated, .gemmQ8_0Float16Gated,
                 .gemmQ4_0Float32, .gemmQ4_0Float16, .gemmQ4_0Float32Gated, .gemmQ4_0Float16Gated,
-                .deltaRuleChunked:
+                .deltaRuleChunked, .gatherMMFloat32, .gatherMMFloat16, .gatherMMQ4_0,
+                .gatherMMQ8_0, .gatherMMQ4_K, .gatherMMQ5_K, .gatherMMQ6_K:
                 128
             case .attentionFlashFloat16, .attentionFlashFloat32, .flashDecodeCombine:
                 FlashAttentionLayout.simdgroups * 32

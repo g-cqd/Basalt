@@ -103,10 +103,10 @@ basalt --model-dir /path/to/models --max-models 2 --kv-cache kivi4 --dflash-mode
 | Llama 3 / TinyLlama / Mistral (dense) | GGUF, MLX | Supported | Supported | RoPE, GQA, YaRN, fp16/Q4_0/Q4_K/Q5_K/Q6_K/Q8_0/IQ4_NL/IQ4_XS/MLX4/8 |
 | Qwen 2.5 / Qwen 3 (dense) | GGUF, MLX | Supported | Supported | QK-norm, attention bias, structured JSON decoding (`anyOf`/`oneOf`/`$defs`) |
 | Qwen 3.5 dense hybrid (0.8B, 2B, 4B, 9B) | GGUF | Supported | Supported | Gated DeltaNet + full attention (fp32 recurrent state + RHT-INT8 SSD snapshots) |
-| Qwen 3.5 / 3.8 MoE (`qwen35moe`, `qwen3_5_moe_text`) | GGUF, MLX | Supported | Partial | Stacked 3D & per-expert sparse MoE + shared expert routed on host; Metal lowering in progress (`0027`) |
+| Qwen 3.5 / 3.8 MoE (`qwen35moe`, `qwen3_5_moe_text`) | GGUF, MLX | Supported | Supported (stacked 3D) | Compiled GPU `moe_route_topk` + `gather_mm_*` + `moe_combine` + sigmoid-gated shared expert |
 | Gemma 2 / Gemma 3 (uniform) | GGUF, MLX | Supported | Supported | Softcap, GeGLU, pre/post norm |
-| Gemma 4 (E2B/E4B/12B/31B/26B-A4B) | GGUF, MLX | Supported | Supported (E2B verified) | Per-layer SWA/global geometry, PLE, KV-shared prefill pruning, tied K/V, routed MoE (`per_expert_scale`) |
-| CLIP / SigLIP Vision Projectors (`mmproj`) | GGUF (`clip`) | Supported | Supported | ViT encoder + MLP/linear/spatial-merge projector + multimodal embedding splice (`VisionEncoder`) |
+| Gemma 4 (E2B/E4B/12B/31B/26B-A4B) | GGUF, MLX | Supported | Supported (E2B & MoE verified) | Per-layer SWA/global geometry, PLE, KV-shared prefill pruning, tied K/V, compiled GPU routed MoE (`per_expert_scale`) |
+| CLIP / SigLIP Vision Projectors (`mmproj`) | GGUF (`clip`) | Supported | Supported | ViT/SigLIP encoder + MLP/linear/spatial-merge/Idefics3 pixel-shuffle projector (verified live on `SmolVLM-256M-Instruct-Q8_0` + `mmproj`) |
 
 ## Products
 

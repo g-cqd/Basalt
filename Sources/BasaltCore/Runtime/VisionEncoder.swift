@@ -235,10 +235,27 @@ public struct VisionEncoder: Sendable {
         prefix: String, input: MutableTensor
     ) throws(EngineError) -> MutableTensor {
         let view = try input.view(named: "\(prefix).ln2")
-        let up = try projectOptionalBias(view, baseName: "\(prefix).ffn_up")
-        let activated = try applyUnaryActivation(up, kind: configuration.activation)
+        // llama.cpp's GGUF CLIP/SigLIP converter swaps `ffn_down` and `ffn_up` names (fc1 = `ffn_down`
+        // with shape [hidden, ffn], fc2 = `ffn_up` with shape [ffn, hidden]), whereas standard naming
+        // puts fc1 in `ffn_up` [hidden, ffn]. Dispatch by actual tensor input dimension so both work!
+        let upW = try weights.view(of: "\(prefix).ffn_up.weight")
+        let downW = try weights.view(of: "\(prefix).ffn_down.weight")
+        let (firstBase, secondBase): (String, String) =
+            if upW.shape.dimensions.first == configuration.hiddenSize,
+                upW.shape.dimensions.last == configuration.intermediateSize
+            {
+                ("\(prefix).ffn_up", "\(prefix).ffn_down")
+            } else if downW.shape.dimensions.first == configuration.hiddenSize,
+                downW.shape.dimensions.last == configuration.intermediateSize
+            {
+                ("\(prefix).ffn_down", "\(prefix).ffn_up")
+            } else {
+                ("\(prefix).ffn_up", "\(prefix).ffn_down")
+            }
+        let first = try projectOptionalBias(view, baseName: firstBase)
+        let activated = try applyUnaryActivation(first, kind: configuration.activation)
         return try projectOptionalBias(
-            try activated.view(named: "\(prefix).ffn_act"), baseName: "\(prefix).ffn_down")
+            try activated.view(named: "\(prefix).ffn_act"), baseName: secondBase)
     }
 
     // MARK: - Stage 5: Multimodal Projector
@@ -250,7 +267,13 @@ public struct VisionEncoder: Sendable {
         var current = input
 
         if cfg.spatialMergeSize > 1 {
-            current = try spatialPool(current, merge: cfg.spatialMergeSize, average: cfg.projectorType == .averagePool)
+            current = try spatialPool(
+                current, merge: cfg.spatialMergeSize, average: cfg.projectorType == .averagePool)
+        }
+
+        if weights.contains("mm.model.fc.weight") {
+            return try projectOptionalBias(
+                try current.view(named: "mm_fc_in"), baseName: "mm.model.fc")
         }
 
         if weights.contains("mm.input_projection.weight") {
@@ -288,24 +311,30 @@ public struct VisionEncoder: Sendable {
         let src = try input.toFloat32Array()
         let outDim = average ? d : d * merge * merge
         let invArea: Float = 1.0 / Float(merge * merge)
+        let mergedD = d * merge * merge
         var out = [Float](repeating: 0, count: outDim * outTokens)
         for oy in 0 ..< outGrid {
             for ox in 0 ..< outGrid {
                 let dstBase = (oy * outGrid + ox) * outDim
-                var slot = 0
                 for dy in 0 ..< merge {
                     for dx in 0 ..< merge {
                         let srcOff = ((oy * merge + dy) * grid + (ox * merge + dx)) * d
                         if average {
                             for i in 0 ..< d { out[dstBase + i] += src[srcOff + i] * invArea }
-                        } else {
+                        } else if configuration.isIdeficsPixelShuffle {
+                            // Idefics3 / SmolVLM pixel_shuffle: (oy, ox, dx, dy, d) — column-major inner shuffle!
+                            let slot = dx * merge + dy
                             for i in 0 ..< d { out[dstBase + slot * d + i] = src[srcOff + i] }
-                            slot += 1
+                        } else {
+                            // Standard Qwen2-VL spatial merge: (oy, ox, dy, dx, d) — row-major inner merge
+                            let slot = dy * merge + dx
+                            for i in 0 ..< d { out[dstBase + slot * d + i] = src[srcOff + i] }
                         }
                     }
                 }
             }
         }
+        _ = mergedD
         return try RHTStateCodec.makeFloatTensor(out, shape: [outDim, outTokens])
     }
 }

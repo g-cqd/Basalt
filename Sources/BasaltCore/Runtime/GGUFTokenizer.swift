@@ -43,7 +43,9 @@ public struct GGUFTokenizer: Sendable {
         if let eos = self.eosToken { stops.insert(eos) }
         if let eot = metadata["tokenizer.ggml.eot_token_id"]?.intValue { stops.insert(eot) }
         for (i, t) in list.enumerated()
-        where t == "<|im_end|>" || t == "<|eot_id|>" || t == "<end_of_turn>" || t == "<|endoftext|>" {
+        where t == "<|im_end|>" || t == "<|eot_id|>" || t == "<end_of_turn>"
+            || t == "<end_of_utterance>" || t == "<|endoftext|>"
+        {
             stops.insert(i)
         }
         self.stopTokens = stops
@@ -52,6 +54,9 @@ public struct GGUFTokenizer: Sendable {
         self.byteEncoder = enc
         self.byteDecoder = dec
     }
+
+    /// Returns the vocabulary token ID for an exact special or literal token string, or `nil`.
+    public func tokenID(for literal: String) -> Int? { tokenToId[literal] }
 
     public func encode(_ text: String, addBOS: Bool = false) -> [Int] {
         var result: [Int] = []
