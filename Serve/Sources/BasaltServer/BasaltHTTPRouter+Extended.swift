@@ -11,7 +11,7 @@ extension BasaltHTTPRouter {
         request: HTTPRequest,
         body: RequestBody,
         context: RequestContext,
-        session: BasaltEngineSession
+        registry: BasaltModelRegistry
     ) async -> ServerResponse {
         let decoded: TextCompletionRequest
         do {
@@ -20,11 +20,19 @@ extension BasaltHTTPRouter {
         } catch {
             return .problem(status: .badRequest, detail: "Invalid /v1/completions payload.")
         }
+        let resolved: (session: BasaltEngineSession, profile: BasaltModelRegistry.Profile?)
+        do {
+            resolved = try await registry.session(for: decoded.model)
+        } catch {
+            return .problem(status: .notFound, detail: String(describing: error))
+        }
+        let session = resolved.session
+        let profile = resolved.profile
 
         let genReq = BasaltEngineSession.GenerationRequest(
             rawPrompt: decoded.prompt,
-            maxTokens: decoded.max_tokens ?? 128,
-            temperature: decoded.temperature ?? 0.0,
+            maxTokens: decoded.max_tokens ?? profile?.defaultMaxTokens ?? 128,
+            temperature: decoded.temperature ?? profile?.defaultTemperature ?? 0.0,
             topP: decoded.top_p,
             topK: decoded.top_k,
             minP: decoded.min_p,
@@ -71,7 +79,10 @@ extension BasaltHTTPRouter {
     ) -> ServerResponse {
         let chunkEncoder = AemiJSONEncoder(TextCompletionResponse.self)
         return .serverSentEvents { writer in
+            let keepAlive = startSSEKeepAlive(writer: writer)
+            defer { keepAlive.cancel() }
             for try await event in session.streamGenerate(request) {
+                keepAlive.cancel()
                 if !event.piece.isEmpty {
                     let chunk = TextCompletionResponse(
                         id: completionID, object: "text_completion", created: created,
@@ -107,7 +118,7 @@ extension BasaltHTTPRouter {
         request: HTTPRequest,
         body: RequestBody,
         context: RequestContext,
-        session: BasaltEngineSession
+        registry: BasaltModelRegistry
     ) async -> ServerResponse {
         let decoded: AnthropicMessagesRequest
         do {
@@ -116,8 +127,14 @@ extension BasaltHTTPRouter {
         } catch {
             return .problem(status: .badRequest, detail: "Invalid /v1/messages payload.")
         }
-
-        let genReq = buildAnthropicRequest(decoded)
+        let resolved: (session: BasaltEngineSession, profile: BasaltModelRegistry.Profile?)
+        do {
+            resolved = try await registry.session(for: decoded.model)
+        } catch {
+            return .problem(status: .notFound, detail: String(describing: error))
+        }
+        let session = resolved.session
+        let genReq = buildAnthropicRequest(decoded, profile: resolved.profile)
         let msgID = context.id.map { "msg_\($0)" } ?? "msg_basalt"
         let modelID = decoded.model ?? session.modelName
 
@@ -136,15 +153,21 @@ extension BasaltHTTPRouter {
     }
 
     private static func buildAnthropicRequest(
-        _ decoded: AnthropicMessagesRequest
+        _ decoded: AnthropicMessagesRequest,
+        profile: BasaltModelRegistry.Profile? = nil
     ) -> BasaltEngineSession.GenerationRequest {
         var turns: [(String, String)] = []
+        if let prefix = profile?.systemPrefix {
+            turns.append(("system", prefix))
+        }
         if let system = decoded.system {
             let text = system.renderedText
             if !text.isEmpty { turns.append(("system", text)) }
         }
+        var images: [String] = []
         for msg in decoded.messages {
             turns.append((msg.role, msg.content.renderedText))
+            images.append(contentsOf: msg.content.imageSources)
         }
         let openAITools: [ToolDefinitionWire] = (decoded.tools ?? [])
             .map { tool in
@@ -156,11 +179,12 @@ extension BasaltHTTPRouter {
         return BasaltEngineSession.GenerationRequest(
             messages: turns,
             maxTokens: decoded.max_tokens,
-            temperature: decoded.temperature ?? 0.0,
+            temperature: decoded.temperature ?? profile?.defaultTemperature ?? 0.0,
             topP: decoded.top_p,
             topK: decoded.top_k,
             stopStrings: decoded.stop_sequences ?? [],
-            tools: openAITools)
+            tools: openAITools,
+            imageSources: images)
     }
 
     private static func buildAnthropicResponse(

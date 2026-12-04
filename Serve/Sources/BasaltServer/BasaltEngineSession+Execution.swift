@@ -52,7 +52,16 @@ extension BasaltEngineSession {
         var state = StreamState()
         var reportedCached = 0
 
-        if let draft = draftModel, request.speculate, constraint == nil,
+        if !request.imageSources.isEmpty {
+            try runMultimodalStream(ctx: ctx, cache: cache, state: &state)
+        } else if var drafter = dflashDrafter, request.speculate, constraint == nil,
+            isGreedyUnmodified(options),
+            model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding)
+        {
+            reportedCached = reusedPrefix
+            try await runDFlashSpeculation(
+                drafter: &drafter, ctx: ctx, cache: cache, state: &state)
+        } else if let draft = draftModel, request.speculate, constraint == nil,
             model.architecture.hybrid == nil, !options.penalties.isActive,
             !options.logitBias.isActive, !options.dry.isActive
         {
@@ -65,6 +74,68 @@ extension BasaltEngineSession {
         }
 
         finishStream(ctx: ctx, cachedCount: reportedCached, state: state)
+    }
+
+    private func runMultimodalStream(
+        ctx: StreamRunContext,
+        cache: any KeyValueCache,
+        state: inout StreamState
+    ) throws {
+        guard let encoder = visionEncoder else {
+            throw EngineError.unsupportedOperation(
+                backend: "vision",
+                operation:
+                    "multimodal image inputs require loading a vision projector (--mmproj <mmproj.gguf>)")
+        }
+        cache.reset()
+        var segments: [MultimodalPromptSegment] = []
+        segments.reserveCapacity(ctx.request.imageSources.count + 1)
+        for src in ctx.request.imageSources {
+            let img = try ImageLoader.load(fromSource: src, for: encoder.configuration)
+            let visionEmb = try encoder.encode(img)
+            segments.append(.embeddings(visionEmb))
+        }
+        segments.append(.tokens(ctx.prompt))
+
+        let tok = self.tokenizer
+        var localState = state
+        _ = try model.generateMultimodal(
+            segments: segments, options: ctx.options, cache: cache
+        ) { token in
+            if Task.isCancelled { return false }
+            return Self.consumeToken(
+                token, tokenizer: tok, ctx: ctx, cachedCount: 0, state: &localState)
+        }
+        state = localState
+        state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
+        if ctx.slotIndex < slots.count {
+            slots[ctx.slotIndex].tokens.removeAll(keepingCapacity: true)
+        }
+    }
+
+    private func runDFlashSpeculation(
+        drafter: inout DFlashBlockHeadDrafter,
+        ctx: StreamRunContext,
+        cache: any KeyValueCache,
+        state: inout StreamState
+    ) async throws {
+        await ensureSpeculativePrefills(over: cache)
+        let decoder = DFlashSpeculativeDecoder(target: model)
+        let tok = self.tokenizer
+        var localState = state
+        _ = try decoder.generateGreedy(
+            prompt: ctx.prompt, maximumTokens: ctx.options.maximumTokens, cache: cache,
+            drafter: &drafter, cachedPrefixCount: ctx.reusedPrefix,
+            stopTokens: ctx.options.stopTokens
+        ) { token in
+            if Task.isCancelled { return false }
+            return Self.consumeToken(
+                token, tokenizer: tok, ctx: ctx, cachedCount: ctx.reusedPrefix, state: &localState)
+        }
+        state = localState
+        state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
+        recordResidentSequence(
+            slotIndex: ctx.slotIndex, prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
     }
 
     private func runCrossModelSpeculation(

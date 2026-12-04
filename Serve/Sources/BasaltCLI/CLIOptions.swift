@@ -8,6 +8,8 @@ struct CLIOptions {
     var ssdCacheDir: String?
     var draftModelPath: String?
     var dflashModelPath: String?
+    var mmprojPath: String?
+    var imagePaths: [String] = []
     var host = "127.0.0.1"
     var port: UInt16 = 8080
     var ctx = 4096
@@ -80,6 +82,8 @@ struct CLIOptions {
             case "--ssd-cache": ssdCacheDir = value
             case "--draft-model": draftModelPath = value
             case "--dflash-model": dflashModelPath = value
+            case "--mmproj": mmprojPath = value
+            case "--image": if let v = value { imagePaths.append(v) }
             case "--max-models": if let v = value.flatMap(Int.init) { maxLoadedModels = Swift.max(1, v) }
             case "--host": if let v = value { host = v }
             case "--port", "-p": if let v = value.flatMap(UInt16.init) { port = v }

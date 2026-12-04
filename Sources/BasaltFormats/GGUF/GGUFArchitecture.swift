@@ -4,6 +4,9 @@ import BasaltCore
 enum GGUFArchitecture {
     static func metadata(from metadata: ModelMetadata) throws(EngineError) -> ArchitectureMetadata {
         let family = try metadata.requireString(["general.architecture"])
+        if family == "clip" {
+            return try clipProjectorMetadata(from: metadata)
+        }
         func key(_ suffix: String) -> String { "\(family).\(suffix)" }
 
         // Qwen3.5 stores its multi-token-prediction block after the trunk, in the same numbering. It is a draft
@@ -191,5 +194,38 @@ enum GGUFArchitecture {
                         + "produce fluent text, and only one of them is the checkpoint — so this "
                         + "runtime declines to pick rather than shipping the wrong one quietly")
         }
+    }
+
+    /// Parses `general.architecture == "clip"` GGUF multimodal vision projector (`mmproj`) metadata.
+    private static func clipProjectorMetadata(
+        from metadata: ModelMetadata
+    ) throws(EngineError) -> ArchitectureMetadata {
+        let layers = try metadata.requireInt(["clip.vision.block_count"])
+        let embedding = try metadata.requireInt(["clip.vision.embedding_length"])
+        let heads = try metadata.requireInt(["clip.vision.attention.head_count"])
+        let ffn = metadata.int(["clip.vision.feed_forward_length"], default: embedding * 4)
+        let headDimension = heads > 0 ? embedding / heads : 0
+        let normEps = metadata.float(["clip.vision.attention.layer_norm_epsilon"], default: 1e-6)
+        let useGelu = metadata["clip.use_gelu"]?.boolValue ?? true
+        let useSilu = metadata["clip.use_silu"]?.boolValue ?? false
+        let act: ActivationFunction = useSilu ? .silu : (useGelu ? .gelu : .geluTanh)
+        let imageSize = metadata.int(["clip.vision.image_size"], default: 384)
+        let patchSize = metadata.int(["clip.vision.patch_size"], default: 14)
+        let grid = patchSize > 0 ? imageSize / patchSize : 1
+        return ArchitectureMetadata(
+            architecture: "clip",
+            layerCount: layers,
+            embeddingDimension: embedding,
+            feedForwardDimension: ffn,
+            headCount: heads,
+            keyValueHeadCount: heads,
+            headDimension: headDimension,
+            vocabularySize: 0,
+            contextLength: Swift.max(1, grid * grid + 1),
+            normEpsilon: normEps,
+            ropeTheta: 10000,
+            ropePairing: .halved,
+            activation: act,
+            tiesWordEmbeddings: false)
     }
 }

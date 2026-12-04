@@ -69,15 +69,44 @@ print(tokenizer.decode(outputIDs))
   availability at runtime and report unavailability explicitly; energy counters report unavailable when hardware
   counters or calibration are missing rather than returning `0`.
 
+## Unified CLI & HTTP/MCP Server (`Serve/`)
+
+Build and run the `basalt` binary from `Serve/` (`swift run --package-path Serve -c release basalt ...`):
+
+```bash
+# Pull a GGUF checkpoint from Hugging Face Hub
+basalt pull bartowski/SmolLM2-135M-Instruct-GGUF:Q8_0
+
+# Stream a prompt (or schema-constrained JSON / multimodal vision prompt)
+basalt --model model.gguf --prompt "Explain Metal threadgroup memory."
+basalt --model model.gguf --mmproj mmproj.gguf --image photo.png --prompt "Describe this image."
+
+# Start the OpenAI + Anthropic + Ollama + MCP HTTP/SSE server
+basalt --model model.gguf --serve --port 8080 --slots 4 --ssd-cache ~/.cache/basalt-kv
+basalt --model-dir /path/to/models --max-models 2 --kv-cache kivi4 --dflash-model dflash.gguf --serve
+```
+
+- **HTTP Endpoints**: OpenAI (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/models`),
+  Anthropic (`/v1/messages`), Ollama (`/api/tags`, `/api/show`, `/api/generate`, `/api/chat`, `/api/embed`),
+  `/tokenize`, `/detokenize`, `/health`, and Streamable HTTP `/mcp`.
+- **Multimodal Vision-Language**: Load a CLIP/SigLIP `mmproj` GGUF (`--mmproj`) to accept OpenAI `image_url`,
+  Anthropic base64 `image` blocks, Ollama `images`, and CLI `--image` inputs (decoded via Apple `ImageIO` /
+  `CoreGraphics` and encoded via `VisionEncoder` into `LanguageModel.prefillMultimodalSegments`).
+- **Prefix Caching & Speculation**: Multi-slot LRU GPU KV cache (`--slots N`), cold-SSD KV + RHT-INT8 hybrid
+  boundary snapshots (`--ssd-cache`), zero-bandwidth `SuffixDrafter` + canonical-BPE GaaD, cross-model
+  `--draft-model`, and DFlash 2 block-parallel `--dflash-model`.
+
 ## Support Matrix
 
 | Model family | Format | Host (`Reference` / `BNNS`) | Compiled `Metal` | Notes |
 | --- | --- | --- | --- | --- |
-| Llama 3 / TinyLlama / Mistral (dense) | GGUF, MLX | Supported | Supported | RoPE, GQA, YaRN, fp16/Q4_0/Q4_K/Q5_K/Q6_K/Q8_0/MLX4/8 |
-| Qwen 2.5 / Qwen 3 (dense) | GGUF, MLX | Supported | Supported | QK-norm, attention bias, structured JSON decoding |
-| Qwen 3.5 dense hybrid (0.8B, 2B, 4B, 9B) | GGUF | Supported | Supported | Gated DeltaNet + full attention (fp32 recurrent state) |
+| Llama 3 / TinyLlama / Mistral (dense) | GGUF, MLX | Supported | Supported | RoPE, GQA, YaRN, fp16/Q4_0/Q4_K/Q5_K/Q6_K/Q8_0/IQ4_NL/IQ4_XS/MLX4/8 |
+| Qwen 2.5 / Qwen 3 (dense) | GGUF, MLX | Supported | Supported | QK-norm, attention bias, structured JSON decoding (`anyOf`/`oneOf`/`$defs`) |
+| Qwen 3.5 dense hybrid (0.8B, 2B, 4B, 9B) | GGUF | Supported | Supported | Gated DeltaNet + full attention (fp32 recurrent state + RHT-INT8 SSD snapshots) |
+| Qwen 3.5 / 3.8 MoE (`qwen35moe`, `qwen3_5_moe_text`) | GGUF, MLX | Supported | Partial | Stacked 3D & per-expert sparse MoE + shared expert routed on host; Metal lowering in progress (`0027`) |
 | Gemma 2 / Gemma 3 (uniform) | GGUF, MLX | Supported | Supported | Softcap, GeGLU, pre/post norm |
-| Qwen 3.5 / 3.8 MoE, Gemma 4 mixed/PLE/SWA | — | In progress (`0027`) | Refused by name | Mixed-layer KV cache + Qwen3.5 MoE router implemented; full execution refuses cleanly until each slice is accepted |
+| Gemma 4 (E2B/E4B/12B/31B/26B-A4B) | GGUF, MLX | Supported | Supported (E2B verified) | Per-layer SWA/global geometry, PLE, KV-shared prefill pruning, tied K/V, routed MoE (`per_expert_scale`) |
+| CLIP / SigLIP Vision Projectors (`mmproj`) | GGUF (`clip`) | Supported | Supported | ViT encoder + MLP/linear/spatial-merge projector + multimodal embedding splice (`VisionEncoder`) |
 
 ## Products
 

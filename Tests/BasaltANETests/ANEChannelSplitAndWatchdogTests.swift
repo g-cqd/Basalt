@@ -97,5 +97,27 @@ struct ANEChannelSplitAndWatchdogTests {
             maxDiff < 0.15,
             "ChannelSplitANEFFN (GPU \(split.geometry.gpuChannels) + ANE \(split.geometry.aneChannels)) diverged from full FFN: maxDiff=\(maxDiff)"
         )
+
+        // 3. Verify `ChannelSplitMultiLayerPrefillOffload` plugs directly into `LanguageModel.prefillOffloads`
+        let offload = try await ChannelSplitMultiLayerPrefillOffload.compile(
+            weights: weights, layerRange: 0 ..< 2, tokens: tokens, aneShare: 0.625,
+            ane: ane, gpuBackend: peerBackend, device: dev)
+        let dispatcher = BackendDispatcher(backends: [peerBackend])
+        var heteroModel = try LanguageModel(weights: weights, dispatcher: dispatcher)
+        heteroModel.prefillOffloads[tokens] = offload
+        let refModel = try LanguageModel(weights: weights, dispatcher: dispatcher)
+
+        let shape = try KeyValueCacheShape(
+            architecture: weights.architecture, capacity: 64, storage: .none(.float32),
+            eviction: .refuse, budgetBytes: 64 << 20)
+        let cHetero = try InMemoryKeyValueCache(shape: shape)
+        let cRef = try InMemoryKeyValueCache(shape: shape)
+        let prompt = Array(1 ... tokens)
+        let positions = Array(0 ..< tokens)
+        let heteroLogits = try heteroModel.logitsOfLastPosition(
+            tokens: prompt, positions: positions, cache: cHetero)
+        let refLogits = try refModel.logitsOfLastPosition(
+            tokens: prompt, positions: positions, cache: cRef)
+        #expect(SamplingPolicy.argmax(heteroLogits) == SamplingPolicy.argmax(refLogits))
     }
 }

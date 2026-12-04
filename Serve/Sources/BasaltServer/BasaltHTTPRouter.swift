@@ -69,14 +69,17 @@ public enum BasaltHTTPRouter {
                 }
                 Route.post("/completions") { request, body, context in
                     await handleTextCompletions(
-                        request: request, body: body, context: context, session: session)
+                        request: request, body: body, context: context,
+                        registry: effectiveRegistry)
                 }
                 Route.post("/messages") { request, body, context in
                     await handleAnthropicMessages(
-                        request: request, body: body, context: context, session: session)
+                        request: request, body: body, context: context,
+                        registry: effectiveRegistry)
                 }
                 Route.post("/embeddings") { request, body, _ in
-                    await handleEmbeddings(request: request, body: body, session: session)
+                    await handleEmbeddings(
+                        request: request, body: body, registry: effectiveRegistry)
                 }
             }
             RouteGroup("/api") {
@@ -237,6 +240,7 @@ extension BasaltHTTPRouter {
         if let prefix = profile?.systemPrefix {
             messages.insert(("system", prefix), at: 0)
         }
+        let imageSources = decoded.messages.flatMap(\.allImageSources)
         return BasaltEngineSession.GenerationRequest(
             messages: messages,
             maxTokens: decoded.max_completion_tokens ?? decoded.max_tokens
@@ -257,7 +261,8 @@ extension BasaltHTTPRouter {
             stopStrings: decoded.stop?.strings ?? [],
             logitBias: parseLogitBias(decoded.logit_bias),
             jsonSchema: resolveJSONSchema(from: decoded.response_format),
-            tools: decoded.tools ?? [])
+            tools: decoded.tools ?? [],
+            imageSources: imageSources)
     }
 
     private static func makeChatSSE(
@@ -336,7 +341,7 @@ extension BasaltHTTPRouter {
     private static func handleEmbeddings(
         request: HTTPRequest,
         body: RequestBody,
-        session: BasaltEngineSession
+        registry: BasaltModelRegistry
     ) async -> ServerResponse {
         let decoded: EmbeddingRequest
         do {
@@ -345,6 +350,13 @@ extension BasaltHTTPRouter {
         } catch {
             return .problem(status: .badRequest, detail: "Invalid embeddings payload.")
         }
+        let resolved: (session: BasaltEngineSession, profile: BasaltModelRegistry.Profile?)
+        do {
+            resolved = try await registry.session(for: decoded.model)
+        } catch {
+            return .problem(status: .notFound, detail: String(describing: error))
+        }
+        let session = resolved.session
         do {
             let (vec, promptTokens) = try await session.embed(decoded.input)
             return encodeJSON(

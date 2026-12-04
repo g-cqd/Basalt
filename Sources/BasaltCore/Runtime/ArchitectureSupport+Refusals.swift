@@ -1,7 +1,7 @@
 /// Refusals for `ArchitectureSupport`: scalar refusals read a header key; tensor refusals read tensor presence, since some checkpoints announce a feature only by shipping its tensor.
 extension ArchitectureSupport {
     static let supportedMoEFamilies: Set<String> = [
-        "qwen3moe", "qwen3_moe", "qwen35moe", "qwen3_5_moe_text"
+        "qwen3moe", "qwen3_moe", "qwen35moe", "qwen3_5_moe_text", "gemma4", "gemma4_text", "gemma4_moe"
     ]
 
     static func refuseScalarFeatures(
@@ -104,6 +104,7 @@ extension ArchitectureSupport {
                 .contains {
                     weightsCarry("blk.\($0).ffn_gate_inp.weight")
                         || weightsCarry("model.layers.\($0).mlp.gate.weight")
+                        || weightsCarry("model.layers.\($0).router.proj.weight")
                 }
         if !validQwenMoE {
             throw EngineError.unsupportedArchitecture(

@@ -24,15 +24,19 @@ public enum QwenMoEFeedForward {
         public let experts: [ExpertWeights]
         /// Optional always-on shared expert + scalar sigmoid gate (`[hidden, 1]` or `[hidden]`).
         public let sharedExpert: SharedExpertWeights?
+        /// Optional per-expert output scale vector (`[expertCount]`, e.g. Gemma 4 `per_expert_scale`).
+        public let perExpertScale: [Float]?
 
         public init(
             router: TensorView,
             experts: [ExpertWeights],
-            sharedExpert: SharedExpertWeights? = nil
+            sharedExpert: SharedExpertWeights? = nil,
+            perExpertScale: [Float]? = nil
         ) {
             self.router = router
             self.experts = experts
             self.sharedExpert = sharedExpert
+            self.perExpertScale = perExpertScale
         }
     }
 
@@ -50,10 +54,10 @@ public enum QwenMoEFeedForward {
 
     public struct SharedExpertWeights: Sendable {
         public let expert: ExpertWeights
-        /// `[hidden, 1]` or `[hidden]` linear gate whose scalar output passes through `sigmoid`.
-        public let gate: TensorView
+        /// Optional scalar sigmoid gate (`nil` for ungated parallel dense FFN, e.g. Gemma 4 26B-A4B).
+        public let gate: TensorView?
 
-        public init(expert: ExpertWeights, gate: TensorView) {
+        public init(expert: ExpertWeights, gate: TensorView? = nil) {
             self.expert = expert
             self.gate = gate
         }
@@ -82,13 +86,11 @@ public enum QwenMoEFeedForward {
         }
 
         // 1. Router logits: [expertCount, tokens]
-        let routerRequest = try MatrixMultiplyRequest(input: input, weights: weights.router)
-        var routerLogits = MutableTensor(dataType: .float32, shape: routerRequest.outputShape)
-        try dispatcher.backend(for: routerRequest.descriptor).matrixMultiply(routerRequest, into: &routerLogits)
+        let routerLogits = try project(input, weights: weights.router, dispatcher: dispatcher)
         let logitValues = try routerLogits.toFloat32Array()
         guard logitValues.count == tokens * expertCount else {
             throw EngineError.shapeMismatch(
-                expected: [expertCount, tokens], actual: routerRequest.outputShape.dimensions)
+                expected: [expertCount, tokens], actual: routerLogits.shape.dimensions)
         }
 
         // 2. Output accumulator initialized to zero
@@ -111,13 +113,16 @@ public enum QwenMoEFeedForward {
                     activation: activation,
                     dispatcher: dispatcher
                 )
+                let effectiveWeight =
+                    weight
+                    * (weights.perExpertScale.flatMap { expertIndex < $0.count ? $0[expertIndex] : nil } ?? 1.0)
                 let values = try expertOut.toFloat32Array()
                 for d in 0 ..< hidden {
-                    tokenAccum[d] += weight * values[d]
+                    tokenAccum[d] += effectiveWeight * values[d]
                 }
             }
 
-            // 4. Optional always-on shared expert with per-token sigmoid scalar gate
+            // 4. Optional always-on shared expert (gated by sigmoid scalar or ungated)
             if let shared = weights.sharedExpert {
                 let sharedOut = try evaluateExpert(
                     tokenView,
@@ -125,7 +130,8 @@ public enum QwenMoEFeedForward {
                     activation: activation,
                     dispatcher: dispatcher
                 )
-                let gateScalar = try computeSharedGate(tokenView, gate: shared.gate, dispatcher: dispatcher)
+                let gateScalar: Float = try computeOptionalSharedGate(
+                    tokenView, gate: shared.gate, dispatcher: dispatcher)
                 let sharedValues = try sharedOut.toFloat32Array()
                 for d in 0 ..< hidden {
                     tokenAccum[d] += gateScalar * sharedValues[d]
@@ -148,27 +154,30 @@ public enum QwenMoEFeedForward {
         activation: ActivationFunction,
         dispatcher: BackendDispatcher
     ) throws(EngineError) -> MutableTensor {
-        let gateRequest = try MatrixMultiplyRequest(input: tokenInput, weights: expert.gate)
-        var gateOut = MutableTensor(dataType: .float32, shape: gateRequest.outputShape)
-        try dispatcher.backend(for: gateRequest.descriptor).matrixMultiply(gateRequest, into: &gateOut)
-
-        let upRequest = try MatrixMultiplyRequest(input: tokenInput, weights: expert.up)
-        var upOut = MutableTensor(dataType: .float32, shape: upRequest.outputShape)
-        try dispatcher.backend(for: upRequest.descriptor).matrixMultiply(upRequest, into: &upOut)
+        let gateOut = try project(tokenInput, weights: expert.gate, dispatcher: dispatcher)
+        let upOut = try project(tokenInput, weights: expert.up, dispatcher: dispatcher)
 
         let actRequest = try ActivationRequest(
             input: try upOut.view(named: "moe.up"),
             gate: try gateOut.view(named: "moe.gate"),
             kind: activation
         )
-        var activated = MutableTensor(dataType: .float32, shape: gateRequest.outputShape)
+        var activated = MutableTensor(dataType: .float32, shape: gateOut.shape)
         try dispatcher.backend(for: actRequest.descriptor).activation(actRequest, into: &activated)
 
-        let downRequest = try MatrixMultiplyRequest(
-            input: try activated.view(named: "moe.act"), weights: expert.down)
-        var downOut = MutableTensor(dataType: .float32, shape: downRequest.outputShape)
-        try dispatcher.backend(for: downRequest.descriptor).matrixMultiply(downRequest, into: &downOut)
-        return downOut
+        return try project(try activated.view(named: "moe.act"), weights: expert.down, dispatcher: dispatcher)
+    }
+
+    private static func project(
+        _ input: TensorView,
+        weights: TensorView,
+        dispatcher: BackendDispatcher
+    ) throws(EngineError) -> MutableTensor {
+        let req = try MatrixMultiplyRequest(input: input, weights: weights)
+        let backend = try dispatcher.backend(for: req.descriptor)
+        var out = MutableTensor(dataType: .float32, shape: req.outputShape)
+        try backend.matrixMultiply(req, into: &out)
+        return out
     }
 
     /// `sigmoid(dot(gate, x))` in fp32 (`1 / (1 + exp(-z))`).
@@ -188,14 +197,20 @@ public enum QwenMoEFeedForward {
         } else {
             gateView = gate
         }
-        let gateRequest = try MatrixMultiplyRequest(input: tokenInput, weights: gateView)
-        var out = MutableTensor(dataType: .float32, shape: gateRequest.outputShape)
-        try dispatcher.backend(for: gateRequest.descriptor).matrixMultiply(gateRequest, into: &out)
-        let values = try out.toFloat32Array()
+        let values = try project(tokenInput, weights: gateView, dispatcher: dispatcher).toFloat32Array()
         guard values.count == 1 else {
             throw EngineError.shapeMismatch(expected: [1], actual: [values.count])
         }
         let z = values[0]
         return 1 / (1 + exp(-z))
+    }
+
+    private static func computeOptionalSharedGate(
+        _ tokenInput: TensorView,
+        gate: TensorView?,
+        dispatcher: BackendDispatcher
+    ) throws(EngineError) -> Float {
+        guard let gate else { return 1.0 }
+        return try computeSharedGate(tokenInput, gate: gate, dispatcher: dispatcher)
     }
 }

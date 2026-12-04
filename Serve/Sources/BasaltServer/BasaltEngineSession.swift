@@ -34,6 +34,8 @@ public actor BasaltEngineSession {
     public nonisolated let backendSummary: String
     public nonisolated let kvCachePrecision: KVCachePrecision
     public nonisolated let draftModelName: String?
+    public nonisolated let dflashModelName: String?
+    public nonisolated let visionModelName: String?
     public nonisolated let slotCount: Int
 
     struct PrefixCacheSlot {
@@ -44,6 +46,8 @@ public actor BasaltEngineSession {
 
     var model: LanguageModel
     var draftModel: LanguageModel?
+    var dflashDrafter: DFlashBlockHeadDrafter?
+    var visionEncoder: VisionEncoder?
     let embeddingModel: EmbeddingModel
     let metal: MetalBackend?
     let contextCapacity: Int
@@ -66,6 +70,8 @@ public actor BasaltEngineSession {
         modelPath: String,
         modelName: String? = nil,
         draftModelPath: String? = nil,
+        dflashModelPath: String? = nil,
+        mmprojPath: String? = nil,
         contextCapacity: Int = 4096,
         cacheBudgetBytes: Int = 2 * 1024 * 1024 * 1024,
         kvCachePrecision: KVCachePrecision = .float16,
@@ -76,6 +82,8 @@ public actor BasaltEngineSession {
             modelURL: URL(fileURLWithPath: modelPath),
             modelName: modelName,
             draftModelURL: draftModelPath.map { URL(fileURLWithPath: $0) },
+            dflashModelURL: dflashModelPath.map { URL(fileURLWithPath: $0) },
+            mmprojURL: mmprojPath.map { URL(fileURLWithPath: $0) },
             contextCapacity: contextCapacity,
             cacheBudgetBytes: cacheBudgetBytes,
             kvCachePrecision: kvCachePrecision,
@@ -87,6 +95,8 @@ public actor BasaltEngineSession {
         modelURL: URL,
         modelName: String? = nil,
         draftModelURL: URL? = nil,
+        dflashModelURL: URL? = nil,
+        mmprojURL: URL? = nil,
         contextCapacity: Int = 4096,
         cacheBudgetBytes: Int = 2 * 1024 * 1024 * 1024,
         kvCachePrecision: KVCachePrecision = .float16,
@@ -159,6 +169,29 @@ public actor BasaltEngineSession {
             self.draftModel = nil
             self.draftModelName = nil
         }
+
+        if let dflashModelURL {
+            let dflashWeights = try loader.load(at: dflashModelURL)
+            self.dflashDrafter = try DFlashBlockHeadDrafter(target: lm, dflashWeights: dflashWeights)
+            self.dflashModelName = dflashModelURL.deletingPathExtension().lastPathComponent
+        } else {
+            self.dflashDrafter = nil
+            self.dflashModelName = nil
+        }
+
+        if let mmprojURL {
+            let visionWeights = try loader.load(at: mmprojURL)
+            self.visionEncoder = try VisionEncoder(weights: visionWeights, dispatcher: dispatcher)
+            self.visionModelName = mmprojURL.deletingPathExtension().lastPathComponent
+        } else {
+            self.visionEncoder = nil
+            self.visionModelName = nil
+        }
+    }
+
+    /// Attaches a pre-built `VisionEncoder` (for custom / synthetic multimodal testing or embedding).
+    public func attachVisionEncoder(_ encoder: VisionEncoder) {
+        self.visionEncoder = encoder
     }
 
     public struct GenerationRequest: Sendable {
@@ -182,6 +215,7 @@ public actor BasaltEngineSession {
         public let logitBias: [Int: Float]
         public let jsonSchema: String?
         public let tools: [ToolDefinitionWire]
+        public let imageSources: [String]
         public let speculate: Bool
 
         public init(
@@ -205,6 +239,7 @@ public actor BasaltEngineSession {
             logitBias: [Int: Float] = [:],
             jsonSchema: String? = nil,
             tools: [ToolDefinitionWire] = [],
+            imageSources: [String] = [],
             speculate: Bool = true
         ) {
             self.messages = messages
@@ -227,6 +262,7 @@ public actor BasaltEngineSession {
             self.logitBias = logitBias
             self.jsonSchema = jsonSchema
             self.tools = tools
+            self.imageSources = imageSources
             self.speculate = speculate
         }
     }
@@ -314,6 +350,45 @@ public actor BasaltEngineSession {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+}
+
+extension BasaltEngineSession {
+    /// Runs a batch of concurrent generation requests through `BatchedDecodeScheduler`, allocating
+    /// isolated `KeyValueCache` instances and stepping them round-robin so no single long request
+    /// starves concurrent callers.
+    public func generateBatch(
+        _ requests: [GenerationRequest],
+        maxBatchSize: Int = 8
+    ) throws -> [GenerationResult] {
+        guard !requests.isEmpty else { return [] }
+        let t0 = ContinuousClock.now
+        var specs: [BatchedDecodeScheduler.SequenceSpec] = []
+        var caches: [any KeyValueCache] = []
+        specs.reserveCapacity(requests.count)
+        caches.reserveCapacity(requests.count)
+        for (idx, req) in requests.enumerated() {
+            let prompt = buildPromptTokens(for: req)
+            let opts = buildGenerationOptions(for: req)
+            specs.append(
+                BatchedDecodeScheduler.SequenceSpec(
+                    id: "req-\(idx)", prompt: prompt, maxTokens: opts.maximumTokens,
+                    policy: opts.policy, seed: opts.seed, stopTokens: opts.stopTokens))
+            caches.append(try makeCache())
+        }
+        let scheduler = BatchedDecodeScheduler(model: model, maxBatchSize: maxBatchSize)
+        let outputs = try scheduler.runInterleaved(sequences: specs, caches: caches)
+        let elapsed = ContinuousClock.now - t0
+        let sec = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+        return zip(specs, outputs)
+            .map { spec, out in
+                let text = tokenizer.decode(out.tokens, skipSpecial: true)
+                let reason = out.finishedByStop ? "stop" : "length"
+                return GenerationResult(
+                    text: text, toolCalls: [], promptTokens: spec.prompt.count,
+                    cachedPromptTokens: 0, completionTokens: out.tokens.count,
+                    finishReason: reason, durationSeconds: sec)
+            }
     }
 
     /// Generates an L2-normalised embedding vector for `input`.

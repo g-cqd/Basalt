@@ -109,9 +109,11 @@ struct BasaltCLI {
             handlerExecution: .concurrent,
             clock: ContinuousClock())
         let draftDesc = session.draftModelName.map { ", draft=\($0)" } ?? ""
+        let dflashDesc = session.dflashModelName.map { ", dflash=\($0)" } ?? ""
+        let visionDesc = session.visionModelName.map { ", mmproj=\($0)" } ?? ""
         let ssdDesc = opts.ssdCacheDir.map { ", ssd=\($0)" } ?? ""
         writeStderr(
-            "basalt listening on http://\(opts.host):\(opts.port) (model=\(session.modelName), kv=\(opts.kvCache.rawValue), slots=\(opts.slots)\(draftDesc)\(ssdDesc), backends=\(session.backendSummary))\n"
+            "basalt listening on http://\(opts.host):\(opts.port) (model=\(session.modelName), kv=\(opts.kvCache.rawValue), slots=\(opts.slots)\(draftDesc)\(dflashDesc)\(visionDesc)\(ssdDesc), backends=\(session.backendSummary))\n"
         )
         try await server.run()
     }
@@ -127,6 +129,8 @@ struct BasaltCLI {
             let vocabulary_size: Int
             let kv_cache: String
             let draft_model: String?
+            let dflash_model: String?
+            let vision_model: String?
             let backends: String
         }
         let payload = Info(
@@ -137,6 +141,8 @@ struct BasaltCLI {
             vocabulary_size: arch.vocabularySize,
             kv_cache: opts.kvCache.rawValue,
             draft_model: session.draftModelName,
+            dflash_model: session.dflashModelName,
+            vision_model: session.visionModelName,
             backends: session.backendSummary)
         let bytes = try AemiJSON.JSONEncoder().encodeToBytes(payload)
         writeStdout(String(decoding: bytes, as: UTF8.self) + "\n")
@@ -153,6 +159,9 @@ struct BasaltCLI {
         let needsSessionRoute =
             opts.schemaPath != nil
             || opts.draftModelPath != nil
+            || opts.dflashModelPath != nil
+            || opts.mmprojPath != nil
+            || !opts.imagePaths.isEmpty
             || opts.kvCache != .float16
             || opts.topP != nil
             || opts.topK != nil
@@ -180,6 +189,7 @@ struct BasaltCLI {
                 seed: opts.seed,
                 stopStrings: opts.stopStrings,
                 jsonSchema: schema,
+                imageSources: opts.imagePaths,
                 speculate: opts.speculate)
             for try await event in session.streamGenerate(req) where !event.piece.isEmpty {
                 writeStdout(event.piece)
@@ -214,6 +224,8 @@ struct BasaltCLI {
         try await BasaltEngineSession(
             modelPath: opts.modelPath,
             draftModelPath: opts.draftModelPath,
+            dflashModelPath: opts.dflashModelPath,
+            mmprojPath: opts.mmprojPath,
             contextCapacity: opts.ctx,
             kvCachePrecision: opts.kvCache,
             slotCount: opts.slots,
@@ -240,6 +252,8 @@ struct BasaltCLI {
                   --ssd-cache <dir>      Cold-SSD KV + RHT-INT8 hybrid boundary prefix cache directory
                   --draft-model <path>   Optional smaller draft GGUF for cross-model speculative decoding
                   --dflash-model <path>  Optional DFlash 2 block-parallel speculative draft model
+                  --mmproj <path.gguf>   Optional CLIP/SigLIP multimodal vision projector GGUF
+                  --image <path|uri>     Attach an image to --prompt (repeatable, requires --mmproj)
                   --kv-cache <mode>      KV cache precision: f16 (default), f32, kivi4, kivi2
                   --ctx <int>            KV cache context capacity (default: 4096)
                   --slots <int>          LRU KV prefix-cache slot count (default: 4)

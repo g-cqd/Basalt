@@ -1,6 +1,7 @@
 public import BasaltCore
 import Foundation
 public import Metal
+import Synchronization
 
 /// Channel-split GPU + Apple Neural Engine FFN prefill executor (inspired by `incoai/splash`'s
 /// `runtime/ops/AneFfn.hpp` & `oMLX`'s `ane_hybrid.mm`).
@@ -209,6 +210,58 @@ public final class ChannelSplitANEFFN: Sendable {
         return try RHTStateCodec.makeFloatTensor(summed, shape: [width, tokens])
     }
 
+    /// Synchronous concurrent execution (GPU slice + ANE slice in parallel on a detached thread,
+    /// guarded by `ANEWatchdogHandoff`) so `ChannelSplitMultiLayerPrefillOffload` conforms directly to
+    /// `PrefillFeedForwardOffload` and plugs straight into `LanguageModel.prefillOffloads[tokens]`!
+    ///
+    /// If `handoff` is retired or the ANE slice fails, fails open cleanly by returning `nil` so the
+    /// caller falls back to pure Metal/GPU FFN without stalling or failing the request.
+    public func executeSynchronous(
+        afterAttention: TensorView,
+        gpuBackend: any ComputeBackend
+    ) throws(EngineError) -> MutableTensor? {
+        guard let ticket = handoff.allocateJob() else { return nil }
+        let width = geometry.width
+        let tokens = geometry.tokens
+        let residualFloats = try afterAttention.materialisedFloat32()
+        guard residualFloats.count == width * tokens else {
+            handoff.complete(ticket, success: false)
+            throw EngineError.shapeMismatch(
+                expected: [width * tokens], actual: [residualFloats.count])
+        }
+
+        let box = ANEResultBox()
+        let group = DispatchGroup()
+        group.enter()
+        let compiled = aneCompiled
+        let activeHandoff = handoff
+        DispatchQueue.global(qos: .userInitiated)
+            .async {
+                do throws(EngineError) {
+                    let out = try Self.runANESlice(
+                        compiled: compiled, floats: residualFloats, width: width, tokens: tokens)
+                    activeHandoff.complete(ticket, success: true)
+                    box.set(.success(out))
+                } catch {
+                    activeHandoff.complete(ticket, success: false)
+                    box.set(.failure(error))
+                }
+                group.leave()
+            }
+
+        let gpuPartial = try runGPUSlice(
+            afterAttention: afterAttention, backend: gpuBackend, width: width, tokens: tokens)
+        let waitResult = group.wait(timeout: .now() + handoff.deadlineSeconds)
+        guard waitResult == .success, case .success(let anePartial)? = box.get() else {
+            handoff.retire()
+            return nil
+        }
+
+        let summed = zip(residualFloats.indices, residualFloats)
+            .map { i, r in r + gpuPartial[i] + anePartial[i] }
+        return try RHTStateCodec.makeFloatTensor(summed, shape: [width, tokens])
+    }
+
     // MARK: - Helpers
 
     private static func runANESlice(
@@ -266,5 +319,59 @@ extension ChannelSplitANEFFN {
             for i in floats.indices { dst[i] = Float16(floats[i]) }
         }
         return try tensor.view(named: name)
+    }
+}
+
+private final class ANEResultBox: Sendable {
+    private let state = Mutex<Result<[Float], EngineError>?>(nil)
+    func set(_ value: Result<[Float], EngineError>) { state.withLock { $0 = value } }
+    func get() -> Result<[Float], EngineError>? { state.withLock { $0 } }
+}
+
+/// Multi-layer channel-split GPU + ANE feed-forward offload conforming to `PrefillFeedForwardOffload`.
+///
+/// Plugs directly into `LanguageModel.prefillOffloads[tokens]` so long-prompt prefill executes each
+/// offloaded layer's FFN simultaneously across the Metal GPU (`0..<F_gpu`) and Apple Neural Engine
+/// (`F_gpu..<F`), guarded by `ANEWatchdogHandoff` (which fails open to pure GPU if ANE stalls).
+public final class ChannelSplitMultiLayerPrefillOffload: PrefillFeedForwardOffload, Sendable {
+    public let tokenCount: Int
+    public let offloadedLayers: Set<Int>
+    private let stages: [Int: ChannelSplitANEFFN]
+    private let gpuBackend: any ComputeBackend
+
+    private init(
+        tokenCount: Int,
+        stages: [Int: ChannelSplitANEFFN],
+        gpuBackend: any ComputeBackend
+    ) {
+        self.tokenCount = tokenCount
+        self.stages = stages
+        self.offloadedLayers = Set(stages.keys)
+        self.gpuBackend = gpuBackend
+    }
+
+    public static func compile(
+        weights: ModelWeights,
+        layerRange: Range<Int>,
+        tokens: Int,
+        aneShare: Double = 0.625,
+        ane: ANEGraphBackend,
+        gpuBackend: any ComputeBackend,
+        device: any MTLDevice,
+        deadlineSeconds: Double = 2.0
+    ) async throws(EngineError) -> ChannelSplitMultiLayerPrefillOffload {
+        let stages = try await ANEFeedForwardStage.compileLayerMap(layerRange) { (idx) async throws(EngineError) in
+            try await ChannelSplitANEFFN.compile(
+                layer: idx, weights: weights, tokens: tokens, aneShare: aneShare,
+                ane: ane, device: device, deadlineSeconds: deadlineSeconds)
+        }
+        return ChannelSplitMultiLayerPrefillOffload(
+            tokenCount: tokens, stages: stages, gpuBackend: gpuBackend)
+    }
+
+    public func executeFeedForward(
+        layer: Int, afterAttention: TensorView
+    ) throws(EngineError) -> MutableTensor? {
+        try stages[layer]?.executeSynchronous(afterAttention: afterAttention, gpuBackend: gpuBackend)
     }
 }

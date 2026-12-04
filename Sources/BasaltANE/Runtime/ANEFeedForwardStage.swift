@@ -240,6 +240,17 @@ public final class ANEFeedForwardStage: Sendable {
                 return try fp16Constant(view)
         }
     }
+    static func compileLayerMap<Stage>(
+        _ layerRange: Range<Int>,
+        build: (Int) async throws(EngineError) -> Stage
+    ) async throws(EngineError) -> [Int: Stage] {
+        var stages: [Int: Stage] = [:]
+        stages.reserveCapacity(layerRange.count)
+        for idx in layerRange {
+            stages[idx] = try await build(idx)
+        }
+        return stages
+    }
 }
 
 /// Multi-layer ANE feed-forward offload conforming to `PrefillFeedForwardOffload`.
@@ -271,10 +282,8 @@ public final class ANEMultiLayerPrefillOffload: PrefillFeedForwardOffload, Senda
                 backend: ANEGraphBackend.backendIdentifier.rawValue,
                 operation: "HeterogeneousLayerBridge unavailable on this device")
         }
-        var stages: [Int: ANEFeedForwardStage] = [:]
-        stages.reserveCapacity(layerRange.count)
-        for idx in layerRange {
-            stages[idx] = try await ANEFeedForwardStage.compile(
+        let stages = try await ANEFeedForwardStage.compileLayerMap(layerRange) { (idx) async throws(EngineError) in
+            try await ANEFeedForwardStage.compile(
                 layer: idx, weights: weights, tokens: tokens, ane: ane, bridge: bridge)
         }
         return ANEMultiLayerPrefillOffload(tokenCount: tokens, stages: stages)
@@ -283,7 +292,6 @@ public final class ANEMultiLayerPrefillOffload: PrefillFeedForwardOffload, Senda
     public func executeFeedForward(
         layer: Int, afterAttention: TensorView
     ) throws(EngineError) -> MutableTensor? {
-        guard let stage = stages[layer] else { return nil }
-        return try stage.execute(afterAttention: afterAttention)
+        try stages[layer]?.execute(afterAttention: afterAttention)
     }
 }

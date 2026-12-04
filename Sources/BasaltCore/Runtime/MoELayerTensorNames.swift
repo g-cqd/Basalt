@@ -13,66 +13,98 @@ public struct MoELayerTensorNames: Sendable, Hashable {
         public let gate: String
         public let up: String
         public let down: String
-        public let scalarGate: String
+        public let scalarGate: String?
     }
 
     public let router: String
     public let experts: ExpertsStorage
     public let shared: SharedNames?
+    /// Optional per-expert output scale vector (e.g. Gemma 4 26B-A4B `ffn_exp_probs_b` / `per_expert_scale`).
+    public let perExpertScale: String?
 
     private static func resolveShared(
-        gate: String, up: String, down: String, scalarGate: String, in weights: ModelWeights
+        triplets: [(String, String, String)],
+        scalarGate: String,
+        in weights: ModelWeights
     ) -> SharedNames? {
-        guard weights.contains(gate), weights.contains(up), weights.contains(down),
-            weights.contains(scalarGate)
-        else { return nil }
-        return SharedNames(gate: gate, up: up, down: down, scalarGate: scalarGate)
+        for (g, u, d) in triplets where weights.contains(g) && weights.contains(u) && weights.contains(d) {
+            return SharedNames(
+                gate: g, up: u, down: d,
+                scalarGate: weights.contains(scalarGate) ? scalarGate : nil)
+        }
+        return nil
+    }
+
+    private static func triplet(_ prefix: String, _ suffix: String) -> (String, String, String) {
+        ("\(prefix)gate\(suffix)", "\(prefix)up\(suffix)", "\(prefix)down\(suffix)")
+    }
+
+    private struct NamingSpec {
+        let routers: [String]
+        let stacked: (gate: String, up: String, down: String)
+        let sharedTriplets: [(String, String, String)]
+        let scalarGate: String
+        let scaleName: String
+        let perExpertPrefixes: [String]
+
+        init(
+            base: String,
+            routers: [String],
+            stacked: (String, String),
+            shared: [(String, String)],
+            scalarGate: String,
+            scaleName: String,
+            perExpert: [String] = []
+        ) {
+            self.routers = routers.map { "\(base).\($0)" }
+            self.stacked = MoELayerTensorNames.triplet("\(base).\(stacked.0)", stacked.1)
+            self.sharedTriplets = shared.map { MoELayerTensorNames.triplet("\(base).\($0.0)", $0.1) }
+            self.scalarGate = "\(base).\(scalarGate)"
+            self.scaleName = "\(base).\(scaleName)"
+            self.perExpertPrefixes = perExpert.map { "\(base).\($0)" }
+        }
     }
 
     public static func resolve(layer index: Int, in weights: ModelWeights) -> MoELayerTensorNames? {
-        let ggufRouter = "blk.\(index).ffn_gate_inp.weight"
-        if weights.contains(ggufRouter) {
-            let g = "blk.\(index).ffn_gate_exps.weight"
-            let u = "blk.\(index).ffn_up_exps.weight"
-            let d = "blk.\(index).ffn_down_exps.weight"
-            guard weights.contains(g), weights.contains(u), weights.contains(d) else { return nil }
-            let shared = resolveShared(
-                gate: "blk.\(index).ffn_gate_shexp.weight",
-                up: "blk.\(index).ffn_up_shexp.weight",
-                down: "blk.\(index).ffn_down_shexp.weight",
-                scalarGate: "blk.\(index).ffn_gate_inp_shexp.weight",
-                in: weights)
-            return MoELayerTensorNames(
-                router: ggufRouter,
-                experts: .stacked(gate: g, up: u, down: d),
-                shared: shared)
+        let conventions: [NamingSpec] = [
+            NamingSpec(
+                base: "blk.\(index)",
+                routers: ["ffn_gate_inp.weight"],
+                stacked: ("ffn_", "_exps.weight"),
+                shared: [("ffn_", "_shexp.weight"), ("ffn_", ".weight")],
+                scalarGate: "ffn_gate_inp_shexp.weight",
+                scaleName: "ffn_exp_scale.weight"),
+            NamingSpec(
+                base: "model.layers.\(index)",
+                routers: ["mlp.gate.weight", "router.proj.weight"],
+                stacked: ("mlp.switch_mlp.", "_proj.weight"),
+                shared: [("mlp.shared_expert.", "_proj.weight"), ("mlp.", "_proj.weight")],
+                scalarGate: "mlp.shared_expert_gate.weight",
+                scaleName: "router.per_expert_scale",
+                perExpert: ["experts", "mlp.experts"])
+        ]
+        for spec in conventions {
+            if let found = resolve(spec: spec, in: weights) { return found }
         }
+        return nil
+    }
 
-        let hfRouter = "model.layers.\(index).mlp.gate.weight"
-        if weights.contains(hfRouter) {
-            let swGate = "model.layers.\(index).mlp.switch_mlp.gate_proj.weight"
-            let swUp = "model.layers.\(index).mlp.switch_mlp.up_proj.weight"
-            let swDown = "model.layers.\(index).mlp.switch_mlp.down_proj.weight"
-            let shared = resolveShared(
-                gate: "model.layers.\(index).mlp.shared_expert.gate_proj.weight",
-                up: "model.layers.\(index).mlp.shared_expert.up_proj.weight",
-                down: "model.layers.\(index).mlp.shared_expert.down_proj.weight",
-                scalarGate: "model.layers.\(index).mlp.shared_expert_gate.weight",
-                in: weights)
-            if weights.contains(swGate), weights.contains(swUp), weights.contains(swDown) {
-                return MoELayerTensorNames(
-                    router: hfRouter,
-                    experts: .stacked(gate: swGate, up: swUp, down: swDown),
-                    shared: shared)
-            }
-            let prefix = "model.layers.\(index).mlp.experts"
+    private static func resolve(spec: NamingSpec, in weights: ModelWeights) -> MoELayerTensorNames? {
+        guard let router = spec.routers.first(where: weights.contains) else { return nil }
+        let shared = resolveShared(triplets: spec.sharedTriplets, scalarGate: spec.scalarGate, in: weights)
+        let scale = weights.contains(spec.scaleName) ? spec.scaleName : nil
+        let s = spec.stacked
+        if weights.contains(s.gate), weights.contains(s.up), weights.contains(s.down) {
+            return MoELayerTensorNames(
+                router: router, experts: .stacked(gate: s.gate, up: s.up, down: s.down),
+                shared: shared, perExpertScale: scale)
+        }
+        for prefix in spec.perExpertPrefixes where weights.contains("\(prefix).0.gate_proj.weight") {
             var count = 0
             while weights.contains("\(prefix).\(count).gate_proj.weight") { count += 1 }
-            guard count > 0 else { return nil }
             return MoELayerTensorNames(
-                router: hfRouter,
-                experts: .perExpert(prefix: prefix, count: count),
-                shared: shared)
+                router: router, experts: .perExpert(prefix: prefix, count: count),
+                shared: shared, perExpertScale: scale)
         }
         return nil
     }
@@ -92,8 +124,10 @@ public struct MoELayerTensorNames: Sendable, Hashable {
                 }
         }
         if let shared {
-            list += [shared.gate, shared.up, shared.down, shared.scalarGate]
+            list += [shared.gate, shared.up, shared.down]
+            if let sg = shared.scalarGate { list.append(sg) }
         }
+        if let perExpertScale { list.append(perExpertScale) }
         return list
     }
 
@@ -140,12 +174,24 @@ public struct MoELayerTensorNames: Sendable, Hashable {
                 gate: try weights.view(of: shared.gate),
                 up: try weights.view(of: shared.up),
                 down: try weights.view(of: shared.down))
-            sharedWeights = QwenMoEFeedForward.SharedExpertWeights(
-                expert: exp, gate: try weights.view(of: shared.scalarGate))
+            let sgView: TensorView? =
+                if let scalarGate = shared.scalarGate {
+                    try weights.view(of: scalarGate)
+                } else {
+                    nil
+                }
+            sharedWeights = QwenMoEFeedForward.SharedExpertWeights(expert: exp, gate: sgView)
         } else {
             sharedWeights = nil
         }
+        let expScale: [Float]? =
+            if let name = perExpertScale {
+                try weights.view(of: name).materialisedFloat32()
+            } else {
+                nil
+            }
         return QwenMoEFeedForward.LayerWeights(
-            router: routerView, experts: expertViews, sharedExpert: sharedWeights)
+            router: routerView, experts: expertViews, sharedExpert: sharedWeights,
+            perExpertScale: expScale)
     }
 }

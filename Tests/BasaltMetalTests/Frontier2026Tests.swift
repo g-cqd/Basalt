@@ -200,4 +200,57 @@ struct Frontier2026Tests {
             fastRes.tokensPerForward > 3.0,
             "perfect 4-token block drafter should exceed 3 tok/fwd, got \(fastRes.tokensPerForward)")
     }
+
+    @Test
+    func `Qwen3.5-4B hybrid GDN + attention SSD RHT-INT8 boundary snapshot restores exact next token`()
+        async throws
+    {
+        let qwenPath = "/tmp/basalt-models/Qwen3.5-4B-Q4_K_M.gguf"
+        guard FileManager.default.fileExists(atPath: qwenPath),
+            let metal = MetalBackend.probe(calibration: .appleM1).backend as? MetalBackend
+        else { return }
+
+        let weights = try ModelLoader(formats: [GGUFFormat.self]).load(at: URL(fileURLWithPath: qwenPath))
+        let tok = try GGUFTokenizer(metadata: weights.metadata)
+        let dispatcher = BackendDispatcher(backends: [ReferenceBackend(), metal])
+        let base = try LanguageModel(weights: weights, dispatcher: dispatcher)
+        #expect(weights.architecture.hybrid != nil)
+
+        let shape = try KeyValueCacheShape(
+            architecture: weights.architecture, capacity: 128,
+            storage: .none(.float16), eviction: .refuse, budgetBytes: 256 << 20)
+        let cacheA = try MetalKeyValueCache(shape: shape, on: metal)
+        let cacheB = try MetalKeyValueCache(shape: shape, on: metal)
+        let (model, _) = await base.preparingDecode(over: cacheA, chaining: 1)
+
+        let prefix = tok.encode("The capital of France is")
+        let suffix = tok.encode(" a famous city known for the Eiffel")
+        let full = prefix + suffix
+
+        // 1. Fresh full prefill oracle
+        let oracleLogits = try model.logitsOfLastPosition(
+            tokens: full, positions: Array(0 ..< full.count), cache: cacheA)
+        let oracleTop = SamplingPolicy.argmax(oracleLogits)
+
+        // 2. Prefill prefix -> export KV + RHT-INT8 hybrid recurrent state -> save to SSD -> restore
+        cacheA.reset()
+        _ = try model.logitsOfLastPosition(
+            tokens: prefix, positions: Array(0 ..< prefix.count), cache: cacheA)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("basalt-hybrid-ssd-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try SSDPrefixCacheStore(directory: dir, maxBytes: 128 << 20)
+        let snapshot = try cacheA.exportPrefixSnapshot(modelFingerprint: "qwen35-4b", tokens: prefix)
+        #expect(snapshot.recurrentDeltaRHT8Bytes != nil)
+        #expect(snapshot.recurrentConsumed == prefix.count)
+        try store.save(snapshot)
+
+        let loaded = try #require(store.load(modelFingerprint: "qwen35-4b", tokens: prefix))
+        try cacheB.restorePrefixSnapshot(loaded)
+
+        // 3. Continue suffix on restored hybrid cache -> verify exact argmax match!
+        let restoredLogits = try model.logitsOfLastPosition(
+            tokens: suffix, positions: Array(prefix.count ..< full.count), cache: cacheB)
+        #expect(SamplingPolicy.argmax(restoredLogits) == oracleTop)
+    }
 }

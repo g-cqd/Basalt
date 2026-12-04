@@ -38,6 +38,7 @@ public struct OllamaGenerateRequest: Decodable, Sendable {
     public let model: String?
     public let prompt: String
     public let system: String?
+    public let images: [String]?
     public let stream: Bool?
     public let options: OllamaOptions?
 }
@@ -191,7 +192,8 @@ extension BasaltHTTPRouter {
                 minP: opts?.min_p,
                 repetitionPenalty: opts?.repeat_penalty ?? 1.0,
                 seed: opts?.seed ?? 0,
-                stopStrings: opts?.stop ?? [])
+                stopStrings: opts?.stop ?? [],
+                imageSources: decoded.images ?? [])
             let modelID = decoded.model ?? session.modelName
 
             if decoded.stream != false {
@@ -240,6 +242,7 @@ extension BasaltHTTPRouter {
             let (session, profile) = try await registry.session(for: decoded.model)
             let opts = decoded.options
             var turns = decoded.messages.map { ($0.role, $0.content ?? "") }
+            let images = decoded.messages.flatMap(\.allImageSources)
             if let prefix = profile?.systemPrefix {
                 turns.insert(("system", prefix), at: 0)
             }
@@ -252,7 +255,8 @@ extension BasaltHTTPRouter {
                 minP: opts?.min_p,
                 repetitionPenalty: opts?.repeat_penalty ?? 1.0,
                 seed: opts?.seed ?? 0,
-                stopStrings: opts?.stop ?? [])
+                stopStrings: opts?.stop ?? [],
+                imageSources: images)
             let modelID = decoded.model ?? session.modelName
 
             if decoded.stream != false {

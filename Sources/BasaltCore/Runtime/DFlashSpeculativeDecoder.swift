@@ -220,6 +220,7 @@ public struct DFlashSpeculativeDecoder: Sendable {
         maximumTokens: Int,
         cache: any KeyValueCache,
         drafter: inout Drafter,
+        cachedPrefixCount: Int = 0,
         stopTokens: Set<Int> = [],
         onToken: ((Int) -> Bool)? = nil
     ) throws(EngineError) -> Result {
@@ -239,9 +240,13 @@ public struct DFlashSpeculativeDecoder: Sendable {
         var proposed = 0
         var accepted = 0
 
-        // 1. Prompt prefill: compute normalised states so we get BOTH the first token AND its hidden state!
+        // 1. Prompt prefill (respecting warm KV prefix reuse): compute normalised states so we get
+        // BOTH the first token AND its hidden state!
+        let reusedPrefix = Swift.max(0, Swift.min(cachedPrefixCount, prompt.count - 1))
+        let uncachedTokens = Array(prompt[reusedPrefix...])
+        let uncachedPositions = Array(reusedPrefix ..< prompt.count)
         let (prefillNorm, prefillLogits) = try forwardWithHiddenStates(
-            tokens: prompt, positions: Array(0 ..< prompt.count), cache: cache, lastOnly: true)
+            tokens: uncachedTokens, positions: uncachedPositions, cache: cache, lastOnly: true)
         forwards += 1
         var covered = prompt.count
         var anchorHidden = prefillNorm

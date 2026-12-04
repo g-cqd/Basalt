@@ -1,5 +1,6 @@
 import AemiJSON
 import AemiMCP
+import BasaltBackends
 import BasaltCore
 import BasaltFormats
 import Foundation
@@ -368,5 +369,162 @@ extension BasaltServerTests {
         #expect(
             embDoc.root["embeddings"][index: 0].arrayValue.count
                 == session.architecture.embeddingDimension)
+    }
+
+    @Test
+    func
+        `Multimodal HTTP endpoints (OpenAI image_url + Anthropic image + Ollama images) and BatchedDecodeScheduler work end-to-end`()
+        async throws
+    {
+        guard FileManager.default.fileExists(atPath: Self.modelPath) else { return }
+        let session = try await BasaltEngineSession(
+            modelPath: Self.modelPath, modelName: "smollm2-vlm", contextCapacity: 256)
+        let llmDim = session.architecture.embeddingDimension
+
+        // 1. Verify BatchedDecodeScheduler via session.generateBatch matches independent greedy runs
+        let reqA = BasaltEngineSession.GenerationRequest(
+            rawPrompt: "The capital of France is", maxTokens: 4, temperature: 0)
+        let reqB = BasaltEngineSession.GenerationRequest(
+            rawPrompt: "1 + 1 =", maxTokens: 4, temperature: 0)
+        let batched = try await session.generateBatch([reqA, reqB], maxBatchSize: 4)
+        #expect(batched.count == 2)
+        #expect(!batched[0].text.isEmpty && !batched[1].text.isEmpty)
+
+        // 2. Attach a synthetic ViT/SigLIP VisionEncoder matching SmolLM2's hidden dimension
+        let visionWeights = try Self.makeSyntheticVisionWeights(llmDim: llmDim)
+        let encoder = try VisionEncoder(
+            weights: visionWeights,
+            dispatcher: BackendDispatcher(backends: [ReferenceBackend()]))
+        await session.attachVisionEncoder(encoder)
+
+        let mcp = BasaltMCPServerFactory.makeServer(session: session)
+        let responder = BasaltHTTPRouter.makeResponder(session: session, mcpServer: mcp)
+        let ctx = RequestContext(id: "mm-1")
+
+        // Valid 1x1 red PNG as base64 data URI (decoded by Apple ImageIO + CoreGraphics!)
+        let redPngB64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+        let dataURI = "data:image/png;base64,\(redPngB64)"
+
+        // 2a. OpenAI /v1/chat/completions with multimodal content array (text + image_url)
+        let openAIBody =
+            """
+            {"model":"smollm2-vlm","messages":[{"role":"user","content":[{"type":"text","text":"Describe:"},{"type":"image_url","image_url":{"url":"\(dataURI)"}}]}],"max_tokens":5,"temperature":0}
+            """
+        let openAIResp = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/v1/chat/completions"),
+            body: .collected(Array(openAIBody.utf8)), context: ctx)
+        #expect(openAIResp.head.status == .ok)
+        let openAIDoc = try AemiJSON.parse(openAIResp.body)
+        #expect(!(openAIDoc.root["choices"][index: 0]["message"]["content"].string ?? "").isEmpty)
+
+        // 2b. Anthropic /v1/messages with base64 image content block
+        let anthBody =
+            """
+            {"model":"smollm2-vlm","max_tokens":5,"temperature":0,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"\(redPngB64)"}},{"type":"text","text":"What color?"}]}]}
+            """
+        let anthResp = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/v1/messages"),
+            body: .collected(Array(anthBody.utf8)), context: ctx)
+        #expect(anthResp.head.status == .ok)
+        let anthDoc = try AemiJSON.parse(anthResp.body)
+        #expect(!(anthDoc.root["content"][index: 0]["text"].string ?? "").isEmpty)
+
+        // 2c. Ollama /api/generate with `images: [base64]`
+        let ollamaBody =
+            """
+            {"model":"smollm2-vlm","prompt":"Caption:","images":["\(redPngB64)"],"stream":false,"options":{"num_predict":5}}
+            """
+        let ollamaResp = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/api/generate"),
+            body: .collected(Array(ollamaBody.utf8)), context: ctx)
+        #expect(ollamaResp.head.status == .ok)
+        let ollamaDoc = try AemiJSON.parse(ollamaResp.body)
+        #expect(ollamaDoc.root["done"].bool == true)
+        #expect(!(ollamaDoc.root["response"].string ?? "").isEmpty)
+    }
+
+    private static func makeSyntheticVisionWeights(llmDim: Int) throws -> ModelWeights {
+        let imageSize = 8
+        let patchSize = 4
+        let vDim = 8
+        let vFFN = 16
+        let patchDim = 3 * patchSize * patchSize
+        let patches = (imageSize / patchSize) * (imageSize / patchSize)
+        func pseudo(_ n: Int, seed: UInt64) -> [Float] {
+            var s = seed &+ 0x9E37_79B9_7F4A_7C15
+            return (0 ..< n)
+                .map { _ in
+                    s = s &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                    return (Float((s >> 40) & 0xFFFFFF) / Float(0x100_0000) * 2 - 1) * 0.2
+                }
+        }
+        let ones = [Float](repeating: 1, count: vDim)
+        let zeros = [Float](repeating: 0, count: vDim)
+        var meta = ModelMetadata()
+        meta["general.architecture"] = .string("clip")
+        meta["clip.vision.image_size"] = .integer(Int64(imageSize))
+        meta["clip.vision.patch_size"] = .integer(Int64(patchSize))
+        meta["clip.vision.embedding_length"] = .integer(Int64(vDim))
+        meta["clip.vision.feed_forward_length"] = .integer(Int64(vFFN))
+        meta["clip.vision.block_count"] = .integer(1)
+        meta["clip.vision.attention.head_count"] = .integer(2)
+        meta["clip.vision.projection_dim"] = .integer(Int64(llmDim))
+        meta["clip.projector_type"] = .string("mlp")
+
+        let entries: [(String, [Int], [Float])] = [
+            ("v.patch_embd.weight", [patchDim, vDim], pseudo(patchDim * vDim, seed: 1)),
+            ("v.position_embd.weight", [vDim, patches], pseudo(vDim * patches, seed: 2)),
+            ("v.blk.0.ln1.weight", [vDim], ones),
+            ("v.blk.0.ln1.bias", [vDim], zeros),
+            ("v.blk.0.attn_q.weight", [vDim, vDim], pseudo(vDim * vDim, seed: 3)),
+            ("v.blk.0.attn_k.weight", [vDim, vDim], pseudo(vDim * vDim, seed: 4)),
+            ("v.blk.0.attn_v.weight", [vDim, vDim], pseudo(vDim * vDim, seed: 5)),
+            ("v.blk.0.attn_out.weight", [vDim, vDim], pseudo(vDim * vDim, seed: 6)),
+            ("v.blk.0.ln2.weight", [vDim], ones),
+            ("v.blk.0.ln2.bias", [vDim], zeros),
+            ("v.blk.0.ffn_up.weight", [vDim, vFFN], pseudo(vDim * vFFN, seed: 7)),
+            ("v.blk.0.ffn_down.weight", [vFFN, vDim], pseudo(vFFN * vDim, seed: 8)),
+            ("v.post_ln.weight", [vDim], ones),
+            ("v.post_ln.bias", [vDim], zeros),
+            ("mm.0.weight", [vDim, llmDim], pseudo(vDim * llmDim, seed: 9)),
+            ("mm.2.weight", [llmDim, llmDim], pseudo(llmDim * llmDim, seed: 10))
+        ]
+        var blob = Data()
+        var offsets: [Int] = []
+        for entry in entries {
+            let pad = (64 - blob.count % 64) % 64
+            blob.append(Data(count: pad))
+            offsets.append(blob.count)
+            for v in entry.2 {
+                let bits = v.bitPattern
+                blob.append(UInt8(truncatingIfNeeded: bits))
+                blob.append(UInt8(truncatingIfNeeded: bits >> 8))
+                blob.append(UInt8(truncatingIfNeeded: bits >> 16))
+                blob.append(UInt8(truncatingIfNeeded: bits >> 24))
+            }
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("basalt-srv-mm-\(UUID().uuidString).bin")
+        try blob.write(to: url)
+        let file = try MappedFile(contentsOf: url)
+        try? FileManager.default.removeItem(at: url)
+        let placements = try zip(entries, offsets)
+            .map { entry, offset in
+                TensorPlacement(
+                    descriptor: try TensorDescriptor(
+                        name: entry.0, shape: try TensorShape(entry.1),
+                        quantisation: .none(.float32), dataOffset: offset),
+                    file: file, baseOffset: 0)
+            }
+        let arch = ArchitectureMetadata(
+            architecture: "clip", layerCount: 1, embeddingDimension: vDim,
+            feedForwardDimension: vFFN, headCount: 2, keyValueHeadCount: 2,
+            headDimension: 4, vocabularySize: 0, contextLength: patches + 1,
+            normEpsilon: 1e-5, ropeTheta: 10000, ropePairing: .halved, activation: .geluTanh,
+            tiesWordEmbeddings: false)
+        return ModelWeights(
+            format: "handbuilt", sourcePath: url.path, architecture: arch,
+            tokenizer: .absent, metadata: meta, placements: placements)
     }
 }

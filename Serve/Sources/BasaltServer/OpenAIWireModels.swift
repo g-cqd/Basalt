@@ -24,27 +24,141 @@ public struct AemiJSONEncoder<Value: Encodable & Sendable>: BodyEncoder {
     }
 }
 
-// MARK: - OpenAI Chat Completions
+// MARK: - OpenAI Chat Completions (Text + Multimodal Vision)
+
+public struct ImageURLWire: Codable, Sendable {
+    public let url: String
+    public let detail: String?
+
+    public init(url: String, detail: String? = nil) {
+        self.url = url
+        self.detail = detail
+    }
+}
+
+public struct ChatContentPartWire: Codable, Sendable {
+    public let type: String
+    public let text: String?
+    public let image_url: ImageURLWire?
+
+    public init(type: String, text: String? = nil, image_url: ImageURLWire? = nil) {
+        self.type = type
+        self.text = text
+        self.image_url = image_url
+    }
+}
+
+public enum ChatMessageContent: Codable, Sendable {
+    case text(String)
+    case parts([ChatContentPartWire])
+
+    public var renderedText: String {
+        switch self {
+            case .text(let s): s
+            case .parts(let parts):
+                parts.compactMap { $0.type == "text" ? $0.text : nil }.joined(separator: "\n")
+        }
+    }
+
+    public var imageSources: [String] {
+        switch self {
+            case .text: []
+            case .parts(let parts):
+                parts.compactMap { $0.type == "image_url" ? $0.image_url?.url : nil }
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let single = try decoder.singleValueContainer()
+        if let s = try? single.decode(String.self) {
+            self = .text(s)
+        } else if let parts = try? single.decode([ChatContentPartWire].self) {
+            self = .parts(parts)
+        } else {
+            throw DecodingError.typeMismatch(
+                ChatMessageContent.self,
+                .init(codingPath: decoder.codingPath, debugDescription: "Expected String or content parts"))
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var single = encoder.singleValueContainer()
+        switch self {
+            case .text(let s): try single.encode(s)
+            case .parts(let parts): try single.encode(parts)
+        }
+    }
+}
 
 public struct ChatMessage: Codable, Sendable {
     public let role: String
     public let content: String?
+    public let contentParts: [ChatContentPartWire]?
+    public let images: [String]?
     public let name: String?
     public let tool_call_id: String?
     public let tool_calls: [ToolCallWire]?
 
+    private enum CodingKeys: String, CodingKey {
+        case role, content, images, name, tool_call_id, tool_calls
+    }
+
     public init(
         role: String,
         content: String? = nil,
+        images: [String]? = nil,
         name: String? = nil,
         tool_call_id: String? = nil,
         tool_calls: [ToolCallWire]? = nil
     ) {
         self.role = role
         self.content = content
+        self.contentParts = nil
+        self.images = images
         self.name = name
         self.tool_call_id = tool_call_id
         self.tool_calls = tool_calls
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.role = try c.decode(String.self, forKey: .role)
+        self.images = try c.decodeIfPresent([String].self, forKey: .images)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name)
+        self.tool_call_id = try c.decodeIfPresent(String.self, forKey: .tool_call_id)
+        self.tool_calls = try c.decodeIfPresent([ToolCallWire].self, forKey: .tool_calls)
+        if let raw = try c.decodeIfPresent(ChatMessageContent.self, forKey: .content) {
+            switch raw {
+                case .text(let s):
+                    self.content = s
+                    self.contentParts = nil
+                case .parts(let parts):
+                    self.content = raw.renderedText
+                    self.contentParts = parts
+            }
+        } else {
+            self.content = nil
+            self.contentParts = nil
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(role, forKey: .role)
+        try c.encodeIfPresent(content, forKey: .content)
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encodeIfPresent(tool_call_id, forKey: .tool_call_id)
+        try c.encodeIfPresent(tool_calls, forKey: .tool_calls)
+    }
+
+    public var allImageSources: [String] {
+        var out = images ?? []
+        if let parts = contentParts {
+            for p in parts where p.type == "image_url" {
+                if let u = p.image_url?.url { out.append(u) }
+            }
+        }
+        return out
     }
 }
 
@@ -312,6 +426,13 @@ public enum AnthropicContentInput: Decodable, Sendable {
         }
     }
 
+    public var imageSources: [String] {
+        switch self {
+            case .text: []
+            case .blocks(let list): list.compactMap(\.imageSource)
+        }
+    }
+
     public init(from decoder: any Decoder) throws {
         let single = try decoder.singleValueContainer()
         if let s = try? single.decode(String.self) {
@@ -326,9 +447,27 @@ public enum AnthropicContentInput: Decodable, Sendable {
     }
 }
 
+public struct AnthropicImageSourceInput: Decodable, Sendable {
+    public let type: String?
+    public let media_type: String?
+    public let data: String?
+    public let url: String?
+}
+
 public struct AnthropicContentBlockInput: Decodable, Sendable {
     public let type: String
     public let text: String?
+    public let source: AnthropicImageSourceInput?
+
+    public var imageSource: String? {
+        guard type == "image", let src = source else { return nil }
+        if let url = src.url { return url }
+        if let data = src.data {
+            let media = src.media_type ?? "image/png"
+            return "data:\(media);base64,\(data)"
+        }
+        return nil
+    }
 }
 
 public struct AnthropicToolWire: Decodable, Sendable {
