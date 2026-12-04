@@ -113,7 +113,8 @@ enum MetalFixtures {
     /// Every ggml packing the shaders implement, plus the two MLX widths. Listed
     /// once so a new kernel cannot be added without a correctness case.
     static let ggufSchemes: [QuantisationScheme] = [
-        .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q4_K, .q5_K, .q6_K
+        .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q2_K, .q3_K, .q4_K, .q5_K, .q6_K,
+        .iq4_NL, .iq4_XS
     ]
 
     static let mlxSchemes: [QuantisationScheme] = [

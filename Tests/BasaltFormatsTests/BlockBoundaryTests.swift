@@ -37,7 +37,7 @@ struct BlockBoundaryTests {
         .none(.float32), .none(.float16), .none(.bfloat16),
         .q4_0, .q4_1, .q5_0, .q5_1, .q8_0,
         .q3_K, .q4_K, .q5_K, .q6_K,
-        .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS
+        .iq2_S, .iq3_XXS, .iq3_S, .iq4_NL, .iq4_XS
     ]
 
     /// A deterministic byte source.

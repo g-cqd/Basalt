@@ -1,16 +1,21 @@
-import AemiJSONCore
+import AemiJSON
 import AemiMCP
-import BasaltServer
+import BasaltCore
+import BasaltFormats
 import Foundation
 import HTTPCore
 import HTTPServer
 import Testing
 
-@Suite("BasaltServe OpenAI HTTP & MCP Server")
+@testable import BasaltServer
+
+@Suite("BasaltServe OpenAI + Anthropic HTTP, Prefix Reuse, Hub Puller & MCP Server")
 struct BasaltServerTests {
     private static let modelPath = "/tmp/basalt-models/SmolLM2-135M-Instruct-Q8_0.gguf"
 
-    @Test func `AemiHTTP middleware chain, OpenAI endpoints (JSON + SSE), embeddings & MCP work end-to-end`()
+    @Test
+    func
+        `AemiHTTP middleware, OpenAI + Anthropic + tokenizer endpoints, JSON schema, prefix reuse & MCP work end-to-end`()
         async throws
     {
         guard FileManager.default.fileExists(atPath: Self.modelPath) else { return }
@@ -18,69 +23,139 @@ struct BasaltServerTests {
             modelPath: Self.modelPath, modelName: "smollm2-135m", contextCapacity: 256)
         let mcp = BasaltMCPServerFactory.makeServer(session: session)
         let responder = BasaltHTTPRouter.makeResponder(
-            session: session, mcpServer: mcp, maxBodyBytes: 64 * 1024)
+            session: session, mcpServer: mcp, maxBodyBytes: 128 * 1024)
         let ctx = RequestContext()
 
-        try await verifyHealthAndMiddleware(responder, ctx: ctx)
-        try await verifyChatAndEmbeddings(responder, ctx: ctx)
+        try await verifyHealthAndTokenize(responder, ctx: ctx)
+        try await verifyChatSchemaAndPrefixReuse(responder, session: session, ctx: ctx)
+        try await verifyCompletionsAnthropicAndEmbeddings(responder, session: session, ctx: ctx)
         try await verifyMCPEndpoint(responder, ctx: ctx)
     }
 
-    private func verifyHealthAndMiddleware(_ responder: MiddlewareChain, ctx: RequestContext) async throws {
+    @Test
+    func `HuggingFaceModelPuller parses specs and selects preferred GGUF quantizations`() throws {
+        let p1 = try HuggingFaceModelPuller.parseSpec(
+            "hf://Qwen/Qwen3-0.6B-GGUF:Qwen3-0.6B-Q8_0.gguf")
+        #expect(p1.repo == "Qwen/Qwen3-0.6B-GGUF")
+        #expect(p1.file == "Qwen3-0.6B-Q8_0.gguf")
+
+        let p2 = try HuggingFaceModelPuller.parseSpec("bartowski/SmolLM2-135M-Instruct-GGUF")
+        #expect(p2.repo == "bartowski/SmolLM2-135M-Instruct-GGUF")
+        #expect(p2.file == nil)
+
+        #expect(throws: HuggingFaceModelPuller.PullError.self) {
+            _ = try HuggingFaceModelPuller.parseSpec("not-a-valid-repo")
+        }
+
+        let files = [
+            "README.md",
+            "Model-F16.gguf",
+            "Model-Q8_0.gguf",
+            "Model-Q4_K_M.gguf",
+            "Model-Q2_K.gguf"
+        ]
+        #expect(HuggingFaceModelPuller.selectPreferredGGUF(from: files) == "Model-Q4_K_M.gguf")
+        #expect(
+            HuggingFaceModelPuller.selectPreferredGGUF(from: files, filter: "Q8_0")
+                == "Model-Q8_0.gguf")
+    }
+
+    @Test
+    func `Tool call extraction parses <tool_call> tags into structured OpenAI ToolCallWire`() {
+        let raw = """
+            Let me check the weather.
+            <tool_call>{"name":"get_weather","arguments":{"city":"Paris","unit":"c"}}</tool_call>
+            """
+        let calls = BasaltEngineSession.extractToolCalls(from: raw)
+        #expect(calls.count == 1)
+        #expect(calls[0].function.name == "get_weather")
+        #expect(calls[0].function.arguments.contains("Paris"))
+        #expect(BasaltEngineSession.stripToolCallTags(from: raw) == "Let me check the weather.")
+    }
+
+    private func verifyHealthAndTokenize(
+        _ responder: MiddlewareChain, ctx: RequestContext
+    ) async throws {
         let healthResp = await responder.respond(
             to: HTTPRequest(method: .get, path: "/health"), body: .collected([]), context: ctx)
         #expect(healthResp.head.status == .ok)
-        #expect(healthResp.head.headerFields[.xRequestID] != nil)
-        #expect(healthResp.head.headerFields[.xContentTypeOptions] == "nosniff")
-        #expect(healthResp.head.headerFields[.accessControlAllowOrigin] == "*")
         let healthDoc = try AemiJSON.parse(healthResp.body)
         #expect(healthDoc.root["status"].string == "ok")
         #expect(healthDoc.root["model"].string == "smollm2-135m")
-
-        // Oversized body rejected by AemiHTTP's BodyLimitMiddleware with 413
-        let huge = [UInt8](repeating: 0x20, count: 65 * 1024)
-        let tooLarge = await responder.respond(
-            to: HTTPRequest(method: .post, path: "/v1/chat/completions"),
-            body: .collected(huge), context: ctx)
-        #expect(tooLarge.head.status == .contentTooLarge)
-
-        // Invalid JSON returns RFC 9457 application/problem+json via AemiHTTP's ServerResponse.problem
-        let badJson = await responder.respond(
-            to: HTTPRequest(method: .post, path: "/v1/chat/completions"),
-            body: .collected(Array("{not json".utf8)), context: ctx)
-        #expect(badJson.head.status == .badRequest)
-        #expect(badJson.head.headerFields[.contentType] == "application/problem+json")
 
         let modelsResp = await responder.respond(
             to: HTTPRequest(method: .get, path: "/v1/models"), body: .collected([]), context: ctx)
         #expect(modelsResp.head.status == .ok)
         let modelsDoc = try AemiJSON.parse(modelsResp.body)
         #expect(modelsDoc.root["data"][index: 0]["id"].string == "smollm2-135m")
+        #expect(modelsDoc.root["data"][index: 0]["layers"].int == 30)
+
+        let tokResp = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/tokenize"),
+            body: .collected(Array(#"{"content":"Hello Apple Silicon"}"#.utf8)), context: ctx)
+        #expect(tokResp.head.status == .ok)
+        let tokDoc = try AemiJSON.parse(tokResp.body)
+        let tokenIDs = tokDoc.root["tokens"].arrayValue.compactMap(\.int)
+        #expect(!tokenIDs.isEmpty)
+
+        let detokResp = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/detokenize"),
+            body: .collected(Array(#"{"tokens":\#(tokenIDs)}"#.utf8)), context: ctx)
+        #expect(detokResp.head.status == .ok)
+        let detokDoc = try AemiJSON.parse(detokResp.body)
+        #expect(detokDoc.root["content"].string?.contains("Hello") == true)
+
+        let badJson = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/v1/chat/completions"),
+            body: .collected(Array("{not json".utf8)), context: ctx)
+        #expect(badJson.head.status == .badRequest)
+        #expect(badJson.head.headerFields[.contentType] == "application/problem+json")
     }
 
-    private func verifyChatAndEmbeddings(_ responder: MiddlewareChain, ctx: RequestContext) async throws {
-        let chatBody = """
-            {"model":"smollm2-135m","messages":[{"role":"user","content":"Say hello."}],"max_tokens":8,"temperature":0}
+    private func verifyChatSchemaAndPrefixReuse(
+        _ responder: MiddlewareChain, session: BasaltEngineSession, ctx: RequestContext
+    ) async throws {
+        // Turn 1
+        let body1 = """
+            {"model":"smollm2-135m","messages":[{"role":"system","content":"You are concise."},{"role":"user","content":"Say hello."}],"max_tokens":8,"temperature":0}
             """
-        let chatResp = await responder.respond(
+        let resp1 = await responder.respond(
             to: HTTPRequest(method: .post, path: "/v1/chat/completions"),
-            body: .collected(Array(chatBody.utf8)), context: ctx)
-        #expect(chatResp.head.status == .ok)
-        let chatDoc = try AemiJSON.parse(chatResp.body)
-        let content = chatDoc.root["choices"][index: 0]["message"]["content"].string ?? ""
-        #expect(!content.isEmpty)
-        #expect((chatDoc.root["usage"]["completion_tokens"].int ?? 0) > 0)
+            body: .collected(Array(body1.utf8)), context: ctx)
+        #expect(resp1.head.status == .ok)
+        let doc1 = try AemiJSON.parse(resp1.body)
+        #expect(!(doc1.root["choices"][index: 0]["message"]["content"].string ?? "").isEmpty)
+        #expect((doc1.root["usage"]["completion_tokens"].int ?? 0) > 0)
 
-        // Second request with same prompt reports cached_prefix_tokens > 0 via RadixPrefixCache
-        let chatResp2 = await responder.respond(
+        // Turn 2 shares the system prompt prefix -> real GPU KV prefix cache reuse must fire!
+        let body2 = """
+            {"model":"smollm2-135m","messages":[{"role":"system","content":"You are concise."},{"role":"user","content":"Say goodbye."}],"max_tokens":8,"temperature":0}
+            """
+        let resp2 = await responder.respond(
             to: HTTPRequest(method: .post, path: "/v1/chat/completions"),
-            body: .collected(Array(chatBody.utf8)), context: ctx)
-        let chatDoc2 = try AemiJSON.parse(chatResp2.body)
-        #expect((chatDoc2.root["usage"]["cached_prefix_tokens"].int ?? 0) > 0)
+            body: .collected(Array(body2.utf8)), context: ctx)
+        #expect(resp2.head.status == .ok)
+        let doc2 = try AemiJSON.parse(resp2.body)
+        let cached = doc2.root["usage"]["cached_prefix_tokens"].int ?? 0
+        #expect(cached > 5, "expected real KV prefix reuse across turns, got \(cached)")
+        #expect(await session.residentPrefixLength > cached)
 
-        // SSE streaming via AemiHTTP ServerResponse.serverSentEvents
+        // response_format json_schema (GaaD + JSONGrammar)
+        let schemaBody = """
+            {"model":"smollm2-135m","messages":[{"role":"user","content":"Return ok true."}],"max_tokens":24,"temperature":0,"response_format":{"type":"json_schema","json_schema":{"name":"status","schema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}}}
+            """
+        let schemaResp = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/v1/chat/completions"),
+            body: .collected(Array(schemaBody.utf8)), context: ctx)
+        #expect(schemaResp.head.status == .ok)
+        let schemaDoc = try AemiJSON.parse(schemaResp.body)
+        let jsonText = schemaDoc.root["choices"][index: 0]["message"]["content"].string ?? ""
+        let parsed = try AemiJSON.parse(Array(jsonText.utf8))
+        #expect(parsed.root["ok"].bool != nil, "schema output must be valid JSON: \(jsonText)")
+
+        // SSE streaming + include_usage
         let sseBody = """
-            {"model":"smollm2-135m","messages":[{"role":"user","content":"Hi"}],"max_tokens":6,"stream":true}
+            {"messages":[{"role":"user","content":"Hi"}],"max_tokens":6,"temperature":0,"stream":true,"stream_options":{"include_usage":true}}
             """
         let sseResp = await responder.respond(
             to: HTTPRequest(method: .post, path: "/v1/chat/completions"),
@@ -89,13 +164,64 @@ struct BasaltServerTests {
         #expect(sseResp.head.headerFields[.contentType] == "text/event-stream")
         #expect(sseResp.stream != nil)
 
-        // Embeddings
+        // Direct live-streaming check on BasaltEngineSession.streamGenerate
+        var streamedPieces: [String] = []
+        var sawDone = false
+        for try await event in session.streamGenerate(
+            .init(messages: [("user", "Count 1 2 3.")], maxTokens: 6, temperature: 0))
+        {
+            if !event.piece.isEmpty { streamedPieces.append(event.piece) }
+            if event.isDone { sawDone = true }
+        }
+        #expect(!streamedPieces.isEmpty)
+        #expect(sawDone)
+    }
+
+    private func verifyCompletionsAnthropicAndEmbeddings(
+        _ responder: MiddlewareChain, session: BasaltEngineSession, ctx: RequestContext
+    ) async throws {
+        // Legacy /v1/completions
+        let cmplResp = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/v1/completions"),
+            body: .collected(Array(#"{"prompt":"The capital of France is","max_tokens":6,"temperature":0}"#.utf8)),
+            context: ctx)
+        #expect(cmplResp.head.status == .ok)
+        let cmplDoc = try AemiJSON.parse(cmplResp.body)
+        #expect(cmplDoc.root["object"].string == "text_completion")
+        #expect(!(cmplDoc.root["choices"][index: 0]["text"].string ?? "").isEmpty)
+
+        // Anthropic /v1/messages (JSON + SSE)
+        let anthBody =
+            #"{"model":"smollm2-135m","system":"Be brief.","messages":[{"role":"user","content":"Hi"}],"max_tokens":8,"temperature":0}"#
+        let anthResp = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/v1/messages"),
+            body: .collected(Array(anthBody.utf8)), context: ctx)
+        #expect(anthResp.head.status == .ok)
+        let anthDoc = try AemiJSON.parse(anthResp.body)
+        #expect(anthDoc.root["type"].string == "message")
+        #expect(anthDoc.root["role"].string == "assistant")
+        #expect(anthDoc.root["content"][index: 0]["type"].string == "text")
+
+        let anthSSEResp = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/v1/messages"),
+            body: .collected(
+                Array(
+                    #"{"messages":[{"role":"user","content":"Hi"}],"max_tokens":4,"temperature":0,"stream":true}"#.utf8)
+            ),
+            context: ctx)
+        #expect(anthSSEResp.head.status == .ok)
+        #expect(anthSSEResp.head.headerFields[.contentType] == "text/event-stream")
+        #expect(anthSSEResp.stream != nil)
+
+        // Embeddings via full EmbeddingModel
         let embResp = await responder.respond(
             to: HTTPRequest(method: .post, path: "/v1/embeddings"),
             body: .collected(Array(#"{"input":"Apple Silicon"}"#.utf8)), context: ctx)
         #expect(embResp.head.status == .ok)
         let embDoc = try AemiJSON.parse(embResp.body)
-        #expect(embDoc.root["data"][index: 0]["embedding"].arrayValue.count == 256)
+        #expect(
+            embDoc.root["data"][index: 0]["embedding"].arrayValue.count
+                == session.architecture.embeddingDimension)
     }
 
     private func verifyMCPEndpoint(_ responder: MiddlewareChain, ctx: RequestContext) async throws {

@@ -124,6 +124,28 @@ extension BlockDequantiser {
         }
     }
 
+    /// `block_iq4_nl`: `{ half d; uint8 qs[16]; }`, 18 bytes (32 weights). Identical layout to `q4_0`
+    /// (low nibbles = weights `0..<16`, high nibbles = weights `16..<32`), but each 4-bit nibble indexes
+    /// the 16 non-uniform bell-fitted `nonLinearLevels` (`kvalues_iq4nl`) instead of linear `q - 8`.
+    static func dequantiseIQ4_NL(
+        _ source: RawSpan, into destination: inout MutableSpan<Float>,
+        blocks: Int
+    ) {
+        for block in 0 ..< blocks {
+            let base = block * 18
+            let d = half(source, base)
+            let quants = base + 2
+            let out = block * 32
+            for index in 0 ..< 16 {
+                let nibbles = byte(source, quants + index)
+                destination[out + index] =
+                    d * Float(IQuantCodebook.nonLinearLevels[Int(nibbles & 0x0F)])
+                destination[out + 16 + index] =
+                    d * Float(IQuantCodebook.nonLinearLevels[Int(nibbles >> 4)])
+            }
+        }
+    }
+
     /// `block_iq4_xs`: `{ half d; uint16 scales_h; uint8 scales_l[4]; uint8 qs[128]; }`, 136 bytes. No lattice or signs — a nibble per weight indexes sixteen non-uniformly spaced levels. The six-bit scale per 32 weights splits across two fields (four bits low, two high) and is biased by 32, like `Q6_K`'s.
     static func dequantiseIQ4_XS(
         _ source: RawSpan, into destination: inout MutableSpan<Float>,

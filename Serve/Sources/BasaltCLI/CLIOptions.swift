@@ -1,0 +1,111 @@
+import BasaltServer
+import Foundation
+
+struct CLIOptions {
+    var pullSpec: String?
+    var modelPath = ""
+    var draftModelPath: String?
+    var host = "127.0.0.1"
+    var port: UInt16 = 8080
+    var ctx = 4096
+    var kvCache: KVCachePrecision = .float16
+    var maxTokens = 256
+    var temperature: Float = 0.0
+    var topP: Float?
+    var topK: Int?
+    var minP: Float?
+    var repetitionPenalty: Float = 1.0
+    var seed: UInt64 = 0
+    var stopStrings: [String] = []
+    var speculate = true
+    var system: String?
+    var prompt: String?
+    var schemaPath: String?
+    var embedText: String?
+    var serve = false
+    var mcpStdio = false
+    var showInfo = false
+    var showHelp = false
+
+    static func parse(_ args: [String]) throws -> CLIOptions {
+        var opts = CLIOptions()
+        if let first = args.first, first == "pull" {
+            guard args.count >= 2 else {
+                throw NSError(
+                    domain: "BasaltCLI", code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "Missing spec after `pull`"])
+            }
+            opts.pullSpec = args[1]
+            return opts
+        }
+        var index = 0
+        while index < args.count {
+            index = try opts.consumeArgument(args, at: index)
+        }
+        return opts
+    }
+
+    private mutating func consumeArgument(_ args: [String], at index: Int) throws -> Int {
+        let arg = args[index]
+        if consumeFlag(arg) { return index + 1 }
+        if try consumeValueOption(arg, value: index + 1 < args.count ? args[index + 1] : nil) {
+            return index + 2
+        }
+        if modelPath.isEmpty, !arg.hasPrefix("-") { modelPath = arg }
+        return index + 1
+    }
+
+    private mutating func consumeFlag(_ arg: String) -> Bool {
+        switch arg {
+            case "--no-speculate": speculate = false
+            case "--serve": serve = true
+            case "--mcp": mcpStdio = true
+            case "--info": showInfo = true
+            case "--help", "-h": showHelp = true
+            default: return false
+        }
+        return true
+    }
+
+    private mutating func consumeValueOption(_ arg: String, value: String?) throws -> Bool {
+        if consumeSamplingOption(arg, value: value) { return true }
+        switch arg {
+            case "--model", "-m": modelPath = value ?? ""
+            case "--draft-model": draftModelPath = value
+            case "--host": if let v = value { host = v }
+            case "--port", "-p": if let v = value.flatMap(UInt16.init) { port = v }
+            case "--ctx": if let v = value.flatMap(Int.init) { ctx = v }
+            case "--kv-cache":
+                guard let raw = value, let prec = KVCachePrecision(rawValue: raw) else {
+                    throw NSError(
+                        domain: "BasaltCLI", code: 2,
+                        userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "Invalid --kv-cache value. Expected: f16, f32, kivi4, kivi2."
+                        ])
+                }
+                kvCache = prec
+            case "--system", "-s": system = value
+            case "--prompt": prompt = value
+            case "--schema": schemaPath = value
+            case "--embed": embedText = value
+            default: return false
+        }
+        return true
+    }
+
+    private mutating func consumeSamplingOption(_ arg: String, value: String?) -> Bool {
+        switch arg {
+            case "--max-tokens", "-n": if let v = value.flatMap(Int.init) { maxTokens = v }
+            case "--temperature", "-t": if let v = value.flatMap(Float.init) { temperature = v }
+            case "--top-p": topP = value.flatMap(Float.init)
+            case "--top-k": topK = value.flatMap(Int.init)
+            case "--min-p": minP = value.flatMap(Float.init)
+            case "--repeat-penalty": if let v = value.flatMap(Float.init) { repetitionPenalty = v }
+            case "--seed": if let v = value.flatMap(UInt64.init) { seed = v }
+            case "--stop": if let v = value { stopStrings.append(v) }
+            default: return false
+        }
+        return true
+    }
+}

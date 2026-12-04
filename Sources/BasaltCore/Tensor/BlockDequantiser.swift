@@ -6,7 +6,7 @@ public enum BlockDequantiser {
         switch scheme {
             case .none(.float32), .none(.float16), .none(.bfloat16),
                 .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q2_K, .q3_K, .q4_K, .q5_K, .q6_K,
-                .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS:
+                .iq2_S, .iq3_XXS, .iq3_S, .iq4_NL, .iq4_XS:
                 return
             case .none(let type):
                 throw EngineError.unsupportedQuantisation(
@@ -86,6 +86,7 @@ public enum BlockDequantiser {
                     case .iq2_S: dequantiseIQ2_S(source, into: &destination, blocks: count / 256)
                     case .iq3_XXS: dequantiseIQ3_XXS(source, into: &destination, blocks: count / 256)
                     case .iq3_S: dequantiseIQ3_S(source, into: &destination, blocks: count / 256)
+                    case .iq4_NL: dequantiseIQ4_NL(source, into: &destination, blocks: count / 32)
                     case .iq4_XS: dequantiseIQ4_XS(source, into: &destination, blocks: count / 256)
                     default:
                         for index in 0 ..< count {

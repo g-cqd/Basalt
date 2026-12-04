@@ -79,6 +79,16 @@ struct MetalPacking: Sendable {
                     gemv: .gemvQ6_KBlock, dequantise: .dequantiseQ6_K,
                     dequantiseHalf: .dequantiseHalfQ6_K, gather: .gatherQ6_K, weightsPerUnit: 4,
                     hasSiblingPlanes: false)
+            case .iq4_NL:
+                MetalPacking(
+                    gemv: .gemvIQ4_NL, dequantise: .dequantiseIQ4_NL,
+                    dequantiseHalf: .dequantiseHalfIQ4_NL, gather: .gatherIQ4_NL, weightsPerUnit: 8,
+                    hasSiblingPlanes: false)
+            case .iq4_XS:
+                MetalPacking(
+                    gemv: .gemvIQ4_XS, dequantise: .dequantiseIQ4_XS,
+                    dequantiseHalf: .dequantiseHalfIQ4_XS, gather: .gatherIQ4_XS, weightsPerUnit: 8,
+                    hasSiblingPlanes: false)
             case .mlxAffine(let bits, let groupSize):
                 switch bits {
                     case 4 where groupSize % 8 == 0:
@@ -93,13 +103,14 @@ struct MetalPacking: Sendable {
                             hasSiblingPlanes: true)
                     default: nil
                 }
-            case .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS, .kivi4, .kivi2: nil
+            case .iq2_S, .iq3_XXS, .iq3_S, .kivi4, .kivi2: nil
             case .none, .opaque: nil
         }
     }
 
     static let supported: Set<QuantisationScheme> = [
         .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q2_K, .q3_K, .q4_K, .q5_K, .q6_K,
+        .iq4_NL, .iq4_XS,
         .mlxAffine(bits: 4, groupSize: 32),
         .mlxAffine(bits: 4, groupSize: 64),
         .mlxAffine(bits: 4, groupSize: 128),

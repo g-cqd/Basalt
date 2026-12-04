@@ -1,20 +1,21 @@
 import AemiJSON
 public import AemiMCP
 import AemiMCPHTTP
+import BasaltCore
 import Foundation
 import HTTPCore
 public import HTTPServer
 
 /// Composes Basalt's HTTP application exclusively out of `AemiHTTP` primitives:
 /// - `MiddlewareChain` (`RequestIDMiddleware`, `SecurityHeadersMiddleware`, `CORSMiddleware`,
-///   `BodyLimitMiddleware`) owns all HTTP plumbing, headers, CORS, and body-size enforcement.
+///   `BodyLimitMiddleware`) owns HTTP plumbing, headers, CORS, and body-size enforcement.
 /// - `Router` + `RouteGroup("/v1")` owns route matching, `HEAD`, `OPTIONS`, `405`, and `404`.
 /// - `RequestBody.decode(using:for:)` + `ServerResponse.encoded(_:using:)` + `ServerResponse.problem(...)`
-///   + `ServerResponse.serverSentEvents(...)` own all wire serialization and RFC 9457 error formatting.
+///   + `ServerResponse.serverSentEvents(...)` own wire serialization and RFC 9457 error formatting.
 /// - `MCPHTTPResponder` (`AemiMCPHTTP`) owns the Streamable HTTP `/mcp` endpoint (including Origin checks).
 public enum BasaltHTTPRouter {
-    /// Default request-body cap enforced by `AemiHTTP`'s `BodyLimitMiddleware` (2 MiB).
-    public static let defaultMaxBodyBytes = 2 * 1024 * 1024
+    /// Default request-body cap enforced by `AemiHTTP`'s `BodyLimitMiddleware` (4 MiB).
+    public static let defaultMaxBodyBytes = 4 * 1024 * 1024
 
     /// Builds the full `AemiHTTP` responder stack (middleware chain wrapping the route table).
     public static func makeResponder(
@@ -45,17 +46,40 @@ public enum BasaltHTTPRouter {
                     HealthResponse(
                         status: "ok", model: session.modelName, backend: session.backendSummary))
             }
+            Route.post("/tokenize") { request, body, _ in
+                await handleTokenize(request: request, body: body, session: session)
+            }
+            Route.post("/detokenize") { request, body, _ in
+                await handleDetokenize(request: request, body: body, session: session)
+            }
             RouteGroup("/v1") {
                 Route.get("/models") { _, _, _ in
-                    encodeJSON(
+                    let arch = session.architecture
+                    return encodeJSON(
                         ModelListResponse(
                             object: "list",
                             data: [
-                                .init(id: session.modelName, object: "model", owned_by: "basalt")
+                                ModelCard(
+                                    id: session.modelName,
+                                    object: "model",
+                                    owned_by: "basalt",
+                                    architecture: arch.architecture,
+                                    layers: arch.layerCount,
+                                    embedding_dimension: arch.embeddingDimension,
+                                    vocabulary_size: arch.vocabularySize,
+                                    backends: session.backendSummary)
                             ]))
                 }
                 Route.post("/chat/completions") { request, body, context in
                     await handleChatCompletions(
+                        request: request, body: body, context: context, session: session)
+                }
+                Route.post("/completions") { request, body, context in
+                    await handleTextCompletions(
+                        request: request, body: body, context: context, session: session)
+                }
+                Route.post("/messages") { request, body, context in
+                    await handleAnthropicMessages(
                         request: request, body: body, context: context, session: session)
                 }
                 Route.post("/embeddings") { request, body, _ in
@@ -68,97 +92,249 @@ public enum BasaltHTTPRouter {
         }
     }
 
+    // MARK: - /tokenize & /detokenize
+
+    private static func handleTokenize(
+        request: HTTPRequest, body: RequestBody, session: BasaltEngineSession
+    ) async -> ServerResponse {
+        let decoded: TokenizeRequest
+        do {
+            decoded = try await body.decode(
+                using: AemiJSONDecoder(TokenizeRequest.self), for: request)
+        } catch {
+            return .problem(status: .badRequest, detail: "Invalid /tokenize payload.")
+        }
+        return encodeJSON(TokenizeResponse(tokens: await session.tokenize(decoded.content)))
+    }
+
+    private static func handleDetokenize(
+        request: HTTPRequest, body: RequestBody, session: BasaltEngineSession
+    ) async -> ServerResponse {
+        let decoded: DetokenizeRequest
+        do {
+            decoded = try await body.decode(
+                using: AemiJSONDecoder(DetokenizeRequest.self), for: request)
+        } catch {
+            return .problem(status: .badRequest, detail: "Invalid /detokenize payload.")
+        }
+        return encodeJSON(DetokenizeResponse(content: await session.detokenize(decoded.tokens)))
+    }
+
+    // MARK: - OpenAI /v1/chat/completions
+
     private static func handleChatCompletions(
         request: HTTPRequest,
         body: RequestBody,
         context: RequestContext,
         session: BasaltEngineSession
     ) async -> ServerResponse {
-        let decoded: ChatCompletionsRequest
+        let decoded: ChatCompletionRequest
         do {
             decoded = try await body.decode(
-                using: AemiJSONDecoder(ChatCompletionsRequest.self), for: request)
+                using: AemiJSONDecoder(ChatCompletionRequest.self), for: request)
         } catch {
             return .problem(status: .badRequest, detail: "Invalid chat completions payload.")
         }
 
-        let req = BasaltEngineSession.GenerationRequest(
-            messages: decoded.messages.map { ($0.role, $0.content) },
-            maxTokens: decoded.max_tokens ?? 128,
-            temperature: decoded.temperature ?? 0.0)
+        let genReq = buildChatRequest(decoded)
         let completionID = context.id.map { "chatcmpl-\($0)" } ?? "chatcmpl-basalt"
+        let created = Int(Date().timeIntervalSince1970)
+        let modelID = decoded.model ?? session.modelName
 
         if decoded.stream == true {
-            let modelId = session.modelName
-            let chunkEncoder = AemiJSONEncoder(ChatCompletionChunk.self)
-            return .serverSentEvents { writer in
-                let result = try await session.generate(req) { piece in
-                    let chunk = ChatCompletionChunk(
-                        id: completionID, object: "chat.completion.chunk", model: modelId,
-                        choices: [.init(index: 0, delta: .init(content: piece), finish_reason: nil)])
-                    if let payload = try? chunkEncoder.encode(chunk) {
-                        try? await writer.write(sseFrame(payload))
-                    }
-                }
-                let doneChunk = ChatCompletionChunk(
-                    id: completionID, object: "chat.completion.chunk", model: modelId,
-                    choices: [.init(index: 0, delta: .init(content: nil), finish_reason: result.finishReason)])
-                if let payload = try? chunkEncoder.encode(doneChunk) {
-                    try await writer.write(sseFrame(payload))
-                }
-                try await writer.write(Array("data: [DONE]\n\n".utf8))
-            }
+            return makeChatSSE(
+                session: session, request: genReq, completionID: completionID,
+                created: created, modelID: modelID,
+                includeUsage: decoded.stream_options?.include_usage ?? false)
         }
 
         do {
-            let result = try await session.generate(req)
+            let result = try await session.generate(genReq)
+            let message = ChatMessage(
+                role: "assistant",
+                content: result.text.isEmpty && !result.toolCalls.isEmpty ? nil : result.text,
+                tool_calls: result.toolCalls.isEmpty ? nil : result.toolCalls)
             return encodeJSON(
                 ChatCompletionResponse(
-                    id: completionID,
-                    object: "chat.completion",
-                    model: session.modelName,
+                    id: completionID, object: "chat.completion", created: created, model: modelID,
                     choices: [
-                        .init(
-                            index: 0,
-                            message: .init(role: "assistant", content: result.text),
-                            finish_reason: result.finishReason)
+                        ChatCompletionChoice(
+                            index: 0, message: message, finish_reason: result.finishReason)
                     ],
-                    usage: .init(
+                    usage: UsageStats(
                         prompt_tokens: result.promptTokens,
                         completion_tokens: result.completionTokens,
                         total_tokens: result.promptTokens + result.completionTokens,
-                        cached_prefix_tokens: result.cachedPrefixTokens)))
+                        cached_prefix_tokens: result.cachedPromptTokens)))
         } catch {
             return .problem(status: .internalServerError, detail: String(describing: error))
         }
     }
+
+    private static func buildChatRequest(
+        _ decoded: ChatCompletionRequest
+    ) -> BasaltEngineSession.GenerationRequest {
+        let messages: [(String, String)] = decoded.messages.map { msg in
+            var content = msg.content ?? ""
+            if let calls = msg.tool_calls, !calls.isEmpty {
+                let rendered =
+                    calls.map { call in
+                        "<tool_call>{\"name\":\"\(call.function.name)\",\"arguments\":\(call.function.arguments)}</tool_call>"
+                    }
+                    .joined(separator: "\n")
+                content = content.isEmpty ? rendered : "\(content)\n\(rendered)"
+            }
+            if msg.role == "tool", let name = msg.name ?? msg.tool_call_id {
+                return ("user", "<tool_response name=\"\(name)\">\(content)</tool_response>")
+            }
+            return (msg.role, content)
+        }
+        return BasaltEngineSession.GenerationRequest(
+            messages: messages,
+            maxTokens: decoded.max_completion_tokens ?? decoded.max_tokens ?? 128,
+            temperature: decoded.temperature ?? 0.0,
+            topP: decoded.top_p,
+            topK: decoded.top_k,
+            minP: decoded.min_p,
+            typicalP: decoded.typical_p,
+            topNSigma: decoded.top_n_sigma,
+            presencePenalty: decoded.presence_penalty ?? 0,
+            frequencyPenalty: decoded.frequency_penalty ?? 0,
+            repetitionPenalty: decoded.repetition_penalty ?? 1,
+            dryMultiplier: decoded.dry_multiplier ?? 0,
+            dryBase: decoded.dry_base ?? 1.75,
+            dryAllowedLength: decoded.dry_allowed_length ?? 2,
+            seed: decoded.seed ?? 0,
+            stopStrings: decoded.stop?.strings ?? [],
+            logitBias: parseLogitBias(decoded.logit_bias),
+            jsonSchema: resolveJSONSchema(from: decoded.response_format),
+            tools: decoded.tools ?? [])
+    }
+
+    private static func makeChatSSE(
+        session: BasaltEngineSession,
+        request: BasaltEngineSession.GenerationRequest,
+        completionID: String,
+        created: Int,
+        modelID: String,
+        includeUsage: Bool
+    ) -> ServerResponse {
+        let chunkEncoder = AemiJSONEncoder(ChatStreamChunk.self)
+        return .serverSentEvents { writer in
+            let openChunk = ChatStreamChunk(
+                id: completionID, object: "chat.completion.chunk", created: created, model: modelID,
+                choices: [
+                    ChatStreamChoice(
+                        index: 0,
+                        delta: ChatDelta(role: "assistant", content: nil, tool_calls: nil),
+                        finish_reason: nil)
+                ],
+                usage: nil)
+            if let payload = try? chunkEncoder.encode(openChunk) {
+                try? await writer.write(sseFrame(payload))
+            }
+            for try await event in session.streamGenerate(request) {
+                if !event.piece.isEmpty {
+                    let chunk = ChatStreamChunk(
+                        id: completionID, object: "chat.completion.chunk", created: created,
+                        model: modelID,
+                        choices: [
+                            ChatStreamChoice(
+                                index: 0,
+                                delta: ChatDelta(role: nil, content: event.piece, tool_calls: nil),
+                                finish_reason: nil)
+                        ],
+                        usage: nil)
+                    if let payload = try? chunkEncoder.encode(chunk) {
+                        try? await writer.write(sseFrame(payload))
+                    }
+                }
+                if event.isDone {
+                    let usage =
+                        includeUsage
+                        ? UsageStats(
+                            prompt_tokens: event.promptTokens,
+                            completion_tokens: event.completionTokens,
+                            total_tokens: event.promptTokens + event.completionTokens,
+                            cached_prefix_tokens: event.cachedPromptTokens)
+                        : nil
+                    let doneChunk = ChatStreamChunk(
+                        id: completionID, object: "chat.completion.chunk", created: created,
+                        model: modelID,
+                        choices: [
+                            ChatStreamChoice(
+                                index: 0,
+                                delta: ChatDelta(
+                                    role: nil, content: nil,
+                                    tool_calls: event.toolCalls.isEmpty ? nil : event.toolCalls),
+                                finish_reason: event.finishReason ?? "stop")
+                        ],
+                        usage: usage)
+                    if let payload = try? chunkEncoder.encode(doneChunk) {
+                        try? await writer.write(sseFrame(payload))
+                    }
+                }
+            }
+            try? await writer.write(Array("data: [DONE]\n\n".utf8))
+        }
+    }
+
+    // MARK: - Embeddings
 
     private static func handleEmbeddings(
         request: HTTPRequest,
         body: RequestBody,
         session: BasaltEngineSession
     ) async -> ServerResponse {
-        let decoded: EmbeddingsRequest
+        let decoded: EmbeddingRequest
         do {
             decoded = try await body.decode(
-                using: AemiJSONDecoder(EmbeddingsRequest.self), for: request)
+                using: AemiJSONDecoder(EmbeddingRequest.self), for: request)
         } catch {
             return .problem(status: .badRequest, detail: "Invalid embeddings payload.")
         }
         do {
             let (vec, promptTokens) = try await session.embed(decoded.input)
             return encodeJSON(
-                EmbeddingsResponse(
+                EmbeddingResponse(
                     object: "list",
                     data: [.init(object: "embedding", index: 0, embedding: vec)],
-                    model: session.modelName,
-                    usage: .init(prompt_tokens: promptTokens, total_tokens: promptTokens)))
+                    model: decoded.model ?? session.modelName,
+                    usage: UsageStats(
+                        prompt_tokens: promptTokens, completion_tokens: 0,
+                        total_tokens: promptTokens)))
         } catch {
             return .problem(status: .internalServerError, detail: String(describing: error))
         }
     }
+}
 
-    private static func encodeJSON<Value: Encodable & Sendable>(
+extension BasaltHTTPRouter {
+    // MARK: - Shared Utilities
+
+    static func resolveJSONSchema(from format: ResponseFormatWire?) -> String? {
+        guard let format else { return nil }
+        switch format.type {
+            case "json_schema":
+                return format.json_schema?.schema?.jsonString()
+            case "json_object":
+                return #"{"type":"object","additionalProperties":true}"#
+            default:
+                return nil
+        }
+    }
+
+    static func parseLogitBias(_ wire: [String: Float]?) -> [Int: Float] {
+        guard let wire else { return [:] }
+        var result: [Int: Float] = [:]
+        result.reserveCapacity(wire.count)
+        for (key, value) in wire {
+            if let id = Int(key) { result[id] = value }
+        }
+        return result
+    }
+
+    static func encodeJSON<Value: Encodable & Sendable>(
         _ value: Value, status: HTTPStatus = .ok
     ) -> ServerResponse {
         do {
@@ -168,9 +344,11 @@ public enum BasaltHTTPRouter {
         }
     }
 
-    private static func sseFrame(_ jsonBytes: [UInt8]) -> [UInt8] {
-        var frame: [UInt8] = Array("data: ".utf8)
-        frame.reserveCapacity(jsonBytes.count + 8)
+    static func sseFrame(_ jsonBytes: [UInt8], event: String? = nil) -> [UInt8] {
+        var frame: [UInt8] = []
+        frame.reserveCapacity(jsonBytes.count + (event?.count ?? 0) + 20)
+        if let event { frame.append(contentsOf: "event: \(event)\n".utf8) }
+        frame.append(contentsOf: "data: ".utf8)
         frame.append(contentsOf: jsonBytes)
         frame.append(contentsOf: "\n\n".utf8)
         return frame

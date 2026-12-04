@@ -42,6 +42,7 @@ struct GGMLTypeTableTests {
             (13, .q5_K, 256, 176),
             (14, .q6_K, 256, 210),
             (18, .iq3_XXS, 256, 98),
+            (20, .iq4_NL, 32, 18),
             (21, .iq3_S, 256, 110),
             (22, .iq2_S, 256, 82),
             (23, .iq4_XS, 256, 136),
@@ -56,7 +57,6 @@ struct GGMLTypeTableTests {
         (16, 256, 66),  // IQ2_XXS
         (17, 256, 74),  // IQ2_XS
         (19, 256, 50),  // IQ1_S
-        (20, 32, 18),  // IQ4_NL
         (24, 1, 1),  // I8
         (25, 1, 2),  // I16
         (26, 1, 4),  // I32
@@ -155,8 +155,8 @@ struct GGMLTypeTableTests {
         let decodableTags = Set(Self.decodable.map(\.tag))
         let sizedTags = Set(Self.sizedOnly.map(\.tag))
         #expect(decodableTags.isDisjoint(with: sizedTags))
-        #expect(decodableTags.count == 17)
-        #expect(sizedTags.count == 12)
+        #expect(decodableTags.count == 18)
+        #expect(sizedTags.count == 11)
     }
 
     @Test func `every tag ggml has ever defined is either decoded, sized or named unknown`()

@@ -77,6 +77,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvQ6_K = "gemv_q6_K"
     /// The super-block decomposition; what a q6_K projection actually dispatches.
     case gemvQ6_KBlock = "gemv_q6_K_blk"
+    case gemvIQ4_NL = "gemv_iq4_NL"
+    case gemvIQ4_XS = "gemv_iq4_XS"
     case gemvMLX4 = "gemv_mlx4"
     case gemvMLX8 = "gemv_mlx8"
 
@@ -112,6 +114,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvQ5_KBlockNormalising = "gemv_q5_K_blk_norm"
     case gemvQ6_KNormalising = "gemv_q6_K_norm"
     case gemvQ6_KBlockNormalising = "gemv_q6_K_blk_norm"
+    case gemvIQ4_NLNormalising = "gemv_iq4_NL_norm"
+    case gemvIQ4_XSNormalising = "gemv_iq4_XS_norm"
     case gemvMLX4Normalising = "gemv_mlx4_norm"
     case gemvMLX4OneRowNormalising = "gemv_mlx4_r1_norm"
     case gemvMLX8Normalising = "gemv_mlx8_norm"
@@ -137,6 +141,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case dequantiseQ4_K = "dequantise_q4_K"
     case dequantiseQ5_K = "dequantise_q5_K"
     case dequantiseQ6_K = "dequantise_q6_K"
+    case dequantiseIQ4_NL = "dequantise_iq4_NL"
+    case dequantiseIQ4_XS = "dequantise_iq4_XS"
     case dequantiseMLX4 = "dequantise_mlx4"
     case dequantiseMLX8 = "dequantise_mlx8"
 
@@ -150,6 +156,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case dequantiseHalfQ4_K = "dequantise_half_q4_K"
     case dequantiseHalfQ5_K = "dequantise_half_q5_K"
     case dequantiseHalfQ6_K = "dequantise_half_q6_K"
+    case dequantiseHalfIQ4_NL = "dequantise_half_iq4_NL"
+    case dequantiseHalfIQ4_XS = "dequantise_half_iq4_XS"
     case dequantiseHalfMLX4 = "dequantise_half_mlx4"
     case dequantiseHalfMLX8 = "dequantise_half_mlx8"
 
@@ -191,6 +199,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gatherQ4_K = "gather_q4_K"
     case gatherQ5_K = "gather_q5_K"
     case gatherQ6_K = "gather_q6_K"
+    case gatherIQ4_NL = "gather_iq4_NL"
+    case gatherIQ4_XS = "gather_iq4_XS"
     case gatherMLX4 = "gather_mlx4"
     case gatherMLX8 = "gather_mlx8"
     case gatherFloat32 = "gather_f32"

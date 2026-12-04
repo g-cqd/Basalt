@@ -169,6 +169,8 @@ GATHER_KERNEL(gather_q8_0, decodeQ8_0)
 GATHER_KERNEL(gather_q4_K, decodeQ4_K)
 GATHER_KERNEL(gather_q5_K, decodeQ5_K)
 GATHER_KERNEL(gather_q6_K, decodeQ6_K)
+GATHER_KERNEL(gather_iq4_NL, decodeIQ4_NL)
+GATHER_KERNEL(gather_iq4_XS, decodeIQ4_XS)
 
 #define GATHER_MLX_KERNEL(name, decoder)                                            \
     kernel void name(                                                               \

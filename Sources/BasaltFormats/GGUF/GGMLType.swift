@@ -17,6 +17,7 @@ public enum GGMLType: Sendable, Hashable {
     case q5_K
     case q6_K
     case iq3_XXS
+    case iq4_NL
     case iq3_S
     case iq2_S
     case iq4_XS
@@ -41,6 +42,7 @@ public enum GGMLType: Sendable, Hashable {
             case 13: self = .q5_K
             case 14: self = .q6_K
             case 18: self = .iq3_XXS
+            case 20: self = .iq4_NL
             case 21: self = .iq3_S
             case 22: self = .iq2_S
             case 23: self = .iq4_XS
@@ -62,7 +64,6 @@ public enum GGMLType: Sendable, Hashable {
         16: ("ggml_type 16 (IQ2_XXS)", 256, 66),
         17: ("ggml_type 17 (IQ2_XS)", 256, 74),
         19: ("ggml_type 19 (IQ1_S)", 256, 50),
-        20: ("ggml_type 20 (IQ4_NL)", 32, 18),
         24: ("ggml_type 24 (I8)", 1, 1),
         25: ("ggml_type 25 (I16)", 1, 2),
         26: ("ggml_type 26 (I32)", 1, 4),
@@ -86,6 +87,7 @@ public enum GGMLType: Sendable, Hashable {
             case .q5_K: 13
             case .q6_K: 14
             case .iq3_XXS: 18
+            case .iq4_NL: 20
             case .iq3_S: 21
             case .iq2_S: 22
             case .iq4_XS: 23
@@ -112,6 +114,7 @@ public enum GGMLType: Sendable, Hashable {
             case .q5_K: .q5_K
             case .q6_K: .q6_K
             case .iq3_XXS: .iq3_XXS
+            case .iq4_NL: .iq4_NL
             case .iq3_S: .iq3_S
             case .iq2_S: .iq2_S
             case .iq4_XS: .iq4_XS

@@ -227,17 +227,43 @@ public struct ZeroBandwidthSpeculativeDecoder: Sendable {
         }
     }
 
+    /// Configuration for `generateGreedy`, keeping parameter counts clean and extensible.
+    public struct Options<Grammar: ByteGrammar>: Sendable {
+        public let maximumTokens: Int
+        public let cachedPrefixCount: Int
+        public let suffixDrafter: SuffixDrafter?
+        public let grammarConstraint: GrammarConstraint<Grammar>?
+        public let grammarEncoder: (@Sendable (String) -> [Int])?
+        public let maximumDraftLength: Int
+        public let stopTokens: Set<Int>
+
+        public init(
+            maximumTokens: Int,
+            cachedPrefixCount: Int = 0,
+            suffixDrafter: SuffixDrafter? = SuffixDrafter(),
+            grammarConstraint: GrammarConstraint<Grammar>? = nil,
+            grammarEncoder: (@Sendable (String) -> [Int])? = nil,
+            maximumDraftLength: Int = 8,
+            stopTokens: Set<Int> = []
+        ) {
+            self.maximumTokens = maximumTokens
+            self.cachedPrefixCount = cachedPrefixCount
+            self.suffixDrafter = suffixDrafter
+            self.grammarConstraint = grammarConstraint
+            self.grammarEncoder = grammarEncoder
+            self.maximumDraftLength = maximumDraftLength
+            self.stopTokens = stopTokens
+        }
+    }
+
     /// Runs greedy decoding accelerated by `SuffixDrafter` (and optional `GrammarConstraint` + GaaD).
     /// Produces the exact same token sequence as plain greedy decoding under the same constraint.
+    /// Streams each verified token immediately through `onToken` (return `false` to stop early).
     public func generateGreedy<Grammar: ByteGrammar>(
         prompt: [Int],
-        maximumTokens: Int,
         cache: any KeyValueCache,
-        suffixDrafter: SuffixDrafter? = SuffixDrafter(),
-        grammarConstraint: GrammarConstraint<Grammar>? = nil,
-        grammarEncoder: (@Sendable (String) -> [Int])? = nil,
-        maximumDraftLength: Int = 8,
-        stopTokens: Set<Int> = []
+        options: Options<Grammar>,
+        onToken: ((Int) -> Bool)? = nil
     ) throws(EngineError) -> Result {
         guard !prompt.isEmpty else {
             throw EngineError.shapeMismatch(expected: [1], actual: [0])
@@ -249,31 +275,34 @@ public struct ZeroBandwidthSpeculativeDecoder: Sendable {
                 feature: "zero-bandwidth speculative rollback over recurrent state",
                 detail: "hybrid models require a RecurrentStateRewinding cache (such as MetalKeyValueCache)")
         }
+        let clampedPrefix = Swift.max(0, Swift.min(options.cachedPrefixCount, prompt.count - 1))
         var tokens = prompt
         var emitted: [Int] = []
-        var drafter = suffixDrafter
-        var constraint = grammarConstraint
-        let grammarDrafter = GrammarDrafter<Grammar>(encoder: grammarEncoder)
+        var drafter = options.suffixDrafter
+        var constraint = options.grammarConstraint
+        let grammarDrafter = GrammarDrafter<Grammar>(encoder: options.grammarEncoder)
         let vocab = target.architecture.vocabularySize
-        var stats = (covered: 0, forwards: 0, proposed: 0, accepted: 0, grammar: 0, suffix: 0)
+        var stats = (covered: clampedPrefix, forwards: 0, proposed: 0, accepted: 0, grammar: 0, suffix: 0)
+        // Prefill prompt suffix once before entering the speculative verify loop.
+        let first = try prefillFirstToken(
+            tokens: tokens, startOffset: clampedPrefix, vocab: vocab,
+            cache: cache, constraint: &constraint)
+        stats.forwards += 1
+        stats.covered = tokens.count
+        tokens.append(first)
+        emitted.append(first)
+        let continueAfterFirst = onToken?(first) ?? true
+        if !continueAfterFirst || options.stopTokens.contains(first)
+            || emitted.count >= options.maximumTokens || constraint?.isComplete == true
+        {
+            return Result(
+                tokens: emitted, targetForwardCount: stats.forwards, proposedCount: 0,
+                acceptedCount: 0, grammarForcedCount: 0, suffixDraftedCount: 0)
+        }
 
-        while emitted.count < maximumTokens, constraint?.isComplete != true {
-            let cap = Swift.min(maximumDraftLength, Swift.max(maximumTokens - emitted.count - 1, 0))
-            if stats.covered == 0 {
-                let first = try prefillFirstToken(
-                    tokens: tokens, vocab: vocab, cache: cache, constraint: &constraint)
-                stats.forwards += 1
-                stats.covered = tokens.count
-                tokens.append(first)
-                emitted.append(first)
-                if stopTokens.contains(first) || emitted.count >= maximumTokens
-                    || constraint?.isComplete == true
-                {
-                    break
-                }
-                continue
-            }
-
+        while emitted.count < options.maximumTokens, constraint?.isComplete != true {
+            let cap = Swift.min(
+                options.maximumDraftLength, Swift.max(options.maximumTokens - emitted.count - 1, 0))
             let draft = buildProposals(
                 tokens: tokens, cap: cap, drafter: &drafter, constraint: constraint,
                 grammarDrafter: grammarDrafter)
@@ -282,37 +311,25 @@ public struct ZeroBandwidthSpeculativeDecoder: Sendable {
             stats.proposed += draft.tokens.count
 
             let preRoundCovered = stats.covered
-            if isHybrid, !draft.tokens.isEmpty {
-                try rewinding?.saveCheckpoint()
-            }
-
+            if isHybrid, !draft.tokens.isEmpty { try rewinding?.saveCheckpoint() }
             let candidates = tokens + draft.tokens
             let scored = Array(candidates[preRoundCovered...])
             let rows =
                 try target.forward(
-                    tokens: scored, positions: Array(preRoundCovered ..< candidates.count),
-                    cache: cache
+                    tokens: scored, positions: Array(preRoundCovered ..< candidates.count), cache: cache
                 )
                 .toFloat32Array()
-            let firstJudged = tokens.count - preRoundCovered - 1
             stats.forwards += 1
             stats.covered = candidates.count
 
             let verified = try verifyProposals(
-                draft.tokens, rows: rows, firstJudged: firstJudged,
-                budget: (vocab, emitted.count, maximumTokens), constraint: &constraint)
+                draft.tokens, rows: rows, firstJudged: tokens.count - preRoundCovered - 1,
+                budget: (vocab, emitted.count, options.maximumTokens), constraint: &constraint)
             stats.accepted += verified.accepted
 
-            var stopped = false
-            for tok in verified.round {
-                tokens.append(tok)
-                emitted.append(tok)
-                if stopTokens.contains(tok) || emitted.count >= maximumTokens {
-                    stopped = true
-                    break
-                }
-            }
-
+            let stopped = appendVerifiedRound(
+                verified.round, tokens: &tokens, emitted: &emitted,
+                options: options, onToken: onToken)
             let desiredCovered = Swift.min(stats.covered, tokens.count - 1)
             if desiredCovered < stats.covered {
                 try rewindCache(
@@ -329,12 +346,54 @@ public struct ZeroBandwidthSpeculativeDecoder: Sendable {
             suffixDraftedCount: stats.suffix)
     }
 
+    /// Convenience overload matching the flat parameter signature.
+    public func generateGreedy<Grammar: ByteGrammar>(
+        prompt: [Int],
+        maximumTokens: Int,
+        cache: any KeyValueCache,
+        suffixDrafter: SuffixDrafter? = SuffixDrafter(),
+        grammarConstraint: GrammarConstraint<Grammar>? = nil,
+        grammarEncoder: (@Sendable (String) -> [Int])? = nil,
+        maximumDraftLength: Int = 8,
+        stopTokens: Set<Int> = []
+    ) throws(EngineError) -> Result {
+        try generateGreedy(
+            prompt: prompt,
+            cache: cache,
+            options: Options(
+                maximumTokens: maximumTokens,
+                suffixDrafter: suffixDrafter,
+                grammarConstraint: grammarConstraint,
+                grammarEncoder: grammarEncoder,
+                maximumDraftLength: maximumDraftLength,
+                stopTokens: stopTokens))
+    }
+
+    private func appendVerifiedRound<Grammar: ByteGrammar>(
+        _ round: [Int], tokens: inout [Int], emitted: inout [Int],
+        options: Options<Grammar>, onToken: ((Int) -> Bool)?
+    ) -> Bool {
+        for tok in round {
+            tokens.append(tok)
+            emitted.append(tok)
+            let keepGoing = onToken?(tok) ?? true
+            if !keepGoing || options.stopTokens.contains(tok)
+                || emitted.count >= options.maximumTokens
+            {
+                return true
+            }
+        }
+        return false
+    }
+
     private func prefillFirstToken<Grammar: ByteGrammar>(
-        tokens: [Int], vocab: Int, cache: any KeyValueCache,
+        tokens: [Int], startOffset: Int, vocab: Int, cache: any KeyValueCache,
         constraint: inout GrammarConstraint<Grammar>?
     ) throws(EngineError) -> Int {
+        let suffix = Array(tokens[startOffset...])
+        let positions = Array(startOffset ..< tokens.count)
         let rows = try target.logitsOfLastPosition(
-            tokens: tokens, positions: Array(0 ..< tokens.count), cache: cache)
+            tokens: suffix, positions: positions, cache: cache)
         let first = try greedyPick(rows: rows, rowIdx: 0, vocab: vocab, constraint: constraint)
         try constraint?.advance(to: first)
         return first

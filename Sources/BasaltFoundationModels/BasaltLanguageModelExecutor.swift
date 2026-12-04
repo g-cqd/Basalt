@@ -50,6 +50,10 @@ private actor RuntimeActor {
     private var preparedSpeculativeWidths = false
     private var cachedAlphabet: TokenAlphabet?
     private let prefixCache = RadixPrefixCache()
+    /// Reusable GPU/host KV cache kept across turns so shared prompt prefixes (system instructions,
+    /// tool definitions, prior conversation turns) truncate and skip re-prefilling!
+    private var reusableCache: (any KeyValueCache)?
+    private var cachedTokens: [Int] = []
 
     init(configuration: BasaltLanguageModel.Configuration) throws {
         self.configuration = configuration
@@ -111,19 +115,21 @@ private actor RuntimeActor {
             stopTokens: tokenizer.stopTokens)
 
         let entryID = UUID().uuidString
-        let prefixMatch = prefixCache.matchPrefix(prompt)
         let t0 = ContinuousClock.now
+        let (cache, reusedPrefix) = try prepareCacheForPrefix(prompt)
+        let prefixMatch = prefixCache.matchPrefix(prompt)
+        let reportedCached = Swift.max(reusedPrefix, prefixMatch.matchedTokenCount)
 
         await emitOpeningMetadata(
             entryID: entryID, requestID: request.id,
-            promptTokens: prompt.count, cachedTokens: prefixMatch.matchedTokenCount,
+            promptTokens: prompt.count, cachedTokens: reportedCached,
             channel: channel)
 
-        let cache = try makeCache()
         let directStream = request.schema != nil || request.enabledToolDefinitions.isEmpty
         let ctx = DecodeContext(
             prompt: prompt, options: options, constraint: constraint,
-            entryID: entryID, directStream: directStream, startedAt: t0)
+            entryID: entryID, directStream: directStream, startedAt: t0,
+            reusedPrefixCount: reusedPrefix)
         let output = try await runDecodeLoop(ctx, cache: cache, channel: channel)
 
         if !directStream || output.rawBuffer.contains("<think>") {
@@ -135,7 +141,7 @@ private actor RuntimeActor {
         await emitClosingMetrics(
             RunMetrics(
                 entryID: entryID, startedAt: t0, firstTokenLatency: output.firstTokenLatency,
-                promptTokens: prompt.count, cachedTokens: prefixMatch.matchedTokenCount,
+                promptTokens: prompt.count, cachedTokens: reportedCached,
                 generatedTokens: output.generatedTokens),
             channel: channel)
 
@@ -144,44 +150,68 @@ private actor RuntimeActor {
 
     private func runDecodeLoop(
         _ ctx: DecodeContext,
-        cache: any DecoderCache,
+        cache: any KeyValueCache,
         channel: LanguageModelExecutorGenerationChannel
     ) async throws -> DecodeLoopOutput {
         var out = DecodeLoopOutput()
         // On greedy decoding (default for `@Generable` structured output and `--temperature 0`),
-        // accelerate generation losslessly with `ZeroBandwidthSpeculativeDecoder` (GaaD + canonical BPE
-        // encoder + SuffixDecoding) backed by `SkinnyGEMV.metal` — bit-for-bit identical tokens!
+        // stream verified batches live via `AsyncThrowingStream` backed by `ZeroBandwidthSpeculativeDecoder`
+        // (GaaD + canonical BPE encoder + SuffixDecoding + `SkinnyGEMV.metal`) + real KV prefix reuse!
         if case .greedy = ctx.options.policy,
-            let kvCache = cache as? any KeyValueCache,
             model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding)
         {
-            await ensureSpeculativePrefills(over: kvCache)
+            await ensureSpeculativePrefills(over: cache)
             let decoder = try ZeroBandwidthSpeculativeDecoder(target: model)
             let isHybrid = model.architecture.hybrid != nil
             let suffix = SuffixDrafter(
                 minMatchLength: isHybrid ? 3 : 2, maxMatchLength: 16,
                 lengthMultiplier: isHybrid ? 1.5 : 2.0)
             let encoder = self.tokenizer
-            let result = try decoder.generateGreedy(
-                prompt: ctx.prompt, maximumTokens: ctx.options.maximumTokens, cache: kvCache,
-                suffixDrafter: suffix, grammarConstraint: ctx.constraint,
-                grammarEncoder: { encoder.encode($0) }, maximumDraftLength: 7,
+            let specOptions = ZeroBandwidthSpeculativeDecoder.Options(
+                maximumTokens: ctx.options.maximumTokens,
+                cachedPrefixCount: ctx.reusedPrefixCount,
+                suffixDrafter: suffix,
+                grammarConstraint: ctx.constraint,
+                grammarEncoder: { encoder.encode($0) },
+                maximumDraftLength: 7,
                 stopTokens: ctx.options.stopTokens)
-            out.firstTokenLatency = ContinuousClock.now - ctx.startedAt
-            for token in result.tokens {
+            let tokenStream = AsyncThrowingStream<Int, any Error> { continuation in
+                Task.detached(priority: .userInitiated) {
+                    do {
+                        _ = try decoder.generateGreedy(
+                            prompt: ctx.prompt, cache: cache, options: specOptions
+                        ) { token in
+                            continuation.yield(token)
+                            return !Task.isCancelled
+                        }
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
+                    }
+                }
+            }
+            var emittedTokens: [Int] = []
+            for try await token in tokenStream {
                 if tokenizer.stopTokens.contains(token) { break }
+                emittedTokens.append(token)
                 await appendEmittedToken(token, ctx: ctx, into: &out, channel: channel)
             }
+            recordResidentSequence(prompt: ctx.prompt, emitted: emittedTokens, cache: cache)
             return out
         }
 
+        // Non-greedy path: if a prefix was reused, reset because `model.stream` prefills from 0.
+        if ctx.reusedPrefixCount > 0 { cache.reset() }
         let stream = try model.stream(
             prompt: ctx.prompt, options: ctx.options, cache: cache,
             constraint: ctx.constraint.map { $0 as any DecodingConstraint })
+        var emittedTokens: [Int] = []
         for try await token in stream {
             if tokenizer.stopTokens.contains(token) { break }
+            emittedTokens.append(token)
             await appendEmittedToken(token, ctx: ctx, into: &out, channel: channel)
         }
+        recordResidentSequence(prompt: ctx.prompt, emitted: emittedTokens, cache: cache)
         return out
     }
 
@@ -327,16 +357,16 @@ private actor RuntimeActor {
         }
         return GrammarConstraint(grammar: grammar, alphabet: alphabet)
     }
+}
 
-    private func makeCache() throws(EngineError) -> any DecoderCache {
+extension RuntimeActor {
+    fileprivate func makeCache() throws(EngineError) -> any KeyValueCache {
         let shape = try makeShape()
-        if let metal = metalBackend {
-            return try MetalKeyValueCache(shape: shape, on: metal)
-        }
+        if let metal = metalBackend { return try MetalKeyValueCache(shape: shape, on: metal) }
         return try InMemoryKeyValueCache(shape: shape)
     }
 
-    private func makeShape() throws(EngineError) -> KeyValueCacheShape {
+    fileprivate func makeShape() throws(EngineError) -> KeyValueCacheShape {
         try KeyValueCacheShape(
             layerCount: model.layerCount,
             keyValueHeadCount: architecture.keyValueHeadCount,
@@ -344,9 +374,62 @@ private actor RuntimeActor {
             capacity: configuration.contextCapacity,
             budgetBytes: configuration.cacheBudgetBytes)
     }
-}
 
-extension RuntimeActor {
+    fileprivate func prepareCacheForPrefix(
+        _ prompt: [Int]
+    ) throws(EngineError) -> (cache: any KeyValueCache, reusedPrefixCount: Int) {
+        let cache: any KeyValueCache
+        if let existing = reusableCache {
+            cache = existing
+        } else {
+            let created = try makeCache()
+            reusableCache = created
+            cache = created
+        }
+        guard model.architecture.hybrid == nil, !cachedTokens.isEmpty, prompt.count > 1 else {
+            cache.reset()
+            cachedTokens.removeAll(keepingCapacity: true)
+            return (cache, 0)
+        }
+        var common = 0
+        let limit = Swift.min(cachedTokens.count, prompt.count - 1)
+        while common < limit, cachedTokens[common] == prompt[common] { common += 1 }
+        guard common > 0 else {
+            cache.reset()
+            cachedTokens.removeAll(keepingCapacity: true)
+            return (cache, 0)
+        }
+        do {
+            for layer in 0 ..< model.layerCount {
+                let resident = cache.length(ofLayer: layer)
+                guard resident >= common else {
+                    cache.reset()
+                    cachedTokens.removeAll(keepingCapacity: true)
+                    return (cache, 0)
+                }
+                if resident > common { try cache.truncate(toLength: common, layer: layer) }
+            }
+            cachedTokens = Array(cachedTokens.prefix(common))
+            return (cache, common)
+        } catch {
+            cache.reset()
+            cachedTokens.removeAll(keepingCapacity: true)
+            return (cache, 0)
+        }
+    }
+
+    fileprivate func recordResidentSequence(
+        prompt: [Int], emitted: [Int], cache: any KeyValueCache
+    ) {
+        guard model.architecture.hybrid == nil, model.layerCount > 0 else {
+            cachedTokens.removeAll(keepingCapacity: true)
+            return
+        }
+        let resident = cache.length(ofLayer: 0)
+        let full = prompt + emitted
+        cachedTokens = Array(full.prefix(Swift.min(resident, full.count)))
+    }
+
     fileprivate struct DecodeContext {
         let prompt: [Int]
         let options: BasaltCore.GenerationOptions
@@ -354,6 +437,7 @@ extension RuntimeActor {
         let entryID: String
         let directStream: Bool
         let startedAt: ContinuousClock.Instant
+        let reusedPrefixCount: Int
     }
 
     fileprivate struct DecodeLoopOutput {

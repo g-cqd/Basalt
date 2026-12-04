@@ -1,4 +1,3 @@
-import AemiHTTP
 import AemiJSON
 import AemiMCP
 import BasaltCore
@@ -9,80 +8,85 @@ import FoundationModels
 import HTTPServer
 import HTTPTransport
 
-/// `basalt` — unified CLI for local Apple Silicon LLM inference, embeddings, model inspection,
-/// OpenAI-compatible HTTP/SSE serving (`--serve`, delegated to `AemiHTTP`), and Model Context
-/// Protocol serving (`--mcp` stdio or `/mcp` Streamable HTTP via `AemiMCP`).
-///
-/// Usage:
-///   basalt --model <path.gguf> --prompt "Hello" [--system "..."] [--max-tokens 128] [--temperature 0] [--schema <file.json>]
-///   basalt --model <path.gguf> --embed "Apple Silicon"
-///   basalt --model <path.gguf> --info
-///   basalt --model <path.gguf> --serve [--host 127.0.0.1] [--port 8080] [--ctx 2048]
-///   basalt --model <path.gguf> --mcp [--ctx 2048]
+/// Unified Basalt command-line interface for Apple Silicon local inference:
+/// - `basalt pull <hf-repo>[:file.gguf]` — pull & cache a GGUF checkpoint from Hugging Face Hub
+/// - `basalt --model <path> --prompt <text>` — streams via `FoundationModels.LanguageModelSession`
+/// - `basalt --model <path> --prompt <text> --schema <file.json>` — schema-constrained JSON + GaaD
+/// - `basalt --model <path> --embed <text>` — prints L2-normalised dense embedding vector
+/// - `basalt --model <path> --info` — prints model architecture and active backends as JSON
+/// - `basalt --model <path> --serve [--port 8080] [--kv-cache f16|kivi4|kivi2] [--draft-model <path>]`
+/// - `basalt --model <path> --mcp` — stdio MCP server
 @main
-enum BasaltCLI {
-    private struct Options {
-        let modelPath: String
-        let prompt: String?
-        let system: String?
-        let schemaPath: String?
-        let embedText: String?
-        let info: Bool
-        let serve: Bool
-        let mcpStdio: Bool
-        let host: String
-        let port: UInt16
-        let ctx: Int
-        let maxTokens: Int
-        let temperature: Float
-    }
-
-    static func main() async throws {
-        let args = Array(CommandLine.arguments.dropFirst())
-        if args.contains("--help") || args.contains("-h") || args.isEmpty {
-            writeStderr(usageText)
-            return
-        }
-        guard let opts = parseOptions(args) else {
-            writeStderr("error: --model <path.gguf> is required\n\n\(usageText)")
-            exit(2)
-        }
-
-        if opts.serve || opts.mcpStdio {
-            try await runServer(opts)
-        } else if opts.info {
-            try await runInfo(opts)
-        } else if let embed = opts.embedText {
-            try await runEmbed(embed, opts: opts)
-        } else {
-            try await runPrompt(opts)
+struct BasaltCLI {
+    static func main() async {
+        do {
+            let opts = try CLIOptions.parse(Array(CommandLine.arguments.dropFirst()))
+            if opts.showHelp {
+                printUsage()
+                return
+            }
+            if let pullSpec = opts.pullSpec {
+                try await runPull(spec: pullSpec)
+                return
+            }
+            guard !opts.modelPath.isEmpty else {
+                writeStderr("error: --model <path.gguf> is required (or use `basalt pull <repo>`)\n\n")
+                printUsage()
+                exit(2)
+            }
+            if opts.showInfo {
+                try await runInfo(opts)
+            } else if let text = opts.embedText {
+                try await runEmbed(opts, text: text)
+            } else if let prompt = opts.prompt {
+                try await runPrompt(opts, prompt: prompt)
+            } else if opts.mcpStdio {
+                try await runMCPStdio(opts)
+            } else {
+                try await runServe(opts)
+            }
+        } catch {
+            writeStderr("basalt error: \(error)\n")
+            exit(1)
         }
     }
 
-    private static func runServer(_ opts: Options) async throws {
-        let session = try await BasaltEngineSession(
-            modelPath: opts.modelPath, contextCapacity: opts.ctx)
-        let mcpServer = BasaltMCPServerFactory.makeServer(session: session)
-        if opts.mcpStdio {
-            await MCPStdioServer.serve(mcpServer)
-            return
+    private static func runPull(spec: String) async throws {
+        let result = try await HuggingFaceModelPuller.pull(spec: spec) { msg in
+            writeStderr("\(msg)\n")
         }
-        let responder = BasaltHTTPRouter.makeResponder(session: session, mcpServer: mcpServer)
-        let config = TransportConfiguration(host: opts.host, port: opts.port, backbone: .recommended)
+        let status = result.wasCached ? "cached" : "downloaded"
+        writeStderr(
+            "[\(status)] \(result.repoID):\(result.fileName) (\(result.byteCount) bytes)\n")
+        writeStdout("\(result.localURL.path)\n")
+    }
+
+    private static func runMCPStdio(_ opts: CLIOptions) async throws {
+        let session = try await makeSession(opts)
+        let mcp = BasaltMCPServerFactory.makeServer(session: session)
+        await MCPStdioServer.serve(mcp)
+    }
+
+    private static func runServe(_ opts: CLIOptions) async throws {
+        let session = try await makeSession(opts)
+        let mcp = BasaltMCPServerFactory.makeServer(session: session)
+        let responder = BasaltHTTPRouter.makeResponder(session: session, mcpServer: mcp)
+        let config = TransportConfiguration(
+            host: opts.host, port: opts.port, backbone: .recommended)
         let server = HTTPServer(
             transport: try TransportFactory.make(config),
             responder: responder,
             handlerExecution: .concurrent,
             clock: ContinuousClock())
+        let draftDesc = session.draftModelName.map { ", draft=\($0)" } ?? ""
         writeStderr(
-            "basalt listening on http://\(opts.host):\(opts.port) (model=\(session.modelName), backends=\(session.backendSummary))\n"
+            "basalt listening on http://\(opts.host):\(opts.port) (model=\(session.modelName), kv=\(opts.kvCache.rawValue)\(draftDesc), backends=\(session.backendSummary))\n"
         )
         try await server.run()
     }
 
-    private static func runInfo(_ opts: Options) async throws {
-        let session = try await BasaltEngineSession(
-            modelPath: opts.modelPath, contextCapacity: opts.ctx)
+    private static func runInfo(_ opts: CLIOptions) async throws {
+        let session = try await makeSession(opts)
         let arch = session.architecture
         struct Info: Encodable {
             let model: String
@@ -90,6 +94,8 @@ enum BasaltCLI {
             let layers: Int
             let embedding_dimension: Int
             let vocabulary_size: Int
+            let kv_cache: String
+            let draft_model: String?
             let backends: String
         }
         let payload = Info(
@@ -98,117 +104,129 @@ enum BasaltCLI {
             layers: arch.layerCount,
             embedding_dimension: arch.embeddingDimension,
             vocabulary_size: arch.vocabularySize,
+            kv_cache: opts.kvCache.rawValue,
+            draft_model: session.draftModelName,
             backends: session.backendSummary)
         let bytes = try AemiJSON.JSONEncoder().encodeToBytes(payload)
         writeStdout(String(decoding: bytes, as: UTF8.self) + "\n")
     }
 
-    private static func runEmbed(_ text: String, opts: Options) async throws {
-        let session = try await BasaltEngineSession(
-            modelPath: opts.modelPath, contextCapacity: opts.ctx)
+    private static func runEmbed(_ opts: CLIOptions, text: String) async throws {
+        let session = try await makeSession(opts)
         let (vec, _) = try await session.embed(text)
         let bytes = try AemiJSON.JSONEncoder().encodeToBytes(vec)
         writeStdout(String(decoding: bytes, as: UTF8.self) + "\n")
     }
 
-    private static func runPrompt(_ opts: Options) async throws {
-        let promptText: String
-        if let explicit = opts.prompt {
-            promptText = explicit
-        } else {
-            let stdinData = FileHandle.standardInput.readDataToEndOfFile()
-            promptText = String(decoding: stdinData, as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard !promptText.isEmpty else {
-            writeStderr("error: pass --prompt <text> or pipe a prompt on stdin\n")
-            exit(2)
-        }
+    private static func runPrompt(_ opts: CLIOptions, prompt: String) async throws {
+        let needsSessionRoute =
+            opts.schemaPath != nil
+            || opts.draftModelPath != nil
+            || opts.kvCache != .float16
+            || opts.topP != nil
+            || opts.topK != nil
+            || opts.minP != nil
+            || opts.repetitionPenalty != 1.0
+            || !opts.stopStrings.isEmpty
+            || !opts.speculate
 
-        if let schemaPath = opts.schemaPath {
-            let schema = try String(contentsOfFile: schemaPath, encoding: .utf8)
-            let session = try await BasaltEngineSession(
-                modelPath: opts.modelPath, contextCapacity: opts.ctx)
+        if needsSessionRoute {
+            let schema = try opts.schemaPath.map {
+                try String(contentsOfFile: $0, encoding: .utf8)
+            }
+            let session = try await makeSession(opts)
             var messages: [(String, String)] = []
             if let sys = opts.system { messages.append(("system", sys)) }
-            messages.append(("user", promptText))
+            messages.append(("user", prompt))
             let req = BasaltEngineSession.GenerationRequest(
-                messages: messages, maxTokens: opts.maxTokens,
-                temperature: opts.temperature, jsonSchema: schema)
-            let result = try await session.generate(req)
-            writeStdout(result.text + "\n")
+                messages: messages,
+                maxTokens: opts.maxTokens,
+                temperature: opts.temperature,
+                topP: opts.topP,
+                topK: opts.topK,
+                minP: opts.minP,
+                repetitionPenalty: opts.repetitionPenalty,
+                seed: opts.seed,
+                stopStrings: opts.stopStrings,
+                jsonSchema: schema,
+                speculate: opts.speculate)
+            for try await event in session.streamGenerate(req) where !event.piece.isEmpty {
+                writeStdout(event.piece)
+            }
+            writeStdout("\n")
             return
         }
 
-        // Default text generation runs directly through Apple's `FoundationModels.LanguageModelSession`
-        // backed by `BasaltLanguageModel`!
         let fmModel = BasaltLanguageModel(path: opts.modelPath, contextCapacity: opts.ctx)
-        let fmSession: LanguageModelSession
-        if let system = opts.system {
-            fmSession = LanguageModelSession(model: fmModel, instructions: system)
-        } else {
-            fmSession = LanguageModelSession(model: fmModel)
-        }
+        let fmSession: LanguageModelSession =
+            if let sys = opts.system {
+                LanguageModelSession(model: fmModel, instructions: sys)
+            } else {
+                LanguageModelSession(model: fmModel)
+            }
         let fmOptions = FoundationModels.GenerationOptions(
             samplingMode: opts.temperature <= 0 ? .greedy : nil,
             temperature: opts.temperature > 0 ? Double(opts.temperature) : nil,
             maximumResponseTokens: opts.maxTokens)
-
-        let stream = fmSession.streamResponse(to: promptText, options: fmOptions)
         var printedCount = 0
-        for try await snapshot in stream {
+        for try await snapshot in fmSession.streamResponse(to: prompt, options: fmOptions) {
             let content = snapshot.content
             if content.count > printedCount {
-                let delta = String(content.dropFirst(printedCount))
-                writeStdout(delta)
+                writeStdout(String(content.dropFirst(printedCount)))
                 printedCount = content.count
             }
         }
         writeStdout("\n")
     }
 
-    private static func parseOptions(_ args: [String]) -> Options? {
-        guard let modelPath = argument("--model", in: args) ?? argument("-m", in: args) else {
-            return nil
-        }
-        return Options(
-            modelPath: modelPath,
-            prompt: argument("--prompt", in: args) ?? argument("-p", in: args),
-            system: argument("--system", in: args),
-            schemaPath: argument("--schema", in: args),
-            embedText: argument("--embed", in: args),
-            info: args.contains("--info"),
-            serve: args.contains("--serve"),
-            mcpStdio: args.contains("--mcp"),
-            host: argument("--host", in: args) ?? "127.0.0.1",
-            port: UInt16(argument("--port", in: args) ?? "8080") ?? 8080,
-            ctx: Int(argument("--ctx", in: args) ?? "2048") ?? 2048,
-            maxTokens: Int(argument("--max-tokens", in: args) ?? "128") ?? 128,
-            temperature: Float(argument("--temperature", in: args) ?? "0") ?? 0)
+    private static func makeSession(_ opts: CLIOptions) async throws -> BasaltEngineSession {
+        try await BasaltEngineSession(
+            modelPath: opts.modelPath,
+            draftModelPath: opts.draftModelPath,
+            contextCapacity: opts.ctx,
+            kvCachePrecision: opts.kvCache)
     }
 
-    private static func argument(_ flag: String, in args: [String]) -> String? {
-        guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
-        return args[idx + 1]
+    private static func printUsage() {
+        writeStderr(
+            """
+            Basalt — Apple Silicon LLM CLI, OpenAI/Anthropic HTTP Server, MCP Server & FoundationModels Provider
+
+            USAGE:
+              basalt pull <hf-repo>[:file.gguf]                     Pull & cache a GGUF from Hugging Face Hub
+              basalt --model <path.gguf> --prompt <text> [options]  Generate text (streams via FoundationModels)
+              basalt --model <path.gguf> --embed <text>             Print L2-normalised dense embedding vector
+              basalt --model <path.gguf> --info                     Print model metadata & active backends JSON
+              basalt --model <path.gguf> --serve [options]          Start OpenAI + Anthropic HTTP/SSE & /mcp server
+              basalt --model <path.gguf> --mcp                      Start stdio Model Context Protocol server
+
+            OPTIONS:
+              -m, --model <path>         Path to local GGUF or MLX checkpoint
+                  --draft-model <path>   Optional smaller draft GGUF for cross-model speculative decoding
+                  --kv-cache <mode>      KV cache precision: f16 (default), f32, kivi4, kivi2
+                  --ctx <int>            KV cache context capacity (default: 4096)
+              -n, --max-tokens <int>     Maximum generated tokens (default: 256)
+              -t, --temperature <float>  Sampling temperature (0 = greedy + lossless speculation)
+                  --top-p <float>        Nucleus sampling threshold
+                  --top-k <int>          Top-k sampling cutoff
+                  --min-p <float>        Min-p sampling cutoff
+                  --repeat-penalty <f>   Multiplicative repetition penalty (default: 1.0)
+                  --seed <uint64>        PRNG seed for reproducible sampling
+                  --stop <string>        Stop sequence (may be specified multiple times)
+                  --no-speculate         Disable speculative decoding
+              -s, --system <text>        System prompt / instructions
+                  --schema <file.json>   JSON Schema file for grammar-constrained generation (+ GaaD)
+                  --host <addr>          Server bind host (default: 127.0.0.1)
+              -p, --port <uint16>        Server bind port (default: 8080)
+
+            """)
     }
 
     private static func writeStdout(_ text: String) {
-        try? FileHandle.standardOutput.write(contentsOf: Data(text.utf8))
+        if let data = text.data(using: .utf8) { FileHandle.standardOutput.write(data) }
     }
 
     private static func writeStderr(_ text: String) {
-        try? FileHandle.standardError.write(contentsOf: Data(text.utf8))
+        if let data = text.data(using: .utf8) { FileHandle.standardError.write(data) }
     }
-
-    private static let usageText = """
-        basalt — Apple Silicon local LLM engine, FoundationModels provider & OpenAI/MCP server
-
-        Usage:
-          basalt --model <path.gguf> --prompt "<text>" [--system "<text>"] [--max-tokens 128] [--temperature 0] [--schema <schema.json>]
-          basalt --model <path.gguf> --embed "<text>"
-          basalt --model <path.gguf> --info
-          basalt --model <path.gguf> --serve [--host 127.0.0.1] [--port 8080] [--ctx 2048]
-          basalt --model <path.gguf> --mcp [--ctx 2048]
-
-        """
 }

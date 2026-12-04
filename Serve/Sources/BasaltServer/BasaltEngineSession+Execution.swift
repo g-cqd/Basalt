@@ -1,0 +1,262 @@
+import BasaltCore
+import BasaltMetal
+import BasaltStructured
+import Foundation
+
+extension BasaltEngineSession {
+    struct StreamRunContext {
+        let prompt: [Int]
+        let reusedPrefix: Int
+        let request: GenerationRequest
+        let options: GenerationOptions
+        let constraint: GrammarConstraint<JSONGrammar>?
+        let hasTools: Bool
+        let continuation: AsyncThrowingStream<StreamEvent, any Error>.Continuation
+    }
+
+    struct StreamState {
+        var rawAccumulated = ""
+        var emittedTokens: [Int] = []
+        var hitStop = false
+        var hitBudget = false
+    }
+
+    func executeStream(
+        _ request: GenerationRequest,
+        continuation: AsyncThrowingStream<StreamEvent, any Error>.Continuation
+    ) async throws {
+        let prompt = buildPromptTokens(for: request)
+        guard !prompt.isEmpty else {
+            continuation.yield(
+                StreamEvent(
+                    piece: "", isDone: true, promptTokens: 0, cachedPromptTokens: 0,
+                    completionTokens: 0, finishReason: "stop", toolCalls: []))
+            continuation.finish()
+            return
+        }
+
+        let constraint = try buildGrammarConstraint(schemaJSON: request.jsonSchema)
+        let options = buildGenerationOptions(for: request)
+        let (cache, reusedPrefix) = try prepareCacheForPrefix(prompt)
+        let ctx = StreamRunContext(
+            prompt: prompt, reusedPrefix: reusedPrefix, request: request, options: options,
+            constraint: constraint, hasTools: !request.tools.isEmpty, continuation: continuation)
+        let canZeroBandwidthSpec =
+            request.speculate
+            && isGreedyUnmodified(options)
+            && (model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding))
+            && draftModel == nil
+
+        var state = StreamState()
+        var reportedCached = 0
+
+        if let draft = draftModel, request.speculate, constraint == nil,
+            model.architecture.hybrid == nil, !options.penalties.isActive,
+            !options.logitBias.isActive, !options.dry.isActive
+        {
+            try await runCrossModelSpeculation(draft: draft, ctx: ctx, cache: cache, state: &state)
+        } else if canZeroBandwidthSpec {
+            reportedCached = reusedPrefix
+            try await runZeroBandwidthSpeculation(ctx: ctx, cache: cache, state: &state)
+        } else {
+            try await runStandardStream(ctx: ctx, cache: cache, state: &state)
+        }
+
+        finishStream(ctx: ctx, cachedCount: reportedCached, state: state)
+    }
+
+    private func runCrossModelSpeculation(
+        draft: LanguageModel,
+        ctx: StreamRunContext,
+        cache: any KeyValueCache,
+        state: inout StreamState
+    ) async throws {
+        await ensureSpeculativePrefills(over: cache)
+        cache.reset()
+        let draftCache = try makeOrReuseDraftCache(for: draft)
+        let policy = DraftLengthPolicy(
+            maximumDraftLength: 6, targetFixedCost: 10, targetMarginalCost: 0.5, draftCost: 2)
+        let decoder = try SpeculativeDecoder(
+            draft: draft, target: model, policy: ctx.options.policy, draftLength: policy)
+        let specResult = try decoder.generate(
+            prompt: ctx.prompt, maximumTokens: ctx.options.maximumTokens,
+            draftCache: draftCache, targetCache: cache, seed: ctx.options.seed,
+            stopTokens: ctx.options.stopTokens)
+        for token in specResult.tokens
+        where !Self.consumeToken(
+            token, tokenizer: tokenizer, ctx: ctx, cachedCount: 0, state: &state)
+        {
+            break
+        }
+        state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
+    }
+
+    private func runZeroBandwidthSpeculation(
+        ctx: StreamRunContext,
+        cache: any KeyValueCache,
+        state: inout StreamState
+    ) async throws {
+        await ensureSpeculativePrefills(over: cache)
+        let decoder = try ZeroBandwidthSpeculativeDecoder(target: model)
+        let isHybrid = model.architecture.hybrid != nil
+        let suffix = SuffixDrafter(
+            minMatchLength: isHybrid ? 3 : 2, maxMatchLength: 16,
+            lengthMultiplier: isHybrid ? 1.5 : 2.0)
+        let tok = self.tokenizer
+        let specOptions = ZeroBandwidthSpeculativeDecoder.Options(
+            maximumTokens: ctx.options.maximumTokens,
+            cachedPrefixCount: ctx.reusedPrefix,
+            suffixDrafter: suffix,
+            grammarConstraint: ctx.constraint,
+            grammarEncoder: { tok.encode($0) },
+            maximumDraftLength: 7,
+            stopTokens: ctx.options.stopTokens)
+        var localState = state
+        _ = try decoder.generateGreedy(prompt: ctx.prompt, cache: cache, options: specOptions) { token in
+            if Task.isCancelled { return false }
+            return Self.consumeToken(
+                token, tokenizer: tok, ctx: ctx, cachedCount: ctx.reusedPrefix, state: &localState)
+        }
+        state = localState
+        state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
+        recordResidentSequence(prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
+    }
+
+    private func runStandardStream(
+        ctx: StreamRunContext,
+        cache: any KeyValueCache,
+        state: inout StreamState
+    ) async throws {
+        if ctx.reusedPrefix > 0 { cache.reset() }
+        let stream = try model.stream(
+            prompt: ctx.prompt, options: ctx.options, cache: cache,
+            constraint: ctx.constraint.map { $0 as any DecodingConstraint })
+        for try await token in stream {
+            if Task.isCancelled { break }
+            if !Self.consumeToken(
+                token, tokenizer: tokenizer, ctx: ctx, cachedCount: 0, state: &state)
+            {
+                break
+            }
+        }
+        state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
+        recordResidentSequence(prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
+    }
+
+    private static func consumeToken(
+        _ token: Int,
+        tokenizer: GGUFTokenizer,
+        ctx: StreamRunContext,
+        cachedCount: Int,
+        state: inout StreamState
+    ) -> Bool {
+        if tokenizer.stopTokens.contains(token) {
+            state.hitStop = true
+            return false
+        }
+        let (keepGoing, piece) = processEmittedToken(
+            token, tokenizer: tokenizer, stopStrings: ctx.request.stopStrings,
+            rawAccumulated: &state.rawAccumulated, emittedTokens: &state.emittedTokens)
+        if !piece.isEmpty, !ctx.hasTools {
+            ctx.continuation.yield(
+                StreamEvent(
+                    piece: piece, isDone: false, promptTokens: ctx.prompt.count,
+                    cachedPromptTokens: cachedCount, completionTokens: state.emittedTokens.count,
+                    finishReason: nil, toolCalls: []))
+        }
+        if !keepGoing {
+            state.hitStop = true
+            return false
+        }
+        return true
+    }
+
+    private func finishStream(
+        ctx: StreamRunContext, cachedCount: Int, state: StreamState
+    ) {
+        let parsedCalls = ctx.hasTools ? Self.extractToolCalls(from: state.rawAccumulated) : []
+        let finalText = ctx.hasTools ? Self.stripToolCallTags(from: state.rawAccumulated) : ""
+        if ctx.hasTools, !finalText.isEmpty {
+            ctx.continuation.yield(
+                StreamEvent(
+                    piece: finalText, isDone: false, promptTokens: ctx.prompt.count,
+                    cachedPromptTokens: cachedCount, completionTokens: state.emittedTokens.count,
+                    finishReason: nil, toolCalls: []))
+        }
+        let finishReason: String =
+            if !parsedCalls.isEmpty {
+                "tool_calls"
+            } else if state.hitBudget {
+                "length"
+            } else {
+                "stop"
+            }
+        ctx.continuation.yield(
+            StreamEvent(
+                piece: "", isDone: true, promptTokens: ctx.prompt.count,
+                cachedPromptTokens: cachedCount, completionTokens: state.emittedTokens.count,
+                finishReason: finishReason, toolCalls: parsedCalls))
+        ctx.continuation.finish()
+    }
+
+    // MARK: - Tool Calling Codec
+
+    static func renderToolPrompt(_ tools: [ToolDefinitionWire]) -> String {
+        var lines: [String] = [
+            "You have access to the following tools. To call a tool, emit:",
+            "<tool_call>{\"name\":\"<tool_name>\",\"arguments\":{...}}</tool_call>",
+            "Available tools:"
+        ]
+        for tool in tools {
+            let fn = tool.function
+            let desc = fn.description ?? ""
+            let params = fn.parameters?.jsonString() ?? "{}"
+            lines.append("- \(fn.name): \(desc) parameters=\(params)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func extractToolCalls(from text: String) -> [ToolCallWire] {
+        var calls: [ToolCallWire] = []
+        var cursor = text.startIndex
+        let openTag = "<tool_call>"
+        let closeTag = "</tool_call>"
+        var index = 0
+        while let openRange = text.range(of: openTag, range: cursor ..< text.endIndex),
+            let closeRange = text.range(of: closeTag, range: openRange.upperBound ..< text.endIndex)
+        {
+            let body = text[openRange.upperBound ..< closeRange.lowerBound]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let data = body.data(using: .utf8),
+                let parsed = try? JSONDecoder().decode(ParsedToolInvocation.self, from: data)
+            {
+                let argsJSON = parsed.arguments?.jsonString() ?? "{}"
+                calls.append(
+                    ToolCallWire(
+                        id: "call_\(index)_\(UUID().uuidString.prefix(8))",
+                        type: "function",
+                        function: ToolFunctionWire(name: parsed.name, arguments: argsJSON)))
+                index += 1
+            }
+            cursor = closeRange.upperBound
+        }
+        return calls
+    }
+
+    static func stripToolCallTags(from text: String) -> String {
+        var result = text
+        let openTag = "<tool_call>"
+        let closeTag = "</tool_call>"
+        while let openRange = result.range(of: openTag),
+            let closeRange = result.range(of: closeTag, range: openRange.upperBound ..< result.endIndex)
+        {
+            result.removeSubrange(openRange.lowerBound ..< closeRange.upperBound)
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private struct ParsedToolInvocation: Decodable {
+        let name: String
+        let arguments: RawJSONValue?
+    }
+}

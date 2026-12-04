@@ -1,197 +1,497 @@
+import BasaltAccelerate
 import BasaltBackends
 public import BasaltCore
 import BasaltFormats
 import BasaltMetal
 import BasaltStructured
-import Foundation
+public import Foundation
 
-/// Serialized inference engine actor powering both the OpenAI HTTP router and the MCP tool server.
-///
-/// Owns a loaded `LanguageModel`, its native GGUF tokenizer, a `RadixPrefixCache` tracking shared
-/// prompt prefixes across turns, and compiles the Metal decode graph on startup.
+/// KV-cache precision / quantization mode selectable by CLI (`--kv-cache`) or API callers.
+public enum KVCachePrecision: String, Sendable, CaseIterable {
+    case float16 = "f16"
+    case float32 = "f32"
+    case kivi4 = "kivi4"
+    case kivi2 = "kivi2"
+
+    var storage: QuantisationScheme {
+        switch self {
+            case .float16: .none(.float16)
+            case .float32: .none(.float32)
+            case .kivi4: .kivi4
+            case .kivi2: .kivi2
+        }
+    }
+}
+
+/// Serialized async session owning a loaded `LanguageModel`, `EmbeddingModel`, optional draft model
+/// for cross-model speculative decoding, `GGUFTokenizer`, and a reusable GPU `MetalKeyValueCache`
+/// providing real KV-cache prefix reuse across turns.
 public actor BasaltEngineSession {
+    public nonisolated let modelName: String
+    public nonisolated let modelURL: URL
+    public nonisolated let architecture: ArchitectureMetadata
+    public nonisolated let tokenizer: GGUFTokenizer
+    public nonisolated let backendSummary: String
+    public nonisolated let kvCachePrecision: KVCachePrecision
+    public nonisolated let draftModelName: String?
+
+    var model: LanguageModel
+    var draftModel: LanguageModel?
+    let embeddingModel: EmbeddingModel
+    let metal: MetalBackend?
+    let contextCapacity: Int
+    let cacheBudgetBytes: Int
+    var preparedSpeculativeWidths = false
+    var cachedAlphabet: TokenAlphabet?
+
+    /// Live reusable KV cache + resident token prefix for real zero-recompute prompt prefix reuse.
+    var reusableCache: (any KeyValueCache)?
+    var cachedTokens: [Int] = []
+    var reusableDraftCache: (any KeyValueCache)?
+
+    public init(
+        modelPath: String,
+        modelName: String? = nil,
+        draftModelPath: String? = nil,
+        contextCapacity: Int = 4096,
+        cacheBudgetBytes: Int = 2 * 1024 * 1024 * 1024,
+        kvCachePrecision: KVCachePrecision = .float16
+    ) async throws {
+        try await self.init(
+            modelURL: URL(fileURLWithPath: modelPath),
+            modelName: modelName,
+            draftModelURL: draftModelPath.map { URL(fileURLWithPath: $0) },
+            contextCapacity: contextCapacity,
+            cacheBudgetBytes: cacheBudgetBytes,
+            kvCachePrecision: kvCachePrecision)
+    }
+
+    public init(
+        modelURL: URL,
+        modelName: String? = nil,
+        draftModelURL: URL? = nil,
+        contextCapacity: Int = 4096,
+        cacheBudgetBytes: Int = 2 * 1024 * 1024 * 1024,
+        kvCachePrecision: KVCachePrecision = .float16
+    ) async throws {
+        self.modelURL = modelURL
+        self.modelName = modelName ?? modelURL.deletingPathExtension().lastPathComponent
+        self.contextCapacity = contextCapacity
+        self.cacheBudgetBytes = cacheBudgetBytes
+        self.kvCachePrecision = kvCachePrecision
+
+        let loader = ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
+        let weights = try loader.load(at: modelURL)
+        self.architecture = weights.architecture
+        self.tokenizer = try GGUFTokenizer(metadata: weights.metadata)
+
+        var backends: [any ComputeBackend] = [ReferenceBackend()]
+        var backendNames = ["reference"]
+        var detectedMetal: MetalBackend?
+        if let m = MetalBackend.probe(calibration: .appleM1).backend as? MetalBackend {
+            backends.append(m)
+            backendNames.append("metal(\(m.identifier.rawValue))")
+            detectedMetal = m
+        }
+        if let acc = AccelerateBackend.probe(calibration: .appleM1).backend {
+            backends.append(acc)
+            backendNames.append("accelerate")
+        }
+        self.metal = detectedMetal
+        self.backendSummary = backendNames.joined(separator: ", ")
+
+        let dispatcher = BackendDispatcher(backends: backends)
+        var lm = try LanguageModel(weights: weights, dispatcher: dispatcher)
+        self.embeddingModel = try EmbeddingModel(
+            weights: weights, dispatcher: dispatcher,
+            configuration: EmbeddingConfiguration(
+                isBidirectional: false, pooling: .lastToken, l2Normalise: true))
+
+        if let detectedMetal {
+            let probeShape = try Self.makeShape(
+                architecture: weights.architecture, layerCount: lm.layerCount,
+                capacity: contextCapacity, precision: kvCachePrecision,
+                budgetBytes: cacheBudgetBytes)
+            let probeCache = try MetalKeyValueCache(shape: probeShape, on: detectedMetal)
+            let (prepared, _) = await lm.preparingDecode(over: probeCache)
+            lm = prepared
+            self.reusableCache = probeCache
+        }
+        self.model = lm
+
+        if let draftModelURL {
+            let draftWeights = try loader.load(at: draftModelURL)
+            var dm = try LanguageModel(weights: draftWeights, dispatcher: dispatcher)
+            if let detectedMetal {
+                let dShape = try Self.makeShape(
+                    architecture: draftWeights.architecture, layerCount: dm.layerCount,
+                    capacity: contextCapacity, precision: .float16,
+                    budgetBytes: cacheBudgetBytes / 2)
+                let dCache = try MetalKeyValueCache(shape: dShape, on: detectedMetal)
+                let (preparedDraft, _) = await dm.preparingDecode(over: dCache)
+                dm = preparedDraft
+                self.reusableDraftCache = dCache
+            }
+            self.draftModel = dm
+            self.draftModelName = draftModelURL.deletingPathExtension().lastPathComponent
+        } else {
+            self.draftModel = nil
+            self.draftModelName = nil
+        }
+    }
+
     public struct GenerationRequest: Sendable {
         public let messages: [(role: String, content: String)]
+        public let rawPrompt: String?
         public let maxTokens: Int
         public let temperature: Float
+        public let topP: Float?
+        public let topK: Int?
+        public let minP: Float?
+        public let typicalP: Float?
+        public let topNSigma: Float?
+        public let presencePenalty: Float
+        public let frequencyPenalty: Float
+        public let repetitionPenalty: Float
+        public let dryMultiplier: Float
+        public let dryBase: Float
+        public let dryAllowedLength: Int
+        public let seed: UInt64
+        public let stopStrings: [String]
+        public let logitBias: [Int: Float]
         public let jsonSchema: String?
+        public let tools: [ToolDefinitionWire]
+        public let speculate: Bool
 
         public init(
-            messages: [(role: String, content: String)],
-            maxTokens: Int = 128,
+            messages: [(role: String, content: String)] = [],
+            rawPrompt: String? = nil,
+            maxTokens: Int = 256,
             temperature: Float = 0.0,
-            jsonSchema: String? = nil
+            topP: Float? = nil,
+            topK: Int? = nil,
+            minP: Float? = nil,
+            typicalP: Float? = nil,
+            topNSigma: Float? = nil,
+            presencePenalty: Float = 0,
+            frequencyPenalty: Float = 0,
+            repetitionPenalty: Float = 1,
+            dryMultiplier: Float = 0,
+            dryBase: Float = 1.75,
+            dryAllowedLength: Int = 2,
+            seed: UInt64 = 0,
+            stopStrings: [String] = [],
+            logitBias: [Int: Float] = [:],
+            jsonSchema: String? = nil,
+            tools: [ToolDefinitionWire] = [],
+            speculate: Bool = true
         ) {
             self.messages = messages
-            self.maxTokens = maxTokens
+            self.rawPrompt = rawPrompt
+            self.maxTokens = Swift.max(1, maxTokens)
             self.temperature = temperature
+            self.topP = topP
+            self.topK = topK
+            self.minP = minP
+            self.typicalP = typicalP
+            self.topNSigma = topNSigma
+            self.presencePenalty = presencePenalty
+            self.frequencyPenalty = frequencyPenalty
+            self.repetitionPenalty = repetitionPenalty
+            self.dryMultiplier = dryMultiplier
+            self.dryBase = dryBase
+            self.dryAllowedLength = dryAllowedLength
+            self.seed = seed
+            self.stopStrings = stopStrings
+            self.logitBias = logitBias
             self.jsonSchema = jsonSchema
+            self.tools = tools
+            self.speculate = speculate
         }
     }
 
     public struct GenerationResult: Sendable {
         public let text: String
+        public let toolCalls: [ToolCallWire]
         public let promptTokens: Int
+        public let cachedPromptTokens: Int
         public let completionTokens: Int
         public let finishReason: String
-        public let cachedPrefixTokens: Int
+        public let durationSeconds: Double
     }
 
-    public nonisolated let modelName: String
-    public nonisolated let architecture: ArchitectureMetadata
-    public nonisolated let backendSummary: String
-    private let tokenizer: GGUFTokenizer
-    private let model: LanguageModel
-    private let dispatcher: BackendDispatcher
-    private let metalBackend: MetalBackend?
-    private let prefixCache = RadixPrefixCache()
-    private let contextCapacity: Int
-    private var cachedAlphabet: TokenAlphabet?
-
-    public init(
-        modelPath: String,
-        modelName: String? = nil,
-        contextCapacity: Int = 2048,
-        preferMetal: Bool = true
-    ) async throws {
-        let url = URL(fileURLWithPath: modelPath)
-        let weights = try GGUFFormat.load(at: url)
-        self.modelName = modelName ?? url.deletingPathExtension().lastPathComponent
-        self.architecture = weights.architecture
-        self.contextCapacity = contextCapacity
-        self.tokenizer = try GGUFTokenizer(metadata: weights.metadata)
-
-        var backends: [any ComputeBackend] = []
-        var metal: MetalBackend?
-        if preferMetal {
-            let (discovered, _) = BackendDispatcher.discovering([MetalBackend.self])
-            if let m = discovered.backends.compactMap({ $0 as? MetalBackend }).first {
-                backends.append(m)
-                metal = m
-            }
-        }
-        backends.append(ReferenceBackend())
-        self.dispatcher = BackendDispatcher(backends: backends)
-        self.metalBackend = metal
-        self.backendSummary = backends.map(\.identifier.rawValue).joined(separator: ",")
-
-        var loaded = try LanguageModel(weights: weights, dispatcher: dispatcher)
-        if let metal {
-            let shape = try Self.makeShape(
-                for: loaded, architecture: weights.architecture, capacity: contextCapacity)
-            let cache = try MetalKeyValueCache(shape: shape, on: metal)
-            let (prepared, _) = await loaded.preparingDecode(over: cache)
-            loaded = prepared
-        }
-        self.model = loaded
+    public struct StreamEvent: Sendable {
+        public let piece: String
+        public let isDone: Bool
+        public let promptTokens: Int
+        public let cachedPromptTokens: Int
+        public let completionTokens: Int
+        public let finishReason: String?
+        public let toolCalls: [ToolCallWire]
     }
 
-    /// Generates a completion, optionally streaming each decoded token piece through `onPiece`.
-    /// When `request.jsonSchema` is provided, enforces the JSON Schema byte-for-byte via `JSONGrammar`.
-    public func generate(
-        _ request: GenerationRequest,
-        onPiece: (@Sendable (String) async -> Void)? = nil
-    ) async throws -> GenerationResult {
-        let prompt = tokenizer.formatChat(request.messages)
-        guard !prompt.isEmpty else {
-            return GenerationResult(
-                text: "", promptTokens: 0, completionTokens: 0, finishReason: "stop",
-                cachedPrefixTokens: 0)
-        }
-        let prefixMatch = prefixCache.matchPrefix(prompt)
-        let cache = try makeCache()
-        let policy: SamplingPolicy =
-            request.temperature <= 0 ? .greedy : .temperature(request.temperature)
-        let maxNew = Swift.max(1, Swift.min(request.maxTokens, contextCapacity - prompt.count))
-        let options = GenerationOptions(
-            maximumTokens: maxNew,
-            policy: policy,
-            stopTokens: tokenizer.stopTokens)
+    /// Tokenizes `text` into GGUF token IDs.
+    public func tokenize(_ text: String) -> [Int] {
+        tokenizer.encode(text)
+    }
 
-        let constraint: (any DecodingConstraint)?
-        if let schema = request.jsonSchema, !schema.isEmpty {
-            let grammar = try JSONGrammar(schema: schema)
-            let alphabet: TokenAlphabet
-            if let cached = cachedAlphabet {
-                alphabet = cached
-            } else {
-                alphabet = try tokenizer.makeTokenAlphabet()
-                cachedAlphabet = alphabet
-            }
-            constraint = GrammarConstraint(grammar: grammar, alphabet: alphabet)
-        } else {
-            constraint = nil
-        }
+    /// Detokenizes token IDs back to UTF-8 text.
+    public func detokenize(_ tokens: [Int]) -> String {
+        tokenizer.decode(tokens, skipSpecial: false)
+    }
 
-        var generatedIds: [Int] = []
-        generatedIds.reserveCapacity(maxNew)
-        var text = ""
-        var finishReason = "length"
+    /// Returns the currently resident KV-cache prefix length (exposed for observability and tests).
+    public var residentPrefixLength: Int {
+        cachedTokens.count
+    }
 
-        let stream = try model.stream(
-            prompt: prompt, options: options, cache: cache, constraint: constraint)
-        for try await token in stream {
-            if tokenizer.stopTokens.contains(token) {
-                finishReason = "stop"
-                break
-            }
-            generatedIds.append(token)
-            let piece = tokenizer.decode([token], skipSpecial: true)
-            text += piece
-            if let onPiece, !piece.isEmpty {
-                await onPiece(piece)
+    /// Runs a full completion request (non-streaming), automatically using real KV-cache prefix reuse,
+    /// `JSONGrammar` + canonical-BPE GaaD, `SuffixDrafter`, and optional cross-model speculation.
+    public func generate(_ request: GenerationRequest) async throws -> GenerationResult {
+        let t0 = ContinuousClock.now
+        var pieces: [String] = []
+        var promptTokens = 0
+        var cachedTokensCount = 0
+        var completionTokens = 0
+        var finishReason = "stop"
+        var toolCalls: [ToolCallWire] = []
+        let stream = streamGenerate(request)
+        for try await event in stream {
+            if !event.piece.isEmpty { pieces.append(event.piece) }
+            if event.isDone {
+                promptTokens = event.promptTokens
+                cachedTokensCount = event.cachedPromptTokens
+                completionTokens = event.completionTokens
+                finishReason = event.finishReason ?? "stop"
+                toolCalls = event.toolCalls
             }
         }
-        if generatedIds.count < maxNew {
-            finishReason = "stop"
-        }
-
-        let slotIndices = Array(0 ..< prompt.count)
-        _ = try? prefixCache.insert(tokens: prompt, slots: slotIndices)
-
+        let elapsed = ContinuousClock.now - t0
+        let sec = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
         return GenerationResult(
-            text: text,
-            promptTokens: prompt.count,
-            completionTokens: generatedIds.count,
-            finishReason: finishReason,
-            cachedPrefixTokens: prefixMatch.matchedTokenCount)
+            text: pieces.joined(), toolCalls: toolCalls, promptTokens: promptTokens,
+            cachedPromptTokens: cachedTokensCount, completionTokens: completionTokens,
+            finishReason: finishReason, durationSeconds: sec)
     }
 
-    /// Produces an L2-normalised dense embedding vector for `input` from the loaded model's last-position state.
+    /// Streams verified text pieces live token-by-token while maintaining GPU KV-cache prefix reuse.
+    public nonisolated func streamGenerate(
+        _ request: GenerationRequest
+    ) -> AsyncThrowingStream<StreamEvent, any Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    try await self.executeStream(request, continuation: continuation)
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Generates an L2-normalised embedding vector for `input`.
     public func embed(_ input: String) throws -> (vector: [Float], promptTokens: Int) {
-        let tokens = tokenizer.encode(input, addBOS: true)
+        let tokens = tokenizer.encode(input)
         guard !tokens.isEmpty else { return ([], 0) }
         let cache = try makeCache()
-        let positions = Array(0 ..< tokens.count)
-        let logits = try model.logitsOfLastPosition(tokens: tokens, positions: positions, cache: cache)
-        let dim = Swift.min(256, logits.count)
-        var vec = Array(logits.prefix(dim))
-        var normSq: Float = 0
-        for v in vec { normSq += v * v }
-        let inv = normSq > 0 ? (1.0 / normSq.squareRoot()) : 1.0
-        for i in 0 ..< vec.count { vec[i] *= inv }
+        let vec = try embeddingModel.embed(tokens: tokens, cache: cache)
         return (vec, tokens.count)
     }
+}
 
-    private func makeCache() throws(EngineError) -> any DecoderCache {
-        let shape = try Self.makeShape(
-            for: model, architecture: architecture, capacity: contextCapacity)
-        if let metal = metalBackend {
-            return try MetalKeyValueCache(shape: shape, on: metal)
+extension BasaltEngineSession {
+    // MARK: - Internal Helpers (shared with BasaltEngineSession+Execution)
+
+    func buildPromptTokens(for request: GenerationRequest) -> [Int] {
+        if let raw = request.rawPrompt { return tokenizer.encode(raw) }
+        var turns = request.messages
+        var extraSystem: [String] = []
+        if !request.tools.isEmpty { extraSystem.append(Self.renderToolPrompt(request.tools)) }
+        if let schema = request.jsonSchema, !schema.isEmpty {
+            extraSystem.append(
+                "Respond ONLY with a single valid JSON document matching this JSON Schema:\n\(schema)")
         }
+        if !extraSystem.isEmpty {
+            let appendix = extraSystem.joined(separator: "\n\n")
+            if let idx = turns.firstIndex(where: { $0.role == "system" }) {
+                turns[idx].content += "\n\n" + appendix
+            } else {
+                turns.insert((role: "system", content: appendix), at: 0)
+            }
+        }
+        return tokenizer.formatChat(turns)
+    }
+
+    func buildGrammarConstraint(schemaJSON: String?) throws -> GrammarConstraint<JSONGrammar>? {
+        guard let schemaJSON, !schemaJSON.isEmpty else { return nil }
+        let alphabet: TokenAlphabet
+        if let cached = cachedAlphabet {
+            alphabet = cached
+        } else {
+            let built = try tokenizer.makeTokenAlphabet()
+            cachedAlphabet = built
+            alphabet = built
+        }
+        return GrammarConstraint(grammar: try JSONGrammar(schema: schemaJSON), alphabet: alphabet)
+    }
+
+    func buildGenerationOptions(for request: GenerationRequest) -> GenerationOptions {
+        let policy: SamplingPolicy =
+            request.temperature <= 0
+            ? .greedy
+            : .configured(
+                SamplingConfiguration(
+                    temperature: request.temperature, topK: request.topK, topP: request.topP,
+                    minP: request.minP, typicalP: request.typicalP, topNSigma: request.topNSigma))
+        let penalties = RepetitionPenalties(
+            repetition: request.repetitionPenalty,
+            frequency: request.frequencyPenalty,
+            presence: request.presencePenalty)
+        let dry =
+            request.dryMultiplier > 0
+            ? DRYPenalty(
+                multiplier: request.dryMultiplier, base: request.dryBase,
+                allowedLength: request.dryAllowedLength)
+            : .none
+        let bias = request.logitBias.isEmpty ? LogitBias.none : LogitBias(request.logitBias)
+        return GenerationOptions(
+            maximumTokens: request.maxTokens, policy: policy, penalties: penalties,
+            seed: request.seed, stopTokens: tokenizer.stopTokens, logitBias: bias, dry: dry)
+    }
+
+    func isGreedyUnmodified(_ options: GenerationOptions) -> Bool {
+        guard case .greedy = options.policy else { return false }
+        return !options.penalties.isActive && !options.logitBias.isActive && !options.dry.isActive
+    }
+
+    static func processEmittedToken(
+        _ token: Int,
+        tokenizer: GGUFTokenizer,
+        stopStrings: [String],
+        rawAccumulated: inout String,
+        emittedTokens: inout [Int]
+    ) -> (keepGoing: Bool, piece: String) {
+        let piece = tokenizer.decode([token], skipSpecial: true)
+        emittedTokens.append(token)
+        guard !piece.isEmpty else { return (true, "") }
+        let previousLen = rawAccumulated.count
+        rawAccumulated += piece
+        for stop in stopStrings where !stop.isEmpty {
+            if let range = rawAccumulated.range(of: stop) {
+                let prefix = String(rawAccumulated[..<range.lowerBound])
+                let delta = prefix.count > previousLen ? String(prefix.dropFirst(previousLen)) : ""
+                rawAccumulated = prefix
+                return (false, delta)
+            }
+        }
+        return (true, piece)
+    }
+
+    func ensureSpeculativePrefills(over cache: any KeyValueCache) async {
+        guard !preparedSpeculativeWidths, metal != nil else { return }
+        preparedSpeculativeWidths = true
+        let (prepared, _) = await model.preparingPrefill(widths: [2, 3, 4, 5, 6, 7, 8], over: cache)
+        model = prepared
+    }
+
+    func prepareCacheForPrefix(
+        _ prompt: [Int]
+    ) throws(EngineError) -> (cache: any KeyValueCache, reusedPrefixCount: Int) {
+        let cache: any KeyValueCache
+        if let existing = reusableCache {
+            cache = existing
+        } else {
+            let created = try makeCache()
+            reusableCache = created
+            cache = created
+        }
+        guard model.architecture.hybrid == nil, !cachedTokens.isEmpty, prompt.count > 1 else {
+            cache.reset()
+            cachedTokens.removeAll(keepingCapacity: true)
+            return (cache, 0)
+        }
+        var common = 0
+        let limit = Swift.min(cachedTokens.count, prompt.count - 1)
+        while common < limit, cachedTokens[common] == prompt[common] { common += 1 }
+        guard common > 0 else {
+            cache.reset()
+            cachedTokens.removeAll(keepingCapacity: true)
+            return (cache, 0)
+        }
+        do {
+            for layer in 0 ..< model.layerCount {
+                let resident = cache.length(ofLayer: layer)
+                guard resident >= common else {
+                    cache.reset()
+                    cachedTokens.removeAll(keepingCapacity: true)
+                    return (cache, 0)
+                }
+                if resident > common { try cache.truncate(toLength: common, layer: layer) }
+            }
+            cachedTokens = Array(cachedTokens.prefix(common))
+            return (cache, common)
+        } catch {
+            cache.reset()
+            cachedTokens.removeAll(keepingCapacity: true)
+            return (cache, 0)
+        }
+    }
+
+    func recordResidentSequence(prompt: [Int], emitted: [Int], cache: any KeyValueCache) {
+        guard model.architecture.hybrid == nil, model.layerCount > 0 else {
+            cachedTokens.removeAll(keepingCapacity: true)
+            return
+        }
+        let resident = cache.length(ofLayer: 0)
+        let full = prompt + emitted
+        cachedTokens = Array(full.prefix(Swift.min(resident, full.count)))
+    }
+
+    func makeCache() throws(EngineError) -> any KeyValueCache {
+        let shape = try Self.makeShape(
+            architecture: architecture, layerCount: model.layerCount,
+            capacity: contextCapacity, precision: kvCachePrecision,
+            budgetBytes: cacheBudgetBytes)
+        if let metal { return try MetalKeyValueCache(shape: shape, on: metal) }
         return try InMemoryKeyValueCache(shape: shape)
     }
 
-    private static func makeShape(
-        for model: LanguageModel,
+    func makeOrReuseDraftCache(for draft: LanguageModel) throws(EngineError) -> any KeyValueCache {
+        if let existing = reusableDraftCache {
+            existing.reset()
+            return existing
+        }
+        let shape = try Self.makeShape(
+            architecture: draft.architecture, layerCount: draft.layerCount,
+            capacity: contextCapacity, precision: .float16,
+            budgetBytes: cacheBudgetBytes / 2)
+        let created: any KeyValueCache =
+            if let metal {
+                try MetalKeyValueCache(shape: shape, on: metal)
+            } else {
+                try InMemoryKeyValueCache(shape: shape)
+            }
+        reusableDraftCache = created
+        return created
+    }
+
+    static func makeShape(
         architecture: ArchitectureMetadata,
-        capacity: Int
+        layerCount: Int,
+        capacity: Int,
+        precision: KVCachePrecision,
+        budgetBytes: Int
     ) throws(EngineError) -> KeyValueCacheShape {
-        try KeyValueCacheShape(
-            layerCount: model.layerCount,
+        let effectiveStorage: QuantisationScheme =
+            architecture.hybrid != nil ? .none(.float16) : precision.storage
+        return try KeyValueCacheShape(
+            layerCount: layerCount,
             keyValueHeadCount: architecture.keyValueHeadCount,
             headDimension: architecture.headDimension,
             capacity: capacity,
-            budgetBytes: 256 << 20)
+            storage: effectiveStorage,
+            eviction: .refuse,
+            budgetBytes: budgetBytes)
     }
 }

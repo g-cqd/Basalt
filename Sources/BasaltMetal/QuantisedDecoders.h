@@ -372,4 +372,56 @@ inline void decodeQ3_K(device const uchar *row, uint unit, thread Sink &sink) {
 }
 
 
+/// Bell-fitted non-uniform 4-bit quantization levels (`kvalues_iq4nl` in `ggml-common.h`), shared by
+/// `IQ4_NL` and `IQ4_XS`.
+constant char kvalues_iq4nl[16] = {
+    -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113
+};
+
+/// `block_iq4_nl`: `{ half d; uint8 qs[16]; }`, 18 bytes (32 weights). Identical nibble layout to
+/// `block_q4_0` (low nibbles = weights 0..15, high nibbles = weights 16..31), looked up through
+/// `kvalues_iq4nl` instead of `q - 8`.
+template <typename Sink>
+inline void decodeIQ4_NL(device const uchar *row, uint unit, thread Sink &sink) {
+    const uint block = unit >> 2, part = unit & 3;
+    device const uchar *b = row + (ulong)block * 18;
+    const float d = loadHalf(b);
+    const uchar4 packed = load4(b + 2 + part * 4);
+    const uint out = block * 32 + part * 4;
+    const float4 lo = float4(
+        (float)kvalues_iq4nl[packed.x & 0x0F], (float)kvalues_iq4nl[packed.y & 0x0F],
+        (float)kvalues_iq4nl[packed.z & 0x0F], (float)kvalues_iq4nl[packed.w & 0x0F]);
+    const float4 hi = float4(
+        (float)kvalues_iq4nl[packed.x >> 4], (float)kvalues_iq4nl[packed.y >> 4],
+        (float)kvalues_iq4nl[packed.z >> 4], (float)kvalues_iq4nl[packed.w >> 4]);
+    sink.emit4(out, lo * d);
+    sink.emit4(out + 16, hi * d);
+}
+
+/// `block_iq4_xs`: `{ half d; ushort scales_h; uchar scales_l[4]; uchar qs[128]; }`, 136 bytes
+/// (256 weights = 8 sub-blocks of 32). 1 unit = 4 nibble bytes = 8 weights (4 low + 4 high 16 apart).
+template <typename Sink>
+inline void decodeIQ4_XS(device const uchar *row, uint unit, thread Sink &sink) {
+    const uint block = unit >> 5;
+    const uint group = (unit >> 2) & 7;
+    const uint part = unit & 3;
+    device const uchar *b = row + (ulong)block * 136;
+    const float d = loadHalf(b);
+    const ushort highScales = (ushort)b[2] | ((ushort)b[3] << 8);
+    const uchar packedSc = b[4 + (group >> 1)];
+    const uint low = (uint)((packedSc >> (4u * (group & 1u))) & 0x0Fu);
+    const int level = (int)(low | (((uint)(highScales >> (2u * group)) & 3u) << 4u));
+    const float scale = d * (float)(level - 32);
+    const uchar4 packed = load4(b + 8 + group * 16 + part * 4);
+    const uint out = block * 256 + group * 32 + part * 4;
+    const float4 lo = float4(
+        (float)kvalues_iq4nl[packed.x & 0x0F], (float)kvalues_iq4nl[packed.y & 0x0F],
+        (float)kvalues_iq4nl[packed.z & 0x0F], (float)kvalues_iq4nl[packed.w & 0x0F]);
+    const float4 hi = float4(
+        (float)kvalues_iq4nl[packed.x >> 4], (float)kvalues_iq4nl[packed.y >> 4],
+        (float)kvalues_iq4nl[packed.z >> 4], (float)kvalues_iq4nl[packed.w >> 4]);
+    sink.emit4(out, lo * scale);
+    sink.emit4(out + 16, hi * scale);
+}
+
 #endif  // BASALT_QUANTISED_DECODERS_H

@@ -14,6 +14,7 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
     case iq2_S
     case iq3_XXS
     case iq3_S
+    case iq4_NL
     case iq4_XS
 
     /// Parameters carried rather than enumerated: MLX writes them into `config.json` as free integers, and pinning the popular pair as a case would make an unusual export unloadable for no gain.
@@ -36,7 +37,7 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
     public var blockElementCount: Int {
         switch self {
             case .none: 1
-            case .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .kivi4, .kivi2: 32
+            case .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .iq4_NL, .kivi4, .kivi2: 32
             case .q2_K, .q3_K, .q4_K, .q5_K, .q6_K: 256
             case .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS: 256
             case .mlxAffine(_, let groupSize): groupSize
@@ -63,6 +64,7 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
             case .iq2_S: 2 + 64 + 8 + 8
             case .iq3_XXS: 2 + 96
             case .iq3_S: 2 + 64 + 8 + 32 + 4
+            case .iq4_NL: 2 + 16
             case .iq4_XS: 2 + 2 + 4 + 128
             // MLX stores scale/bias as separate sibling tensors, counted by ``auxiliaryBytesPerBlock`` instead.
             case .mlxAffine(let bits, let groupSize): (groupSize * bits) / 8
