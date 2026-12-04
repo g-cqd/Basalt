@@ -49,6 +49,10 @@ extension MetalGraphBuilder {
             residual == nil, normalisation == nil, gated.isEmpty
         {
             try emitTwoPositionGEMV(node, weights: weights, inner: inner)
+        } else if MetalKernel.projectsBySkinnyMultiGEMV(node, weights: weights),
+            residual == nil, normalisation == nil, gated.isEmpty
+        {
+            try emitSkinnyMultiGEMV(node, weights: weights, inner: inner, rows: rows)
         } else {
             guard normalisation == nil else {
                 throw refusal(
@@ -161,6 +165,40 @@ extension MetalGraphBuilder {
                 threadgroups: MTLSize(
                     width: columns.dividedRoundingUp(by: kernel.rowsPerThreadgroup),
                     height: (scheme == .q8_0 || scheme == .q4_0) ? 2 : 1, depth: 1),
+                writes: [.buffer(destination)]))
+    }
+
+    /// Multi-position skinny-batch GEMV (`M = 2..8`): reads every weight block once per batch,
+    /// eliminating the 8×–32× wasted tile padding of a 64×64 tiled GEMM during speculative verification.
+    private mutating func emitSkinnyMultiGEMV(
+        _ node: GraphNode, weights: TensorView, inner: Int, rows: Int
+    ) throws(EngineError) {
+        let scheme = weights.quantisation
+        guard let kernel = MetalKernel.skinnyMultiGEMV(for: scheme, inner: inner) else {
+            throw EngineError.unsupportedQuantisation("no skinny multi-GEMV reads \(scheme)")
+        }
+        let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
+        let stride = try MetalBackend.rowStride(of: scheme, inner: inner)
+        let source = try binding(of: node.inputs[0]).at(1)
+        let weightBinding = try wrap(weights)
+        let destination = try activation(node.output)
+        steps.append(
+            MetalGraphStep(
+                kernel: .fixed(kernel),
+                bindings: [
+                    MetalGraphStep.Binding(.buffer(weightBinding.buffer), at: 0),
+                    source,
+                    MetalGraphStep.Binding(.buffer(destination), at: 2)
+                ],
+                payload: .skinnyGEMV(
+                    SkinnyGEMVParams(
+                        columns: UInt32(inner), rowCount: UInt32(columns),
+                        rowStride: UInt32(stride), weightOffset: UInt32(weightBinding.offset),
+                        batch: UInt32(rows))),
+                payloadIndex: 3,
+                threadgroups: MTLSize(
+                    width: columns.dividedRoundingUp(by: kernel.rowsPerThreadgroup),
+                    height: 1, depth: 1),
                 writes: [.buffer(destination)]))
     }
 

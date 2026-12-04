@@ -47,6 +47,7 @@ private actor RuntimeActor {
     private let dispatcher: BackendDispatcher
     private var model: BasaltCore.LanguageModel
     private var preparedDecode = false
+    private var preparedSpeculativeWidths = false
     private var cachedAlphabet: TokenAlphabet?
     private let prefixCache = RadixPrefixCache()
 
@@ -119,49 +120,86 @@ private actor RuntimeActor {
             channel: channel)
 
         let cache = try makeCache()
-        let stream = try model.stream(
-            prompt: prompt, options: options, cache: cache, constraint: constraint)
         let directStream = request.schema != nil || request.enabledToolDefinitions.isEmpty
+        let ctx = DecodeContext(
+            prompt: prompt, options: options, constraint: constraint,
+            entryID: entryID, directStream: directStream, startedAt: t0)
+        let output = try await runDecodeLoop(ctx, cache: cache, channel: channel)
 
-        var rawBuffer = ""
-        var generatedTokens = 0
-        var firstTokenLatency: Duration?
-
-        for try await token in stream {
-            if tokenizer.stopTokens.contains(token) { break }
-            if firstTokenLatency == nil { firstTokenLatency = ContinuousClock.now - t0 }
-            generatedTokens += 1
-            let piece = tokenizer.decode([token], skipSpecial: true)
-            guard !piece.isEmpty else { continue }
-            rawBuffer += piece
-            if directStream, !rawBuffer.contains("<think>") {
-                await channel.send(
-                    .response(entryID: entryID, action: .appendText(piece, tokenCount: 1)))
-            }
-        }
-
-        if !directStream || rawBuffer.contains("<think>") {
+        if !directStream || output.rawBuffer.contains("<think>") {
             try await emitParsedOutput(
-                rawBuffer, entryID: entryID, tokenCount: generatedTokens, channel: channel)
+                output.rawBuffer, entryID: entryID, tokenCount: output.generatedTokens,
+                channel: channel)
         }
 
         await emitClosingMetrics(
             RunMetrics(
-                entryID: entryID, startedAt: t0, firstTokenLatency: firstTokenLatency,
+                entryID: entryID, startedAt: t0, firstTokenLatency: output.firstTokenLatency,
                 promptTokens: prompt.count, cachedTokens: prefixMatch.matchedTokenCount,
-                generatedTokens: generatedTokens),
+                generatedTokens: output.generatedTokens),
             channel: channel)
 
         _ = try? prefixCache.insert(tokens: prompt, slots: Array(0 ..< prompt.count))
     }
 
-    private struct RunMetrics {
-        let entryID: String
-        let startedAt: ContinuousClock.Instant
-        let firstTokenLatency: Duration?
-        let promptTokens: Int
-        let cachedTokens: Int
-        let generatedTokens: Int
+    private func runDecodeLoop(
+        _ ctx: DecodeContext,
+        cache: any DecoderCache,
+        channel: LanguageModelExecutorGenerationChannel
+    ) async throws -> DecodeLoopOutput {
+        var out = DecodeLoopOutput()
+        // On greedy decoding (default for `@Generable` structured output and `--temperature 0`),
+        // accelerate generation losslessly with `ZeroBandwidthSpeculativeDecoder` (GaaD + canonical BPE
+        // encoder + SuffixDecoding) backed by `SkinnyGEMV.metal` — bit-for-bit identical tokens!
+        if case .greedy = ctx.options.policy,
+            let kvCache = cache as? any KeyValueCache,
+            model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding)
+        {
+            await ensureSpeculativePrefills(over: kvCache)
+            let decoder = try ZeroBandwidthSpeculativeDecoder(target: model)
+            let isHybrid = model.architecture.hybrid != nil
+            let suffix = SuffixDrafter(
+                minMatchLength: isHybrid ? 3 : 2, maxMatchLength: 16,
+                lengthMultiplier: isHybrid ? 1.5 : 2.0)
+            let encoder = self.tokenizer
+            let result = try decoder.generateGreedy(
+                prompt: ctx.prompt, maximumTokens: ctx.options.maximumTokens, cache: kvCache,
+                suffixDrafter: suffix, grammarConstraint: ctx.constraint,
+                grammarEncoder: { encoder.encode($0) }, maximumDraftLength: 7,
+                stopTokens: ctx.options.stopTokens)
+            out.firstTokenLatency = ContinuousClock.now - ctx.startedAt
+            for token in result.tokens {
+                if tokenizer.stopTokens.contains(token) { break }
+                await appendEmittedToken(token, ctx: ctx, into: &out, channel: channel)
+            }
+            return out
+        }
+
+        let stream = try model.stream(
+            prompt: ctx.prompt, options: ctx.options, cache: cache,
+            constraint: ctx.constraint.map { $0 as any DecodingConstraint })
+        for try await token in stream {
+            if tokenizer.stopTokens.contains(token) { break }
+            await appendEmittedToken(token, ctx: ctx, into: &out, channel: channel)
+        }
+        return out
+    }
+
+    private func appendEmittedToken(
+        _ token: Int,
+        ctx: DecodeContext,
+        into out: inout DecodeLoopOutput,
+        channel: LanguageModelExecutorGenerationChannel
+    ) async {
+        if out.firstTokenLatency == nil { out.firstTokenLatency = ContinuousClock.now - ctx.startedAt }
+        out.generatedTokens += 1
+        let piece = tokenizer.decode([token], skipSpecial: true)
+        guard !piece.isEmpty else { return }
+        out.rawBuffer += piece
+        if ctx.directStream, !out.rawBuffer.contains("<think>") {
+            await channel.send(
+                .response(entryID: ctx.entryID, action: .appendText(piece, tokenCount: 1)))
+        }
     }
 
     private func emitOpeningMetadata(
@@ -254,9 +292,16 @@ private actor RuntimeActor {
         }
     }
 
+    private func ensureSpeculativePrefills(over cache: any KeyValueCache) async {
+        guard !preparedSpeculativeWidths, metalBackend != nil else { return }
+        preparedSpeculativeWidths = true
+        let (prepared, _) = await model.preparingPrefill(widths: [2, 3, 4, 5, 6, 7, 8], over: cache)
+        model = prepared
+    }
+
     private func buildConstraint(
         for schema: GenerationSchema?
-    ) throws -> (any DecodingConstraint)? {
+    ) throws -> GrammarConstraint<JSONGrammar>? {
         guard let schema else { return nil }
         guard let schemaJSON = BasaltTranscriptCodec.encodeSchemaJSON(schema) else {
             throw LanguageModelError.unsupportedGenerationGuide(
@@ -298,5 +343,31 @@ private actor RuntimeActor {
             headDimension: architecture.headDimension,
             capacity: configuration.contextCapacity,
             budgetBytes: configuration.cacheBudgetBytes)
+    }
+}
+
+extension RuntimeActor {
+    fileprivate struct DecodeContext {
+        let prompt: [Int]
+        let options: BasaltCore.GenerationOptions
+        let constraint: GrammarConstraint<JSONGrammar>?
+        let entryID: String
+        let directStream: Bool
+        let startedAt: ContinuousClock.Instant
+    }
+
+    fileprivate struct DecodeLoopOutput {
+        var rawBuffer = ""
+        var generatedTokens = 0
+        var firstTokenLatency: Duration?
+    }
+
+    fileprivate struct RunMetrics {
+        let entryID: String
+        let startedAt: ContinuousClock.Instant
+        let firstTokenLatency: Duration?
+        let promptTokens: Int
+        let cachedTokens: Int
+        let generatedTokens: Int
     }
 }

@@ -50,6 +50,7 @@ struct MetalConstantTable {
     static func encode(_ payload: MetalGraphStep.Payload) -> [UInt8] {
         switch payload {
             case .gemv(let parameters): slot(parameters)
+            case .skinnyGEMV(let parameters): slot(parameters)
             // @dl:accept -- one arm per kind of payload, each binding a differently typed struct; no generic spelling exists
             case .gemm(let parameters, let weightOffset): slot(parameters) + slot(weightOffset)
             case .norm(let parameters): slot(parameters)

@@ -64,6 +64,38 @@ struct Q4KSlice {
     }
 };
 
+struct Q5KSlice {
+    static inline ulong rowStride(uint inner) { return (ulong)(inner / 256u) * 176ul; }
+    static inline void decode8(
+        device const uchar *row, uint k0, uint sub4, threadgroup half *dst
+    ) {
+        const uint blk = k0 >> 8u;
+        const uint subIdx = (k0 & 255u) >> 5u;
+        const uint pair = subIdx >> 1u;
+        const uint odd = subIdx & 1u;
+        const uchar mask = (uchar)(1u << subIdx);
+        device const uchar *b = row + (ulong)blk * 176ul;
+        const float d = loadHalf(b);
+        const float dmin = loadHalf(b + 2u);
+        float sc, mn;
+        scaleAndMinimum(subIdx, b + 4u, sc, mn);
+        const float dsc = d * sc;
+        const float dminMn = dmin * mn;
+        device const uchar *qh = b + 16u + sub4 * 8u;
+        device const uchar *q = b + 48u + pair * 32u + sub4 * 8u;
+        const uchar4 h0 = load4(qh);
+        const uchar4 h1 = load4(qh + 4u);
+        const uchar4 p0 = load4(q);
+        const uchar4 p1 = load4(q + 4u);
+        const uchar4 n0 = odd == 0u ? (p0 & 0x0Fu) : (p0 >> 4u);
+        const uchar4 n1 = odd == 0u ? (p1 & 0x0Fu) : (p1 >> 4u);
+        const float4 b0 = select(float4(0.0f), float4(16.0f), (h0 & mask) != 0);
+        const float4 b1 = select(float4(0.0f), float4(16.0f), (h1 & mask) != 0);
+        *(threadgroup half4 *)(dst) = half4((float4(n0) + b0) * dsc - dminMn);
+        *(threadgroup half4 *)(dst + 4u) = half4((float4(n1) + b1) * dsc - dminMn);
+    }
+};
+
 struct Q6KSlice {
     static inline ulong rowStride(uint inner) { return (ulong)(inner / 256u) * 210ul; }
     static inline void decode8(
@@ -256,6 +288,10 @@ PACKED_GEMM(gemm_q4_K_f32a_gated, float, Q4KSlice, 1, 64)
 PACKED_GEMM(gemm_q4_K_f32a_gated_tall, float, Q4KSlice, 1, 128)
 PACKED_GEMM(gemm_q4_K_f16a_gated, half, Q4KSlice, 1, 64)
 PACKED_GEMM(gemm_q4_K_f16a_gated_tall, half, Q4KSlice, 1, 128)
+PACKED_GEMM(gemm_q5_K_f32a, float, Q5KSlice, 0, 64)
+PACKED_GEMM(gemm_q5_K_f16a, half, Q5KSlice, 0, 64)
+PACKED_GEMM(gemm_q5_K_f32a_gated, float, Q5KSlice, 1, 64)
+PACKED_GEMM(gemm_q5_K_f16a_gated, half, Q5KSlice, 1, 64)
 PACKED_GEMM(gemm_q6_K_f32a, float, Q6KSlice, 0, 64)
 PACKED_GEMM(gemm_q6_K_f32a_tall, float, Q6KSlice, 0, 128)
 PACKED_GEMM(gemm_q6_K_f16a, half, Q6KSlice, 0, 64)

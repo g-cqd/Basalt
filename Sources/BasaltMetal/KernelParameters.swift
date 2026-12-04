@@ -21,6 +21,15 @@ struct GEMVParams: Sendable {
     var epsilon: Float = 0
 }
 
+/// Parameters for `SkinnyGEMV.metal` (`gemv_multi_*`, `M = 1..8` single weight-read per batch).
+struct SkinnyGEMVParams: Sendable {
+    var columns: UInt32
+    var rowCount: UInt32
+    var rowStride: UInt32
+    var weightOffset: UInt32
+    var batch: UInt32
+}
+
 struct DequantiseParams: Sendable {
     var unitCount: UInt32
     var weightOffset: UInt32

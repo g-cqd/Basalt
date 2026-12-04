@@ -104,13 +104,42 @@ public struct LanguageModel: Sendable {
     public var layerCount: Int { layers.count }
 
     /// Returns logits for every position, not just the last — needed for speculative verification; a prefill that only wants the last row should call `logitsOfLastPosition(tokens:positions:cache:scratch:)` instead, which is far cheaper.
+    ///
+    /// Fast path:
+    /// - Single-token calls dispatch directly to `compiledDecoder` (1 command buffer instead of eager per-layer fallback).
+    /// - Multi-token calls dispatch to `compiledPrefills[tokens.count]` when available (and not KV-shared-pruned,
+    ///   since speculative verification requires every row's normalised state, not just the last row).
     public func forward(
         tokens: [Int], positions: [Int], cache: any DecoderCache,
         scratch: ScratchArena? = nil
     ) throws(EngineError) -> MutableTensor {
-        let normalised = try normalisedStates(
-            tokens: tokens, positions: positions, cache: cache, scratch: scratch)
-        return try projectAfterForward(try normalised.view(named: "normalised"), cache: cache, scratch: scratch)
+        guard tokens.count == positions.count, !tokens.isEmpty else {
+            throw EngineError.shapeMismatch(expected: [positions.count], actual: [tokens.count])
+        }
+        let uniform = cache as? any KeyValueCache
+        if let uniform, tokens.count == 1, let decoder = compiledDecoder, decoder.accepts(uniform) {
+            try cacheRequirements.validate(cache, tokenCount: 1)
+            let logits = try decoder.logits(token: tokens[0], position: positions[0], cache: uniform)
+            var out = MutableTensor(
+                dataType: .float32, shape: try TensorShape([architecture.vocabularySize, 1]))
+            out.withMutableSpan(of: Float.self) { dst in
+                for i in 0 ..< logits.count { dst[i] = logits[i] }
+            }
+            return out
+        }
+        let normalised: MutableTensor
+        if let uniform, let prefill = compiledPrefills[tokens.count],
+            prefill.accepts(uniform), prefill.sharedTail == nil
+        {
+            try cacheRequirements.validate(cache, tokenCount: tokens.count)
+            normalised = try prefill.normalisedStates(
+                tokens: tokens, positions: positions, cache: uniform)
+        } else {
+            normalised = try normalisedStates(
+                tokens: tokens, positions: positions, cache: cache, scratch: scratch)
+        }
+        return try projectAfterForward(
+            try normalised.view(named: "normalised"), cache: cache, scratch: scratch)
     }
 
     /// The residual stream after every block and the final normalisation. Internal (not private): this is exactly the computation a compiled prefill region replaces, so the fallback path must stay identical to it.

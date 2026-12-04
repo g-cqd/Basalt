@@ -41,6 +41,31 @@ struct ZeroBandwidthDrafterTests {
     }
 
     @Test
+    func `GrammarDrafter extracts canonical BPE tokens when given an encoder on multi-token forced keys`() throws {
+        // Multi-token alphabet where `"status"` can be spelled by both single chars AND `"status"` whole!
+        var spellings: [Int: String] = [:]
+        for b in 32 ..< 127 { spellings[b] = String(UnicodeScalar(b)!) }
+        spellings[128] = #"{"status":""#
+        spellings[129] = "status"
+        spellings[130] = #"{"#
+        spellings[131] = #"""#
+        spellings[132] = #"":"#
+        let alphabet = try TokenAlphabet(strings: spellings, vocabularySize: 136)
+        let schema = #"{"type":"object","properties":{"status":{"type":"string"}},"required":["status"]}"#
+        let grammar = try JSONGrammar(schema: schema, whitespaceRun: 0)
+        let constraint = GrammarConstraint(grammar: grammar, alphabet: alphabet)
+
+        // With canonical encoder preferring [130, 131, 129, 132, 131] instead of raw longest-prefix 128:
+        let drafter = GrammarDrafter<JSONGrammar>(encoder: { text in
+            text == #"{"status":""# ? [130, 131, 129, 132, 131] : []
+        })
+        let drafted = drafter.forcedTokens(from: constraint, maximum: 8)
+        #expect(drafted == [130, 131, 129, 132, 131])
+        // Constraint must not have been mutated.
+        #expect(constraint.allowedTokens().contains(130))
+    }
+
+    @Test
     func `ZeroBandwidthSpeculativeDecoder matches real SmolLM2 constrained greedy decoding with fewer forwards`()
         throws
     {

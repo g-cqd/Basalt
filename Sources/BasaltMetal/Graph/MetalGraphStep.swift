@@ -45,6 +45,7 @@ struct MetalGraphStep: Sendable {
 
     enum Payload: Sendable {
         case gemv(GEMVParams)
+        case skinnyGEMV(SkinnyGEMVParams)
         /// The only form setting two constants: shape at `payloadIndex`, weight byte offset at the index after it.
         case gemm(GEMMParams, weightOffset: UInt32)
         case norm(NormParams)
@@ -124,7 +125,7 @@ struct MetalGraphStep: Sendable {
 
     var category: Category {
         switch payload {
-            case .gemv: .gemv
+            case .gemv, .skinnyGEMV: .gemv
             case .gemm: .gemm
             case .norm: .normalisation
             case .rope, .partialRope: .rotation

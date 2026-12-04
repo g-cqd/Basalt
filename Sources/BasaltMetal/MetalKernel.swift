@@ -31,6 +31,10 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemmQ4_KFloat16 = "gemm_q4_K_f16a"
     case gemmQ4_KFloat32Gated = "gemm_q4_K_f32a_gated"
     case gemmQ4_KFloat16Gated = "gemm_q4_K_f16a_gated"
+    case gemmQ5_KFloat32 = "gemm_q5_K_f32a"
+    case gemmQ5_KFloat16 = "gemm_q5_K_f16a"
+    case gemmQ5_KFloat32Gated = "gemm_q5_K_f32a_gated"
+    case gemmQ5_KFloat16Gated = "gemm_q5_K_f16a_gated"
     case gemmQ6_KFloat32 = "gemm_q6_K_f32a"
     case gemmQ6_KFloat16 = "gemm_q6_K_f16a"
     case gemmQ6_KFloat32Gated = "gemm_q6_K_f32a_gated"
@@ -85,6 +89,13 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemv2Q6_K = "gemv2_q6_K"
     case gemv2Q4_KBlock = "gemv2_q4_K_blk"
     case gemv2Q6_KBlock = "gemv2_q6_K_blk"
+
+    case gemvMultiQ8_0 = "skinny_mma_q8_0"
+    case gemvMultiQ4_0 = "skinny_mma_q4_0"
+    case gemvMultiQ4_K = "skinny_mma_q4_K"
+    case gemvMultiQ5_K = "skinny_mma_q5_K"
+    case gemvMultiQ6_K = "skinny_mma_q6_K"
+    case gemvMultiFloat16 = "skinny_mma_f16"
 
     case gemvQ4_0Normalising = "gemv_q4_0_norm"
     case gemvQ4_0BlockNormalising = "gemv_q4_0_blk_norm"
@@ -185,9 +196,13 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gatherFloat32 = "gather_f32"
     case gatherFloat16 = "gather_f16"
 
-    /// Load-bearing: 256 = 8 simdgroups * 32 for GEMV/rms_norm/split reduction; 128 = 4 simdgroups for tiled GEMMs.
+    /// Load-bearing: 256 = 8 simdgroups * 32 for GEMV/rms_norm/split reduction; 128 = 4 simdgroups for tiled GEMMs;
+    /// 64 = 2 simdgroups for skinny multi-position MMA (`SkinnyGEMV.metal`, `BM = 8, BN = 16`).
     var threadsPerThreadgroup: Int {
         switch self {
+            case .gemvMultiQ8_0, .gemvMultiQ4_0, .gemvMultiQ4_K, .gemvMultiQ5_K, .gemvMultiQ6_K,
+                .gemvMultiFloat16:
+                64
             case .gemmFloat16, .gemmFloat32, .gemmFloat16Weights,
                 .gemmFloat16Narrow, .gemmFloat32Narrow, .gemmFloat16WeightsNarrow,
                 .gemmFloat16WeightsFloatStaging, .gemmFloat16WeightsFloatStagingNarrow,
@@ -200,6 +215,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
                 .gemmFloat16ActivationExactGated,
                 .gemmFloat32Gated, .gemmFloat32NarrowGated,
                 .gemmQ4_KFloat32, .gemmQ4_KFloat16, .gemmQ4_KFloat32Gated, .gemmQ4_KFloat16Gated,
+                .gemmQ5_KFloat32, .gemmQ5_KFloat16, .gemmQ5_KFloat32Gated, .gemmQ5_KFloat16Gated,
                 .gemmQ6_KFloat32, .gemmQ6_KFloat16, .gemmQ6_KFloat32Gated, .gemmQ6_KFloat16Gated,
                 .gemmQ8_0Float32, .gemmQ8_0Float16, .gemmQ8_0Float32Gated, .gemmQ8_0Float16Gated,
                 .gemmQ4_0Float32, .gemmQ4_0Float16, .gemmQ4_0Float32Gated, .gemmQ4_0Float16Gated,
@@ -237,7 +253,13 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     static let gemvPlaceholderBufferIndices = [6]
 
     var rowsPerThreadgroup: Int {
-        Self.rowsPerThreadgroup * rowsPerSimdgroup
+        switch self {
+            case .gemvMultiQ8_0, .gemvMultiQ4_0, .gemvMultiQ4_K, .gemvMultiQ5_K, .gemvMultiQ6_K,
+                .gemvMultiFloat16:
+                16
+            default:
+                Self.rowsPerThreadgroup * rowsPerSimdgroup
+        }
     }
 
     /// Must agree with MLX4_ROWS_PER_SIMDGROUP / MLX8_ROWS_PER_SIMDGROUP and
@@ -290,6 +312,38 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
         }
     }
 
+    /// Multi-position skinny-batch GEMV (`M = 2..8`, single weight read per batch) for speculative
+    /// verification and small-batch projections. Returns `nil` if `scheme` has no multi-GEMV kernel or
+    /// `inner` doesn't align to the super-block width.
+    static func skinnyMultiGEMV(for scheme: QuantisationScheme, inner: Int) -> MetalKernel? {
+        switch scheme {
+            case .q8_0 where inner % 32 == 0: .gemvMultiQ8_0
+            case .q4_0 where inner % 32 == 0: .gemvMultiQ4_0
+            case .q4_K where inner % 256 == 0: .gemvMultiQ4_K
+            case .q5_K where inner % 256 == 0: .gemvMultiQ5_K
+            case .q6_K where inner % 256 == 0: .gemvMultiQ6_K
+            case .none(.float16): .gemvMultiFloat16
+            default: nil
+        }
+    }
+
+    static let skinnyMultiMaxBatch = 8
+
+    /// Whether `node`, a projection against `weights`, compiles to a multi-position skinny GEMV
+    /// (`SkinnyGEMV.metal`, `M = 2..8`, single weight read per batch) instead of a padded 64×64 tiled GEMM.
+    /// Respects `readsPackedWeights`: when a caller explicitly pins `readsPackedWeights` (e.g., an A/B test
+    /// comparing packed vs unpacked tiled GEMM), the tiled GEMM path is preserved.
+    static func projectsBySkinnyMultiGEMV(_ node: GraphNode, weights: TensorView) -> Bool {
+        guard readsPackedWeights == nil else { return false }
+        let shape = node.output.shape
+        let columns = shape.leadingDimension
+        guard columns > 0, shape.elementCount % columns == 0 else { return false }
+        let rows = shape.elementCount / columns
+        guard rows >= 2, rows <= skinnyMultiMaxBatch else { return false }
+        let inner = weights.shape.leadingDimension
+        return skinnyMultiGEMV(for: weights.quantisation, inner: inner) != nil
+    }
+
     /// Whether `node`, a projection against `weights`, compiles to a two-position GEMV under the current knobs.
     static func projectsByTwoPositionGEMV(_ node: GraphNode, weights: TensorView) -> Bool {
         let shape = node.output.shape
@@ -297,6 +351,10 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
             && twoPositionGEMV(for: weights.quantisation) != nil
     }
 
+    static let tileEdge = 64
+}
+
+extension MetalKernel {
     /// Positions a packed-weight GEMM's threadgroup covers: 64 (four simdgroups) or 128 (eight). A taller tile decodes each
     /// weight tile for twice as many positions.
     @TaskLocal static var packedTileRows = 64
@@ -313,6 +371,11 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
                     .gemmQ4_KFloat32, .gemmQ4_KFloat16, .gemmQ4_KFloat32Gated, .gemmQ4_KFloat16Gated,
                     .gemmQ4_KFloat32Tall, .gemmQ4_KFloat16Tall, .gemmQ4_KFloat32GatedTall,
                     .gemmQ4_KFloat16GatedTall
+                ]
+            case .q5_K:
+                table = [
+                    .gemmQ5_KFloat32, .gemmQ5_KFloat16, .gemmQ5_KFloat32Gated, .gemmQ5_KFloat16Gated,
+                    .gemmQ5_KFloat32, .gemmQ5_KFloat16, .gemmQ5_KFloat32Gated, .gemmQ5_KFloat16Gated
                 ]
             case .q6_K:
                 table = [
@@ -337,8 +400,6 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
 
     /// Positions the packed GEMM `self` covers per threadgroup.
     var packedTileRows: Int { rawValue.hasSuffix("_tall") ? 128 : 64 }
-
-    static let tileEdge = 64
 }
 
 /// Which operand-type pair a tiled GEMM multiplies, and at which staging width; staging width is a separate kernel rather than a runtime branch to avoid inflating register pressure.

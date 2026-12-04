@@ -31,6 +31,8 @@ struct MetalPackedGEMMTests {
         Shape(scheme: .q4_K, inner: 512, columns: 100, tokens: 5, gated: false, narrow: false),
         Shape(scheme: .q4_K, inner: 768, columns: 130, tokens: 70, gated: true, narrow: false),
         Shape(scheme: .q4_K, inner: 512, columns: 96, tokens: 9, gated: false, narrow: true),
+        Shape(scheme: .q5_K, inner: 256, columns: 64, tokens: 64, gated: false, narrow: false),
+        Shape(scheme: .q5_K, inner: 512, columns: 100, tokens: 17, gated: true, narrow: true),
         Shape(scheme: .q6_K, inner: 256, columns: 64, tokens: 64, gated: false, narrow: false),
         Shape(scheme: .q6_K, inner: 512, columns: 72, tokens: 3, gated: true, narrow: false),
         Shape(scheme: .q6_K, inner: 1024, columns: 200, tokens: 33, gated: false, narrow: true),
@@ -122,12 +124,17 @@ struct MetalPackedGEMMTests {
         #expect(!unpacked.kernels.contains { $0.hasPrefix("gemm_q") }, "the unpacked arm used \(unpacked.kernels)")
         let finite = unpacked.bits.allSatisfy { Float(bitPattern: $0).isFinite }
         #expect(finite, "the fixture's weights must decode to finite values for the comparison to mean anything")
-        // Both tile heights: the tall one covers 128 positions a threadgroup, so a chunk shorter than that is one
-        // partial tile and the edge store does all the work.
-        for tileRows in [64, 128] {
+        // Both tile heights: the tall one covers 128 positions a threadgroup (q4_K / q6_K); q5_K uses 64-row tiles.
+        let tileHeights = shape.scheme == .q5_K ? [64] : [64, 128]
+        for tileRows in tileHeights {
             let packed = try await run(
                 graph, packed: true, tileRows: tileRows, input: view, backend: backend)
-            let packing = shape.scheme == .q4_K ? "q4_K" : "q6_K"
+            let packing: String =
+                switch shape.scheme {
+                    case .q4_K: "q4_K"
+                    case .q5_K: "q5_K"
+                    default: "q6_K"
+                }
             let expected =
                 "gemm_\(packing)_\(shape.narrow ? "f16a" : "f32a")\(shape.gated ? "_gated" : "")"
                 + (tileRows == 128 ? "_tall" : "")

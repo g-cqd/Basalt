@@ -19,6 +19,12 @@ extension MetalBackend {
 
         if shape.rows == 1 {
             try runGEMV(request, into: &output)
+        } else if shape.rows <= MetalKernel.skinnyMultiMaxBatch,
+            request.weights.quantisation.isQuantised,
+            let multiKernel = MetalKernel.skinnyMultiGEMV(
+                for: request.weights.quantisation, inner: shape.inner)
+        {
+            try runSkinnyMultiGEMV(request, kernel: multiKernel, into: &output)
         } else {
             try runGEMM(request, into: &output)
         }
@@ -43,6 +49,47 @@ extension MetalBackend {
 }
 
 extension MetalBackend {
+    fileprivate func dispatchRowProjection(
+        _ request: MatrixMultiplyRequest,
+        outputBytes: Int,
+        kernel: MetalKernel,
+        into output: inout MutableTensor,
+        encodeParameters: (any MTLComputeCommandEncoder, any MTLBuffer, Int) -> Void
+    ) throws(EngineError) {
+        let activations = try Self.activationFloat32(request.input)
+        let columns = request.descriptor.columns
+        var failure: EngineError?
+        var produced: Data?
+        let wrapped: Void? = context.withDeviceBuffer(request.weights.bytes) {
+            weightBuffer, offset in
+            guard let x = context.copiedBuffer(activations),
+                let y = context.emptyBuffer(byteCount: outputBytes)
+            else {
+                failure = .allocationTooLarge(
+                    requested: outputBytes, limit: capabilities.maxAllocationBytes)
+                return
+            }
+            failure = context.dispatch(
+                kernel,
+                threadgroups: columns.dividedRoundingUp(by: kernel.rowsPerThreadgroup)
+            ) { encoder in
+                encoder.setBuffer(weightBuffer, offset: 0, index: 0)
+                encoder.setBuffer(x, offset: 0, index: 1)
+                encoder.setBuffer(y, offset: 0, index: 2)
+                encodeParameters(encoder, x, offset)
+            }
+            guard failure == nil else { return }
+            produced = unsafe Data(bytes: y.contents(), count: outputBytes)
+        }
+        if let failure { throw failure }
+        guard wrapped != nil, let produced else {
+            throw EngineError.unsupportedOperation(
+                backend: Self.backendIdentifier.rawValue,
+                operation: "could not wrap \(request.weights.descriptor.name) as an MTLBuffer")
+        }
+        output = try MutableTensor(dataType: .float32, shape: output.shape, bytes: produced)
+    }
+
     fileprivate func runGEMV(
         _ request: MatrixMultiplyRequest, into output: inout MutableTensor
     ) throws(EngineError) {
@@ -50,7 +97,6 @@ extension MetalBackend {
         let scheme = request.weights.quantisation
         let kernel = try gemvKernel(for: scheme)
         let stride = try Self.rowStride(of: scheme, inner: shape.inner)
-        let activations = try Self.activationFloat32(request.input)
         let outputBytes = shape.columns * TensorDataType.float32.byteWidth
 
         let packing = MetalPacking.of(scheme)
@@ -64,47 +110,42 @@ extension MetalBackend {
         let planes = try siblingPlanes(
             of: request.weights, needed: packing?.hasSiblingPlanes ?? false)
 
-        var failure: EngineError?
-        var produced: Data?
-        let wrapped: Void? = context.withDeviceBuffer(request.weights.bytes) {
-            weights, offset in
-            guard let x = context.copiedBuffer(activations),
-                let y = context.emptyBuffer(byteCount: outputBytes)
-            else {
-                failure = .allocationTooLarge(
-                    requested: outputBytes, limit: capabilities.maxAllocationBytes)
-                return
-            }
+        try dispatchRowProjection(
+            request, outputBytes: outputBytes, kernel: kernel, into: &output
+        ) { encoder, x, offset in
             parameters.weightOffset = UInt32(offset)
-            failure = context.dispatch(
-                kernel,
-                threadgroups: shape.columns.dividedRoundingUp(by: kernel.rowsPerThreadgroup)
-            ) { encoder in
-                encoder.setBuffer(weights, offset: 0, index: 0)
-                encoder.setBuffer(x, offset: 0, index: 1)
-                encoder.setBuffer(y, offset: 0, index: 2)
-                unsafe encoder.setBytes(
-                    &parameters, length: MemoryLayout<GEMVParams>.stride, index: 3)
-                if let planes {
-                    encoder.setBuffer(planes.scales, offset: 0, index: 4)
-                    encoder.setBuffer(planes.biases, offset: 0, index: 5)
-                }
-                // hasResidual stays zero here (never folded), but every GEMV kernel declares the residual buffer — an unbound declared argument fails Metal's validation layer, so the activation is bound as the cheapest placeholder.
-                for index in MetalKernel.gemvPlaceholderBufferIndices {
-                    encoder.setBuffer(x, offset: 0, index: index)
-                }
+            unsafe encoder.setBytes(
+                &parameters, length: MemoryLayout<GEMVParams>.stride, index: 3)
+            if let planes {
+                encoder.setBuffer(planes.scales, offset: 0, index: 4)
+                encoder.setBuffer(planes.biases, offset: 0, index: 5)
             }
-            guard failure == nil else { return }
-            produced = unsafe Data(bytes: y.contents(), count: outputBytes)
+            // hasResidual stays zero here (never folded), but every GEMV kernel declares the residual buffer — an unbound declared argument fails Metal's validation layer, so the activation is bound as the cheapest placeholder.
+            for index in MetalKernel.gemvPlaceholderBufferIndices {
+                encoder.setBuffer(x, offset: 0, index: index)
+            }
         }
-        if let failure { throw failure }
-        guard wrapped != nil, let produced else {
-            throw EngineError.unsupportedOperation(
-                backend: Self.backendIdentifier.rawValue,
-                operation: "could not wrap \(request.weights.descriptor.name) as an MTLBuffer")
+    }
+
+    /// Multi-position skinny-batch MMA (`M = 2..8`): reads every quantized weight block ONCE from DRAM
+    /// without unpacking the weight matrix to FP32 — eliminates the 60–220 ms dequant+GEMM cliff on
+    /// speculative head projections (`[vocab, M]`) and small-batch calls.
+    fileprivate func runSkinnyMultiGEMV(
+        _ request: MatrixMultiplyRequest, kernel: MetalKernel, into output: inout MutableTensor
+    ) throws(EngineError) {
+        let shape = request.descriptor
+        let stride = try Self.rowStride(of: request.weights.quantisation, inner: shape.inner)
+        let outputBytes = shape.rows * shape.columns * TensorDataType.float32.byteWidth
+        var parameters = SkinnyGEMVParams(
+            columns: UInt32(shape.inner), rowCount: UInt32(shape.columns),
+            rowStride: UInt32(stride), weightOffset: 0, batch: UInt32(shape.rows))
+        try dispatchRowProjection(
+            request, outputBytes: outputBytes, kernel: kernel, into: &output
+        ) { encoder, _, offset in
+            parameters.weightOffset = UInt32(offset)
+            unsafe encoder.setBytes(
+                &parameters, length: MemoryLayout<SkinnyGEMVParams>.stride, index: 3)
         }
-        output = try MutableTensor(
-            dataType: .float32, shape: output.shape, bytes: produced)
     }
 
     private func gemvKernel(for scheme: QuantisationScheme) throws(EngineError) -> MetalKernel {

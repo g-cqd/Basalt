@@ -13,7 +13,7 @@ extension MetalGraphBuilder {
         let scheme = weights.quantisation
         let blockAlign: Int =
             switch scheme {
-                case .q4_K, .q6_K: 256
+                case .q4_K, .q5_K, .q6_K: 256
                 case .q8_0, .q4_0: 32
                 default: 0
             }

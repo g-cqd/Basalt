@@ -30,6 +30,9 @@ struct MetalHybridAttributionTests {
         switch step.payload {
             case .gemv(let p):
                 return Int(p.rowCount) * Int(p.rowStride) + (Int(p.columns) + Int(p.rowCount)) * float
+            case .skinnyGEMV(let p):
+                return Int(p.rowCount) * Int(p.rowStride)
+                    + Int(p.batch) * (Int(p.columns) + Int(p.rowCount)) * float
             case .gemm(let p, _):
                 // Weights are the unpacked fp16 copy; activations in and out are fp32.
                 return Int(p.columns) * Int(p.inner) * 2

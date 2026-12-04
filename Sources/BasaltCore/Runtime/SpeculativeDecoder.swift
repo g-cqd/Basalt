@@ -76,50 +76,21 @@ public struct SpeculativeDecoder: Sendable {
 
             let verifying = ContinuousClock.now
             let candidates = tokens + proposals
-            let scored = Array(candidates[targetCovered...])
-            let rows =
-                try target.forward(
-                    tokens: scored, positions: Array(targetCovered ..< candidates.count),
-                    cache: targetCache
-                )
-                .toFloat32Array()
+            let (rows, firstJudged, scoredCount) = try scoreTargetBatch(
+                tokens: tokens, proposals: proposals, targetCovered: targetCovered,
+                targetCache: targetCache)
             statistics.targetSeconds += (ContinuousClock.now - verifying).seconds
             statistics.targetForwardCount += 1
-            statistics.verifiedPositionCount += scored.count
+            statistics.verifiedPositionCount += scoredCount
             targetCovered = candidates.count
 
-            // Row i of `scored` predicts the token after `candidates[i]`; the distribution judging proposal j is the row for the token immediately before it.
-            let vocabulary = target.architecture.vocabularySize
-            let firstJudged = tokens.count - (candidates.count - scored.count) - 1
-            func distribution(judging index: Int) -> [Float] {
-                let row = firstJudged + index
-                return policy.distribution(
-                    from: Array(rows[(row * vocabulary) ..< ((row + 1) * vocabulary)]))
-            }
-
-            var accepted = 0
-            var replacement: Int?
-            for index in 0 ..< proposals.count {
-                let verdict = verifySpeculativeProposal(
-                    proposals[index], draft: draftDistributions[index],
-                    target: distribution(judging: index), using: &generator)
-                switch verdict {
-                    case .accepted:
-                        accepted += 1
-                    case .rejected(let token):
-                        replacement = token
-                }
-                if replacement != nil { break }
-            }
+            let (accepted, extra) = judgeProposals(
+                proposals, draftDistributions: draftDistributions,
+                rows: rows, firstJudged: firstJudged, using: &generator)
             statistics.proposedCount += proposals.count
             statistics.acceptedCount += accepted
             policyState.observe(accepted: accepted, proposed: proposals.count)
 
-            // The bonus token: when every proposal survives, the verify pass already scored the position after it, so a token arrives free — a round never emits fewer tokens than plain decode.
-            let extra =
-                replacement
-                ?? SamplingPolicy.draw(
-                    from: distribution(judging: proposals.count), using: &generator)
             let round = Array(proposals.prefix(accepted)) + [extra]
 
             // A round emits a burst, so a stop token can land mid-burst — checking only the last token would run up to k tokens past the stop.
@@ -149,17 +120,111 @@ public struct SpeculativeDecoder: Sendable {
     ) throws(EngineError) -> (proposals: [Int], distributions: [[Float]]) {
         var proposals: [Int] = []
         var draftDistributions: [[Float]] = []
+        let isGreedy: Bool = if case .greedy = policy { true } else { false }
         for _ in 0 ..< length {
             let fed = tokens.count + proposals.count
             let pending = Array((tokens + proposals)[draftCovered ..< fed])
             let logits = try draft.logitsOfLastPosition(
                 tokens: pending, positions: Array(draftCovered ..< fed), cache: draftCache)
             draftCovered = fed
-            let distribution = policy.distribution(from: logits)
-            proposals.append(SamplingPolicy.draw(from: distribution, using: &generator))
-            draftDistributions.append(distribution)
+            if isGreedy {
+                proposals.append(SamplingPolicy.argmax(logits))
+            } else {
+                let distribution = policy.distribution(from: logits)
+                proposals.append(SamplingPolicy.draw(from: distribution, using: &generator))
+                draftDistributions.append(distribution)
+            }
         }
         return (proposals, draftDistributions)
+    }
+
+    private func scoreTargetBatch(
+        tokens: [Int], proposals: [Int], targetCovered: Int, targetCache: any KeyValueCache
+    ) throws(EngineError) -> (rows: [Float], firstJudged: Int, scoredCount: Int) {
+        let candidates = tokens + proposals
+        let scored = Array(candidates[targetCovered...])
+        if targetCovered == 0, proposals.isEmpty, scored.count > 1 {
+            let rows = try target.logitsOfLastPosition(
+                tokens: scored, positions: Array(0 ..< scored.count), cache: targetCache)
+            return (rows, 0, scored.count)
+        }
+        if targetCovered == 0, scored.count > proposals.count + 1 {
+            let prefixLen = tokens.count - 1
+            _ = try target.logitsOfLastPosition(
+                tokens: Array(tokens[0 ..< prefixLen]),
+                positions: Array(0 ..< prefixLen),
+                cache: targetCache)
+            let tail = Array(candidates[prefixLen...])
+            let rows =
+                try target.forward(
+                    tokens: tail, positions: Array(prefixLen ..< candidates.count),
+                    cache: targetCache
+                )
+                .toFloat32Array()
+            return (rows, 0, scored.count)
+        }
+        let rows =
+            try target.forward(
+                tokens: scored, positions: Array(targetCovered ..< candidates.count),
+                cache: targetCache
+            )
+            .toFloat32Array()
+        return (rows, tokens.count - (candidates.count - scored.count) - 1, scored.count)
+    }
+
+    private func judgeProposals(
+        _ proposals: [Int],
+        draftDistributions: [[Float]],
+        rows: [Float],
+        firstJudged: Int,
+        using generator: inout SeededGenerator
+    ) -> (accepted: Int, extra: Int) {
+        let vocabulary = target.architecture.vocabularySize
+        var accepted = 0
+        if case .greedy = policy {
+            for index in 0 ..< proposals.count {
+                let rowStart = (firstJudged + index) * vocabulary
+                let chosen = Self.argmaxSlice(rows, offset: rowStart, count: vocabulary)
+                guard chosen == proposals[index] else { return (accepted, chosen) }
+                accepted += 1
+            }
+            let bonusStart = (firstJudged + proposals.count) * vocabulary
+            return (accepted, Self.argmaxSlice(rows, offset: bonusStart, count: vocabulary))
+        }
+
+        func distribution(judging index: Int) -> [Float] {
+            let row = firstJudged + index
+            return policy.distribution(
+                from: Array(rows[(row * vocabulary) ..< ((row + 1) * vocabulary)]))
+        }
+        for index in 0 ..< proposals.count {
+            let verdict = verifySpeculativeProposal(
+                proposals[index], draft: draftDistributions[index],
+                target: distribution(judging: index), using: &generator)
+            switch verdict {
+                case .accepted:
+                    accepted += 1
+                case .rejected(let token):
+                    return (accepted, token)
+            }
+        }
+        let bonus = SamplingPolicy.draw(
+            from: distribution(judging: proposals.count), using: &generator)
+        return (accepted, bonus)
+    }
+
+    private static func argmaxSlice(_ rows: [Float], offset: Int, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        var bestIndex = 0
+        var bestValue = rows[offset]
+        for i in 1 ..< count {
+            let v = rows[offset + i]
+            if v > bestValue {
+                bestValue = v
+                bestIndex = i
+            }
+        }
+        return bestIndex
     }
 
     /// Appends a round's tokens up to `limit`, and reports whether one of them was a stop token.

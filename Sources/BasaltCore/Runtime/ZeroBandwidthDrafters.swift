@@ -16,15 +16,25 @@ public protocol TokenDrafter: Sendable {
 
 /// SuffixDecoding (arXiv:2411.04975) lightweight $O(N)$ suffix-match drafter over the active token
 /// stream (prompt + generated continuation). Finds the longest matching suffix in `[minMatch ... maxMatch]`
-/// (preferring the most recent occurrence when multiple positions match) and proposes up to `maximum`
-/// continuation tokens.
+/// (preferring the most recent occurrence when multiple positions match) and proposes up to
+/// `min(maximum, Int(alpha * matchLength))` continuation tokens.
+///
+/// The adaptive cap `alpha * matchLength` (Oliaro et al. §4.2, default `alpha = 2.0`, `minMatchLength = 3`
+/// or `2` with capped proposal length) prevents over-speculating on noisy short matches, which is
+/// especially critical on hybrid linear-attention models where a rejection incurs a state-rewind replay.
 public struct SuffixDrafter: TokenDrafter {
     public let minMatchLength: Int
     public let maxMatchLength: Int
+    /// Maximum proposed tokens per matched suffix token (e.g. `2.0` -> 2-token match proposes up to 4;
+    /// 3-token match proposes up to 6; 4+-token match proposes up to `maximum`). `nil` disables scaling.
+    public let lengthMultiplier: Double?
 
-    public init(minMatchLength: Int = 2, maxMatchLength: Int = 16) {
+    public init(
+        minMatchLength: Int = 2, maxMatchLength: Int = 16, lengthMultiplier: Double? = 2.0
+    ) {
         self.minMatchLength = Swift.max(minMatchLength, 1)
         self.maxMatchLength = Swift.max(maxMatchLength, self.minMatchLength)
+        self.lengthMultiplier = lengthMultiplier
     }
 
     public mutating func propose(after context: [Int], maximum: Int) -> [Int] {
@@ -54,45 +64,145 @@ public struct SuffixDrafter: TokenDrafter {
         }
 
         guard bestStart >= 0, bestStart < n else { return [] }
-        let end = Swift.min(bestStart + maximum, n)
+        let limit: Int
+        if let mult = lengthMultiplier {
+            limit = Swift.min(maximum, Swift.max(1, Int((Double(bestLength) * mult).rounded(.down))))
+        } else {
+            limit = maximum
+        }
+        let end = Swift.min(bestStart + limit, n)
         return Array(context[bestStart ..< end])
     }
 }
 
 /// Grammar-as-a-Drafter (GaaD, arXiv:2611.28349): peeks through a `GrammarConstraint` without
-/// mutating it, collecting consecutive deterministic forced tokens (`allowed.count == 1`: JSON keys,
-/// quotes, colons, delimiters) so they are verified in one batched target forward pass instead of
-/// one full DRAM sweep per forced token!
+/// mutating it, collecting consecutive deterministic forced tokens so they are verified in one
+/// batched target forward pass instead of one full DRAM sweep per forced token!
+///
+/// Two deterministic drafting modes:
+/// 1. **Single-token forced (`allowed.count == 1`)**: exact unique token.
+/// 2. **Forced byte-chain drafting**: when a grammar forces a deterministic byte chain (e.g. a JSON
+///    key `{"architecture_layer_count":`), BPE vocabularies admit multiple valid tokenizations of
+///    those forced bytes. When given a canonical `encoder` closure (e.g. `tokenizer.encode(_:)`),
+///    GaaD encodes the forced UTF-8 chain into the tokenizer's exact canonical BPE tokens (typically
+///    >95% target acceptance!) and verifies them in a single SkinnyGEMV pass (100% lossless!).
+///    Without an encoder closure, it falls back to greedy longest-prefix token matching.
 public struct GrammarDrafter<Grammar: ByteGrammar>: Sendable {
-    public init() {}
+    /// Optional canonical tokenizer encoder (`String -> [Int]`) used to turn deterministic forced
+    /// byte sequences (such as JSON keys and punctuation) into the model's preferred BPE tokens.
+    public let encoder: (@Sendable (String) -> [Int])?
 
-    /// Returns up to `maximum` consecutive forced tokens from `constraint`'s current state.
+    public init(encoder: (@Sendable (String) -> [Int])? = nil) {
+        self.encoder = encoder
+    }
+
+    /// Returns up to `maximum` consecutive grammar-drafted tokens from `constraint`'s current state.
     /// Does not mutate `constraint`.
     public func forcedTokens(
         from constraint: GrammarConstraint<Grammar>, maximum: Int
     ) -> [Int] {
         guard maximum > 0, !constraint.isComplete else { return [] }
         var probe = constraint
-        var forced: [Int] = []
-        forced.reserveCapacity(maximum)
-        for _ in 0 ..< maximum {
-            guard !probe.isComplete else { break }
+        var drafted: [Int] = []
+        drafted.reserveCapacity(maximum)
+        while drafted.count < maximum, !probe.isComplete {
             let allowed = probe.allowed()
-            guard allowed.count == 1 else { break }
-            let token = Int(allowed[0])
-            do {
-                try probe.advance(to: token)
-            } catch {
+            guard !allowed.isEmpty else { break }
+            if allowed.count == 1 {
+                let token = Int(allowed[0])
+                do { try probe.advance(to: token) } catch { break }
+                drafted.append(token)
+                continue
+            }
+            let forcedBytes = collectForcedBytes(from: probe)
+            guard !forcedBytes.isEmpty else { break }
+            if let encoder {
+                let text = String(decoding: forcedBytes, as: UTF8.self)
+                let encoded = encoder(text)
+                var advancedAny = false
+                for token in encoded where drafted.count < maximum {
+                    guard !probe.isComplete,
+                        let mask = probe.cachedMask(),
+                        mask.allowed.contains(Int32(token))
+                    else { break }
+                    do {
+                        try probe.advance(to: token)
+                        drafted.append(token)
+                        advancedAny = true
+                    } catch {
+                        break
+                    }
+                }
+                if advancedAny { return drafted }
+            }
+            guard
+                let fallback = longestForcedBytePrefixToken(
+                    from: probe, forcedBytes: forcedBytes, allowed: allowed)
+            else { break }
+            do { try probe.advance(to: fallback) } catch { break }
+            drafted.append(fallback)
+        }
+        return drafted
+    }
+
+    /// Walks `constraint.grammar` byte-by-byte while only a single byte is legal, returning up to 64
+    /// forced bytes (e.g. a required JSON key and its trailing `":`).
+    private func collectForcedBytes(from constraint: GrammarConstraint<Grammar>) -> [UInt8] {
+        var forcedBytes: [UInt8] = []
+        var state = constraint.state
+        while forcedBytes.count < 64, !constraint.grammar.isComplete(state) {
+            var uniqueByte: UInt8?
+            var nextState: Grammar.State?
+            var multiple = false
+            for b in 0 ..< 256 {
+                if let next = constraint.grammar.step(state, UInt8(b)) {
+                    if uniqueByte != nil {
+                        multiple = true
+                        break
+                    }
+                    uniqueByte = UInt8(b)
+                    nextState = next
+                }
+            }
+            if multiple { break }
+            guard let byte = uniqueByte, let next = nextState else { break }
+            forcedBytes.append(byte)
+            state = next
+        }
+        return forcedBytes
+    }
+
+    private func longestForcedBytePrefixToken(
+        from constraint: GrammarConstraint<Grammar>, forcedBytes: [UInt8], allowed: [Int32]
+    ) -> Int? {
+        var bestToken: Int?
+        var bestLen = 0
+        for rawId in allowed {
+            let id = Int(rawId)
+            let bytes = constraint.alphabet.spelling(of: id)
+            guard !bytes.isEmpty, bytes.count <= forcedBytes.count, bytes.count > bestLen
+            else { continue }
+            var match = true
+            for i in 0 ..< bytes.count where bytes[i] != forcedBytes[i] {
+                match = false
                 break
             }
-            forced.append(token)
+            if match {
+                bestLen = bytes.count
+                bestToken = id
+            }
         }
-        return forced
+        return bestToken
     }
 }
 
 /// Lossless zero-bandwidth speculative generator pairing a `LanguageModel` target with either
 /// `SuffixDrafter`, `GrammarDrafter`, or both merged together (`GaaD + Suffix`).
+///
+/// Supports both pure-attention models (direct KV cache truncation) and hybrid linear-attention
+/// models like Qwen3.5 (when the cache conforms to `RecurrentStateRewinding`, checkpointing the
+/// recurrent state before each speculative round and replaying only the accepted prefix on a
+/// partial rejection — and skipping replay altogether when every drafted token is accepted!).
 ///
 /// Under `.greedy`, emitted tokens are guaranteed **bit-for-bit identical** to plain constrained/unconstrained
 /// `LanguageModel` greedy decoding, because every drafted token is verified against the target's exact
@@ -101,11 +211,6 @@ public struct ZeroBandwidthSpeculativeDecoder: Sendable {
     public let target: LanguageModel
 
     public init(target: LanguageModel) throws(EngineError) {
-        if target.architecture.hybrid != nil {
-            throw EngineError.unsupportedArchitecture(
-                feature: "zero-bandwidth speculative rollback over recurrent state",
-                detail: "truncate rollback requires attention KV cache without linear-attention state")
-        }
         self.target = target
     }
 
@@ -130,22 +235,45 @@ public struct ZeroBandwidthSpeculativeDecoder: Sendable {
         cache: any KeyValueCache,
         suffixDrafter: SuffixDrafter? = SuffixDrafter(),
         grammarConstraint: GrammarConstraint<Grammar>? = nil,
+        grammarEncoder: (@Sendable (String) -> [Int])? = nil,
         maximumDraftLength: Int = 8,
         stopTokens: Set<Int> = []
     ) throws(EngineError) -> Result {
         guard !prompt.isEmpty else {
             throw EngineError.shapeMismatch(expected: [1], actual: [0])
         }
+        let isHybrid = target.architecture.hybrid != nil
+        let rewinding = cache as? any RecurrentStateRewinding
+        if isHybrid, rewinding == nil {
+            throw EngineError.unsupportedArchitecture(
+                feature: "zero-bandwidth speculative rollback over recurrent state",
+                detail: "hybrid models require a RecurrentStateRewinding cache (such as MetalKeyValueCache)")
+        }
         var tokens = prompt
         var emitted: [Int] = []
         var drafter = suffixDrafter
         var constraint = grammarConstraint
-        let grammarDrafter = GrammarDrafter<Grammar>()
+        let grammarDrafter = GrammarDrafter<Grammar>(encoder: grammarEncoder)
         let vocab = target.architecture.vocabularySize
         var stats = (covered: 0, forwards: 0, proposed: 0, accepted: 0, grammar: 0, suffix: 0)
 
         while emitted.count < maximumTokens, constraint?.isComplete != true {
             let cap = Swift.min(maximumDraftLength, Swift.max(maximumTokens - emitted.count - 1, 0))
+            if stats.covered == 0 {
+                let first = try prefillFirstToken(
+                    tokens: tokens, vocab: vocab, cache: cache, constraint: &constraint)
+                stats.forwards += 1
+                stats.covered = tokens.count
+                tokens.append(first)
+                emitted.append(first)
+                if stopTokens.contains(first) || emitted.count >= maximumTokens
+                    || constraint?.isComplete == true
+                {
+                    break
+                }
+                continue
+            }
+
             let draft = buildProposals(
                 tokens: tokens, cap: cap, drafter: &drafter, constraint: constraint,
                 grammarDrafter: grammarDrafter)
@@ -153,18 +281,23 @@ public struct ZeroBandwidthSpeculativeDecoder: Sendable {
             stats.suffix += draft.suffixCount
             stats.proposed += draft.tokens.count
 
+            let preRoundCovered = stats.covered
+            if isHybrid, !draft.tokens.isEmpty {
+                try rewinding?.saveCheckpoint()
+            }
+
             let candidates = tokens + draft.tokens
-            let scored = Array(candidates[stats.covered...])
+            let scored = Array(candidates[preRoundCovered...])
             let rows =
                 try target.forward(
-                    tokens: scored, positions: Array(stats.covered ..< candidates.count),
+                    tokens: scored, positions: Array(preRoundCovered ..< candidates.count),
                     cache: cache
                 )
                 .toFloat32Array()
+            let firstJudged = tokens.count - preRoundCovered - 1
             stats.forwards += 1
             stats.covered = candidates.count
 
-            let firstJudged = tokens.count - (candidates.count - scored.count) - 1
             let verified = try verifyProposals(
                 draft.tokens, rows: rows, firstJudged: firstJudged,
                 budget: (vocab, emitted.count, maximumTokens), constraint: &constraint)
@@ -180,10 +313,12 @@ public struct ZeroBandwidthSpeculativeDecoder: Sendable {
                 }
             }
 
-            stats.covered = Swift.min(stats.covered, tokens.count - 1)
-            for layer in 0 ..< target.layerCount {
-                let keep = Swift.min(stats.covered, cache.length(ofLayer: layer))
-                try cache.truncate(toLength: keep, layer: layer)
+            let desiredCovered = Swift.min(stats.covered, tokens.count - 1)
+            if desiredCovered < stats.covered {
+                try rewindCache(
+                    cache, rewinding: isHybrid ? rewinding : nil, tokens: tokens,
+                    from: preRoundCovered, to: desiredCovered)
+                stats.covered = desiredCovered
             }
             if stopped || constraint?.isComplete == true { break }
         }
@@ -192,6 +327,51 @@ public struct ZeroBandwidthSpeculativeDecoder: Sendable {
             tokens: emitted, targetForwardCount: stats.forwards, proposedCount: stats.proposed,
             acceptedCount: stats.accepted, grammarForcedCount: stats.grammar,
             suffixDraftedCount: stats.suffix)
+    }
+
+    private func prefillFirstToken<Grammar: ByteGrammar>(
+        tokens: [Int], vocab: Int, cache: any KeyValueCache,
+        constraint: inout GrammarConstraint<Grammar>?
+    ) throws(EngineError) -> Int {
+        let rows = try target.logitsOfLastPosition(
+            tokens: tokens, positions: Array(0 ..< tokens.count), cache: cache)
+        let first = try greedyPick(rows: rows, rowIdx: 0, vocab: vocab, constraint: constraint)
+        try constraint?.advance(to: first)
+        return first
+    }
+
+    private func rewindCache(
+        _ cache: any KeyValueCache,
+        rewinding: (any RecurrentStateRewinding)?,
+        tokens: [Int],
+        from preRoundCovered: Int,
+        to desiredCovered: Int
+    ) throws(EngineError) {
+        if let rewinding {
+            try rewinding.restoreCheckpoint()
+            let replayCount = desiredCovered - preRoundCovered
+            guard replayCount > 0 else { return }
+            let replay = Array(tokens[preRoundCovered ..< desiredCovered])
+            let replayPos = Array(preRoundCovered ..< desiredCovered)
+            if let prefill = target.compiledPrefills[replayCount],
+                prefill.accepts(cache), prefill.sharedTail == nil
+            {
+                _ = try prefill.normalisedStates(
+                    tokens: replay, positions: replayPos, cache: cache)
+            } else if replayCount == 1, let decoder = target.compiledDecoder,
+                decoder.accepts(cache)
+            {
+                _ = try decoder.logits(token: replay[0], position: replayPos[0], cache: cache)
+            } else {
+                _ = try target.normalisedStates(
+                    tokens: replay, positions: replayPos, cache: cache, scratch: nil)
+            }
+            return
+        }
+        for layer in 0 ..< target.layerCount {
+            let keep = Swift.min(desiredCovered, cache.length(ofLayer: layer))
+            try cache.truncate(toLength: keep, layer: layer)
+        }
     }
 
     private func buildProposals<Grammar: ByteGrammar>(
