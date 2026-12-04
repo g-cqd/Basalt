@@ -87,23 +87,29 @@ constant bool FLASH_IN_REGISTERS =
         simdgroup_barrier(mem_flags::mem_threadgroup);                              \
                                                                                     \
         const uint kvHead = head / (p.headCount / p.keyValueHeadCount);             \
+        const uint kvStride = p.cacheHeadStride != 0u ? p.cacheHeadStride : hd;     \
         const ulong plane =                                                         \
-            (ulong)(p.layer * p.keyValueHeadCount + kvHead) * p.capacity * hd;      \
+            (ulong)(p.layer * p.keyValueHeadCount + kvHead) * p.capacity * kvStride;\
         const uint base = p.length - p.tokenCount;                                  \
         const uint upto = p.bidirectional != 0u                                     \
             ? p.length : min(p.length, base + row0 + FLASH_ROWS);                   \
         const uint visible = p.bidirectional != 0u ? p.length : (base + query + 1); \
+        const uint rowWinStart = (p.bidirectional == 0u && p.slidingWindow > 0u     \
+            && visible > p.slidingWindow) ? (visible - p.slidingWindow) : 0u;       \
+        const uint tileFirstVis = base + row0 + 1u;                                 \
+        const uint tileWinStart = (p.bidirectional == 0u && p.slidingWindow > 0u    \
+            && tileFirstVis > p.slidingWindow) ? (tileFirstVis - p.slidingWindow) : 0u; \
                                                                                     \
         float runningMax = -INFINITY;                                               \
         float runningSum = 0.0f;                                                    \
-        uint at = 0;                                                                \
+        uint at = tileWinStart;                                                     \
         while (at < upto) {                                                         \
             /* Always reads a full FLASH_KEYS block past `count`; MetalKeyValueCache zeroes that slack, and a zero weight on finite garbage is safe (0*NaN would not be). */ \
             const uint slot = (p.start + at) % p.capacity;                          \
             const uint count =                                                      \
                 min(min((uint)FLASH_KEYS, upto - at), p.capacity - slot);           \
-            device const type *keys = keyStore + plane + (ulong)slot * hd;          \
-            device const type *values = valueStore + plane + (ulong)slot * hd;      \
+            device const type *keys = keyStore + plane + (ulong)slot * kvStride;    \
+            device const type *values = valueStore + plane + (ulong)slot * kvStride;\
                                                                                     \
             simdgroup_float8x8 tile[FLASH_KEY_FRAGMENTS];                           \
             for (uint j = 0; j < FLASH_KEY_FRAGMENTS; ++j) {                        \
@@ -115,7 +121,8 @@ constant bool FLASH_IN_REGISTERS =
                 for (uint j = 0; j < FLASH_KEY_FRAGMENTS; ++j) {                    \
                     simdgroup_matrix<type, 8, 8> k;                                 \
                     simdgroup_load(                                                 \
-                        k, keys + (ulong)(j * 8) * hd + e, hd, ulong2(0, 0), true); \
+                        k, keys + (ulong)(j * 8) * kvStride + e, kvStride,          \
+                        ulong2(0, 0), true);                                        \
                     simdgroup_multiply_accumulate(tile[j], q, k, tile[j]);          \
                 }                                                                   \
             }                                                                       \
@@ -129,7 +136,8 @@ constant bool FLASH_IN_REGISTERS =
             for (uint i = 0; i < FLASH_LANE_KEYS; ++i) {                            \
                 const uint column = segment + 4 * i;                                \
                 const float value = scores[row * FLASH_BLOCK_STRIDE + column];      \
-                kept[i] = (column < count && at + column < visible)                 \
+                const uint pos = at + column;                                       \
+                kept[i] = (column < count && pos >= rowWinStart && pos < visible)   \
                     ? value * p.scale : -INFINITY;                                  \
                 peak = max(peak, kept[i]);                                          \
             }                                                                       \
@@ -189,7 +197,8 @@ constant bool FLASH_IN_REGISTERS =
                     for (uint j = 0; j < FLASH_KEY_FRAGMENTS; ++j) {                \
                         simdgroup_matrix<type, 8, 8> value;                         \
                         simdgroup_load(                                             \
-                            value, values + (ulong)(j * 8) * hd + i * 8, hd);       \
+                            value, values + (ulong)(j * 8) * kvStride + i * 8,      \
+                            kvStride);                                              \
                         simdgroup_multiply_accumulate(                              \
                             accumulators[i], weights[j], value, accumulators[i]);   \
                     }                                                               \
@@ -200,7 +209,9 @@ constant bool FLASH_IN_REGISTERS =
                     simdgroup_load(accumulator, outputs + v, outStride);            \
                     for (uint j = 0; j < FLASH_KEY_FRAGMENTS; ++j) {                \
                         simdgroup_matrix<type, 8, 8> value;                         \
-                        simdgroup_load(value, values + (ulong)(j * 8) * hd + v, hd);\
+                        simdgroup_load(                                             \
+                            value, values + (ulong)(j * 8) * kvStride + v,          \
+                            kvStride);                                              \
                         simdgroup_multiply_accumulate(                              \
                             accumulator, weights[j], value, accumulator);           \
                     }                                                               \

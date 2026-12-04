@@ -151,16 +151,20 @@ enum MetalKIVILayout {
         let pBlkBase = (plane * o.slotBlocks + blk) * dim * 2
         let bBlkBase = (plane * o.slotBlocks + blk) * dim * o.bytesPerChan
         for c in 0 ..< dim {
+            var sum: Float = 0
+            for s in 0 ..< blkLen { sum += Float(unsafe kRes[(plane * groupSize + s) * dim + c]) }
+            let mu = sum / Float(Swift.max(blkLen, 1))
             var lo = Float.infinity
             var hi = -Float.infinity
             for s in 0 ..< blkLen {
-                let v = Float(unsafe kRes[(plane * groupSize + s) * dim + c])
-                lo = Swift.min(lo, v)
-                hi = Swift.max(hi, v)
+                let centered = Float(unsafe kRes[(plane * groupSize + s) * dim + c]) - mu
+                if centered < lo { lo = centered }
+                if centered > hi { hi = centered }
             }
-            let min16 = Float16(lo)
+            let min16 = Float16(mu + lo)
             let minF = Float(min16)
-            let scale16 = Float16(Swift.max(hi - minF, 0) / o.maxCode)
+            let exactHi = Float(Float16(mu + hi))
+            let scale16 = Float16(Swift.max(exactHi - minF, Swift.max(hi - lo, 0)) / o.maxCode)
             let scaleF = Float(scale16)
             let inv = scaleF > 0 ? 1 / scaleF : 0
             unsafe kParams[pBlkBase + c * 2] = scale16
@@ -183,14 +187,19 @@ enum MetalKIVILayout {
     private static func minScale(
         _ values: [Float], start: Int, count: Int, maxCode: Float
     ) -> (min: Float16, scale: Float16) {
+        var sum: Float = 0
+        for i in 0 ..< count { sum += values[start + i] }
+        let mu = sum / Float(Swift.max(count, 1))
         var lo = Float.infinity
         var hi = -Float.infinity
         for i in 0 ..< count {
-            lo = Swift.min(lo, values[start + i])
-            hi = Swift.max(hi, values[start + i])
+            let centered = values[start + i] - mu
+            if centered < lo { lo = centered }
+            if centered > hi { hi = centered }
         }
-        let min16 = Float16(lo)
-        return (min16, Float16(Swift.max(hi - Float(min16), 0) / maxCode))
+        let min16 = Float16(mu + lo)
+        let exactHi = Float(Float16(mu + hi))
+        return (min16, Float16(Swift.max(exactHi - Float(min16), Swift.max(hi - lo, 0)) / maxCode))
     }
 
     static func gather(

@@ -30,7 +30,9 @@ extension TransformerLayer {
                 keyValueCacheByteCount: cacheGeometry.bytesReadBesideOneKeyPlane(length: length, storage: cache.storage)
             ))
 
-        let scale = attentionScale / Float(keyDimension).squareRoot()
+        let scale =
+            usesGemma4Attention
+            ? attentionScale : (attentionScale / Float(keyDimension).squareRoot())
         let keyShape = try TensorShape([keyDimension, length])
         let valueShape = try TensorShape([length, valueDimension])
         let scoreShape = try TensorShape([length, tokens])

@@ -5,8 +5,8 @@ import class Foundation.Thread
 extension MetalBackend: GraphBackend {
     public var supportedOperations: Set<GraphOperation> {
         [
-            .matmul, .rmsNorm, .rope, .attention, .add, .subtract, .multiply, .silu, .gelu, .identity,
-            .sigmoid, .convolution, .l2Norm, .deltaRule, .querySplit
+            .matmul, .rmsNorm, .rope, .attention, .add, .subtract, .multiply, .silu, .gelu,
+            .geluTanh, .identity, .sigmoid, .convolution, .l2Norm, .deltaRule, .querySplit
         ]
     }
 

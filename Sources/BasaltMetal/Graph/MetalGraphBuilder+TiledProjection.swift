@@ -43,6 +43,13 @@ extension MetalGraphBuilder {
                 family = .float32
                 weightBuffer = wrapped.buffer
                 weightOffset = UInt32(wrapped.offset)
+            case .none(.bfloat16):
+                let unpacked = try unpackBFloat16ToHalf(weights)
+                buffers.append(MetalBufferBox(unpacked))
+                residentByteCount += unpacked.length
+                family = narrow ? .float16Activation : .float16Weights
+                weightBuffer = buffers.count - 1
+                weightOffset = 0
             default:
                 family = narrow ? .float16Activation : .float16Weights
                 weightBuffer = try unpackedHalf(weights)
@@ -229,6 +236,26 @@ extension MetalGraphBuilder {
         buffers.append(MetalBufferBox(result))
         residentByteCount += bytes
         return buffers.count - 1
+    }
+
+    private func unpackBFloat16ToHalf(_ view: TensorView) throws(EngineError) -> any MTLBuffer {
+        let count = view.elementCount
+        var data = Data(count: count * 2)
+        unsafe data.withUnsafeMutableBytes { dstRaw in
+            let dst = unsafe dstRaw.bindMemory(to: Float16.self)
+            unsafe view.bytes.withUnsafeBytes { raw in
+                let src = unsafe raw.bindMemory(to: UInt16.self)
+                for i in 0 ..< count {
+                    let f = Float(bitPattern: UInt32(unsafe src[i]) << 16)
+                    unsafe dst[i] = Float16(f)
+                }
+            }
+        }
+        guard let buf = context.copiedBuffer(data) else {
+            throw EngineError.allocationTooLarge(
+                requested: count * 2, limit: allocationLimit)
+        }
+        return buf
     }
 
     /// The scale and bias planes MLX stores beside the weights.

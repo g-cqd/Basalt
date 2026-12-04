@@ -84,28 +84,37 @@ struct GEMMParams {
                                                                                    \
         /* Nothing reads As after this barrier, so the edge path below reuses it as scratch. */ \
         const bool whole = WHOLE(per, bm, bn) && GATE_WHOLEABLE(gate);            \
-        for (uint i = 0; i < rowFragments; ++i) {                                 \
-            for (uint j = 0; j < columnFragments; ++j) {                          \
-                const uint r = row0 + mine * ((bm) / (sgr)) + i * 8;              \
-                const uint c = col0 + minc * ((bn) / (sgc)) + j * 8;              \
-                if (whole) {                                                      \
+        if (whole) {                                                              \
+            _Pragma("clang loop unroll(full)")                                    \
+            for (uint i = 0; i < rowFragments; ++i) {                             \
+                _Pragma("clang loop unroll(full)")                                \
+                for (uint j = 0; j < columnFragments; ++j) {                      \
+                    const uint r = row0 + mine * ((bm) / (sgr)) + i * 8;          \
+                    const uint c = col0 + minc * ((bn) / (sgc)) + j * 8;          \
                     simdgroup_store(                                              \
                         acc[i][j], C + (ulong)r * p.columns + c, p.columns,       \
                         ulong2(0, 0), false);                                     \
-                    continue;                                                     \
                 }                                                                 \
-                /* simdgroup_store writes all 64 elements; each simdgroup owns its own 64 in the borrowed tile, so simdgroup_barrier alone is enough to order them. */ \
-                simdgroup_store(                                                  \
-                    acc[i][j], stage + simdgroup * 64, 8, ulong2(0, 0), false);   \
-                simdgroup_barrier(mem_flags::mem_threadgroup);                    \
-                for (uint t = lane; t < 64; t += 32) {                            \
-                    const uint rr = r + t / 8, cc = c + t % 8;                    \
-                    if (rr < p.rows && cc < p.columns) {                          \
-                        C[(ulong)rr * p.columns + cc] = GATE_EDGE(                \
-                            gate, stage[simdgroup * 64 + t], rr, cc, p.columns);  \
+            }                                                                     \
+        } else {                                                                  \
+            _Pragma("clang loop unroll(full)")                                    \
+            for (uint i = 0; i < rowFragments; ++i) {                             \
+                _Pragma("clang loop unroll(full)")                                \
+                for (uint j = 0; j < columnFragments; ++j) {                      \
+                    const uint r = row0 + mine * ((bm) / (sgr)) + i * 8;          \
+                    const uint c = col0 + minc * ((bn) / (sgc)) + j * 8;          \
+                    simdgroup_store(                                              \
+                        acc[i][j], stage + simdgroup * 64, 8, ulong2(0, 0), false); \
+                    simdgroup_barrier(mem_flags::mem_threadgroup);                \
+                    for (uint t = lane; t < 64; t += 32) {                        \
+                        const uint rr = r + t / 8, cc = c + t % 8;                \
+                        if (rr < p.rows && cc < p.columns) {                      \
+                            C[(ulong)rr * p.columns + cc] = GATE_EDGE(            \
+                                gate, stage[simdgroup * 64 + t], rr, cc, p.columns); \
+                        }                                                         \
                     }                                                             \
+                    simdgroup_barrier(mem_flags::mem_threadgroup);                \
                 }                                                                 \
-                simdgroup_barrier(mem_flags::mem_threadgroup);                    \
             }                                                                     \
         }                                                                         \
     }

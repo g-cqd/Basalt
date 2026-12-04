@@ -38,6 +38,10 @@ public struct ArchitectureMetadata: Sendable, Hashable {
     /// Optional geometry per trunk block. Merely carrying it does not enable non-uniform execution.
     public let layerAttention: [AttentionLayerGeometry]?
 
+    /// Optional per-layer feed-forward widths (e.g. Gemma 4 double-wide MLP: `[6144 × 15, 12288 × 20]`).
+    /// `nil` when every block uses ``feedForwardDimension``.
+    public let layerFeedForwardDimensions: [Int]?
+
     public init(
         architecture: String,
         layerCount: Int,
@@ -57,7 +61,8 @@ public struct ArchitectureMetadata: Sendable, Hashable {
         ropeDimension: Int? = nil,
         attentionOutputGate: Bool = false,
         hybrid: HybridLayout? = nil,
-        layerAttention: [AttentionLayerGeometry]? = nil
+        layerAttention: [AttentionLayerGeometry]? = nil,
+        layerFeedForwardDimensions: [Int]? = nil
     ) {
         self.architecture = architecture
         self.layerCount = layerCount
@@ -78,6 +83,15 @@ public struct ArchitectureMetadata: Sendable, Hashable {
         self.attentionOutputGate = attentionOutputGate
         self.hybrid = hybrid
         self.layerAttention = layerAttention
+        self.layerFeedForwardDimensions = layerFeedForwardDimensions
+    }
+
+    /// The feed-forward width of block `layer`, falling back to ``feedForwardDimension`` when uniform.
+    public func feedForwardDimension(atLayer layer: Int) -> Int {
+        if let perLayer = layerFeedForwardDimensions, layer >= 0, layer < perLayer.count {
+            return perLayer[layer]
+        }
+        return feedForwardDimension
     }
 
     /// Whether `layer` is a linear-attention block, which owns recurrent state and no keys or values.

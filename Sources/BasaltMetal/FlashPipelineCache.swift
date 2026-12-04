@@ -49,8 +49,8 @@ final class FlashPipelineCache: Sendable {
         return MetalStepEncoding.Pipeline(float32: float32, float16: float16)
     }
 
-    /// Four float2 slots per lane over 32 lanes — mirrors SPLIT_MAX_TRIPS.
-    static let widestSplitHead = 4 * 32 * 2
+    /// Eight float2 slots per lane over 32 lanes — mirrors SPLIT_MAX_TRIPS (reaches headDimension = 512).
+    static let widestSplitHead = 8 * 32 * 2
 
     /// nil for an odd head (the kernel reads the planes as pairs) or one wider than widestSplitHead.
     func splitPair(headDimension: Int) -> MetalStepEncoding.Pipeline? {

@@ -61,12 +61,16 @@ constant uint KIVI_HEAD [[function_constant(2)]];
                                                                                             \
                 for (uint g = tid; g < headGroups; g += 256u) {                             \
                     const uint gStart = rowBase + g * KIVI_GROUP;                           \
+                    float sum = 0.0f;                                                       \
+                    for (uint i = 0u; i < KIVI_GROUP; ++i) sum += values[gStart + i];       \
+                    const float mu = sum * (1.0f / (float)KIVI_GROUP);                      \
                     float lo = INFINITY, hi = -INFINITY;                                    \
                     for (uint i = 0u; i < KIVI_GROUP; ++i) {                                \
-                        const float v = values[gStart + i]; lo = min(lo, v); hi = max(hi, v); \
+                        const float d = values[gStart + i] - mu; lo = min(lo, d); hi = max(hi, d); \
                     }                                                                       \
-                    const half minH = (half)lo; const float minF = (float)minH;             \
-                    const half scaleH = (half)(max(hi - minF, 0.0f) / maxCode);             \
+                    const half minH = (half)(mu + lo); const float minF = (float)minH;      \
+                    const float exactHi = (float)(half)(mu + hi);                           \
+                    const half scaleH = (half)(max(exactHi - minF, max(hi - lo, 0.0f)) / maxCode); \
                     const float scaleF = (float)scaleH, inv = scaleF > 0.0f ? (1.0f / scaleF) : 0.0f; \
                     vParams[((ulong)plane * cap + slot) * headGroups + g] = half2(scaleH, minH); \
                     device uchar *dst = vPacked + ((ulong)plane * cap + slot) * bytesPerValHead + g * bytesPerChan; \
@@ -84,13 +88,18 @@ constant uint KIVI_HEAD [[function_constant(2)]];
                                                                                             \
                 if (inBlk + 1u == blkLen) {                                                 \
                     for (uint c = tid; c < dim; c += 256u) {                                \
+                        float sum = 0.0f;                                                   \
+                        for (uint s = 0u; s < blkLen; ++s)                                  \
+                            sum += (float)ka.residual[((ulong)plane * KIVI_GROUP + s) * dim + c]; \
+                        const float mu = sum / (float)blkLen;                               \
                         float lo = INFINITY, hi = -INFINITY;                                \
                         for (uint s = 0u; s < blkLen; ++s) {                                \
-                            const float v = (float)ka.residual[((ulong)plane * KIVI_GROUP + s) * dim + c]; \
-                            lo = min(lo, v); hi = max(hi, v);                               \
+                            const float d = (float)ka.residual[((ulong)plane * KIVI_GROUP + s) * dim + c] - mu; \
+                            lo = min(lo, d); hi = max(hi, d);                               \
                         }                                                                   \
-                        const half minH = (half)lo; const float minF = (float)minH;         \
-                        const half scaleH = (half)(max(hi - minF, 0.0f) / maxCode);         \
+                        const half minH = (half)(mu + lo); const float minF = (float)minH;  \
+                        const float exactHi = (float)(half)(mu + hi);                       \
+                        const half scaleH = (half)(max(exactHi - minF, max(hi - lo, 0.0f)) / maxCode); \
                         const float scaleF = (float)scaleH, inv = scaleF > 0.0f ? (1.0f / scaleF) : 0.0f; \
                         ka.params[((ulong)plane * slotBlocks + blk) * dim + c] = half2(scaleH, minH); \
                         device uchar *dst = ka.packed + (((ulong)plane * slotBlocks + blk) * dim + c) * bytesPerChan; \

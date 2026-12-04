@@ -29,7 +29,7 @@ extension LanguageModel {
         guard !prompt.isEmpty else {
             throw EngineError.shapeMismatch(expected: [1], actual: [0])
         }
-        let slots = architecture.attentionLayerCount(upTo: layerCount)
+        let slots = cacheRequirements.attention.count
         guard cache.layerCount >= slots else {
             throw EngineError.shapeMismatch(expected: [slots], actual: [cache.layerCount])
         }

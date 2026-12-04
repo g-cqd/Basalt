@@ -89,6 +89,8 @@ struct ElementwiseParams: Sendable {
         case geluGated = 7
         case sigmoid = 8
         case sigmoidGated = 9
+        case geluTanh = 10
+        case geluTanhGated = 11
     }
 }
 
@@ -111,6 +113,9 @@ struct CacheParams: Sendable {
 
     /// Total layers in the bound cache (patched per submission; read by KIVI sub-arena offsets).
     var layerCount: UInt32 = 0
+
+    /// Stride per cached position in elements (0 means `headDimension`; patched from cache.shape.headDimension).
+    var cacheHeadStride: UInt32 = 0
 }
 
 /// length, start, capacity and layerCount are patched per token; the rest is fixed when the region is compiled.
@@ -127,6 +132,8 @@ struct AttentionParams: Sendable {
     var layerCount: UInt32 = 0
     var splitCount: UInt32 = 1
     var bidirectional: UInt32 = 0
+    var slidingWindow: UInt32 = 0
+    var cacheHeadStride: UInt32 = 0
 }
 
 /// The hybrid kernels' parameters, each the C twin of a struct in `Hybrid.metal`, field for field.
@@ -195,8 +202,9 @@ struct SplitParams: Sendable {
     var headDimension: UInt32
     var headCount: UInt32
     var tokens: UInt32
-    /// 0 for the queries, 1 for the gate.
+    /// 0 ..< strideParts (0 for queries, 1 for gate in standard 2-way split).
     var part: UInt32
+    var strideParts: UInt32 = 2
 }
 
 struct PartialRopeParams: Sendable {

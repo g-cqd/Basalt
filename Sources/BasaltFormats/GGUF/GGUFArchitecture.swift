@@ -25,7 +25,8 @@ enum GGUFArchitecture {
             metadata, key: key("attention.key_length"), fallback: heads > 0 ? embedding / heads : 0)
         let rotary = try GGUFIntegerField.scalar(metadata, key: key("rope.dimension_count"), fallback: headDimension)
         let feedForward = try GGUFIntegerField.feedForward(
-            metadata, key: key("feed_forward_length"), embedding: embedding, blocks: blocks)
+            metadata, key: key("feed_forward_length"), embedding: embedding, blocks: blocks,
+            allowPerLayer: family == "gemma4" || family == "gemma4-assistant")
         let contextLength = metadata.int([key("context_length")], default: 4096)
         let normEpsilon = metadata.float(
             [
@@ -43,7 +44,7 @@ enum GGUFArchitecture {
             architecture: family,
             layerCount: layerCount,
             embeddingDimension: embedding,
-            feedForwardDimension: feedForward,
+            feedForwardDimension: feedForward.first,
             headCount: heads,
             keyValueHeadCount: kv.first,
             headDimension: headDimension,
@@ -63,7 +64,8 @@ enum GGUFArchitecture {
             hybrid: try hybridLayout(from: metadata, key: key, layerCount: layerCount),
             layerAttention: try layerAttention(
                 metadata: metadata, family: family, blocks: blocks, heads: heads, kv: kv,
-                dimensions: (key: headDimension, rotary: rotary)))
+                dimensions: (key: headDimension, rotary: rotary)),
+            layerFeedForwardDimensions: feedForward.perLayer)
     }
 
     /// Absent for a model with no state-space or linear-attention keys, which is every family but Qwen3.5.

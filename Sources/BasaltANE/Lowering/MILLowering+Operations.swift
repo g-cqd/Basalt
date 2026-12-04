@@ -41,7 +41,7 @@ extension MILLowering {
             case .add: try binary("add", node, result, output)
             case .subtract: try binary("sub", node, result, output)
             case .multiply: try binary("mul", node, result, output)
-            case .gelu: try emitGelu(node, result, output)
+            case .gelu, .geluTanh: try emitGelu(node, result, output)
             case .silu: try emitSilu(node, result, output)
             case .matmul: try emitMatmul(node, result, output)
             case .softmax: try emitSoftmax(node, result, output)

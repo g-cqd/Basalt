@@ -113,7 +113,8 @@ struct BasaltRun {
 
         // MARK: Model and tokenizer
 
-        let model = try LanguageModel(weights: weights, dispatcher: dispatcher)
+        let model = try LanguageModel(
+            weights: weights, dispatcher: dispatcher, allowLayerVariation: true)
         let tokenizer = try ModelTokenizer(weights: weights)
 
         var promptTokens = tokenizer.encode(promptText, addingSpecialTokens: false)
@@ -133,7 +134,7 @@ struct BasaltRun {
         func cacheShape() throws -> KeyValueCacheShape {
             try KeyValueCacheShape(
                 architecture: model.architecture, capacity: capacity,
-                budgetBytes: arguments.cacheBudgetBytes)
+                budgetBytes: arguments.cacheBudgetBytes, support: model.support)
         }
 
         /// A cache the compiled decode region can drive where it computes.
@@ -248,8 +249,10 @@ struct BasaltRun {
                         tokens: tokens, positions: positions, cache: scratchCache)
                     statesSeconds += seconds(ContinuousClock.now - statesStart)
                     let headStart = ContinuousClock.now
+                    let rowCount =
+                        normalised.shape.dimensions.count >= 2 ? normalised.shape.dimensions[1] : 1
                     let last = try normalised.view(named: "normalised")
-                        .rows((tokens.count - 1) ..< tokens.count)
+                        .rows((rowCount - 1) ..< rowCount)
                     _ = try prepared.project(last, scratch: nil)
                     headSeconds += seconds(ContinuousClock.now - headStart)
                 } else {

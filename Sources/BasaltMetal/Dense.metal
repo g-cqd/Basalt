@@ -130,6 +130,80 @@ kernel void gemv_f16_norm(
     if (lane == 0) { y[row] = add_residual(total, residual, row, p.hasResidual); }
 }
 
+/// `y = W · x` for bfloat16 weights and fp32 activations.
+inline float bf16_to_f32(ushort bits) {
+    return as_type<float>((uint)bits << 16);
+}
+
+kernel void gemv_bf16(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    const uint row = group * ROWS_PER_THREADGROUP + simdgroup;
+    if (row >= p.rowCount) { return; }
+    device const ushort *w = (device const ushort *)(weightBytes + p.weightOffset
+                                                     + (ulong)row * p.rowStride);
+    float total = 0;
+    const uint vectors = p.columns / 4;
+    for (uint v = lane; v < vectors; v += 32) {
+        const ushort4 wv = *(device const ushort4 *)(w + v * 4);
+        const float4 xv = *(device const float4 *)(x + v * 4);
+        total = fma(bf16_to_f32(wv.x), xv.x, total);
+        total = fma(bf16_to_f32(wv.y), xv.y, total);
+        total = fma(bf16_to_f32(wv.z), xv.z, total);
+        total = fma(bf16_to_f32(wv.w), xv.w, total);
+    }
+    for (uint c = vectors * 4 + lane; c < p.columns; c += 32) {
+        total = fma(bf16_to_f32(w[c]), x[c], total);
+    }
+    total = simd_sum(total);
+    if (lane == 0) { y[row] = add_residual(total, residual, row, p.hasResidual); }
+}
+
+/// `y = W · rms_norm(x)` for bfloat16 weights.
+kernel void gemv_bf16_norm(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *residual [[buffer(6)]],
+    device const float *gain [[buffer(7)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial), p.columns,
+        p.epsilon);
+    const uint row = group * ROWS_PER_THREADGROUP + simdgroup;
+    if (row >= p.rowCount) { return; }
+    device const ushort *w = (device const ushort *)(weightBytes + p.weightOffset
+                                                     + (ulong)row * p.rowStride);
+    float total = 0;
+    const uint vectors = p.columns / 4;
+    for (uint v = lane; v < vectors; v += 32) {
+        const ushort4 wv = *(device const ushort4 *)(w + v * 4);
+        const float4 xv = *(device const float4 *)(x + v * 4);
+        const float4 nv = rms_apply4(xv, scale, rms_gain4(gain, v * 4, p.hasGain));
+        total = fma(bf16_to_f32(wv.x), nv.x, total);
+        total = fma(bf16_to_f32(wv.y), nv.y, total);
+        total = fma(bf16_to_f32(wv.z), nv.z, total);
+        total = fma(bf16_to_f32(wv.w), nv.w, total);
+    }
+    for (uint c = vectors * 4 + lane; c < p.columns; c += 32) {
+        total = fma(
+            bf16_to_f32(w[c]), rms_apply(x[c], scale, rms_gain(gain, c, p.hasGain)), total);
+    }
+    total = simd_sum(total);
+    if (lane == 0) { y[row] = add_residual(total, residual, row, p.hasResidual); }
+}
+
 /// `y = W · rms_norm(x)` for fp32 weights.
 kernel void gemv_f32_norm(
     device const uchar *weightBytes [[buffer(0)]],

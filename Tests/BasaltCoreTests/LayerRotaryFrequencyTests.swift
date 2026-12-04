@@ -191,12 +191,7 @@ struct LayerRotaryFrequencyTests {
         }
     }
 
-    @Test func `a region that shares one rotation declines a model with two`() throws {
-        // The four rotation tables a compiled region builds are filled once per
-        // step from one frequency series and read by every block. That is the
-        // same computation the blocks do only while every block turns by that
-        // series. Declined by name rather than shared anyway, and the model
-        // keeps the per-operation path — where each block carries its own.
+    @Test func `a region with two rotary bases declares separate table sets per base`() throws {
         let sut = try weights(
             extra: [
                 ("gemma3.rope.freq_base_swa", .float(10_000)),
@@ -204,17 +199,14 @@ struct LayerRotaryFrequencyTests {
             ])
         let support = try ArchitectureSupport(of: sut)
         #expect(support.rotary.variesByLayer)
-        do {
-            _ = try DecodeGraph.lower(
-                of: sut, support: support, layerCount: 6,
-                outputNorm: "output_norm.weight", head: nil)
-            Issue.record("the region was built and would have shared one rotation")
-        } catch {
-            guard case .unsupportedArchitecture(let feature, _) = error else {
-                Issue.record("lowered and failed for another reason: \(error)")
-                return
-            }
-            #expect(feature == "per-layer rotary bases in a compiled region")
-        }
+        let graph = try DecodeGraph.lower(
+            of: sut, support: support, layerCount: 6,
+            outputNorm: "output_norm.weight", head: nil)
+        // hidden + 2 distinct rotary table sets (4 inputs each) = 9 inputs
+        #expect(graph.inputs.count == 9)
+        let ropeNodes = graph.nodes.filter { $0.operation == .rope }
+        let localTables = Set(ropeNodes.filter { $0.output.name.hasPrefix("blk0.") }.map { $0.inputs[1] })
+        let globalTables = Set(ropeNodes.filter { $0.output.name.hasPrefix("blk5.") }.map { $0.inputs[1] })
+        #expect(localTables != globalTables)
     }
 }

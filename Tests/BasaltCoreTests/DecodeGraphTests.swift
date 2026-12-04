@@ -143,14 +143,10 @@ struct DecodeGraphTests {
 
     // MARK: - Refusals
 
-    @Test func `a tanh-approximated GeLU is refused by name rather than substituted`() throws {
-        #expect(try TransformerBlockLowering.activation(.silu) == .silu)
-        #expect(try TransformerBlockLowering.activation(.gelu) == .gelu)
-        // The two forms differ by up to 0.003 absolute, which is small until it
-        // is the difference between two token logits.
-        #expect(throws: EngineError.self) {
-            _ = try TransformerBlockLowering.activation(.geluTanh)
-        }
+    @Test func `tanh-approximated GeLU lowers to its own distinct GraphOperation`() {
+        #expect(TransformerBlockLowering.activation(.silu) == .silu)
+        #expect(TransformerBlockLowering.activation(.gelu) == .gelu)
+        #expect(TransformerBlockLowering.activation(.geluTanh) == .geluTanh)
     }
 
     @Test func `a cap on the attention scores is refused by the region and run by the block`()

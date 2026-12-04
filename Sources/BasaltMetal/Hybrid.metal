@@ -40,7 +40,8 @@ struct SplitParams {
     uint headDimension;
     uint headCount;
     uint tokens;
-    uint part;          // 0: the queries, 1: the gate
+    uint part;          // 0 ..< strideParts
+    uint strideParts;   // 0 or 2 for standard [query | gate], or N for general N-way split
 };
 
 struct PartialRopeParams {
@@ -279,7 +280,9 @@ kernel void delta_rule(
     }
 }
 
-/// A gated attention block's query projection is `[query | gate]` per head, head after head; this copies one of the two halves out, so the queries and the gate are each an ordinary `[heads * dimension, tokens]` activation.
+/// Splits `[tokens, headCount, strideParts, headDimension]` selecting `part` (`0 ..< strideParts`).
+/// For standard query/gate split, `strideParts = 2` (or 0 for legacy default 2) and `part = 0 | 1`.
+/// For Gemma 4 PLE slicing, `headCount = 1`, `strideParts = activeLayers`, `part = relLayer`.
 kernel void split_query_gate(
     device const float *in [[buffer(0)]],
     device float *out [[buffer(1)]],
@@ -288,7 +291,8 @@ kernel void split_query_gate(
     if (gid >= p.tokens * p.headCount * p.headDimension) { return; }
     const uint element = gid % p.headDimension;
     const uint slot = gid / p.headDimension;
-    out[gid] = in[(ulong)slot * 2 * p.headDimension + p.part * p.headDimension + element];
+    const uint parts = p.strideParts != 0u ? p.strideParts : 2u;
+    out[gid] = in[(ulong)slot * parts * p.headDimension + p.part * p.headDimension + element];
 }
 
 /// Turns the first `rotaryDimension` elements of every head, element `i` against `i + rotaryDimension/2`, and copies the rest of the head through. The tables are the ordinary full-width ones; only the first `rotaryDimension/2` entries of a head's row are read. The pair is `rotate_pair`'s arithmetic, so a rotated element is what the host oracle computes to the bit.

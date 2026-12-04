@@ -24,4 +24,11 @@ inline float gelu_of(float x) {
     return 0.5f * x * (1.0f + basalt_erf(x * 0.70710678f));
 }
 
+inline float gelu_tanh_of(float x) {
+    const float inner = 0.7978845608028654f * (x + 0.044715f * x * x * x);
+    // Clamp before tanh: Apple Metal's fast-math tanh(u) evaluates (e^2u - 1)/(e^2u + 1) = inf/inf = NaN for |u| > ~44!
+    const float clamped = metal::clamp(inner, -20.0f, 20.0f);
+    return 0.5f * x * (1.0f + metal::tanh(clamped));
+}
+
 #endif

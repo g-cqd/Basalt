@@ -79,7 +79,7 @@ struct ReferenceGraphEvaluator {
             case .add: return try combine(operand(0), try operand(1), +)
             case .subtract: return try combine(operand(0), try operand(1), -)
             case .multiply: return try combine(operand(0), try operand(1), *)
-            case .gelu:
+            case .gelu, .geluTanh:
                 // The tanh approximation, matching what the lowering emits.
                 return try map(operand(0)) { value in
                     let inner = 0.797_884_560_802_865_4 * (value + 0.044_715 * value * value * value)

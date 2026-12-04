@@ -114,16 +114,17 @@ struct Q4_0Slice {
         device const uchar *row, uint k0, uint sub4, threadgroup half *dst
     ) {
         device const uchar *b = row + (ulong)(k0 >> 5u) * 18ul;
-        const float d = loadHalf(b);
+        const half d = loadHalfFast(b);
+        const half m = -8.0h * d;
         const uint hi = sub4 >> 1u;
         const uint off = (sub4 & 1u) * 8u;
         device const uchar *q = b + 2u + off;
         const uchar4 p0 = load4(q);
         const uchar4 p1 = load4(q + 4u);
-        const float4 v0 = hi == 0u ? (float4(p0 & 0x0Fu) - 8.0f) : (float4(p0 >> 4u) - 8.0f);
-        const float4 v1 = hi == 0u ? (float4(p1 & 0x0Fu) - 8.0f) : (float4(p1 >> 4u) - 8.0f);
-        *(threadgroup half4 *)(dst) = half4(v0 * d);
-        *(threadgroup half4 *)(dst + 4u) = half4(v1 * d);
+        const half4 n0 = half4(hi == 0u ? (p0 & 0x0Fu) : (p0 >> 4u));
+        const half4 n1 = half4(hi == 0u ? (p1 & 0x0Fu) : (p1 >> 4u));
+        *(threadgroup half4 *)(dst) = fma(n0, d, m);
+        *(threadgroup half4 *)(dst + 4u) = fma(n1, d, m);
     }
 };
 
@@ -225,7 +226,9 @@ struct Q4_0Slice {
                             + (col0 + minc * 32u + j * 8u),                       \
                         p.columns, ulong2(0, 0), false);                          \
         } else {                                                                  \
+            _Pragma("clang loop unroll(full)")                                    \
             for (uint i = 0u; i < rowFragments; ++i) {                            \
+                _Pragma("clang loop unroll(full)")                                \
                 for (uint j = 0u; j < columnFragments; ++j) {                     \
                     const uint r = row0 + mine * 32u + i * 8u;                    \
                     const uint c = col0 + minc * 32u + j * 8u;                    \

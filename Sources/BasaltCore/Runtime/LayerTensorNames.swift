@@ -44,6 +44,14 @@ public struct LayerTensorNames: Sendable, Hashable {
     /// Present for a sparse Mixture-of-Experts block (`qwen3moe`, `qwen35moe`), replacing `gate` / `up` / `down`.
     public let moe: MoELayerTensorNames?
 
+    /// Per-layer embedding block tensors (Gemma 4 E2B/E4B): input gate, output projection, post-norm.
+    public let perLayerInputGate: String?
+    public let perLayerProjection: String?
+    public let perLayerPostNorm: String?
+
+    /// Scalar residual output multiplier (`blk.N.layer_output_scale.weight`, Gemma 4).
+    public let layerOutputScale: String?
+
     private struct Convention {
         let attentionNorm: String
         let query: String
@@ -61,6 +69,10 @@ public struct LayerTensorNames: Sendable, Hashable {
         let feedForwardPostNorm: [String]
         let queryNorm: String
         let keyNorm: String
+        let perLayerInputGate: String
+        let perLayerProjection: String
+        let perLayerPostNorm: String
+        let layerOutputScale: String
         let linear: LinearAttentionTensorNames
     }
 
@@ -82,6 +94,10 @@ public struct LayerTensorNames: Sendable, Hashable {
             ],
             queryNorm: "blk.\(index).attn_q_norm.weight",
             keyNorm: "blk.\(index).attn_k_norm.weight",
+            perLayerInputGate: "blk.\(index).inp_gate.weight",
+            perLayerProjection: "blk.\(index).proj.weight",
+            perLayerPostNorm: "blk.\(index).post_norm.weight",
+            layerOutputScale: "blk.\(index).layer_output_scale.weight",
             linear: LinearAttentionTensorNames(
                 qkv: "blk.\(index).attn_qkv.weight", gate: "blk.\(index).attn_gate.weight",
                 convolution: "blk.\(index).ssm_conv1d.weight",
@@ -110,6 +126,10 @@ public struct LayerTensorNames: Sendable, Hashable {
             feedForwardPostNorm: ["model.layers.\(index).post_feedforward_layernorm.weight"],
             queryNorm: "model.layers.\(index).self_attn.q_norm.weight",
             keyNorm: "model.layers.\(index).self_attn.k_norm.weight",
+            perLayerInputGate: "model.layers.\(index).per_layer_input_gate.weight",
+            perLayerProjection: "model.layers.\(index).per_layer_projection.weight",
+            perLayerPostNorm: "model.layers.\(index).post_per_layer_input_norm.weight",
+            layerOutputScale: "model.layers.\(index).layer_scalar",
             linear: LinearAttentionTensorNames(
                 qkv: "model.layers.\(index).linear_attn.in_proj_qkv.weight",
                 gate: "model.layers.\(index).linear_attn.in_proj_z.weight",
@@ -181,16 +201,30 @@ public struct LayerTensorNames: Sendable, Hashable {
             self.linearAttention =
                 weights.contains(convention.linear.qkv) ? convention.linear : nil
             self.moe = MoELayerTensorNames.resolve(layer: index, in: weights)
+            self.perLayerInputGate =
+                weights.contains(convention.perLayerInputGate)
+                ? convention.perLayerInputGate : nil
+            self.perLayerProjection =
+                weights.contains(convention.perLayerProjection)
+                ? convention.perLayerProjection : nil
+            self.perLayerPostNorm =
+                weights.contains(convention.perLayerPostNorm)
+                ? convention.perLayerPostNorm : nil
+            self.layerOutputScale =
+                weights.contains(convention.layerOutputScale)
+                ? convention.layerOutputScale : nil
             return
         }
         throw EngineError.missingTensor(name: "blk.\(index).attn_q.weight")
     }
 
     /// Resolved by convention (only ``query`` is checked for presence before a convention is chosen), so a name here isn't necessarily one the file contains — ``ArchitectureSupport`` closes that gap at the gate, before a checkpoint dies on its first forward pass naming a tensor it never had.
-    public func requiredTensors(in weights: ModelWeights) -> [String] {
+    public func requiredTensors(in weights: ModelWeights, sharesKV: Bool = false) -> [String] {
         let kvList: [String]
         if let linear = linearAttention {
             kvList = linear.required
+        } else if sharesKV {
+            kvList = [query, attentionOutput]
         } else {
             let kEqV =
                 (weights.metadata["attention_k_eq_v"]?.boolValue == true

@@ -33,6 +33,7 @@ extension MetalKernel {
             case .gemvMLX4OneRow: .gemvMLX4OneRowNormalising
             case .gemvMLX8: .gemvMLX8Normalising
             case .gemvFloat16: .gemvFloat16Normalising
+            case .gemvBFloat16: .gemvBFloat16Normalising
             case .gemvFloat32: .gemvFloat32Normalising
             default: nil
         }

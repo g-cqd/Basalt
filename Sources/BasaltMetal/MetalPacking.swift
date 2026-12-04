@@ -106,6 +106,6 @@ struct MetalPacking: Sendable {
         .mlxAffine(bits: 8, groupSize: 32),
         .mlxAffine(bits: 8, groupSize: 64),
         .mlxAffine(bits: 8, groupSize: 128),
-        .none(.float16), .none(.float32)
+        .none(.float16), .none(.bfloat16), .none(.float32)
     ]
 }

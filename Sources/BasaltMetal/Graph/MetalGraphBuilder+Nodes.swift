@@ -40,6 +40,8 @@ extension MetalGraphBuilder {
                 try emitActivation(node, .sigmoid, gated: fold == .gate ? absorbed.first : nil)
             case .silu: try emitActivation(node, .silu, gated: fold == .gate ? absorbed.first : nil)
             case .gelu: try emitActivation(node, .gelu, gated: fold == .gate ? absorbed.first : nil)
+            case .geluTanh:
+                try emitActivation(node, .geluTanh, gated: fold == .gate ? absorbed.first : nil)
             case .identity: try emitElementwise(node, .identity, operands: 1)
             case .softmax, .layerNorm, .reduceMean, .exponential, .absolute, .relu, .tanh:
                 throw refusal(
@@ -208,6 +210,7 @@ extension MetalGraphBuilder {
     private static func gatedMode(of mode: ElementwiseParams.Mode) -> ElementwiseParams.Mode {
         switch mode {
             case .gelu: .geluGated
+            case .geluTanh: .geluTanhGated
             case .sigmoid: .sigmoidGated
             default: .siluGated
         }

@@ -13,13 +13,29 @@ extension MetalGraphBuilder {
     mutating func emitAttention(
         _ node: GraphNode, rotatingKeysBy rotation: GraphNode? = nil
     ) throws(EngineError) {
+        let geometry = try MetalAttentionGeometry(of: node)
+        if geometry.readsSharedCache {
+            guard node.inputs.count == 1 else {
+                throw refusal(
+                    "shared-cache attention \(node.output.name) takes one operand (rotated queries)")
+            }
+            let queryElements = geometry.tokens * geometry.queryWidth
+            guard try elementCount(of: node.inputs[0]) == queryElements else {
+                throw EngineError.shapeMismatch(
+                    expected: [queryElements], actual: [try elementCount(of: node.inputs[0])])
+            }
+            try requireCache(for: node, geometry: geometry)
+            let queries = try binding(of: node.inputs[0]).at(0)
+            if try emitFlash(node, queries: queries, geometry: geometry) { return }
+            try emitRegisterReduction(node, queries: queries, geometry: geometry)
+            return
+        }
         guard node.inputs.count == 3 else {
             throw refusal(
                 "attention \(node.output.name) takes three operands — this step's rotated queries, "
                     + "keys and values")
         }
         let keys = try MetalFoldedKeyRotation(attention: node, rotation: rotation)
-        let geometry = try MetalAttentionGeometry(of: node)
         try checkOperands(of: node, geometry: geometry, keys: keys)
         try requireCache(for: node, geometry: geometry)
         attentionLayers.append((layer: geometry.layer, tokenCount: geometry.tokens))
@@ -53,20 +69,26 @@ extension MetalGraphBuilder {
         }
     }
 
-    /// Every block addresses one cache, so the first attention node fixes its geometry and the rest must agree.
+    /// Every block addresses one cache; mixed head widths (e.g. Gemma 4's 256 local / 512 global)
+    /// share the maximum head dimension stride (`cacheHeadStride`).
     private mutating func requireCache(
         for node: GraphNode, geometry: MetalAttentionGeometry
     ) throws(EngineError) {
         let needed = MetalCacheRequirement(
             layerCount: geometry.layer + 1, keyValueHeadCount: geometry.keyValueHeads,
-            headDimension: geometry.headDimension)
+            headDimension: geometry.headDimension,
+            allowsMixedHeadDimension: geometry.slidingWindow > 0 || geometry.readsSharedCache)
         guard let existing = requirement else {
             requirement = needed
             return
         }
-        guard existing.keyValueHeadCount == needed.keyValueHeadCount,
-            existing.headDimension == needed.headDimension
-        else {
+        guard existing.keyValueHeadCount == needed.keyValueHeadCount else {
+            throw refusal(
+                "attention \(node.output.name) wants \(needed.keyValueHeadCount) kv heads "
+                    + "and an earlier block in this region wants \(existing.keyValueHeadCount)")
+        }
+        let allowMixed = existing.allowsMixedHeadDimension || needed.allowsMixedHeadDimension
+        if !allowMixed, existing.headDimension != needed.headDimension {
             throw refusal(
                 "attention \(node.output.name) wants \(needed.keyValueHeadCount)x"
                     + "\(needed.headDimension) and an earlier block in this region wants "
@@ -75,7 +97,9 @@ extension MetalGraphBuilder {
         }
         requirement = MetalCacheRequirement(
             layerCount: Swift.max(existing.layerCount, needed.layerCount),
-            keyValueHeadCount: needed.keyValueHeadCount, headDimension: needed.headDimension)
+            keyValueHeadCount: needed.keyValueHeadCount,
+            headDimension: Swift.max(existing.headDimension, needed.headDimension),
+            allowsMixedHeadDimension: allowMixed)
     }
 
     /// Buffers 5 and 6 are bound whether or not the rotation was folded in:

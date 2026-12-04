@@ -250,6 +250,7 @@ extension MetalGraphBuilder {
         }
         switch scheme {
             case .none(.float16): return .gemvFloat16
+            case .none(.bfloat16): return .gemvBFloat16
             case .none(.float32): return .gemvFloat32
             default: return nil
         }

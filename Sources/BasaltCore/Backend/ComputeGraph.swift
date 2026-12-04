@@ -93,6 +93,8 @@ public enum GraphOperation: String, Sendable, Hashable, Codable, CaseIterable {
     case sigmoid
     case tanh
     case gelu
+    /// `0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))` — Gemma 2/3/4, GPT-2, Falcon.
+    case geluTanh
     case silu
     /// `x·cos + rotate_half(x)·sin`. Takes `cos`/`sin` as operands, not a position list — the same compiled block runs at every position, so positions can't be region attributes.
     case rope
@@ -157,13 +159,20 @@ public struct GraphAttributes: Sendable, Hashable {
     /// preserves causal decoder masking.
     public var isBidirectional: Bool?
 
+    /// On an `attention` node: local sliding-window width (`nil` / `0` for full causal context).
+    public var slidingWindow: Int?
+
+    /// On an `attention` node: `true` when this layer reuses an earlier layer's KV cache slot without appending
+    /// its own keys/values (e.g. Gemma 4 `shared_kv_layers`).
+    public var readsSharedCache: Bool?
+
     public init(
         epsilon: Float? = nil, axis: Int? = nil, scale: Float? = nil,
         transposeRight: Bool? = nil, theta: Float? = nil, pairing: RotaryPairing? = nil,
         headDimension: Int? = nil, headCount: Int? = nil, keyValueHeadCount: Int? = nil,
         layerIndex: Int? = nil, rowLength: Int? = nil, rotaryDimension: Int? = nil,
         part: Int? = nil, recurrentSlot: Int? = nil, linearGeometry: LinearAttentionGeometry? = nil,
-        isBidirectional: Bool? = nil
+        isBidirectional: Bool? = nil, slidingWindow: Int? = nil, readsSharedCache: Bool? = nil
     ) {
         self.epsilon = epsilon
         self.axis = axis
@@ -181,5 +190,7 @@ public struct GraphAttributes: Sendable, Hashable {
         self.recurrentSlot = recurrentSlot
         self.linearGeometry = linearGeometry
         self.isBidirectional = isBidirectional
+        self.slidingWindow = slidingWindow
+        self.readsSharedCache = readsSharedCache
     }
 }

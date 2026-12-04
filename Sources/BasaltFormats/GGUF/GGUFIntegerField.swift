@@ -58,14 +58,23 @@ struct GGUFIntegerField {
     }
 
     static func feedForward(
-        _ metadata: ModelMetadata, key: String, embedding: Int, blocks: (total: Int, trunk: Int)
-    ) throws(EngineError) -> Int {
+        _ metadata: ModelMetadata, key: String, embedding: Int, blocks: (total: Int, trunk: Int),
+        allowPerLayer: Bool = false
+    ) throws(EngineError) -> (first: Int, perLayer: [Int]?) {
         if let value = metadata[key] {
-            return try Self(value: value, key: key, blocks: blocks).uniformValue(key: key)
+            let field = try Self(value: value, key: key, blocks: blocks)
+            if allowPerLayer {
+                guard field.first >= 0, field.perLayer?.allSatisfy({ $0 >= 0 }) != false else {
+                    throw EngineError.invalidShape(dimensions: field.perLayer ?? [field.first])
+                }
+                let varies = field.perLayer?.allSatisfy({ $0 == field.first }) == false
+                return (field.first, varies ? field.perLayer : nil)
+            }
+            return (try field.uniformValue(key: key), nil)
         }
         let (fallback, overflow) = embedding.multipliedReportingOverflow(by: 4)
         guard !overflow else { throw EngineError.malformedField("\(key) default overflows Int") }
-        return fallback
+        return (fallback, nil)
     }
 
     private func uniformValue(key: String) throws(EngineError) -> Int {

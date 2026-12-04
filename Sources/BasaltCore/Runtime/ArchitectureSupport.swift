@@ -29,10 +29,38 @@ public struct ArchitectureSupport: Sendable, Hashable {
     /// Per-layer attention geometry resolved across all trunk blocks.
     public let layerGeometries: [AttentionLayerGeometry?]
 
+    /// Shared-KV source map: for each block `l`, `sharedKVSourceLayer[l]` is the earlier layer whose
+    /// KV cache slot block `l` reads (without writing its own), or `nil` when block `l` owns its KV.
+    public let sharedKVSourceLayer: [Int?]
+
+    /// Number of trunk blocks that own distinct KV cache slots (strictly less than `layerCount` when
+    /// `shared_kv_layers > 0`, e.g. 15 for Gemma 4 E2B's 35 layers with 20 shared KV layers).
+    public let kvOwnerLayerCount: Int
+
+    /// `true` for Gemma 4, which applies gain-free RMSNorm to `V` before caching and omits `1/sqrt(d)`
+    /// attention logit scaling (`attention_scale = 1.0`).
+    public let usesGemma4Attention: Bool
+
+    /// Per-layer embedding configuration when present (`per_layer_token_embd.weight` etc.).
+    public let perLayerEmbedding: PerLayerEmbeddingConfig?
+
     public func localWindow(ofLayer layer: Int) -> Int? {
         guard let window = slidingWindow, window > 0 else { return nil }
         if localWindowLayers.isEmpty { return window }
         return layer >= 0 && layer < localWindowLayers.count && localWindowLayers[layer] ? window : nil
+    }
+
+    /// Returns the KV cache slot read by `layer`, following shared-KV indirection when active.
+    public func kvCacheSlot(ofLayer layer: Int, architecture: ArchitectureMetadata) -> Int {
+        let source =
+            layer >= 0 && layer < sharedKVSourceLayer.count
+            ? (sharedKVSourceLayer[layer] ?? layer) : layer
+        return architecture.attentionSlot(ofLayer: source) ?? source
+    }
+
+    /// `true` when `layer` computes and appends its own K/V tensors (false for shared-KV consumer layers).
+    public func ownsKV(atLayer layer: Int) -> Bool {
+        layer >= 0 && layer < sharedKVSourceLayer.count ? sharedKVSourceLayer[layer] == nil : true
     }
 
     /// Every feature this runtime refuses, in the wording its refusals use; kept in sync with the actual throw sites by a set-equality test.
@@ -80,8 +108,24 @@ public struct ArchitectureSupport: Sendable, Hashable {
         try Self.refuseTensorFeatures(in: weights, family: family.lowercased())
         try Self.refuseUndiscoverableBias(in: weights)
         try Self.refuseUnnormalisedBlocks(in: weights)
+
+        let localFlags =
+            LayerRotaryFrequencies.localLayers(
+                metadata: metadata, key: key, layerCount: architecture.layerCount) ?? []
+        let sharedCount =
+            allowLayerVariation
+            ? (metadata.first(of: [key("attention.shared_kv_layers"), "num_kv_shared_layers"])?
+                .intValue ?? 0) : 0
+        let ownerCount = Swift.max(0, architecture.layerCount - sharedCount)
+        var kvSources = [Int?](repeating: nil, count: architecture.layerCount)
+        if sharedCount > 0, ownerCount >= 2 {
+            for layer in ownerCount ..< architecture.layerCount {
+                let isLocal = layer < localFlags.count && localFlags[layer]
+                kvSources[layer] = ownerCount - (isLocal ? 2 : 1)
+            }
+        }
         // Last: a checkpoint with a named shape is refused by that name, not by an incidental missing tensor.
-        try Self.refuseUnresolvableTensors(in: weights)
+        try Self.refuseUnresolvableTensors(in: weights, sharedKVSourceLayer: kvSources)
 
         let resolved: RotaryScaling
         if let scaling {
@@ -116,9 +160,13 @@ public struct ArchitectureSupport: Sendable, Hashable {
         } else {
             self.slidingWindow = nil
         }
-        self.localWindowLayers =
-            LayerRotaryFrequencies.localLayers(
-                metadata: metadata, key: key, layerCount: architecture.layerCount) ?? []
+        self.localWindowLayers = localFlags
+        self.sharedKVSourceLayer = kvSources
+        self.kvOwnerLayerCount = sharedCount > 0 ? ownerCount : architecture.attentionLayerCount()
+        let lowerFamily = family.lowercased()
+        self.usesGemma4Attention = lowerFamily == "gemma4" || lowerFamily == "gemma4-assistant"
+        self.perLayerEmbedding =
+            allowLayerVariation ? try PerLayerEmbeddingConfig.resolve(in: weights) : nil
         var geoms: [AttentionLayerGeometry?] = []
         geoms.reserveCapacity(architecture.layerCount)
         for l in 0 ..< architecture.layerCount {

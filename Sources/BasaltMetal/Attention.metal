@@ -25,9 +25,10 @@ using namespace metal;
         const uint head = rest / p.headDimension;                                   \
         const uint element = rest - head * p.headDimension;                         \
         const uint slot = (p.slot + token) % p.capacity;                            \
+        const uint stride = p.cacheHeadStride != 0u ? p.cacheHeadStride : p.headDimension; \
         const ulong offset =                                                        \
             ((ulong)(p.layer * p.headCount + head) * p.capacity + slot)             \
-                * p.headDimension + element;                                        \
+                * stride + element;                                                 \
         float key = keys[gid];                                                      \
         if (p.hasRope != 0) {                                                       \
             const uint base = gid - element;                                        \
@@ -53,8 +54,8 @@ constant uint SPLIT_HEAD [[function_constant(1)]];
 #ifndef SPLIT_POSITIONS
 #define SPLIT_POSITIONS 4
 #endif
-/// A lane owns element pairs `lane + 32k`, so four slots reach a head dimension of 256.
-#define SPLIT_MAX_TRIPS 4
+/// A lane owns element pairs `lane + 32k`, so eight slots reach a head dimension of 512 (Gemma 4 global layers).
+#define SPLIT_MAX_TRIPS 8
 
 /// One threadgroup per (token, query head), accumulator in registers, walking the whole visible ring itself: chunked splits feeding a combine launch measured 1.01-1.13x slower at every width once the accumulator was in registers.
 /// `SPLIT_POSITIONS` positions scored per pass so the rescale and its `exp` are paid per pass, not per position. Causality is a bound on the walk (row `r` sees indices at or before `length - tokens + r`), not a mask.
@@ -91,13 +92,17 @@ constant uint SPLIT_HEAD [[function_constant(1)]];
                                                                                     \
         const uint visible = p.bidirectional != 0u                                  \
             ? p.length : min(p.length, token + (p.length - p.tokenCount) + 1);      \
+        const uint windowStart = (p.bidirectional == 0u && p.slidingWindow > 0u     \
+            && visible > p.slidingWindow) ? (visible - p.slidingWindow) : 0u;       \
+        const uint stridePairs =                                                    \
+            (p.cacheHeadStride != 0u ? p.cacheHeadStride : hd) / 2u;                \
         const ulong plane =                                                         \
-            (ulong)(p.layer * p.keyValueHeadCount + kvHead) * p.capacity * pairs;   \
+            (ulong)(p.layer * p.keyValueHeadCount + kvHead) * p.capacity * stridePairs; \
         device const type2 *keys2 = (device const type2 *)keyStore + plane;         \
         device const type2 *values2 = (device const type2 *)valueStore + plane;     \
         float runningMax = -INFINITY;                                               \
         float runningSum = 0.0f;                                                    \
-        for (uint at0 = sg * SPLIT_POSITIONS; at0 < visible;                        \
+        for (uint at0 = windowStart + sg * SPLIT_POSITIONS; at0 < visible;          \
              at0 += FUSED_SIMDGROUPS * SPLIT_POSITIONS) {                           \
             uint slots[SPLIT_POSITIONS];                                            \
             float s[SPLIT_POSITIONS];                                               \
@@ -108,7 +113,7 @@ constant uint SPLIT_HEAD [[function_constant(1)]];
                 slots[b] = slot;                                                    \
             }                                                                       \
             for (uint b = 0; b < SPLIT_POSITIONS; ++b) {                            \
-                device const type2 *key = keys2 + (ulong)slots[b] * pairs;          \
+                device const type2 *key = keys2 + (ulong)slots[b] * stridePairs;    \
                 float partial = 0.0f;                                               \
                 for (uint k = 0; k < trips; ++k) {                                  \
                     const uint pair = lane + 32u * k;                               \
@@ -143,7 +148,7 @@ constant uint SPLIT_HEAD [[function_constant(1)]];
                     float2 total = acc[k] * rescale;                                \
                     for (uint b = 0; b < SPLIT_POSITIONS; ++b) {                    \
                         const float2 loaded =                                       \
-                            float2(values2[(ulong)slots[b] * pairs + pair]);        \
+                            float2(values2[(ulong)slots[b] * stridePairs + pair]);  \
                         total = fma(float2(w[b]), loaded, total);                   \
                     }                                                               \
                     acc[k] = total;                                                 \

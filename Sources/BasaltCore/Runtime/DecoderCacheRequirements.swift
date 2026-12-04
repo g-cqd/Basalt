@@ -4,15 +4,22 @@ struct DecoderCacheRequirements: Sendable {
     let attention: [AttentionLayerGeometry]
     let recurrent: RecurrentStateShape?
 
-    init(architecture: ArchitectureMetadata, depth: Int) throws(EngineError) {
+    init(architecture: ArchitectureMetadata, depth: Int, support: ArchitectureSupport? = nil) throws(EngineError) {
         var attention: [AttentionLayerGeometry] = []
+        var linearCount = 0
         for layer in 0 ..< depth {
-            if let geometry = try architecture.attentionGeometry(atLayer: layer) { attention.append(geometry) }
+            if architecture.isLinearAttention(layer: layer) {
+                linearCount += 1
+                continue
+            }
+            if let support, !support.ownsKV(atLayer: layer) { continue }
+            if let geometry = try architecture.attentionGeometry(atLayer: layer) {
+                attention.append(geometry)
+            }
         }
         self.attention = attention
-        let count = depth - attention.count
-        if count > 0, let hybrid = architecture.hybrid {
-            self.recurrent = RecurrentStateShape(geometry: hybrid.linearAttention, layerCount: count)
+        if linearCount > 0, let hybrid = architecture.hybrid {
+            self.recurrent = RecurrentStateShape(geometry: hybrid.linearAttention, layerCount: linearCount)
         } else {
             self.recurrent = nil
         }
@@ -64,9 +71,20 @@ struct DecoderCacheRequirements: Sendable {
         expected: (heads: Int, key: Int, value: Int)
     ) throws(EngineError) -> KeyValueLayerShape {
         let shape = try cache.layerShape(at: slot)
-        guard shape.keyValueHeadCount == expected.heads, shape.keyDimension == expected.key,
-            shape.valueDimension == expected.value
-        else {
+        let dimsOk: Bool
+        if cache is any KeyValueCache {
+            // A uniform device cache may pad narrower layers (e.g. Gemma 4 256-dim local alongside 512-dim global).
+            dimsOk =
+                shape.keyValueHeadCount == expected.heads
+                && shape.keyDimension >= expected.key
+                && shape.valueDimension >= expected.value
+        } else {
+            dimsOk =
+                shape.keyValueHeadCount == expected.heads
+                && shape.keyDimension == expected.key
+                && shape.valueDimension == expected.value
+        }
+        guard dimsOk else {
             var wanted = [slots, expected.heads, expected.key]
             var actual = [cache.layerCount, shape.keyValueHeadCount, shape.keyDimension]
             if shape.valueDimension != expected.value {

@@ -44,7 +44,7 @@ extension LanguageModel {
             var prepared = self
             prepared.compiledDecoder = try CompiledDecoder(
                 compiled: compiled, weights: weights, embedding: embeddingName,
-                support: support, nodeCount: graph.nodes.count)
+                support: support, nodeCount: graph.nodes.count, dispatcher: dispatcher)
             guard prepared.compiledDecoder?.accepts(cache) == true else {
                 return (self, "the compiled decode step does not match this cache's geometry")
             }

@@ -1,7 +1,10 @@
-/// Asymmetric 4-bit / 2-bit KV-cache codec following KIVI (Liu et al., ICML 2024):
-/// - **Keys** are quantised **per-channel** across aligned `groupSize = 32` ring-slot blocks (bounding
-///   channel-wise RoPE/outlier spikes across positions), while keeping any incomplete tail block in a
-///   32-slot exact FP16 residual window until the block fills.
+/// Asymmetric 4-bit / 2-bit KV-cache codec following KIVI (Liu et al., ICML 2024) with
+/// per-channel mean-centered local affine key quantization (arXiv:2612.03029, Dec 2026):
+/// - **Keys** are quantised **per-channel** across aligned `groupSize = 32` ring-slot blocks after
+///   subtracting the block's per-channel mean `mu_c` (which cancels in exact softmax and eliminates
+///   persistent RoPE/k_proj-bias range waste on biased architectures like Qwen2.5), then restoring
+///   `mu_c` in the block's exact offset (`offset = mu_c + min_centered`), while keeping any incomplete
+///   tail block in a 32-slot exact FP16 residual window until the block fills.
 /// - **Values** are quantised **per-token** across `groupSize = 32` head-dimension elements upon append.
 struct KIVIKeyValueCodec: Sendable {
     static let groupSize = 32
@@ -47,6 +50,30 @@ struct KIVIKeyValueCodec: Sendable {
         shape.layerCount * shape.keyValueHeadCount * shape.capacity * headGroups * 2
     }
 
+    /// Computes `(min, scale)` using exact mean-centered range (`v' = v - mu`), reducing float32/fp16
+    /// catastrophic cancellation when a channel carries a large persistent offset (e.g. `mu = 40.0`,
+    /// dynamic variation `±0.5`, arXiv:2612.03029)!
+    @inline(__always)
+    static func centeredMinScale(
+        values: (Int) -> Float, count: Int, maxCode: Float
+    ) -> (offset: Float16, scale: Float16) {
+        var sum: Float = 0
+        for i in 0 ..< count { sum += values(i) }
+        let mu = sum / Float(Swift.max(count, 1))
+        var lo = Float.infinity
+        var hi = -Float.infinity
+        for i in 0 ..< count {
+            let centered = values(i) - mu
+            if centered < lo { lo = centered }
+            if centered > hi { hi = centered }
+        }
+        let span = Swift.max(hi - lo, 0)
+        let offset16 = Float16(mu + lo)
+        let exactHi = Float(Float16(mu + hi))
+        let scale16 = Float16(Swift.max(exactHi - Float(offset16), span) / maxCode)
+        return (offset16, scale16)
+    }
+
     @inline(__always)
     private func packByte(_ codes: [UInt8], base: Int) -> UInt8 {
         if bits == 4 {
@@ -82,16 +109,10 @@ struct KIVIKeyValueCodec: Sendable {
                         let dstParamBase = (basePlane * cap + slot) * headGroups * 2
                         for g in 0 ..< headGroups {
                             let gStart = srcRow + g * Self.groupSize
-                            var lo = Float.infinity
-                            var hi = -Float.infinity
-                            for i in 0 ..< Self.groupSize {
-                                let v = values[gStart + i]
-                                if v < lo { lo = v }
-                                if v > hi { hi = v }
-                            }
-                            let min16 = Float16(lo)
+                            let (min16, scale16) = Self.centeredMinScale(
+                                values: { values[gStart + $0] }, count: Self.groupSize,
+                                maxCode: maxCode)
                             let minF = Float(min16)
-                            let scale16 = Float16(Swift.max(hi - minF, 0) / maxCode)
                             let scaleF = Float(scale16)
                             let inv = scaleF > 0 ? 1 / scaleF : 0
                             outParams[dstParamBase + g * 2] = scale16
@@ -160,16 +181,10 @@ struct KIVIKeyValueCodec: Sendable {
         let blockByteBase = (plane * slotBlocks + blk) * dim * bytesPerChannel
         let blockParamBase = (plane * slotBlocks + blk) * dim * 2
         for c in 0 ..< dim {
-            var lo = Float.infinity
-            var hi = -Float.infinity
-            for s in 0 ..< blkLen {
-                let v = Float(resBuf[(plane * Self.groupSize + s) * dim + c])
-                if v < lo { lo = v }
-                if v > hi { hi = v }
-            }
-            let min16 = Float16(lo)
+            let (min16, scale16) = Self.centeredMinScale(
+                values: { Float(resBuf[(plane * Self.groupSize + $0) * dim + c]) },
+                count: blkLen, maxCode: maxCode)
             let minF = Float(min16)
-            let scale16 = Float16(Swift.max(hi - minF, 0) / maxCode)
             let scaleF = Float(scale16)
             let inv = scaleF > 0 ? 1 / scaleF : 0
             outParams[blockParamBase + c * 2] = scale16

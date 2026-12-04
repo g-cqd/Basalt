@@ -22,8 +22,9 @@ extension LanguageModel {
             normalised = try normalisedStates(
                 tokens: tokens, positions: positions, cache: cache, scratch: scratch)
         }
+        let rowCount = normalised.shape.dimensions.count >= 2 ? normalised.shape.dimensions[1] : 1
         let last = try normalised.view(named: "normalised")
-            .rows((tokens.count - 1) ..< tokens.count)
+            .rows((rowCount - 1) ..< rowCount)
         let logits = try projectAfterForward(last, cache: cache, scratch: scratch)
         return try logits.toFloat32Array()
     }
@@ -53,12 +54,37 @@ extension LanguageModel {
     private func compiledPrefill(
         width: Int, over cache: any KeyValueCache
     ) async -> PrefillOutcome {
+        // KV-shared prefill pruning (Gemma 4 E2B/E4B): layers `kvOwner ..< layerCount` never write
+        // to the KV cache, so only the final prompt row's state matters for next-token logits.
+        // Splitting into a `width`-token KV-owning prefix and a 1-token shared tail is mathematically
+        // bit-exact and eliminates ~72% of prefill FLOPs on Gemma 4 E2B!
+        let splitLayer: Int? =
+            if support.kvOwnerLayerCount > 0, support.kvOwnerLayerCount < layerCount,
+                (support.kvOwnerLayerCount ..< layerCount).allSatisfy({ !support.ownsKV(atLayer: $0) })
+            {
+                support.kvOwnerLayerCount
+            } else {
+                nil
+            }
+
         let graph: ComputeGraph
+        let tailGraph: ComputeGraph?
         do {
-            // `head: nil` ends the region at the final normalisation; the output projection runs over one row outside it (see ``CompiledPrefill``).
-            graph = try DecodeGraph.lower(
-                of: weights, support: support, layerCount: layerCount,
-                outputNorm: outputNormName, head: nil, tokenCount: width)
+            if let splitLayer {
+                graph = try DecodeGraph.lower(
+                    of: weights, support: support, layerCount: layerCount,
+                    outputNorm: outputNormName, head: nil, tokenCount: width,
+                    layerRange: 0 ..< splitLayer, skipOutputNorm: true)
+                tailGraph = try DecodeGraph.lower(
+                    of: weights, support: support, layerCount: layerCount,
+                    outputNorm: outputNormName, head: nil, tokenCount: 1,
+                    layerRange: splitLayer ..< layerCount, skipOutputNorm: false)
+            } else {
+                graph = try DecodeGraph.lower(
+                    of: weights, support: support, layerCount: layerCount,
+                    outputNorm: outputNormName, head: nil, tokenCount: width)
+                tailGraph = nil
+            }
         } catch {
             return .refused("the chunk could not be lowered: \(error)")
         }
@@ -87,9 +113,21 @@ extension LanguageModel {
                         + "attention node holds the cache where it computes, and this one lives "
                         + "somewhere else")
             }
+            let compiledTail: (any CompiledGraph)?
+            if let tailGraph {
+                let tail = try await compiler.compile(tailGraph)
+                guard tail.accepts(cache) else {
+                    return .refused("\(region.backend) compiled the shared tail and will not drive this cache")
+                }
+                compiledTail = tail
+            } else {
+                compiledTail = nil
+            }
+            let totalNodes = graph.nodes.count + (tailGraph?.nodes.count ?? 0)
             let prefill = try CompiledPrefill(
                 compiled: compiled, weights: weights, embedding: embeddingName,
-                support: support, tokenCount: width, nodeCount: graph.nodes.count)
+                support: support, tokenCount: width, nodeCount: totalNodes,
+                dispatcher: dispatcher, sharedTail: compiledTail, sharedSplitLayer: splitLayer)
             guard prefill.accepts(cache) else {
                 return .refused("the compiled chunk does not match this cache's geometry")
             }

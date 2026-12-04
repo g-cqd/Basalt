@@ -149,6 +149,8 @@ kernel void elementwise(
     case 7: y[gid] = gelu_of(x) * b[j]; break;
     case 8: y[gid] = sigmoid_of(x); break;
     case 9: y[gid] = sigmoid_of(x) * b[j]; break;
+    case 10: y[gid] = gelu_tanh_of(x); break;
+    case 11: y[gid] = gelu_tanh_of(x) * b[j]; break;
     default: y[gid] = x; break;
     }
 }

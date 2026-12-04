@@ -4,7 +4,8 @@ extension KeyValueCachePlan {
     /// non-uniform geometry or implement local masks. Complexity: O(layerCount), no tensor allocation.
     public init(
         architecture: ArchitectureMetadata, capacities: [Int],
-        storage: QuantisationScheme = .none(.float16), budgetBytes: Int
+        storage: QuantisationScheme = .none(.float16), budgetBytes: Int,
+        support: ArchitectureSupport? = nil
     ) throws(EngineError) {
         try architecture.validateLayerAttentionCount()
         guard capacities.count == architecture.layerCount else {
@@ -14,14 +15,21 @@ extension KeyValueCachePlan {
             throw EngineError.invalidShape(dimensions: capacities)
         }
         var layers: [KeyValueLayerShape] = []
+        var linearCount = 0
         for (layer, capacity) in capacities.enumerated() {
+            if architecture.isLinearAttention(layer: layer) {
+                linearCount += 1
+                continue
+            }
+            if let support, !support.ownsKV(atLayer: layer) { continue }
             guard let geometry = try architecture.attentionGeometry(atLayer: layer) else { continue }
             layers.append(try KeyValueLayerShape(geometry: geometry, capacity: capacity))
         }
-        let linearCount = architecture.layerCount - layers.count
-        let recurrent = architecture.hybrid.map {
-            RecurrentStateShape(geometry: $0.linearAttention, layerCount: linearCount)
-        }
+        let recurrent =
+            linearCount > 0
+            ? architecture.hybrid.map {
+                RecurrentStateShape(geometry: $0.linearAttention, layerCount: linearCount)
+            } : nil
         try self.init(
             layers: layers, storage: storage,
             recurrentByteCount: CacheSizeArithmetic.recurrentBytes(recurrent), budgetBytes: budgetBytes)

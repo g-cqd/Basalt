@@ -29,11 +29,19 @@ public struct TransformerLayer: Sendable {
     /// Whether `attention_k_eq_v` ties `V := K_pre_rope` when `v_proj` is absent on this layer!
     let tiesKeyAndValue: Bool
 
+    /// Whether this layer owns its KV cache slot (false when sharing an earlier layer's KV, e.g. Gemma 4).
+    let ownsKV: Bool
+
+    /// Gemma 4 attention: gain-free V RMSNorm and `scale = 1.0` (omits `1/sqrt(d)`).
+    let usesGemma4Attention: Bool
+
+    /// Cached scalar from `blk.N.layer_output_scale.weight`, or `nil` when absent.
+    let layerOutputScalar: Float?
+
     /// Which block this is, counting every block.
     let index: Int
 
-    /// The slice of the key/value cache this block owns. A cache is sized for the blocks that attend, so in a
-    /// hybrid model this is not ``index``; for a linear-attention block it is unused.
+    /// The slice of the key/value cache this block reads (and writes when `ownsKV` is true).
     let cacheLayer: Int
 
     /// The slot of the recurrent state this block owns, for a linear-attention block.
@@ -61,7 +69,15 @@ public struct TransformerLayer: Sendable {
             ? try weights.architecture.attentionGeometry(atLayer: index) : nil
         self.layerGeometry = geom
         self.localSlidingWindow = resolved.localWindow(ofLayer: index)
-        self.tiesKeyAndValue = !weights.contains(names.value) && weights.contains(names.key)
+        self.ownsKV = resolved.ownsKV(atLayer: index)
+        self.usesGemma4Attention = resolved.usesGemma4Attention
+        self.tiesKeyAndValue = ownsKV && !weights.contains(names.value) && weights.contains(names.key)
+        if let scaleName = names.layerOutputScale {
+            let vals = try weights.view(of: scaleName).materialisedFloat32()
+            self.layerOutputScalar = vals.first
+        } else {
+            self.layerOutputScalar = nil
+        }
         let rotDim = geom?.ropeDimension ?? weights.architecture.ropeDimension
         let layerBase = resolved.rotary.base(ofLayer: index)
         if rotDim != weights.architecture.ropeDimension {
@@ -74,7 +90,7 @@ public struct TransformerLayer: Sendable {
         self.attentionScale = resolved.attentionScale
         self.attentionSoftcap = resolved.attentionLogitSoftcap
         self.index = index
-        self.cacheLayer = weights.architecture.attentionSlot(ofLayer: index) ?? 0
+        self.cacheLayer = resolved.kvCacheSlot(ofLayer: index, architecture: weights.architecture)
         self.recurrentSlot = weights.architecture.recurrentSlot(ofLayer: index)
         self.linearAttention = try Self.linearAttention(
             of: names, layer: index, in: weights)
@@ -111,7 +127,8 @@ public struct TransformerLayer: Sendable {
     /// When `isBidirectional` is `true` (encoder embedding models such as ModernBERT, Nomic, BGE), every query position attends to all `length` keys in `cache`.
     public func forward(
         hidden: TensorView, positions: [Int], cache: any DecoderCache,
-        scratch: ScratchArena? = nil, isBidirectional: Bool = false
+        scratch: ScratchArena? = nil, isBidirectional: Bool = false,
+        perLayerInput: TensorView? = nil
     ) throws(EngineError) -> MutableTensor {
         let attention: (output: MutableTensor, normalised: MutableTensor?)
         if linearAttention != nil {
@@ -122,7 +139,19 @@ public struct TransformerLayer: Sendable {
                 hidden: hidden, positions: positions, cache: cache, scratch: scratch,
                 isBidirectional: isBidirectional)
         }
-        let output = try feedForwardHalf(afterAttention: attention.output, scratch: scratch)
+        var output = try feedForwardHalf(afterAttention: attention.output, scratch: scratch)
+        if let perLayerInput, let gateName = names.perLayerInputGate,
+            let projName = names.perLayerProjection
+        {
+            output = try applyPerLayerEmbedding(
+                output, perLayerInput: perLayerInput, gateName: gateName,
+                projName: projName, postNormName: names.perLayerPostNorm, scratch: scratch)
+        }
+        if let scalar = layerOutputScalar {
+            output.withMutableSpan(of: Float.self) { dst in
+                for i in 0 ..< dst.count { dst[i] *= scalar }
+            }
+        }
         // Given last, as it always was, so the arena hands buffers back in the same order.
         if let normalised = attention.normalised { scratch?.give(normalised) }
         return output
@@ -177,38 +206,44 @@ extension TransformerLayer {
             projectedQueries = split.queries
             outputGate = split.gate
         }
-        let projectedKeys = try project(
-            normalisedView, by: names.key, bias: names.keyBias, scratch: scratch)
-        var values: MutableTensor
-        if tiesKeyAndValue {
-            values = MutableTensor(dataType: projectedKeys.dataType, shape: projectedKeys.shape)
-            let kArr = try projectedKeys.toFloat32Array()
-            values.withMutableSpan(of: Float.self) { dst in
-                for i in 0 ..< kArr.count { dst[i] = kArr[i] }
-            }
-        } else {
-            values = try project(
-                normalisedView, by: names.value, bias: names.valueBias, scratch: scratch)
-        }
-
         let normalisedQueries = try normalisePerHead(
             projectedQueries, gain: names.queryNorm, heads: heads, headDimension: keyDimension,
             tokens: tokens, scratch: scratch)
-        let normalisedKeys = try normalisePerHead(
-            projectedKeys, gain: names.keyNorm, heads: keyValueHeads, headDimension: keyDimension,
-            tokens: tokens, scratch: scratch)
-
         let queries = try rotate(
             normalisedQueries, positions: positions, heads: heads, dim: keyDimension,
             scratch: scratch)
-        let keys = try rotate(
-            normalisedKeys, positions: positions, heads: keyValueHeads, dim: keyDimension,
-            scratch: scratch)
-        try cache.append(
-            keys: try keys.view(named: "keys"), values: try values.view(named: "values"),
-            layer: cacheLayer, tokenCount: tokens)
-        scratch?.give(keys)
-        scratch?.give(values)
+
+        if ownsKV {
+            let projectedKeys = try project(
+                normalisedView, by: names.key, bias: names.keyBias, scratch: scratch)
+            var values: MutableTensor
+            if tiesKeyAndValue {
+                values = MutableTensor(dataType: projectedKeys.dataType, shape: projectedKeys.shape)
+                let kArr = try projectedKeys.toFloat32Array()
+                values.withMutableSpan(of: Float.self) { dst in
+                    for i in 0 ..< kArr.count { dst[i] = kArr[i] }
+                }
+            } else {
+                values = try project(
+                    normalisedView, by: names.value, bias: names.valueBias, scratch: scratch)
+            }
+            let normalisedKeys = try normalisePerHead(
+                projectedKeys, gain: names.keyNorm, heads: keyValueHeads,
+                headDimension: keyDimension, tokens: tokens, scratch: scratch)
+            if usesGemma4Attention {
+                values = try normalisePerHeadGainFree(
+                    values, heads: keyValueHeads, headDimension: valueDimension, tokens: tokens,
+                    scratch: scratch)
+            }
+            let keys = try rotate(
+                normalisedKeys, positions: positions, heads: keyValueHeads, dim: keyDimension,
+                scratch: scratch)
+            try cache.append(
+                keys: try keys.view(named: "keys"), values: try values.view(named: "values"),
+                layer: cacheLayer, tokenCount: tokens)
+            scratch?.give(keys)
+            scratch?.give(values)
+        }
 
         var attended = try attend(
             queries: queries, cache: cache, tokens: tokens,

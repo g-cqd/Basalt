@@ -111,6 +111,7 @@ extension MetalBackend {
         if let packing = MetalPacking.of(scheme) { return packing.gemv }
         switch scheme {
             case .none(.float16): return .gemvFloat16
+            case .none(.bfloat16): return .gemvBFloat16
             case .none(.float32): return .gemvFloat32
             default:
                 throw EngineError.unsupportedQuantisation("no Metal GEMV reads \(scheme)")
@@ -129,7 +130,9 @@ extension MetalBackend {
 
         // The activations stay fp32 whatever the weights are: rounding them to half is an input rounding the caller did not ask for
         // (70000 becomes infinity, 4095.0005 loses its low digits, 1e-8 vanishes), and the weights alone being half does not license it.
-        let family: TiledGEMM = scheme == .none(.float16) ? .float16WeightsFloatStaging : .float32
+        let family: TiledGEMM =
+            (scheme == .none(.float16) || scheme == .none(.bfloat16))
+            ? .float16WeightsFloatStaging : .float32
         let activations = try Self.activationFloat32(request.input)
 
         var parameters = GEMMParams(
@@ -170,6 +173,23 @@ extension MetalBackend {
 
         if scheme.isQuantised {
             encode(weights: try dequantisedBuffer(request.weights), offset: 0)
+        } else if scheme == .none(.bfloat16) {
+            let count = request.weights.elementCount
+            var halfData = Data(count: count * 2)
+            unsafe halfData.withUnsafeMutableBytes { dstRaw in
+                let dst = unsafe dstRaw.bindMemory(to: Float16.self)
+                unsafe request.weights.bytes.withUnsafeBytes { raw in
+                    let src = unsafe raw.bindMemory(to: UInt16.self)
+                    for i in 0 ..< count {
+                        unsafe dst[i] = Float16(Float(bitPattern: UInt32(unsafe src[i]) << 16))
+                    }
+                }
+            }
+            guard let buf = context.copiedBuffer(halfData) else {
+                throw EngineError.allocationTooLarge(
+                    requested: count * 2, limit: capabilities.maxAllocationBytes)
+            }
+            encode(weights: buf, offset: 0)
         } else {
             let wrapped: Void? = context.withDeviceBuffer(request.weights.bytes) {
                 weights, offset in

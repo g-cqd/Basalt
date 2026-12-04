@@ -64,18 +64,36 @@ public struct KeyValueCacheShape: Sendable, Hashable {
         capacity: Int,
         storage: QuantisationScheme = .none(.float16),
         eviction: KeyValueCacheEviction = .refuse,
-        budgetBytes: Int
+        budgetBytes: Int,
+        support: ArchitectureSupport? = nil
     ) throws(EngineError) {
-        try architecture.requireUniformAttentionGeometry()
+        if support == nil {
+            try architecture.requireUniformAttentionGeometry()
+        }
+        let kvLayers: Int
+        let headDim: Int
+        if let support {
+            kvLayers = support.kvOwnerLayerCount
+            var maxDim = architecture.headDimension
+            for layer in 0 ..< architecture.layerCount {
+                if let geom = try architecture.attentionGeometry(atLayer: layer) {
+                    maxDim = Swift.max(maxDim, Swift.max(geom.keyDimension, geom.valueDimension))
+                }
+            }
+            headDim = maxDim
+        } else {
+            kvLayers = architecture.attentionLayerCount()
+            headDim = architecture.headDimension
+        }
         // A hybrid model's cache holds only the blocks that attend; the others own recurrent state instead.
         let linearBlocks = architecture.layerCount - architecture.attentionLayerCount()
         let recurrent = try architecture.hybrid.map { (hybrid) throws(EngineError) in
             RecurrentStateShape(geometry: hybrid.linearAttention, layerCount: linearBlocks)
         }
         try self.init(
-            layerCount: architecture.attentionLayerCount(),
+            layerCount: kvLayers,
             keyValueHeadCount: architecture.keyValueHeadCount,
-            headDimension: architecture.headDimension,
+            headDimension: headDim,
             capacity: capacity,
             storage: storage,
             eviction: eviction,

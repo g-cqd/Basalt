@@ -26,6 +26,10 @@ extension CompiledDecoder {
                 + "argmax over the raw row and a host argmax over the capped one can break a "
                 + "tie differently"
         }
+        if rotarySpecs.count > 1 || support.perLayerEmbedding != nil {
+            return "this checkpoint carries per-layer rotary tables or per-layer embeddings, "
+                + "which are staged per step rather than chained on device"
+        }
         let table: TensorView
         do {
             table = try weights.view(of: embeddingName)

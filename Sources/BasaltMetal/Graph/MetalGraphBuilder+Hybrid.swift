@@ -198,22 +198,24 @@ extension MetalGraphBuilder {
     }
 
     mutating func emitQuerySplit(_ node: GraphNode) throws(EngineError) {
+        let strideParts = node.attributes.rowLength ?? 2
         guard node.inputs.count == 1, let headDimension = node.attributes.headDimension,
             headDimension > 0, let heads = node.attributes.headCount, heads > 0,
-            let part = node.attributes.part, part == 0 || part == 1
+            let part = node.attributes.part, strideParts >= 2, part >= 0, part < strideParts
         else {
             throw refusal(
-                "querySplit \(node.output.name) takes one operand and needs the head count and "
-                    + "width, and which half (0 or 1) it takes")
+                "querySplit \(node.output.name) takes one operand and needs the head count, "
+                    + "width, stride parts, and part index")
         }
         let tokens = try rows(of: node, width: heads * headDimension)
-        try checkWholeProjection(of: node, tokens: tokens, width: 2 * heads * headDimension)
+        try checkWholeProjection(of: node, tokens: tokens, width: strideParts * heads * headDimension)
         try append(
             .querySplit, reading: [try binding(of: node.inputs[0]).at(0)], writing: node,
             payload: .split(
                 SplitParams(
                     headDimension: UInt32(headDimension), headCount: UInt32(heads),
-                    tokens: UInt32(tokens), part: UInt32(part))),
+                    tokens: UInt32(tokens), part: UInt32(part),
+                    strideParts: UInt32(strideParts))),
             over: grid(node.output.shape.elementCount, per: Self.threadsPerThreadgroup))
     }
 

@@ -26,25 +26,27 @@ extension ArchitectureSupport {
             try architecture.validateLayerAttentionCount()
         }
 
-        for name in ["per_layer_token_embd.weight", "per_layer_model_proj.weight"]
-        where weightsCarry(name) {
-            throw EngineError.unsupportedArchitecture(
-                feature: "per-layer embeddings",
-                detail:
-                    "\(name) is present: the checkpoint conditions every block on a per-layer "
-                    + "embedding of the token, projected and gated per block. Running the blocks "
-                    + "without it is a different model")
-        }
+        if !allowLayerVariation {
+            for name in ["per_layer_token_embd.weight", "per_layer_model_proj.weight"]
+            where weightsCarry(name) {
+                throw EngineError.unsupportedArchitecture(
+                    feature: "per-layer embeddings",
+                    detail:
+                        "\(name) is present: the checkpoint conditions every block on a per-layer "
+                        + "embedding of the token, projected and gated per block. Running the blocks "
+                        + "without it is a different model")
+            }
 
-        if let shared = metadata.first(of: [key("attention.shared_kv_layers")])?.intValue,
-            shared > 0
-        {
-            throw EngineError.unsupportedArchitecture(
-                feature: "key/value cache sharing across layers",
-                detail:
-                    "\(key("attention.shared_kv_layers")) is \(shared), so the last \(shared) of "
-                    + "\(architecture.layerCount) blocks attend over a cache an earlier block "
-                    + "wrote. Every block here writes and reads its own")
+            if let shared = metadata.first(of: [key("attention.shared_kv_layers")])?.intValue,
+                shared > 0
+            {
+                throw EngineError.unsupportedArchitecture(
+                    feature: "key/value cache sharing across layers",
+                    detail:
+                        "\(key("attention.shared_kv_layers")) is \(shared), so the last \(shared) of "
+                        + "\(architecture.layerCount) blocks attend over a cache an earlier block "
+                        + "wrote. Every block here writes and reads its own")
+            }
         }
 
         if !allowLayerVariation,
@@ -190,10 +192,15 @@ extension ArchitectureSupport {
     }
 
     /// Catches any tensor `LayerTensorNames` derives but the file doesn't hold, before the first forward pass reads it.
-    static func refuseUnresolvableTensors(in weights: ModelWeights) throws(EngineError) {
+    static func refuseUnresolvableTensors(
+        in weights: ModelWeights, sharedKVSourceLayer: [Int?] = []
+    ) throws(EngineError) {
         for layer in 0 ..< weights.architecture.layerCount {
             let names = try LayerTensorNames(layer: layer, in: weights)
-            for name in names.requiredTensors(in: weights) where !weights.contains(name) {
+            let sharesKV =
+                layer < sharedKVSourceLayer.count && sharedKVSourceLayer[layer] != nil
+            for name in names.requiredTensors(in: weights, sharesKV: sharesKV)
+            where !weights.contains(name) {
                 throw EngineError.missingTensor(name: name)
             }
         }

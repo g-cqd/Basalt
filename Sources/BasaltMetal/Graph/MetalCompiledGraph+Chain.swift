@@ -99,11 +99,13 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
         let encodeStart = ContinuousClock.now
         let capacity = UInt32(cache?.shape.capacity ?? 0)
         let layerCount = UInt32(cache?.shape.layerCount ?? 0)
+        let headStride = UInt32(cache?.shape.headDimension ?? 0)
         // Safe to patch here: nothing is in flight (previous submission was already waited on) and nothing of this one is submitted until the patch is done — including a stashed encode, whose ring state is written here too.
         for step in 0 ..< steps {
             patch(
                 chain.dynamicPayloads[step], into: chain.constants.buffer,
-                plans: plans[step], capacity: capacity, layerCount: layerCount)
+                plans: plans[step], capacity: capacity, layerCount: layerCount,
+                headStride: headStride)
         }
         let commands: any MTLCommandBuffer
         if let stashed = take(steps: steps, cache: cache) {
@@ -207,6 +209,11 @@ extension MetalCompiledGraph: ChainedDecodeGraph {
                 plans[block.layer] = try cache.plan(
                     layer: block.layer, tokenCount: block.tokenCount,
                     after: block.tokenCount * step)
+            }
+            // Shared-KV tail regions read an earlier layer's already-populated cache without appending;
+            // provide a 0-token read plan so `length` and `start` reflect the resident KV state.
+            for layer in 0 ..< requirement.layerCount where plans[layer] == nil {
+                plans[layer] = try cache.plan(layer: layer, tokenCount: 0, after: 0)
             }
             all.append(plans)
         }

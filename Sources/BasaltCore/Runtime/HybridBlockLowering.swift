@@ -116,10 +116,9 @@ extension TransformerBlockLowering {
     /// The queries, and the output gate when the checkpoint has one: its query projection is twice as wide, each
     /// head's `headDimension` query values followed by its `headDimension` gate values.
     func emitQueries(
-        into builder: inout DecodeGraphBuilder, reading normalised: String, of weights: ModelWeights
+        into builder: inout DecodeGraphBuilder, reading normalised: String,
+        heads: Int, headDimension: Int, of weights: ModelWeights
     ) throws(EngineError) -> (queries: String, gate: String?) {
-        let heads = architecture.headCount
-        let headDimension = architecture.headDimension
         let queryWidth = heads * headDimension
         let tokens = builder.tokenCount
         guard architecture.attentionOutputGate else {
@@ -145,13 +144,13 @@ extension TransformerBlockLowering {
 
     /// `attended · sigmoid(gate)`.
     func gated(
-        _ attended: String, by gate: String?, into builder: inout DecodeGraphBuilder
+        _ attended: String, by gate: String?, width: Int, into builder: inout DecodeGraphBuilder
     ) throws(EngineError) -> String {
         guard let gate else { return attended }
         return try emitGate(
             &builder, activating: gate, by: .sigmoid, times: attended,
             named: ("attn_gate_activated", "attended_gated"),
-            width: architecture.headCount * architecture.headDimension)
+            width: width)
     }
 
     private static func part(_ part: Int, of attributes: GraphAttributes) -> GraphAttributes {
@@ -162,19 +161,20 @@ extension TransformerBlockLowering {
 
     /// The rotation both queries and keys get. A rotation of part of a head is halved-pairing only: the pairing the
     /// checkpoint family uses, and the only one the host oracle's partial rotation implements.
-    func rotation() throws(EngineError) -> GraphAttributes {
+    func rotation(headDimension: Int) throws(EngineError) -> GraphAttributes {
+        let rotDim = layerGeometry?.ropeDimension ?? architecture.ropeDimension
         var attributes = GraphAttributes(
             theta: architecture.ropeTheta, pairing: architecture.ropePairing,
-            headDimension: architecture.headDimension)
-        guard architecture.ropeDimension < architecture.headDimension else { return attributes }
-        guard architecture.ropePairing == .halved, architecture.ropeDimension % 2 == 0 else {
+            headDimension: headDimension)
+        guard rotDim < headDimension else { return attributes }
+        guard architecture.ropePairing == .halved, rotDim % 2 == 0 else {
             throw EngineError.unsupportedArchitecture(
                 feature: "an interleaved or odd partial rotation in a compiled region",
                 detail:
-                    "the rotation of the first \(architecture.ropeDimension) of "
-                    + "\(architecture.headDimension) elements is halved-pairing only")
+                    "the rotation of the first \(rotDim) of "
+                    + "\(headDimension) elements is halved-pairing only")
         }
-        attributes.rotaryDimension = architecture.ropeDimension
+        attributes.rotaryDimension = rotDim
         return attributes
     }
 }

@@ -68,7 +68,8 @@ public struct LanguageModel: Sendable {
                     layer: index, of: weights, dispatcher: dispatcher, support: support))
         }
 
-        self.cacheRequirements = try DecoderCacheRequirements(architecture: weights.architecture, depth: depth)
+        self.cacheRequirements = try DecoderCacheRequirements(
+            architecture: weights.architecture, depth: depth, support: support)
         self.architecture = weights.architecture
         self.support = support
         self.weights = weights
@@ -119,11 +120,25 @@ public struct LanguageModel: Sendable {
         try cacheRequirements.validate(cache, tokenCount: tokens.count)
         let recurrent = try cacheRequirements.hostRecurrentState(in: cache)
         var hidden = try embed(tokens, scratch: scratch)
+        let perLayerInputs: [MutableTensor]? =
+            if let ple = support.perLayerEmbedding {
+                try PerLayerEmbeddings.compute(
+                    tokens: tokens, hidden: try hidden.view(named: "hidden"),
+                    config: ple, weights: weights, dispatcher: dispatcher)
+            } else {
+                nil
+            }
         do throws(EngineError) {
-            for layer in layers {
+            for (idx, layer) in layers.enumerated() {
+                let pleView: TensorView? =
+                    if let perLayerInputs, idx < perLayerInputs.count {
+                        try perLayerInputs[idx].view(named: "ple.\(idx)")
+                    } else {
+                        nil
+                    }
                 let next = try layer.forward(
                     hidden: try hidden.view(named: "hidden"), positions: positions, cache: cache,
-                    scratch: scratch)
+                    scratch: scratch, perLayerInput: pleView)
                 scratch?.give(hidden)
                 hidden = next
             }

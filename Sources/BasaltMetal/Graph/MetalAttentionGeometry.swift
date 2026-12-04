@@ -9,6 +9,8 @@ struct MetalAttentionGeometry {
     let layer: Int
     let scale: Float
     let isBidirectional: Bool
+    let slidingWindow: Int
+    let readsSharedCache: Bool
     /// Positions this node attends for, derived from the output's width rather than declared.
     let tokens: Int
 
@@ -21,7 +23,8 @@ struct MetalAttentionGeometry {
             headCount: UInt32(heads), keyValueHeadCount: UInt32(keyValueHeads),
             headDimension: UInt32(headDimension), length: 0, tokenCount: UInt32(tokens),
             capacity: 0, start: 0, layer: UInt32(layer), scale: scale,
-            bidirectional: isBidirectional ? 1 : 0)
+            bidirectional: isBidirectional ? 1 : 0,
+            slidingWindow: UInt32(Swift.max(slidingWindow, 0)))
     }
 
     /// Refuses a node missing any attribute: none is inferable from a flattened channel axis, and a wrong one
@@ -56,6 +59,8 @@ struct MetalAttentionGeometry {
         self.layer = layer
         self.scale = scale
         self.isBidirectional = node.attributes.isBidirectional == true
+        self.slidingWindow = node.attributes.slidingWindow ?? 0
+        self.readsSharedCache = node.attributes.readsSharedCache == true
         self.tokens = node.output.shape.elementCount / queryWidth
     }
 }

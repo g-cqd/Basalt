@@ -3,6 +3,7 @@ import Synchronization
 
 enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvFloat16 = "gemv_f16"
+    case gemvBFloat16 = "gemv_bf16"
     case gemvFloat32 = "gemv_f32"
     case gemmFloat16 = "gemm_f16"
     case gemmFloat32 = "gemm_f32"
@@ -104,6 +105,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvMLX4OneRowNormalising = "gemv_mlx4_r1_norm"
     case gemvMLX8Normalising = "gemv_mlx8_norm"
     case gemvFloat16Normalising = "gemv_f16_norm"
+    case gemvBFloat16Normalising = "gemv_bf16_norm"
     case gemvFloat32Normalising = "gemv_f32_norm"
 
     case gemvQ4_0Staged = "gemv_q4_0_norm_staged"

@@ -28,7 +28,9 @@ extension MetalGraphFusion {
         at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
     ) -> Fold? {
         let node = graph.nodes[index]
-        guard node.operation == .silu || node.operation == .gelu || node.operation == .sigmoid
+        guard
+            node.operation == .silu || node.operation == .gelu || node.operation == .geluTanh
+                || node.operation == .sigmoid
         else { return nil }
         guard readers.useCount(of: node.output.name) == 1 else { return nil }
         let next = index + 1

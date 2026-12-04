@@ -87,9 +87,13 @@ public final class MetalCompiledGraph: CompiledGraph {
             return false
         }
         if usesFlash, device.kiviOffsets != nil { return false }
+        let headMatch =
+            requirement.allowsMixedHeadDimension
+            ? device.shape.headDimension >= requirement.headDimension
+            : device.shape.headDimension == requirement.headDimension
         return device.shape.layerCount >= requirement.layerCount
             && device.shape.keyValueHeadCount == requirement.keyValueHeadCount
-            && device.shape.headDimension == requirement.headDimension
+            && headMatch
     }
 
     public func execute(
@@ -178,7 +182,8 @@ public final class MetalCompiledGraph: CompiledGraph {
         // Must run before commit: the constant table is a single bound buffer the whole region reads, so a write after commit would race the GPU's read.
         patch(
             plans: plans, capacity: UInt32(cache?.shape.capacity ?? 0),
-            layerCount: UInt32(cache?.shape.layerCount ?? 0))
+            layerCount: UInt32(cache?.shape.layerCount ?? 0),
+            headStride: UInt32(cache?.shape.headDimension ?? 0))
         // Unretained is safe only because this function blocks until the GPU is done and everything it names (buffers owned by `program`, cache planes owned by the caller) outlives the call by construction.
         guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
             let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)

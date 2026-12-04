@@ -159,17 +159,20 @@ struct MetalCacheRequirement: Sendable, Hashable {
     let layerCount: Int
     let keyValueHeadCount: Int
     let headDimension: Int
+    let allowsMixedHeadDimension: Bool
 
     /// What a hybrid model's linear-attention blocks need beside the keys and values: how many blocks, and their shape. `nil` for a region with no recurrence.
     var recurrent: MetalRecurrentRequirement?
 
     init(
         layerCount: Int, keyValueHeadCount: Int, headDimension: Int,
+        allowsMixedHeadDimension: Bool = false,
         recurrent: MetalRecurrentRequirement? = nil
     ) {
         self.layerCount = layerCount
         self.keyValueHeadCount = keyValueHeadCount
         self.headDimension = headDimension
+        self.allowsMixedHeadDimension = allowsMixedHeadDimension
         self.recurrent = recurrent
     }
 }
