@@ -65,6 +65,11 @@ let package = Package(
         // declared in no SDK header and is set by key-value coding. A client that
         // must name no private API links ``BasaltMPS`` and not this.
         .library(name: "BasaltMPSGraph", targets: ["BasaltMPSGraph"]),
+        // First-class Apple `FoundationModels.LanguageModel` + `LanguageModelExecutor` provider
+        // so any GGUF checkpoint runs natively inside `FoundationModels.LanguageModelSession`
+        // with `@Generable` guided generation (via Basalt's `JSONGrammar`), `Tool` calling,
+        // `Transcript` streaming, reasoning tags, and KV-cache prefix reuse.
+        .library(name: "BasaltFoundationModels", targets: ["BasaltFoundationModels"]),
         // Per-block energy and exact DRAM byte counters. A product only so the
         // benchmarks package can link it; it names IOReport, a private library,
         // and is for measurement, never for a shipped client.
@@ -291,6 +296,12 @@ let package = Package(
                 "BasaltCore", "BasaltMPS", .product(name: "Abysm", package: "Abysm")
             ],
             swiftSettings: .strict),
+        .target(
+            name: "BasaltFoundationModels",
+            dependencies: [
+                "BasaltCore", "BasaltFormats", "BasaltBackends", "BasaltMetal", "BasaltStructured"
+            ],
+            swiftSettings: .strict),
         // Per-block energy and exact DRAM byte counters, from IOReport. C for
         // the same reason as the bridge: the entry points are exported by
         // `libIOReport.dylib` and declared in no SDK header.
@@ -312,6 +323,10 @@ let package = Package(
         // Reads `docs/` from disk and checks the documentation law's shape. Depends on nothing in the
         // engine on purpose: it must keep passing while the engine does not build.
         .testTarget(name: "BasaltDocumentationTests", swiftSettings: .strict),
+        .testTarget(
+            name: "BasaltFoundationModelsTests",
+            dependencies: ["BasaltFoundationModels", "BasaltCore"],
+            swiftSettings: .strict),
         // The grammar is judged by AemiJSON, not by this repository: its strict RFC 8259 parser says what is
         // valid JSON and its JSON Schema validator says what conforms. The umbrella product is test-only, so
         // swift-syntax and the macros never reach a client of the engine.

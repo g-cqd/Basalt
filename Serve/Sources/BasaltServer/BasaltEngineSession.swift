@@ -40,12 +40,13 @@ public actor BasaltEngineSession {
     public nonisolated let modelName: String
     public nonisolated let architecture: ArchitectureMetadata
     public nonisolated let backendSummary: String
-    private let tokenizer: GGUFNativeTokenizer
+    private let tokenizer: GGUFTokenizer
     private let model: LanguageModel
     private let dispatcher: BackendDispatcher
     private let metalBackend: MetalBackend?
     private let prefixCache = RadixPrefixCache()
     private let contextCapacity: Int
+    private var cachedAlphabet: TokenAlphabet?
 
     public init(
         modelPath: String,
@@ -58,7 +59,7 @@ public actor BasaltEngineSession {
         self.modelName = modelName ?? url.deletingPathExtension().lastPathComponent
         self.architecture = weights.architecture
         self.contextCapacity = contextCapacity
-        self.tokenizer = try GGUFNativeTokenizer(metadata: weights.metadata)
+        self.tokenizer = try GGUFTokenizer(metadata: weights.metadata)
 
         var backends: [any ComputeBackend] = []
         var metal: MetalBackend?
@@ -86,6 +87,7 @@ public actor BasaltEngineSession {
     }
 
     /// Generates a completion, optionally streaming each decoded token piece through `onPiece`.
+    /// When `request.jsonSchema` is provided, enforces the JSON Schema byte-for-byte via `JSONGrammar`.
     public func generate(
         _ request: GenerationRequest,
         onPiece: (@Sendable (String) async -> Void)? = nil
@@ -106,12 +108,28 @@ public actor BasaltEngineSession {
             policy: policy,
             stopTokens: tokenizer.stopTokens)
 
+        let constraint: (any DecodingConstraint)?
+        if let schema = request.jsonSchema, !schema.isEmpty {
+            let grammar = try JSONGrammar(schema: schema)
+            let alphabet: TokenAlphabet
+            if let cached = cachedAlphabet {
+                alphabet = cached
+            } else {
+                alphabet = try tokenizer.makeTokenAlphabet()
+                cachedAlphabet = alphabet
+            }
+            constraint = GrammarConstraint(grammar: grammar, alphabet: alphabet)
+        } else {
+            constraint = nil
+        }
+
         var generatedIds: [Int] = []
         generatedIds.reserveCapacity(maxNew)
         var text = ""
         var finishReason = "length"
 
-        let stream = try model.stream(prompt: prompt, options: options, cache: cache)
+        let stream = try model.stream(
+            prompt: prompt, options: options, cache: cache, constraint: constraint)
         for try await token in stream {
             if tokenizer.stopTokens.contains(token) {
                 finishReason = "stop"

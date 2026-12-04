@@ -2,13 +2,12 @@
 
 import PackageDescription
 
-// Basalt's OpenAI-compatible HTTP/1.1+2+3 + SSE + Model Context Protocol (MCP) serving package.
+// Basalt's unified CLI (`basalt`) + OpenAI-compatible HTTP/1.1+2+3/SSE + Model Context Protocol (MCP) server.
 //
 // Kept in a companion package (mirroring `Benchmarks/Package.swift`) for two reasons:
-// 1. Clients that embed the inference engine never resolve HTTP/TLS/MCP/observability transitive packages.
+// 1. Library clients embedding the inference engine or `BasaltFoundationModels` never pull HTTP/TLS/MCP deps.
 // 2. Depends on `Basalt` with `traits: []` so `swift-transformers` (currently capped at `swift-crypto < 5`)
-//    is omitted while `AemiHTTP` + `AemiMCP` resolve cleanly on `swift-crypto 5.x` alongside Basalt's native
-//    zero-dependency GGUF BPE/SentencePiece tokenizer.
+//    is omitted while `AemiHTTP` + `AemiMCP` resolve cleanly on `swift-crypto 5.x` alongside `BasaltCore.GGUFTokenizer`.
 let strictSettings: [SwiftSetting] = [
     .swiftLanguageMode(.v6),
     .strictMemorySafety(),
@@ -20,11 +19,11 @@ let strictSettings: [SwiftSetting] = [
 ]
 
 let package = Package(
-    name: "basalt-serve",
+    name: "basalt-cli",
     platforms: [.macOS(.v27)],
     products: [
         .library(name: "BasaltServer", targets: ["BasaltServer"]),
-        .executable(name: "BasaltServe", targets: ["BasaltServe"])
+        .executable(name: "basalt", targets: ["BasaltCLI"])
     ],
     dependencies: [
         .package(path: "..", traits: []),
@@ -61,9 +60,12 @@ let package = Package(
             ],
             swiftSettings: strictSettings),
         .executableTarget(
-            name: "BasaltServe",
+            name: "BasaltCLI",
             dependencies: [
                 "BasaltServer",
+                .product(name: "BasaltCore", package: "Basalt"),
+                .product(name: "BasaltFoundationModels", package: "Basalt"),
+                .product(name: "AemiJSON", package: "AemiJSON"),
                 .product(name: "AemiHTTP", package: "AemiHTTP"),
                 .product(name: "HTTPServer", package: "AemiHTTP"),
                 .product(name: "HTTPTransport", package: "AemiHTTP"),

@@ -1,11 +1,11 @@
-public import BasaltCore
 import Foundation
 
-/// Lightweight, zero-dependency GGUF BPE/SentencePiece tokenizer for `BasaltServer`.
-/// Reads `tokenizer.ggml.tokens` + `tokenizer.ggml.merges` (or greedy longest-match fallback)
-/// directly from `ModelMetadata`, supporting both GPT-2 byte-level BPE and SentencePiece (`▁` + `<0xNN>`)
-/// with zero `swift-transformers` / `swift-crypto 4.x` dependency.
-public struct GGUFNativeTokenizer: Sendable {
+/// Lightweight, zero-dependency GGUF BPE/SentencePiece tokenizer built directly from `ModelMetadata`.
+///
+/// Supports GPT-2 byte-level BPE (`tokenizer.ggml.model == "gpt2"`), SentencePiece (`▁` + `<0xNN>`),
+/// ChatML / Gemma / Llama chat formatting, and builds a `TokenAlphabet` for byte-level `JSONGrammar`
+/// constrained decoding without requiring `swift-transformers`.
+public struct GGUFTokenizer: Sendable {
     public let vocabularySize: Int
     public let bosToken: Int?
     public let eosToken: Int?
@@ -73,30 +73,27 @@ public struct GGUFNativeTokenizer: Sendable {
         for id in ids {
             guard id >= 0, id < tokens.count else { continue }
             if skipSpecial, stopTokens.contains(id) || id == bosToken { continue }
-            let piece = tokens[id]
-            if isByteLevel {
-                for ch in piece {
-                    if let b = byteDecoder[ch] {
-                        bytes.append(b)
-                    } else {
-                        bytes.append(contentsOf: String(ch).utf8)
-                    }
-                }
-            } else if piece.hasPrefix("<0x"), piece.hasSuffix(">"), piece.count == 6,
-                let b = UInt8(piece.dropFirst(3).dropLast(), radix: 16)
-            {
-                bytes.append(b)
-            } else {
-                let s = piece.replacingOccurrences(of: "▁", with: " ")
-                bytes.append(contentsOf: s.utf8)
-            }
+            bytes.append(contentsOf: rawBytes(of: id))
         }
         let decoded = String(decoding: bytes, as: UTF8.self)
         if !isByteLevel, decoded.hasPrefix(" ") { return String(decoded.dropFirst()) }
         return decoded
     }
 
-    /// Formats OpenAI-style chat messages using ChatML (`<|im_start|>role\ncontent<|im_end|>`) when supported,
+    /// Builds a `TokenAlphabet` mapping every non-special vocabulary token to its exact UTF-8 byte spelling
+    /// for XGrammar / `JSONGrammar` constrained decoding.
+    public func makeTokenAlphabet() throws(EngineError) -> TokenAlphabet {
+        var spellings: [Int: [UInt8]] = [:]
+        spellings.reserveCapacity(tokens.count)
+        for id in 0 ..< tokens.count {
+            if stopTokens.contains(id) || id == bosToken { continue }
+            let raw = rawBytes(of: id)
+            if !raw.isEmpty { spellings[id] = raw }
+        }
+        return try TokenAlphabet(spellings: spellings, vocabularySize: vocabularySize)
+    }
+
+    /// Formats role/content chat turns using ChatML (`<|im_start|>role\ncontent<|im_end|>`) when supported,
     /// falling back to clean `role: content` framing.
     public func formatChat(_ messages: [(role: String, content: String)]) -> [Int] {
         if let imStart = tokenToId["<|im_start|>"], let imEnd = tokenToId["<|im_end|>"] {
@@ -115,6 +112,28 @@ public struct GGUFNativeTokenizer: Sendable {
         for m in messages { joined += "\(m.role): \(m.content)\n" }
         joined += "assistant:"
         return encode(joined, addBOS: true)
+    }
+
+    private func rawBytes(of id: Int) -> [UInt8] {
+        let piece = tokens[id]
+        if isByteLevel {
+            var bytes: [UInt8] = []
+            bytes.reserveCapacity(piece.utf8.count)
+            for ch in piece {
+                if let b = byteDecoder[ch] {
+                    bytes.append(b)
+                } else {
+                    bytes.append(contentsOf: String(ch).utf8)
+                }
+            }
+            return bytes
+        }
+        if piece.hasPrefix("<0x"), piece.hasSuffix(">"), piece.count == 6,
+            let b = UInt8(piece.dropFirst(3).dropLast(), radix: 16)
+        {
+            return [b]
+        }
+        return Array(piece.replacingOccurrences(of: "▁", with: " ").utf8)
     }
 
     private func bpeEncode(_ word: String) -> [Int] {
@@ -162,9 +181,7 @@ public struct GGUFNativeTokenizer: Sendable {
             } else {
                 let next = text.index(after: idx)
                 for b in String(text[idx ..< next]).utf8 {
-                    let hi = Self.hexChar(b >> 4)
-                    let lo = Self.hexChar(b & 0x0F)
-                    let hex = "<0x\(hi)\(lo)>"
+                    let hex = "<0x\(Self.hexChar(b >> 4))\(Self.hexChar(b & 0x0F))>"
                     if let id = tokenToId[hex] { ids.append(id) }
                 }
                 idx = next

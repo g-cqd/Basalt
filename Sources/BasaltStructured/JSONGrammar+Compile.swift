@@ -17,9 +17,11 @@ extension JSONGrammar {
 
         /// Every keyword each kind of schema may carry besides annotations: the whole of what is supported, in one
         /// place. Anything else is refused by name.
+        /// Note: `x-order` is Apple `FoundationModels.GenerationSchema`'s property-ordering hint and is honoured
+        /// directly in `object(_:at:)`.
         private static let supported: [String: Set<String>] = [
             "enumeration": words("type enum const"),
-            "object": words("type properties required additionalProperties"),
+            "object": words("type properties required additionalProperties x-order"),
             "array": words("type items minItems maxItems uniqueItems"),
             "string": words("type minLength maxLength"),
             "integer": words("type minimum maximum exclusiveMinimum exclusiveMaximum"),
@@ -75,9 +77,22 @@ extension JSONGrammar {
                     "every property must be required: an optional property would make the keys that "
                         + "follow it ambiguous. Properties \(names), required \(required)")
             }
+            let orderedProperties: [(String, JSON)]
+            if schema["x-order"].isArray {
+                let order = schema["x-order"].arrayValue.compactMap(\.string)
+                guard Set(order) == Set(names), order.count == names.count else {
+                    throw Self.refusal(
+                        path,
+                        "`x-order` \(order) must name every property once (\(names))")
+                }
+                let byName = Dictionary(uniqueKeysWithValues: properties)
+                orderedProperties = order.compactMap { name in byName[name].map { (name, $0) } }
+            } else {
+                orderedProperties = properties
+            }
             var keys: [[UInt8]] = []
             var children: [Int] = []
-            for (name, property) in properties {
+            for (name, property) in orderedProperties {
                 keys.append(try Self.quoted(name, what: "property", at: path))
                 children.append(try compile(property, at: path + "/properties/" + name))
             }
