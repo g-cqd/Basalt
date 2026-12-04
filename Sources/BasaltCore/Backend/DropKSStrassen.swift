@@ -14,7 +14,7 @@ import Foundation
 /// 1. **Peel outlier rows** (by default row `0`, `<bos>`, or any rows exceeding `outlierRatio × medianNorm`)
 ///    out of `A` and compute them separately via exact GEMV/narrow GEMM.
 /// 2. **Run exact 1-level Winograd** (`7` half-size `M_1..M_7` products) on the remaining even-sized body
-///    through any underlying `ComputeBackend` (`MetalBackend`, `MultiplexedComputeBackend`, `AMX`, etc.).
+///    through any underlying `ComputeBackend` (`MetalBackend`, `AMXBackend`, `AccelerateBackend`, etc.).
 /// 3. Reassemble the peeled rows + Winograd body into the exact output matrix!
 public enum DropKSStrassen {
     /// Minimum `(M, N, K)` dimensions before 1-level Strassen-Winograd amortizes its quadrant additions.

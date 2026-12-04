@@ -1,7 +1,7 @@
 import Synchronization
 
 /// Hook allowing an external accelerator backend (such as `BasaltANE`'s `ANEFeedForwardStage` over
-/// `ANESharedEventPair` hardware events, or `MultiplexedComputeBackend`) to take ownership of specific
+/// `ANESharedEventPair` hardware events or `ChannelSplitANEFFN`) to take ownership of specific
 /// transformer layers' feed-forward sub-blocks during live multi-layer LLM prefill while Metal drives
 /// stateful KV-cache attention.
 public protocol PrefillFeedForwardOffload: Sendable {
@@ -20,7 +20,7 @@ public protocol PrefillFeedForwardOffload: Sendable {
 /// - **Attention + KV cache append:** executes on the primary `dispatcher` (Metal GPU / compiled graph).
 /// - **Feed-forward sub-blocks (`blk.N.ffn_*`):** dispatched to `offload` when installed (e.g., fused
 ///   FP16/INT8 MIL regions on the Apple Neural Engine synchronized through hardware `ANESharedEventPair`
-///   `IOSurfaceSharedEvent ↔ MTLSharedEvent`, or `MultiplexedComputeBackend` column-split GPU+CPU+ANE).
+///   `IOSurfaceSharedEvent ↔ MTLSharedEvent` or channel-split GPU + ANE FFN).
 /// - **Output norm & head projection:** executes on the primary `dispatcher`, producing next-token logits
 ///   directly comparable to the single-device Metal/Reference oracle.
 extension LanguageModel {

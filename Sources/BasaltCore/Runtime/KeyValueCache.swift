@@ -1,6 +1,18 @@
 /// The existing uniform cache contract, retained as a specialization of DecoderCache. Existing
 /// conformers keep their shape and operations; defaults supply the per-slot geometry interface.
 /// Compiled providers retain this contract; host forward and streaming validate per-slot geometry.
+/// Optional fast-path protocol adopted by device caches (`MetalKeyValueCache`) so fused ANE prefill
+/// can scatter channel-major FP16 K/V directly into unified-memory GPU buffers without FP32 round-trips.
+public protocol ChannelMajorFP16KeyValueSink: KeyValueCache {
+    func appendFromChannelMajorFP16(
+        keys: [Float16],
+        values: [Float16],
+        layer: Int,
+        tokenCount: Int,
+        channelStride: Int
+    ) throws(EngineError)
+}
+
 public protocol KeyValueCache: DecoderCache {
     var shape: KeyValueCacheShape { get }
 }

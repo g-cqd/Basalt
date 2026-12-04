@@ -260,10 +260,11 @@ struct BasaltCLI {
                   --dflash-model <path>  Optional DFlash 2 block-parallel speculative draft model
                   --mmproj <path.gguf>   Optional CLIP/SigLIP multimodal vision projector GGUF
                   --image <path|uri>     Attach an image to --prompt (repeatable, requires --mmproj)
-                  --ane-prefill          Offload FFN prefill to Apple Neural Engine (auto-chunked)
+                  --ane-hybrid           Killer Combo: Full fused ANE prefill -> Compiled Metal decode
+                  --ane                  Pure ANE end-to-end prefill & decode (0% GPU usage)
+                  --ane-prefill          Per-layer ANE FFN prefill offload (auto-chunked)
                   --ane-split <0.1..0.9> Splash-style channel-split GPU + ANE FFN prefill (e.g. 0.625)
-                  --ane-chunk <int>      Fixed ANE prefill chunk width for auto-chunking (default: 64)
-                  --multiplex            Enable multi-accelerator ANE + Metal + AMX GEMM multiplexer
+                  --ane-chunk <int>      Fixed ANE prefill chunk width (default: 256)
                   --kv-cache <mode>      KV cache precision: f16 (default), f32, kivi4, kivi2
                   --ctx <int>            KV cache context capacity (default: 4096)
                   --slots <int>          LRU KV prefix-cache slot count (default: 4)

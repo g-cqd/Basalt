@@ -10,10 +10,11 @@ struct CLIOptions {
     var dflashModelPath: String?
     var mmprojPath: String?
     var imagePaths: [String] = []
+    var aneHybrid = false
+    var anePure = false
     var anePrefill = false
     var aneSplitShare: Double?
-    var aneChunkWidth = 64
-    var multiplex = false
+    var aneChunkWidth = 256
     var host = "127.0.0.1"
     var port: UInt16 = 8080
     var ctx = 4096
@@ -39,14 +40,17 @@ struct CLIOptions {
     var showHelp = false
 
     var acceleratorMode: AcceleratorMode {
+        if aneHybrid {
+            return .aneHybrid(chunkWidth: aneChunkWidth)
+        }
+        if anePure {
+            return .ane(chunkWidth: aneChunkWidth)
+        }
         if let share = aneSplitShare {
             return .aneChannelSplit(aneShare: share, chunkWidth: aneChunkWidth)
         }
         if anePrefill {
             return .anePrefill(chunkWidth: aneChunkWidth)
-        }
-        if multiplex {
-            return .multiplexed
         }
         return .metal
     }
@@ -81,8 +85,9 @@ struct CLIOptions {
 
     private mutating func consumeFlag(_ arg: String) -> Bool {
         switch arg {
+            case "--ane-hybrid": aneHybrid = true
+            case "--ane": anePure = true
             case "--ane-prefill": anePrefill = true
-            case "--multiplex": multiplex = true
             case "--no-speculate": speculate = false
             case "--serve": serve = true
             case "--mcp": mcpStdio = true

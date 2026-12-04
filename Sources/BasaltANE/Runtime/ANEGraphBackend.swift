@@ -76,15 +76,6 @@ public struct ANEGraphBackend: GraphBackend, ProbeableBackend {
         return try outcome.get()
     }
 
-    /// Synchronous MIL lowering and ANE compilation for `ANEMatrixLane`.
-    func compileSync(_ graph: ComputeGraph) throws(EngineError) -> ANECompiledGraph {
-        let program = try MILLowering.lower(graph)
-        return try ANECompiledGraph(
-            program: program, backend: Self.backendIdentifier,
-            coveredNodes: 0 ..< graph.nodes.count,
-            dispatchOverheadSeconds: capabilities.performance.submissionOverheadSeconds)
-    }
-
     private func regionOnly(_ what: String) -> EngineError {
         .unsupportedOperation(
             backend: Self.backendIdentifier.rawValue,

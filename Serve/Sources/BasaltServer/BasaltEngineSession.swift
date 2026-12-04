@@ -1,3 +1,4 @@
+import BasaltANE
 import BasaltAccelerate
 import BasaltBackends
 public import BasaltCore
@@ -49,6 +50,8 @@ public actor BasaltEngineSession {
     var draftModel: LanguageModel?
     var dflashDrafter: DFlashBlockHeadDrafter?
     var visionEncoder: VisionEncoder?
+    var fullANE: ANEFullTransformer?
+    let dispatcher: BackendDispatcher
     let embeddingModel: EmbeddingModel
     let metal: MetalBackend?
     let contextCapacity: Int
@@ -126,13 +129,15 @@ public actor BasaltEngineSession {
         self.metal = detectedMetal
 
         let dispatcher = BackendDispatcher(backends: discovered.backends)
+        self.dispatcher = dispatcher
         var lm = try LanguageModel(
             weights: weights, dispatcher: dispatcher, allowLayerVariation: true)
-        let offloadNote = await Self.installPrefillOffloadsIfNeeded(
-            on: &lm, weights: weights, mode: acceleratorMode, ane: discovered.ane,
-            metal: detectedMetal)
+        let aneConfig = await Self.configureANEAcceleration(
+            on: &lm, weights: weights, contextCapacity: contextCapacity, mode: acceleratorMode,
+            ane: discovered.ane, metal: detectedMetal)
+        self.fullANE = aneConfig.fullANE
         self.backendSummary =
-            offloadNote.map { "\(discovered.summary) [\($0)]" } ?? discovered.summary
+            aneConfig.note.map { "\(discovered.summary) [\($0)]" } ?? discovered.summary
         self.embeddingModel = try EmbeddingModel(
             weights: weights, dispatcher: dispatcher,
             configuration: EmbeddingConfiguration(

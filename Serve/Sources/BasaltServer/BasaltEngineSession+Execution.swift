@@ -1,3 +1,4 @@
+import BasaltANE
 import BasaltCore
 import BasaltMetal
 import BasaltStructured
@@ -54,6 +55,11 @@ extension BasaltEngineSession {
 
         if !request.imageSources.isEmpty {
             try runMultimodalStream(ctx: ctx, cache: cache, state: &state)
+        } else if let aneEngine = fullANE, constraint == nil,
+            ctx.prompt.count <= aneEngine.pastCapacity
+        {
+            reportedCached = 0
+            try runFullANEStream(aneEngine: aneEngine, ctx: ctx, cache: cache, state: &state)
         } else if var drafter = dflashDrafter, request.speculate, constraint == nil,
             isGreedyUnmodified(options),
             model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding)
@@ -74,6 +80,56 @@ extension BasaltEngineSession {
         }
 
         finishStream(ctx: ctx, cachedCount: reportedCached, state: state)
+    }
+
+    /// Executes **The Killer Combo** (`--ane-hybrid`: full fused ANE prefill -> direct unified-memory
+    /// FP16 KV handoff into `MetalKeyValueCache` -> compiled Metal decode) or **Pure ANE** (`--ane`:
+    /// fused ANE prefill + fused `S = 1` ANE decode with 0% GPU utilization).
+    private func runFullANEStream(
+        aneEngine: ANEFullTransformer,
+        ctx: StreamRunContext,
+        cache: any KeyValueCache,
+        state: inout StreamState
+    ) throws {
+        let pureANE: Bool =
+            if case .ane = acceleratorMode { true } else { false }
+        let lastHidden = try aneEngine.prefillNormalisedLastState(
+            tokens: ctx.prompt, into: pureANE ? nil : cache)
+        var logits = try aneEngine.projectLogits(normalisedState: lastHidden, dispatcher: dispatcher)
+        var generator = SeededGenerator(seed: ctx.options.seed)
+        var position = ctx.prompt.count
+
+        while state.emittedTokens.count < ctx.options.maximumTokens {
+            if Task.isCancelled { break }
+            let next: Int =
+                switch ctx.options.policy {
+                    case .greedy: SamplingPolicy.argmax(logits)
+                    default:
+                        SamplingPolicy.draw(
+                            from: ctx.options.policy.distribution(from: logits), using: &generator)
+                }
+            let keepGoing = Self.consumeToken(
+                next, tokenizer: tokenizer, ctx: ctx, cachedCount: 0, state: &state)
+            if !keepGoing || ctx.options.stopTokens.contains(next)
+                || state.emittedTokens.count >= ctx.options.maximumTokens
+            {
+                break
+            }
+            if pureANE {
+                let h = try aneEngine.decodeNormalisedState(token: next, position: position)
+                logits = try aneEngine.projectLogits(normalisedState: h, dispatcher: dispatcher)
+            } else {
+                // Compiled Metal Decode takes over directly over the ANE-populated `MetalKeyValueCache`!
+                logits = try model.logitsOfLastPosition(
+                    tokens: [next], positions: [position], cache: cache)
+            }
+            position += 1
+        }
+        state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
+        if !pureANE {
+            recordResidentSequence(
+                slotIndex: ctx.slotIndex, prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
+        }
     }
 
     private func runMultimodalStream(

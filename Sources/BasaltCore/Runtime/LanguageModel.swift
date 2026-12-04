@@ -24,7 +24,7 @@ public struct LanguageModel: Sendable {
     public internal(set) var compiledPrefills: [Int: CompiledPrefill] = [:]
 
     /// Optional heterogeneous prefill offload (e.g., `ANEMultiLayerPrefillOffload` using `ANESharedEventPair`
-    /// zero-copy hardware events or `MultiplexedComputeBackend`), keyed by chunk token count.
+    /// zero-copy hardware events or `ChannelSplitANEFFN`), keyed by chunk token count.
     public var prefillOffloads: [Int: any PrefillFeedForwardOffload] = [:]
 
     /// Whether the head and embedding are the same tensor — halves the memory budget for the output projection when true, and is what a "missing" `output.weight` actually means.

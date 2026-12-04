@@ -113,7 +113,7 @@ struct BasaltRun {
         if !candidates.contains(where: { $0 == ReferenceBackend.self }) {
             candidates.append(ReferenceBackend.self)
         }
-        let (baseDispatcher, rejected) = BackendDispatcher.discovering(candidates)
+        let (dispatcher, rejected) = BackendDispatcher.discovering(candidates)
         let probedANE: ANEGraphBackend? =
             if case .available(let b) = ANEGraphBackend.probe(calibration: .appleM1),
                 let g = b as? ANEGraphBackend
@@ -122,24 +122,6 @@ struct BasaltRun {
             } else {
                 nil
             }
-        let dispatcher: BackendDispatcher
-        if arguments.multiplex {
-            var liveBackends = baseDispatcher.backends
-            var lanes: [MultiplexedComputeBackend.Lane] = []
-            if let probedANE {
-                lanes.append(.init(backend: ANEMatrixLane(ane: probedANE), weightShare: 0.60, columnAlignment: 64))
-            }
-            if let m = liveBackends.lazy.compactMap({ $0 as? MetalBackend }).first {
-                lanes.append(.init(backend: m, weightShare: 0.40, columnAlignment: 64))
-            }
-            if lanes.count >= 2 {
-                let mux = try MultiplexedComputeBackend(lanes: lanes, minimumWorkThreshold: 8 * 512 * 512)
-                liveBackends.append(mux)
-            }
-            dispatcher = BackendDispatcher(backends: liveBackends)
-        } else {
-            dispatcher = baseDispatcher
-        }
 
         // MARK: Model and tokenizer
 
@@ -218,8 +200,17 @@ struct BasaltRun {
             FileHandle.standardError.write(
                 Data("compiled decode declined: \(declinedReason)\n".utf8))
         }
+        let fullANE: ANEFullTransformer?
         let prefillDeclines: [String]
-        if arguments.anePrefill || arguments.aneSplitShare != nil {
+        if arguments.aneHybrid || arguments.anePure {
+            let chunkW = arguments.aneChunkWidth
+            let cap = max(promptTokens.count + arguments.tokens + 16, chunkW)
+            fullANE = try await ANEFullTransformer.compile(
+                weights: weights, prefillChunkWidth: chunkW, pastCapacity: cap,
+                compileDecode: arguments.anePure)
+            prefillDeclines = []
+        } else if arguments.anePrefill || arguments.aneSplitShare != nil {
+            fullANE = nil
             guard let probedANE, let dev = MTLCreateSystemDefaultDevice() else {
                 throw Failure("ANE requested (--ane-prefill / --ane-split) but ANEGraphBackend is unavailable")
             }
@@ -235,7 +226,6 @@ struct BasaltRun {
                     weights: weights, layerRange: 0 ..< prepared.layerCount, tokens: width,
                     ane: probedANE, device: dev)
             }
-            // Also prepare compiled Metal prefill for any remainder tail < width!
             let remainder = promptTokens.count % width
             if remainder > 1 {
                 (prepared, prefillDeclines) = await prepared.preparingPrefill(
@@ -243,11 +233,8 @@ struct BasaltRun {
             } else {
                 prefillDeclines = []
             }
-        } else if arguments.multiplex {
-            // Keep prefill on the eager MultiplexedComputeBackend (ANE + Metal + AMX) path so
-            // `--multiplex` measures real multi-accelerator GEMM execution instead of single-GPU compiled region.
-            prefillDeclines = []
         } else {
+            fullANE = nil
             (prepared, prefillDeclines) = await prepared.preparingPrefill(
                 widths: chunkWidths(of: promptTokens.count), over: cache)
         }
@@ -269,12 +256,25 @@ struct BasaltRun {
         // answered by `time_to_first_token_seconds` on the cold repetition.
         do {
             let warmCache = try makeCache()
-            let width = min(prefillChunk, promptTokens.count)
-            _ = try? prepared.logitsOfLastPosition(
-                tokens: Array(promptTokens[0 ..< width]),
-                positions: Array(0 ..< width), cache: warmCache)
-            _ = try? prepared.logitsOfLastPosition(
-                tokens: [promptTokens[0]], positions: [width], cache: warmCache)
+            if let fullANE {
+                let h = try fullANE.prefillNormalisedLastState(
+                    tokens: Array(promptTokens.prefix(min(16, promptTokens.count))),
+                    into: arguments.anePure ? nil : warmCache)
+                _ = try fullANE.projectLogits(normalisedState: h, dispatcher: dispatcher)
+                if arguments.anePure {
+                    _ = try fullANE.decodeNormalisedState(token: promptTokens[0], position: min(16, promptTokens.count))
+                } else {
+                    _ = try? prepared.logitsOfLastPosition(
+                        tokens: [promptTokens[0]], positions: [min(16, promptTokens.count)], cache: warmCache)
+                }
+            } else {
+                let width = min(prefillChunk, promptTokens.count)
+                _ = try? prepared.logitsOfLastPosition(
+                    tokens: Array(promptTokens[0 ..< width]),
+                    positions: Array(0 ..< width), cache: warmCache)
+                _ = try? prepared.logitsOfLastPosition(
+                    tokens: [promptTokens[0]], positions: [width], cache: warmCache)
+            }
         }
 
         // MARK: Isolated prefill
@@ -289,37 +289,43 @@ struct BasaltRun {
         if arguments.measurePrefill {
             let scratchCache = try makeCache()
             let start = ContinuousClock.now
-            var covered = 0
-            // The last chunk's split, separately: the matrix showed the wall
-            // running 15-50% past the region's device time, model-dependently,
-            // and "which half of the boundary" decides whether the next fix is
-            // in `CompiledPrefill` or in the head's dispatch.
             var statesSeconds = 0.0
             var headSeconds = 0.0
-            while covered < promptTokens.count {
-                let end = min(covered + prefillChunk, promptTokens.count)
-                let tokens = Array(promptTokens[covered ..< end])
-                let positions = Array(covered ..< end)
-                if end == promptTokens.count, tokens.count > 1,
-                    let prefill = prepared.compiledPrefills[tokens.count],
-                    prefill.accepts(scratchCache)
-                {
-                    let statesStart = ContinuousClock.now
-                    let normalised = try prefill.normalisedStates(
-                        tokens: tokens, positions: positions, cache: scratchCache)
-                    statesSeconds += seconds(ContinuousClock.now - statesStart)
-                    let headStart = ContinuousClock.now
-                    let rowCount =
-                        normalised.shape.dimensions.count >= 2 ? normalised.shape.dimensions[1] : 1
-                    let last = try normalised.view(named: "normalised")
-                        .rows((rowCount - 1) ..< rowCount)
-                    _ = try prepared.project(last, scratch: nil)
-                    headSeconds += seconds(ContinuousClock.now - headStart)
-                } else {
-                    _ = try prepared.logitsOfLastPosition(
-                        tokens: tokens, positions: positions, cache: scratchCache)
+            if let fullANE {
+                let statesStart = ContinuousClock.now
+                let lastHidden = try fullANE.prefillNormalisedLastState(
+                    tokens: promptTokens, into: arguments.anePure ? nil : scratchCache)
+                statesSeconds = seconds(ContinuousClock.now - statesStart)
+                let headStart = ContinuousClock.now
+                _ = try fullANE.projectLogits(normalisedState: lastHidden, dispatcher: dispatcher)
+                headSeconds = seconds(ContinuousClock.now - headStart)
+            } else {
+                var covered = 0
+                while covered < promptTokens.count {
+                    let end = min(covered + prefillChunk, promptTokens.count)
+                    let tokens = Array(promptTokens[covered ..< end])
+                    let positions = Array(covered ..< end)
+                    if end == promptTokens.count, tokens.count > 1,
+                        let prefill = prepared.compiledPrefills[tokens.count],
+                        prefill.accepts(scratchCache)
+                    {
+                        let statesStart = ContinuousClock.now
+                        let normalised = try prefill.normalisedStates(
+                            tokens: tokens, positions: positions, cache: scratchCache)
+                        statesSeconds += seconds(ContinuousClock.now - statesStart)
+                        let headStart = ContinuousClock.now
+                        let rowCount =
+                            normalised.shape.dimensions.count >= 2 ? normalised.shape.dimensions[1] : 1
+                        let last = try normalised.view(named: "normalised")
+                            .rows((rowCount - 1) ..< rowCount)
+                        _ = try prepared.project(last, scratch: nil)
+                        headSeconds += seconds(ContinuousClock.now - headStart)
+                    } else {
+                        _ = try prepared.logitsOfLastPosition(
+                            tokens: tokens, positions: positions, cache: scratchCache)
+                    }
+                    covered = end
                 }
-                covered = end
             }
             prefillSeconds = seconds(ContinuousClock.now - start)
             if statesSeconds > 0 {
@@ -349,57 +355,79 @@ struct BasaltRun {
         options.prefillChunk = prefillChunk
         options.decodeBatch = arguments.decodeBatch
 
-        let stream = try prepared.stream(
-            prompt: promptTokens, options: options, cache: cache, constraint: constraint)
-
-        // Read before the first token, so the generation's own submissions can
-        // be differenced out of counters that have been running since load.
         let costBefore = prepared.compiledDecoder.map(SubmissionCost.init(of:))
 
         let meter = basalt_meter_start()
         let generationStart = ContinuousClock.now
-        var iterator = stream.makeAsyncIterator()
         var generated: [Int] = []
         var stepSeconds: [Double] = []
         var timeToFirstToken: Double?
-        var previous = generationStart
+        let finish: String
 
-        while let token = try await iterator.next() {
-            let now = ContinuousClock.now
-            if timeToFirstToken == nil {
-                timeToFirstToken = seconds(now - generationStart)
-            } else if iterator.batchTokens > 0 {
-                // **One entry per token, at the batch's own per-token cost.** A
-                // submission that computes eight tokens is paid for by the one
-                // `next()` that made it, and the seven after it cost an array
-                // read. Timing each call and taking a median over them would
-                // report the array read — a number about nothing, and one that
-                // is not comparable to an engine decoding one at a time. So the
-                // submission's wall clock is divided by what it produced, which
-                // is what a token cost, and recorded once per token so the
-                // sample size still matches the token count.
-                let each = seconds(now - previous) / Double(iterator.batchTokens)
-                stepSeconds.append(
-                    contentsOf: repeatElement(each, count: iterator.batchTokens))
+        if let fullANE {
+            let banned = arguments.ignoreEndOfSequence ? tokenizer.specialTokens.terminators : []
+            let lastHidden = try fullANE.prefillNormalisedLastState(
+                tokens: promptTokens, into: arguments.anePure ? nil : cache)
+            var logits = try fullANE.projectLogits(normalisedState: lastHidden, dispatcher: dispatcher)
+            for b in banned where b >= 0 && b < logits.count { logits[b] = -.infinity }
+            var next = SamplingPolicy.argmax(logits)
+            var now = ContinuousClock.now
+            timeToFirstToken = seconds(now - generationStart)
+            var previous = now
+            generated.append(next)
+            var position = promptTokens.count
+            var stopReason = "budget_reached"
+
+            while generated.count < arguments.tokens {
+                if !arguments.ignoreEndOfSequence, tokenizer.specialTokens.terminators.contains(next) {
+                    stopReason = "stop_token:\(next)"
+                    break
+                }
+                if arguments.anePure {
+                    let h = try fullANE.decodeNormalisedState(token: next, position: position)
+                    logits = try fullANE.projectLogits(normalisedState: h, dispatcher: dispatcher)
+                } else {
+                    logits = try prepared.logitsOfLastPosition(
+                        tokens: [next], positions: [position], cache: cache)
+                }
+                for b in banned where b >= 0 && b < logits.count { logits[b] = -.infinity }
+                next = SamplingPolicy.argmax(logits)
+                now = ContinuousClock.now
+                stepSeconds.append(seconds(now - previous))
+                previous = now
+                generated.append(next)
+                position += 1
             }
-            previous = now
-            generated.append(token)
+            finish = stopReason
+        } else {
+            let stream = try prepared.stream(
+                prompt: promptTokens, options: options, cache: cache, constraint: constraint)
+            var iterator = stream.makeAsyncIterator()
+            var previous = generationStart
+            while let token = try await iterator.next() {
+                let now = ContinuousClock.now
+                if timeToFirstToken == nil {
+                    timeToFirstToken = seconds(now - generationStart)
+                } else if iterator.batchTokens > 0 {
+                    let each = seconds(now - previous) / Double(iterator.batchTokens)
+                    stepSeconds.append(
+                        contentsOf: repeatElement(each, count: iterator.batchTokens))
+                }
+                previous = now
+                generated.append(token)
+            }
+            switch stream.outcome.reason {
+                case .stopToken(let token): finish = "stop_token:\(token)"
+                case .stopSequence: finish = "stop_sequence"
+                case .budgetReached: finish = "budget_reached"
+                case .constraintSatisfied: finish = "constraint_satisfied"
+                case .cancelled: finish = "cancelled"
+                case nil: finish = "unterminated"
+            }
         }
 
         let generationSeconds = seconds(ContinuousClock.now - generationStart)
         let sample = meter.map { basalt_meter_stop($0) }
-
-        // The stream ends rather than throwing when it is cancelled, so a run
-        // that looks complete has to be asked whether it was.
-        let finish: String
-        switch stream.outcome.reason {
-            case .stopToken(let token): finish = "stop_token:\(token)"
-            case .stopSequence: finish = "stop_sequence"
-            case .budgetReached: finish = "budget_reached"
-            case .constraintSatisfied: finish = "constraint_satisfied"
-            case .cancelled: finish = "cancelled"
-            case nil: finish = "unterminated"
-        }
 
         // MARK: Host profile
 

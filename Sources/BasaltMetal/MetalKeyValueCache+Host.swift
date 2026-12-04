@@ -2,7 +2,7 @@ public import BasaltCore
 import Metal
 
 /// The host-side append/read methods a caller that is not a compiled region uses; neither is on the decode path, so neither is optimised.
-extension MetalKeyValueCache {
+extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
     public func append(
         keys: TensorView, values: TensorView, layer: Int, tokenCount: Int
     ) throws(EngineError) {
@@ -34,6 +34,77 @@ extension MetalKeyValueCache {
                     scatter(
                         keyValues, valueValues, as: Float.self, layer: layer,
                         tokenCount: tokenCount, startSlot: plan.slot)
+            }
+        }
+        commit(layer: layer, tokenCount: tokenCount)
+    }
+
+    /// Fast direct FP16 scatter from ANE channel-major `[kvDim, stride]` (`c * stride + t`) straight
+    /// into `MetalKeyValueCache`'s shared unified-memory `MTLBuffer` planes (`Float16` or `Float32`)
+    /// without intermediate FP32 conversion or `TensorView` materialization!
+    public func appendFromChannelMajorFP16(
+        keys: [Float16],
+        values: [Float16],
+        layer: Int,
+        tokenCount: Int,
+        channelStride: Int
+    ) throws(EngineError) {
+        try validate(layer: layer, head: 0)
+        try requireRecurrentStateIntact()
+        let heads = shape.keyValueHeadCount
+        let dim = shape.headDimension
+        let kvDim = heads * dim
+        guard tokenCount >= 0, channelStride >= tokenCount,
+            keys.count >= kvDim * channelStride, values.count >= kvDim * channelStride
+        else {
+            throw EngineError.shapeMismatch(
+                expected: [kvDim * channelStride], actual: [Swift.min(keys.count, values.count)])
+        }
+        let plan = try plan(layer: layer, tokenCount: tokenCount)
+        if let kiviOffsets {
+            var kf = [Float](repeating: 0, count: tokenCount * kvDim)
+            var vf = [Float](repeating: 0, count: tokenCount * kvDim)
+            for t in 0 ..< tokenCount {
+                let row = t * kvDim
+                for c in 0 ..< kvDim {
+                    kf[row + c] = Float(keys[c * channelStride + t])
+                    vf[row + c] = Float(values[c * channelStride + t])
+                }
+            }
+            MetalKIVILayout.scatter(
+                keys: kf, values: vf,
+                into: MetalKIVILayout.Buffers(
+                    shape: shape, offsets: kiviOffsets, keys: planes.keys, values: planes.values),
+                span: KeyValueRingSpan(layer: layer, start: plan.slot, count: tokenCount))
+        } else if elementType == .float16 {
+            unsafe withPlanes(as: Float16.self) { keyStore, valueStore in
+                for t in 0 ..< tokenCount {
+                    let slot = (plan.slot + t) % shape.capacity
+                    for h in 0 ..< heads {
+                        let base = offset(layer: layer, head: h, slot: slot)
+                        let cBase = h * dim
+                        for e in 0 ..< dim {
+                            let srcIdx = (cBase + e) * channelStride + t
+                            unsafe keyStore[base + e] = keys[srcIdx]
+                            unsafe valueStore[base + e] = values[srcIdx]
+                        }
+                    }
+                }
+            }
+        } else {
+            unsafe withPlanes(as: Float.self) { keyStore, valueStore in
+                for t in 0 ..< tokenCount {
+                    let slot = (plan.slot + t) % shape.capacity
+                    for h in 0 ..< heads {
+                        let base = offset(layer: layer, head: h, slot: slot)
+                        let cBase = h * dim
+                        for e in 0 ..< dim {
+                            let srcIdx = (cBase + e) * channelStride + t
+                            unsafe keyStore[base + e] = Float(keys[srcIdx])
+                            unsafe valueStore[base + e] = Float(values[srcIdx])
+                        }
+                    }
+                }
             }
         }
         commit(layer: layer, tokenCount: tokenCount)

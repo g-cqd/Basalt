@@ -79,45 +79,6 @@ struct ANESharedEventAndMultiplexerTests {
         }
     }
 
-    @Test func `MultiplexedComputeBackend splits columns across ANE + CPU lanes and matches oracle`()
-        throws
-    {
-        guard let ane = try? NumericalGate.backend() else { return }
-        let aneLane = ANEMatrixLane(ane: ane)
-        let cpuLane = ReferenceBackend()
-        let mux = try MultiplexedComputeBackend(
-            lanes: [
-                .init(backend: aneLane, weightShare: 0.7, columnAlignment: 64),
-                .init(backend: cpuLane, weightShare: 0.3, columnAlignment: 16)
-            ],
-            minimumWorkThreshold: 1)
-
-        let rows = 32
-        let inner = 64
-        let cols = 192
-        var x = MutableTensor(dataType: .float16, shape: try TensorShape([inner, rows]))
-        var w = MutableTensor(dataType: .float16, shape: try TensorShape([inner, cols]))
-        x.withMutableSpan(of: Float16.self) { dst in
-            for i in 0 ..< dst.count { dst[i] = Float16(Float((i * 13) % 19 - 9) * 0.05) }
-        }
-        w.withMutableSpan(of: Float16.self) { dst in
-            for i in 0 ..< dst.count { dst[i] = Float16(Float((i * 7) % 17 - 8) * 0.05) }
-        }
-
-        let req = try MatrixMultiplyRequest(
-            input: try x.view(named: "x"), weights: try w.view(named: "w"))
-        var muxOut = MutableTensor(dataType: .float32, shape: req.outputShape)
-        var refOut = MutableTensor(dataType: .float32, shape: req.outputShape)
-        try mux.matrixMultiply(req, into: &muxOut)
-        try cpuLane.matrixMultiply(req, into: &refOut)
-
-        let m = try muxOut.toFloat32Array()
-        let r = try refOut.toFloat32Array()
-        var maxErr: Float = 0
-        for i in 0 ..< m.count { maxErr = Swift.max(maxErr, abs(m[i] - r[i])) }
-        #expect(maxErr < 0.02, "Multiplexed ANE+CPU output diverged from oracle: maxErr=\(maxErr)")
-    }
-
     @Test
     func
         `Live multi-layer heterogeneous prefill (ANE FFN + ANESharedEventPair + Reference/GPU attention) matches oracle on SmolLM2`()
@@ -173,55 +134,6 @@ struct ANESharedEventAndMultiplexerTests {
         #expect(
             maxDiff < 0.25,
             "Heterogeneous 4-layer ANE-FFN + SharedEvent prefill diverged from FP32 oracle: maxDiff=\(maxDiff)")
-    }
-
-    @Test func `Live multi-layer MultiplexedComputeBackend (ANE + CPU) prefill matches oracle on SmolLM2`()
-        throws
-    {
-        let path = "/tmp/basalt-models/SmolLM2-135M-Instruct-f16.gguf"
-        guard FileManager.default.fileExists(atPath: path),
-            let ane = try? NumericalGate.backend()
-        else { return }
-
-        let weights = try GGUFFormat.load(at: URL(fileURLWithPath: path))
-        let ref = ReferenceBackend()
-        let aneLane = ANEMatrixLane(ane: ane)
-        let mux = try MultiplexedComputeBackend(
-            lanes: [
-                .init(backend: aneLane, weightShare: 0.7, columnAlignment: 64),
-                .init(backend: ref, weightShare: 0.3, columnAlignment: 16)
-            ],
-            minimumWorkThreshold: 8 * 576 * 576)
-
-        let depth = 2
-        let promptTokens = [1, 9690, 198, 2683, 359, 253, 5356, 17]
-        let positions = Array(0 ..< promptTokens.count)
-        let cacheShape = try KeyValueCacheShape(
-            layerCount: depth,
-            keyValueHeadCount: weights.architecture.keyValueHeadCount,
-            headDimension: weights.architecture.headDimension,
-            capacity: 64,
-            budgetBytes: 64 << 20)
-
-        let oracleModel = try LanguageModel(
-            weights: weights, dispatcher: BackendDispatcher(backends: [ref]), layerCount: depth)
-        let oracleLogits = try oracleModel.logitsOfLastPosition(
-            tokens: promptTokens, positions: positions,
-            cache: try InMemoryKeyValueCache(shape: cacheShape))
-
-        let muxModel = try LanguageModel(
-            weights: weights, dispatcher: BackendDispatcher(backends: [mux, ref]),
-            layerCount: depth)
-        let muxLogits = try muxModel.logitsOfLastPosition(
-            tokens: promptTokens, positions: positions,
-            cache: try InMemoryKeyValueCache(shape: cacheShape))
-
-        #expect(Self.argmax(muxLogits) == Self.argmax(oracleLogits))
-        var maxDiff: Float = 0
-        for i in 0 ..< oracleLogits.count {
-            maxDiff = Swift.max(maxDiff, abs(oracleLogits[i] - muxLogits[i]))
-        }
-        #expect(maxDiff < 0.25, "Multiplexed ANE+CPU prefill diverged from oracle: maxDiff=\(maxDiff)")
     }
 
     private static func argmax(_ values: [Float]) -> Int {

@@ -35,7 +35,7 @@ struct BasaltServerAcceleratorTests {
 
     @Test
     func
-        `BasaltEngineSession accelerator modes (ANE prefill auto-chunk, channel-split, multiplexed) produce identical greedy tokens`()
+        `BasaltEngineSession accelerator modes (ANE Killer Combo, Pure ANE, and channel-split) produce identical greedy tokens`()
         async throws
     {
         let f16Path = "/tmp/basalt-models/SmolLM2-135M-Instruct-f16.gguf"
@@ -51,20 +51,35 @@ struct BasaltServerAcceleratorTests {
         let baseOut = try await base.generate(req)
         #expect(!baseOut.text.isEmpty)
 
-        // Multiplexed (ANE + Metal) session
-        let mux = try await BasaltEngineSession(
-            modelPath: f16Path, modelName: "smol-mux", contextCapacity: 256,
-            acceleratorMode: .multiplexed)
-        #expect(mux.backendSummary.contains("multiplexed"))
-        let muxOut = try await mux.generate(req)
-        #expect(muxOut.text == baseOut.text)
+        // Killer Combo (`--ane-hybrid`: full fused ANE prefill -> Compiled Metal Decode).
+        // Scoped explicitly so ANE programs unload before compiling the next mode in the same test.
+        do {
+            let hybrid = try await BasaltEngineSession(
+                modelPath: f16Path, modelName: "smol-ane-hybrid", contextCapacity: 256,
+                acceleratorMode: .aneHybrid(chunkWidth: 32))
+            #expect(hybrid.backendSummary.contains("ane-hybrid"))
+            let hybridOut = try await hybrid.generate(req)
+            #expect(hybridOut.text == baseOut.text)
+        }
+
+        // Pure ANE (`--ane`: 100% ANE prefill + S=1 ANE decode, 0% GPU)
+        do {
+            let pureANE = try await BasaltEngineSession(
+                modelPath: f16Path, modelName: "smol-ane-pure", contextCapacity: 256,
+                acceleratorMode: .ane(chunkWidth: 32))
+            #expect(pureANE.backendSummary.contains("ane-full"))
+            let pureOut = try await pureANE.generate(req)
+            #expect(pureOut.text == baseOut.text)
+        }
 
         // Auto-chunked ANE channel-split session (chunk=8 over a >8 token prompt)
-        let split = try await BasaltEngineSession(
-            modelPath: f16Path, modelName: "smol-split", contextCapacity: 256,
-            acceleratorMode: .aneChannelSplit(aneShare: 0.625, chunkWidth: 8))
-        #expect(split.backendSummary.contains("ane-split"))
-        let splitOut = try await split.generate(req)
-        #expect(splitOut.text == baseOut.text)
+        do {
+            let split = try await BasaltEngineSession(
+                modelPath: f16Path, modelName: "smol-split", contextCapacity: 256,
+                acceleratorMode: .aneChannelSplit(aneShare: 0.625, chunkWidth: 8))
+            #expect(split.backendSummary.contains("ane-split"))
+            let splitOut = try await split.generate(req)
+            #expect(splitOut.text == baseOut.text)
+        }
     }
 }
