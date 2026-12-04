@@ -87,8 +87,13 @@ public struct MultiplexedComputeBackend: ComputeBackend, Sendable {
         guard operation.kind == .gemm || operation.kind == .gemv else {
             return lanes[0].backend.estimatedCost(of: operation)
         }
+        // Only claim GEMMs large enough for column-split multiplexing to pay off, and only when
+        // every lane accepts the exact `(activationType, weightQuantisation)` operand pair!
+        guard operation.rows > 1,
+            operation.rows * operation.columns * operation.inner >= minimumWorkThreshold
+        else { return nil }
         let estimates = lanes.compactMap { $0.backend.estimatedCost(of: operation) }
-        guard estimates.count == lanes.count else { return lanes[0].backend.estimatedCost(of: operation) }
+        guard estimates.count == lanes.count else { return nil }
         // Parallel execution time ≈ 1 / sum(1 / t_i).
         let combinedRate = estimates.reduce(0.0) { total, est in
             est.estimatedSeconds.isFinite && est.estimatedSeconds > 0
@@ -163,10 +168,24 @@ public struct MultiplexedComputeBackend: ComputeBackend, Sendable {
         }
 
         // Gather each lane's contiguous column slice `[sliceCols, rows]` into `[columns, rows]`.
+        // If a secondary lane fails transiently (e.g. ANE daemon resource exhaustion `0x5`), fail
+        // open cleanly by recomputing only that slice on the fallback lane rather than failing!
         var completed: [(range: Range<Int>, tensor: MutableTensor)] = []
         completed.reserveCapacity(count)
+        let fallbackLane = lanes.last?.backend
         for idx in 0 ..< count {
-            let tensor = try results.load(at: idx).get()
+            let tensor: MutableTensor
+            switch results.load(at: idx) {
+                case .success(let produced):
+                    tensor = produced
+                case .failure(let err):
+                    guard let fallback = fallbackLane,
+                        fallback.identifier != laneJobs[idx].lane.backend.identifier
+                    else { throw err }
+                    var retryOut = laneJobs[idx].out
+                    try fallback.matrixMultiply(laneJobs[idx].req, into: &retryOut)
+                    tensor = retryOut
+            }
             completed.append((laneJobs[idx].range, tensor))
         }
         try Self.gatherColumns(completed, totalColumns: columns, rows: rows, into: &output)
@@ -198,12 +217,14 @@ public struct MultiplexedComputeBackend: ComputeBackend, Sendable {
     private static func mergedCapabilities(of lanes: [Lane]) -> BackendCapabilities {
         let primary = lanes[0].backend.capabilities
         var quants = primary.supportedQuantisations
+        var actTypes = primary.supportedActivationTypes
         for lane in lanes.dropFirst() {
             quants.formIntersection(lane.backend.capabilities.supportedQuantisations)
+            actTypes.formIntersection(lane.backend.capabilities.supportedActivationTypes)
         }
         return BackendCapabilities(
-            supportedKinds: primary.supportedKinds,
-            supportedActivationTypes: primary.supportedActivationTypes,
+            supportedKinds: [.gemm],
+            supportedActivationTypes: actTypes.isEmpty ? primary.supportedActivationTypes : actTypes,
             supportedQuantisations: quants.isEmpty ? primary.supportedQuantisations : quants,
             maxWorkingSetBytes: lanes.map(\.backend.capabilities.maxWorkingSetBytes).min()
                 ?? primary.maxWorkingSetBytes,

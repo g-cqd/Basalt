@@ -108,7 +108,7 @@ struct ANEChannelSplitAndWatchdogTests {
         let refModel = try LanguageModel(weights: weights, dispatcher: dispatcher)
 
         let shape = try KeyValueCacheShape(
-            architecture: weights.architecture, capacity: 64, storage: .none(.float32),
+            architecture: weights.architecture, capacity: 128, storage: .none(.float32),
             eviction: .refuse, budgetBytes: 64 << 20)
         let cHetero = try InMemoryKeyValueCache(shape: shape)
         let cRef = try InMemoryKeyValueCache(shape: shape)
@@ -119,5 +119,18 @@ struct ANEChannelSplitAndWatchdogTests {
         let refLogits = try refModel.logitsOfLastPosition(
             tokens: prompt, positions: positions, cache: cRef)
         #expect(SamplingPolicy.argmax(heteroLogits) == SamplingPolicy.argmax(refLogits))
+
+        // 4. Auto-chunking: arbitrary prompt length (2*tokens + 3 = 19) decomposes cleanly across
+        //    the installed 8-token offload (8 + 8) + 3-token tail without recompiling ANE!
+        cHetero.reset()
+        cRef.reset()
+        let longPrompt = Array(1 ... (2 * tokens + 3))
+        let longPositions = Array(0 ..< longPrompt.count)
+        let chunkedLogits = try heteroModel.logitsOfLastPosition(
+            tokens: longPrompt, positions: longPositions, cache: cHetero)
+        let refLongLogits = try refModel.logitsOfLastPosition(
+            tokens: longPrompt, positions: longPositions, cache: cRef)
+        #expect(cHetero.length(ofLayer: 0) == longPrompt.count)
+        #expect(SamplingPolicy.argmax(chunkedLogits) == SamplingPolicy.argmax(refLongLogits))
     }
 }

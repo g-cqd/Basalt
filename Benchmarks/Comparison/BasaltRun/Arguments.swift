@@ -19,6 +19,10 @@ struct Arguments {
     var profileHost = 0
     var decodeBatch = 8
     var backends = "metal,reference"
+    var anePrefill = false
+    var aneSplitShare: Double?
+    var aneChunkWidth = 64
+    var multiplex = false
     var cacheBudgetBytes = 1 << 31
     var label = ""
 
@@ -48,6 +52,10 @@ struct Arguments {
                 case "--decode-batch":
                     arguments.decodeBatch = Int(try value("--decode-batch")) ?? 8
                 case "--backends": arguments.backends = try value("--backends")
+                case "--ane-prefill": arguments.anePrefill = true
+                case "--ane-split": arguments.aneSplitShare = Double(try value("--ane-split")) ?? 0.625
+                case "--ane-chunk": arguments.aneChunkWidth = max(8, Int(try value("--ane-chunk")) ?? 64)
+                case "--multiplex": arguments.multiplex = true
                 case "--cache-budget": arguments.cacheBudgetBytes = Int(try value("--cache-budget")) ?? (1 << 31)
                 case "--label": arguments.label = try value("--label")
                 case "--help", "-h": throw Failure(usage)
@@ -76,7 +84,11 @@ struct Arguments {
                                 one-at-a-time path, unchanged)
               --bos/--no-bos    override the checkpoint's own BOS preference
               --ignore-eos      keep generating past a terminator, so the token count is fixed
-              --backends LIST   comma-separated from metal,reference,sme,bnns (default metal,reference)
+              --backends LIST   comma-separated from metal,reference,sme,bnns,amx (default metal,reference)
+              --ane-prefill     offload FFN prefill to Apple Neural Engine (auto-chunked at --ane-chunk)
+              --ane-split F     Splash-style channel-split GPU+ANE FFN prefill (ane share 0.1..0.9)
+              --ane-chunk N     fixed ANE prefill chunk width for auto-chunking (default 64)
+              --multiplex       enable ANE + Metal + AMX MultiplexedComputeBackend for eager GEMMs
               --cache-budget N  KV cache byte ceiling (default 2 GiB)
               --json FILE       write the machine-readable record here
               --label TEXT      free-form tag copied into the record

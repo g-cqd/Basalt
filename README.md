@@ -95,6 +95,11 @@ basalt --model-dir /path/to/models --max-models 2 --kv-cache kivi4 --dflash-mode
 - **Prefix Caching & Speculation**: Multi-slot LRU GPU KV cache (`--slots N`), cold-SSD KV + RHT-INT8 hybrid
   boundary snapshots (`--ssd-cache`), zero-bandwidth `SuffixDrafter` + canonical-BPE GaaD, cross-model
   `--draft-model`, and DFlash 2 block-parallel `--dflash-model`.
+- **Heterogeneous ANE & Multiplexed Accelerators**: `--ane-prefill` (whole-FFN ANE offload over hardware
+  `ANESharedEventPair` zero-copy events), `--ane-split <0.1..0.9>` (Splash-style channel-split GPU + ANE FFN
+  with `ANEWatchdogHandoff` fail-open timer), `--ane-chunk <N>` (automatic greedy prompt chunking across fixed
+  ANE widths + compiled Metal tail), and `--multiplex` (`MultiplexedComputeBackend` with LRU-bounded
+  `ANEMatrixLane` + Metal GPU + fail-open slice recovery).
 
 ## Support Matrix
 

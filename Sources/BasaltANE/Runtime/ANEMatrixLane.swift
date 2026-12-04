@@ -11,7 +11,11 @@ public final class ANEMatrixLane: ComputeBackend, @unchecked Sendable {
     public let identifier: BackendIdentifier = ANEMatrixLane.backendIdentifier
     public let capabilities: BackendCapabilities
     private let ane: ANEGraphBackend
-    private let cache: Mutex<[CacheKey: ANECompiledGraph]>
+    /// Bounded LRU cache of compiled ANE 1×1 conv programs (ANE hardware holds a finite pool of
+    /// simultaneously resident programs; evicting LRU entries prevents `0x5 no ANE resources` on
+    /// deep 30-layer transformers with 7 projections/layer!).
+    private let maxCachedPrograms: Int
+    private let cache: Mutex<CacheState>
 
     private struct CacheKey: Hashable, Sendable {
         let base: UInt
@@ -21,8 +25,14 @@ public final class ANEMatrixLane: ComputeBackend, @unchecked Sendable {
         let inner: Int
     }
 
-    public init(ane: ANEGraphBackend) {
+    private struct CacheState: Sendable {
+        var map: [CacheKey: ANECompiledGraph] = [:]
+        var order: [CacheKey] = []
+    }
+
+    public init(ane: ANEGraphBackend, maxCachedPrograms: Int = 32) {
         self.ane = ane
+        self.maxCachedPrograms = Swift.max(4, maxCachedPrograms)
         self.capabilities = BackendCapabilities(
             supportedKinds: [.gemm, .gemv],
             supportedActivationTypes: [.float16, .float32],
@@ -37,7 +47,7 @@ public final class ANEMatrixLane: ComputeBackend, @unchecked Sendable {
                 achievedBandwidthGBs: 90.0,
                 submissionOverheadSeconds: 45e-6,
                 provenance: "M3 h15g direct eval probe (0010)"))
-        self.cache = Mutex([:])
+        self.cache = Mutex(CacheState())
     }
 
     public func estimatedCost(of operation: OperationDescriptor) -> OperationCost? {
@@ -80,7 +90,24 @@ public final class ANEMatrixLane: ComputeBackend, @unchecked Sendable {
         let addr = unsafe weights.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
         let key = CacheKey(
             base: addr, length: weights.bytes.count, rows: rows, columns: columns, inner: inner)
-        if let hit = cache.withLock({ $0[key] }) { return hit }
+        if let hit = cache.withLock({ state -> ANECompiledGraph? in
+            guard let g = state.map[key] else { return nil }
+            state.order.removeAll { $0 == key }
+            state.order.append(key)
+            return g
+        }) {
+            return hit
+        }
+
+        // Evict oldest resident ANE program BEFORE compiling a new one so `aned` never exhausts its
+        // hardware program pool (`0x5 no ANE resources`) on deep multi-layer transformers!
+        let cap = maxCachedPrograms
+        cache.withLock { state in
+            while state.order.count >= cap {
+                let oldest = state.order.removeFirst()
+                state.map.removeValue(forKey: oldest)
+            }
+        }
 
         let graph = ComputeGraph(
             name: "ane.mm.\(rows)x\(columns)x\(inner)",
@@ -101,9 +128,10 @@ public final class ANEMatrixLane: ComputeBackend, @unchecked Sendable {
                     attributes: GraphAttributes(transposeRight: true))
             ])
         let compiled = try ane.compileSync(graph)
-        return cache.withLock { store in
-            if let existing = store[key] { return existing }
-            store[key] = compiled
+        return cache.withLock { state in
+            if let existing = state.map[key] { return existing }
+            state.map[key] = compiled
+            state.order.append(key)
             return compiled
         }
     }

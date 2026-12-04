@@ -278,9 +278,9 @@ public final class ChannelSplitANEFFN: Sendable {
         let normed: TensorView
         var normBuf = MutableTensor(dataType: .float32, shape: try TensorShape([width, tokens]))
         if let gain = normGain {
-            try backend.rmsNorm(
-                NormalisationRequest(input: afterAttention, gain: gain, epsilon: normEpsilon),
-                into: &normBuf)
+            try Self.cpuRMSNorm(
+                input: afterAttention, gain: gain, epsilon: normEpsilon,
+                width: width, tokens: tokens, into: &normBuf)
             normed = try normBuf.view(named: "normed")
         } else {
             normed = afterAttention
@@ -289,15 +289,53 @@ public final class ChannelSplitANEFFN: Sendable {
         let upOut = try project(input: normed, weights: gpuUp, on: backend)
         var gated = MutableTensor(
             dataType: .float32, shape: try TensorShape([geometry.gpuChannels, tokens]))
-        try backend.activation(
-            ActivationRequest(
-                input: try upOut.view(named: "up"),
-                gate: try gateOut.view(named: "gate"),
-                kind: activation),
-            into: &gated)
+        try Self.cpuGatedActivation(
+            up: upOut, gate: gateOut, kind: activation, into: &gated)
         let downOut = try project(
             input: try gated.view(named: "gated"), weights: gpuDown, on: backend)
         return try downOut.toFloat32Array()
+    }
+
+    private static func cpuRMSNorm(
+        input: TensorView, gain: TensorView, epsilon: Float,
+        width: Int, tokens: Int, into output: inout MutableTensor
+    ) throws(EngineError) {
+        let src = try input.materialisedFloat32()
+        let g = try gain.materialisedFloat32()
+        output.withMutableSpan(of: Float.self) { dst in
+            for t in 0 ..< tokens {
+                let base = t * width
+                var sumSq: Float = 0
+                for c in 0 ..< width {
+                    let v = src[base + c]
+                    sumSq += v * v
+                }
+                let inv = 1.0 / (sumSq / Float(width) + epsilon).squareRoot()
+                for c in 0 ..< width { dst[base + c] = src[base + c] * inv * g[c] }
+            }
+        }
+    }
+
+    private static func cpuGatedActivation(
+        up: MutableTensor, gate: MutableTensor, kind: ActivationFunction,
+        into output: inout MutableTensor
+    ) throws(EngineError) {
+        let u = try up.toFloat32Array()
+        let g = try gate.toFloat32Array()
+        let sqrt2OverPi = (2.0 / Float.pi).squareRoot()
+        output.withMutableSpan(of: Float.self) { dst in
+            for i in u.indices {
+                let x = g[i]
+                let act: Float =
+                    switch kind {
+                        case .silu: x / (1.0 + Foundation.exp(-x))
+                        case .gelu: 0.5 * x * (1.0 + Foundation.erff(x * 0.70710678))
+                        case .geluTanh:
+                            0.5 * x * (1.0 + Foundation.tanhf(sqrt2OverPi * (x + 0.044715 * x * x * x)))
+                    }
+                dst[i] = act * u[i]
+            }
+        }
     }
 
     private func project(

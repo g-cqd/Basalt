@@ -83,7 +83,8 @@ struct BasaltCLI {
                 contextCapacity: opts.ctx,
                 kvCachePrecision: opts.kvCache,
                 slotCount: opts.slots,
-                ssdCacheDirectory: ssdURL)
+                ssdCacheDirectory: ssdURL,
+                acceleratorMode: opts.acceleratorMode)
         } else if let modelDirURL {
             registry = BasaltModelRegistry(
                 modelDirectory: modelDirURL,
@@ -91,7 +92,8 @@ struct BasaltCLI {
                 contextCapacity: opts.ctx,
                 kvCachePrecision: opts.kvCache,
                 slotCount: opts.slots,
-                ssdCacheDirectory: ssdURL)
+                ssdCacheDirectory: ssdURL,
+                acceleratorMode: opts.acceleratorMode)
             session = try await registry.session(for: nil).session
         } else {
             throw NSError(
@@ -131,6 +133,7 @@ struct BasaltCLI {
             let draft_model: String?
             let dflash_model: String?
             let vision_model: String?
+            let accelerator_mode: String
             let backends: String
         }
         let payload = Info(
@@ -143,6 +146,7 @@ struct BasaltCLI {
             draft_model: session.draftModelName,
             dflash_model: session.dflashModelName,
             vision_model: session.visionModelName,
+            accelerator_mode: session.acceleratorMode.description,
             backends: session.backendSummary)
         let bytes = try AemiJSON.JSONEncoder().encodeToBytes(payload)
         writeStdout(String(decoding: bytes, as: UTF8.self) + "\n")
@@ -162,6 +166,7 @@ struct BasaltCLI {
             || opts.dflashModelPath != nil
             || opts.mmprojPath != nil
             || !opts.imagePaths.isEmpty
+            || opts.acceleratorMode != .metal
             || opts.kvCache != .float16
             || opts.topP != nil
             || opts.topK != nil
@@ -229,7 +234,8 @@ struct BasaltCLI {
             contextCapacity: opts.ctx,
             kvCachePrecision: opts.kvCache,
             slotCount: opts.slots,
-            ssdCacheDirectory: opts.ssdCacheDir.map { URL(fileURLWithPath: $0, isDirectory: true) })
+            ssdCacheDirectory: opts.ssdCacheDir.map { URL(fileURLWithPath: $0, isDirectory: true) },
+            acceleratorMode: opts.acceleratorMode)
     }
 
     private static func printUsage() {
@@ -254,6 +260,10 @@ struct BasaltCLI {
                   --dflash-model <path>  Optional DFlash 2 block-parallel speculative draft model
                   --mmproj <path.gguf>   Optional CLIP/SigLIP multimodal vision projector GGUF
                   --image <path|uri>     Attach an image to --prompt (repeatable, requires --mmproj)
+                  --ane-prefill          Offload FFN prefill to Apple Neural Engine (auto-chunked)
+                  --ane-split <0.1..0.9> Splash-style channel-split GPU + ANE FFN prefill (e.g. 0.625)
+                  --ane-chunk <int>      Fixed ANE prefill chunk width for auto-chunking (default: 64)
+                  --multiplex            Enable multi-accelerator ANE + Metal + AMX GEMM multiplexer
                   --kv-cache <mode>      KV cache precision: f16 (default), f32, kivi4, kivi2
                   --ctx <int>            KV cache context capacity (default: 4096)
                   --slots <int>          LRU KV prefix-cache slot count (default: 4)

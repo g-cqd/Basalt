@@ -73,10 +73,7 @@ extension LanguageModel {
     ) throws(EngineError) -> [Float] {
         let normalised = try heterogeneousPrefillNormalisedStates(
             tokens: tokens, positions: positions, cache: cache, offload: offload, scratch: scratch)
-        let rowCount = normalised.shape.dimensions.count >= 2 ? normalised.shape.dimensions[1] : 1
-        let last = try normalised.view(named: "normalised").rows((rowCount - 1) ..< rowCount)
-        let logits = try projectAfterForward(last, cache: cache, scratch: scratch)
-        return try logits.toFloat32Array()
+        return try projectLastRowLogits(normalised, cache: cache, scratch: scratch)
     }
 }
 

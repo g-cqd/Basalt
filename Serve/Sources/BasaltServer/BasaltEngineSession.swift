@@ -36,6 +36,7 @@ public actor BasaltEngineSession {
     public nonisolated let draftModelName: String?
     public nonisolated let dflashModelName: String?
     public nonisolated let visionModelName: String?
+    public nonisolated let acceleratorMode: AcceleratorMode
     public nonisolated let slotCount: Int
 
     struct PrefixCacheSlot {
@@ -76,7 +77,8 @@ public actor BasaltEngineSession {
         cacheBudgetBytes: Int = 2 * 1024 * 1024 * 1024,
         kvCachePrecision: KVCachePrecision = .float16,
         slotCount: Int = 4,
-        ssdCacheDirectory: URL? = nil
+        ssdCacheDirectory: URL? = nil,
+        acceleratorMode: AcceleratorMode = .metal
     ) async throws {
         try await self.init(
             modelURL: URL(fileURLWithPath: modelPath),
@@ -88,7 +90,8 @@ public actor BasaltEngineSession {
             cacheBudgetBytes: cacheBudgetBytes,
             kvCachePrecision: kvCachePrecision,
             slotCount: slotCount,
-            ssdCacheDirectory: ssdCacheDirectory)
+            ssdCacheDirectory: ssdCacheDirectory,
+            acceleratorMode: acceleratorMode)
     }
 
     public init(
@@ -101,13 +104,15 @@ public actor BasaltEngineSession {
         cacheBudgetBytes: Int = 2 * 1024 * 1024 * 1024,
         kvCachePrecision: KVCachePrecision = .float16,
         slotCount: Int = 4,
-        ssdCacheDirectory: URL? = nil
+        ssdCacheDirectory: URL? = nil,
+        acceleratorMode: AcceleratorMode = .metal
     ) async throws {
         self.modelURL = modelURL
         self.modelName = modelName ?? modelURL.deletingPathExtension().lastPathComponent
         self.contextCapacity = contextCapacity
         self.cacheBudgetBytes = cacheBudgetBytes
         self.kvCachePrecision = kvCachePrecision
+        self.acceleratorMode = acceleratorMode
         self.slotCount = Swift.max(1, slotCount)
         self.ssdStore = try ssdCacheDirectory.map { try SSDPrefixCacheStore(directory: $0) }
 
@@ -116,23 +121,18 @@ public actor BasaltEngineSession {
         self.architecture = weights.architecture
         self.tokenizer = try GGUFTokenizer(metadata: weights.metadata)
 
-        var backends: [any ComputeBackend] = [ReferenceBackend()]
-        var backendNames = ["reference"]
-        var detectedMetal: MetalBackend?
-        if let m = MetalBackend.probe(calibration: .appleM1).backend as? MetalBackend {
-            backends.append(m)
-            backendNames.append("metal(\(m.identifier.rawValue))")
-            detectedMetal = m
-        }
-        if let acc = AccelerateBackend.probe(calibration: .appleM1).backend {
-            backends.append(acc)
-            backendNames.append("accelerate")
-        }
+        let discovered = try Self.discoverBackends(mode: acceleratorMode)
+        let detectedMetal = discovered.metal
         self.metal = detectedMetal
-        self.backendSummary = backendNames.joined(separator: ", ")
 
-        let dispatcher = BackendDispatcher(backends: backends)
-        var lm = try LanguageModel(weights: weights, dispatcher: dispatcher)
+        let dispatcher = BackendDispatcher(backends: discovered.backends)
+        var lm = try LanguageModel(
+            weights: weights, dispatcher: dispatcher, allowLayerVariation: true)
+        let offloadNote = await Self.installPrefillOffloadsIfNeeded(
+            on: &lm, weights: weights, mode: acceleratorMode, ane: discovered.ane,
+            metal: detectedMetal)
+        self.backendSummary =
+            offloadNote.map { "\(discovered.summary) [\($0)]" } ?? discovered.summary
         self.embeddingModel = try EmbeddingModel(
             weights: weights, dispatcher: dispatcher,
             configuration: EmbeddingConfiguration(

@@ -48,6 +48,8 @@ let package = Package(
                 .product(name: "BasaltFormats", package: "Basalt"),
                 .product(name: "BasaltBackends", package: "Basalt"),
                 .product(name: "BasaltMetal", package: "Basalt"),
+                .product(name: "BasaltANE", package: "Basalt"),
+                .product(name: "BasaltAMX", package: "Basalt"),
                 .product(name: "BasaltAccelerate", package: "Basalt"),
                 .product(name: "BasaltStructured", package: "Basalt"),
                 .product(name: "AemiJSON", package: "AemiJSON"),

@@ -18,6 +18,15 @@ extension LanguageModel {
         if let offload = prefillOffloads[tokens.count] {
             normalised = try heterogeneousPrefillNormalisedStates(
                 tokens: tokens, positions: positions, cache: cache, offload: offload, scratch: scratch)
+        } else if tokens.count > 1, !prefillOffloads.isEmpty,
+            let maxOffloadWidth = prefillOffloads.keys.filter({ $0 <= tokens.count && $0 > 1 }).max()
+        {
+            // Auto-chunk arbitrary prompt lengths across installed fixed-width ANE/heterogeneous
+            // offloads (e.g. 256+256+256 ANE chunks + remaining tail on compiled Metal/eager path)
+            // so ANE never has to recompile per prompt length.
+            return try autoChunkedOffloadLogitsOfLastPosition(
+                tokens: tokens, positions: positions, cache: cache,
+                maxWidth: maxOffloadWidth, scratch: scratch)
         } else if let uniform, let prefill = compiledPrefills[tokens.count], prefill.accepts(uniform) {
             try cacheRequirements.validate(cache, tokenCount: tokens.count)
             normalised = try prefill.normalisedStates(tokens: tokens, positions: positions, cache: uniform)
@@ -25,11 +34,53 @@ extension LanguageModel {
             normalised = try normalisedStates(
                 tokens: tokens, positions: positions, cache: cache, scratch: scratch)
         }
+        return try projectLastRowLogits(normalised, cache: cache, scratch: scratch)
+    }
+
+    func projectLastRowLogits(
+        _ normalised: MutableTensor, cache: any DecoderCache, scratch: ScratchArena?
+    ) throws(EngineError) -> [Float] {
         let rowCount = normalised.shape.dimensions.count >= 2 ? normalised.shape.dimensions[1] : 1
-        let last = try normalised.view(named: "normalised")
-            .rows((rowCount - 1) ..< rowCount)
+        let last = try normalised.view(named: "normalised").rows((rowCount - 1) ..< rowCount)
         let logits = try projectAfterForward(last, cache: cache, scratch: scratch)
         return try logits.toFloat32Array()
+    }
+
+    /// Greedily decomposes a prompt `[tokens]` across installed `prefillOffloads` (picking the largest
+    /// installed chunk width `<= remaining` at each step) and dispatches any remaining tail `< minWidth`
+    /// through the compiled Metal prefill / decode / eager path, returning only the final token's logits.
+    private func autoChunkedOffloadLogitsOfLastPosition(
+        tokens: [Int], positions: [Int], cache: any DecoderCache,
+        maxWidth: Int, scratch: ScratchArena?
+    ) throws(EngineError) -> [Float] {
+        let sortedWidths = prefillOffloads.keys.filter { $0 > 1 && $0 <= maxWidth }.sorted(by: >)
+        var offset = 0
+        var lastNormalised: MutableTensor?
+        while offset < tokens.count {
+            let remaining = tokens.count - offset
+            guard let chunkWidth = sortedWidths.first(where: { $0 <= remaining }),
+                let offload = prefillOffloads[chunkWidth]
+            else {
+                return try logitsOfLastPosition(
+                    tokens: Array(tokens[offset...]), positions: Array(positions[offset...]),
+                    cache: cache, scratch: scratch)
+            }
+            let end = offset + chunkWidth
+            let states = try heterogeneousPrefillNormalisedStates(
+                tokens: Array(tokens[offset ..< end]),
+                positions: Array(positions[offset ..< end]),
+                cache: cache, offload: offload, scratch: scratch)
+            if end == tokens.count {
+                lastNormalised = states
+            } else {
+                scratch?.give(states)
+            }
+            offset = end
+        }
+        guard let normalised = lastNormalised else {
+            throw EngineError.shapeMismatch(expected: [1], actual: [0])
+        }
+        return try projectLastRowLogits(normalised, cache: cache, scratch: scratch)
     }
 }
 

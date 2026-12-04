@@ -53,6 +53,8 @@ let package = Package(
             name: "BasaltRun",
             dependencies: [
                 .product(name: "BasaltAccelerate", package: "Basalt"),
+                .product(name: "BasaltAMX", package: "Basalt"),
+                .product(name: "BasaltANE", package: "Basalt"),
                 .product(name: "BasaltBackends", package: "Basalt"),
                 .product(name: "BasaltCore", package: "Basalt"),
                 .product(name: "BasaltFormats", package: "Basalt"),

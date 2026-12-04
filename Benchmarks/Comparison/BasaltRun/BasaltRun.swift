@@ -36,6 +36,8 @@
 // baseline, and only comparable to a competitor if the competitor is metered
 // the same way -- which is what `socwatt` is for.
 
+import BasaltAMX
+import BasaltANE
 import BasaltAccelerate
 import BasaltBackends
 import BasaltCore
@@ -44,6 +46,7 @@ import BasaltMetal
 import BasaltText
 import CBasaltMeter
 import Foundation
+import Metal
 
 // MARK: - Main
 
@@ -100,6 +103,7 @@ struct BasaltRun {
                 case "reference", "cpu": candidates.append(ReferenceBackend.self)
                 case "sme": candidates.append(SMEBackend.self)
                 case "bnns": candidates.append(AccelerateBackend.self)
+                case "amx": candidates.append(AMXBackend.self)
                 default: throw Failure("unknown backend \(name)")
             }
         }
@@ -109,7 +113,33 @@ struct BasaltRun {
         if !candidates.contains(where: { $0 == ReferenceBackend.self }) {
             candidates.append(ReferenceBackend.self)
         }
-        let (dispatcher, rejected) = BackendDispatcher.discovering(candidates)
+        let (baseDispatcher, rejected) = BackendDispatcher.discovering(candidates)
+        let probedANE: ANEGraphBackend? =
+            if case .available(let b) = ANEGraphBackend.probe(calibration: .appleM1),
+                let g = b as? ANEGraphBackend
+            {
+                g
+            } else {
+                nil
+            }
+        let dispatcher: BackendDispatcher
+        if arguments.multiplex {
+            var liveBackends = baseDispatcher.backends
+            var lanes: [MultiplexedComputeBackend.Lane] = []
+            if let probedANE {
+                lanes.append(.init(backend: ANEMatrixLane(ane: probedANE), weightShare: 0.60, columnAlignment: 64))
+            }
+            if let m = liveBackends.lazy.compactMap({ $0 as? MetalBackend }).first {
+                lanes.append(.init(backend: m, weightShare: 0.40, columnAlignment: 64))
+            }
+            if lanes.count >= 2 {
+                let mux = try MultiplexedComputeBackend(lanes: lanes, minimumWorkThreshold: 8 * 512 * 512)
+                liveBackends.append(mux)
+            }
+            dispatcher = BackendDispatcher(backends: liveBackends)
+        } else {
+            dispatcher = baseDispatcher
+        }
 
         // MARK: Model and tokenizer
 
@@ -189,8 +219,38 @@ struct BasaltRun {
                 Data("compiled decode declined: \(declinedReason)\n".utf8))
         }
         let prefillDeclines: [String]
-        (prepared, prefillDeclines) = await prepared.preparingPrefill(
-            widths: chunkWidths(of: promptTokens.count), over: cache)
+        if arguments.anePrefill || arguments.aneSplitShare != nil {
+            guard let probedANE, let dev = MTLCreateSystemDefaultDevice() else {
+                throw Failure("ANE requested (--ane-prefill / --ane-split) but ANEGraphBackend is unavailable")
+            }
+            let width = arguments.aneChunkWidth
+            if let share = arguments.aneSplitShare {
+                let peer: any ComputeBackend =
+                    dispatcher.backends.lazy.compactMap({ $0 as? MetalBackend }).first ?? ReferenceBackend()
+                prepared.prefillOffloads[width] = try await ChannelSplitMultiLayerPrefillOffload.compile(
+                    weights: weights, layerRange: 0 ..< prepared.layerCount, tokens: width,
+                    aneShare: share, ane: probedANE, gpuBackend: peer, device: dev)
+            } else {
+                prepared.prefillOffloads[width] = try await ANEMultiLayerPrefillOffload.compile(
+                    weights: weights, layerRange: 0 ..< prepared.layerCount, tokens: width,
+                    ane: probedANE, device: dev)
+            }
+            // Also prepare compiled Metal prefill for any remainder tail < width!
+            let remainder = promptTokens.count % width
+            if remainder > 1 {
+                (prepared, prefillDeclines) = await prepared.preparingPrefill(
+                    widths: [remainder], over: cache)
+            } else {
+                prefillDeclines = []
+            }
+        } else if arguments.multiplex {
+            // Keep prefill on the eager MultiplexedComputeBackend (ANE + Metal + AMX) path so
+            // `--multiplex` measures real multi-accelerator GEMM execution instead of single-GPU compiled region.
+            prefillDeclines = []
+        } else {
+            (prepared, prefillDeclines) = await prepared.preparingPrefill(
+                widths: chunkWidths(of: promptTokens.count), over: cache)
+        }
         for reason in prefillDeclines {
             FileHandle.standardError.write(
                 Data("compiled prefill declined: \(reason)\n".utf8))

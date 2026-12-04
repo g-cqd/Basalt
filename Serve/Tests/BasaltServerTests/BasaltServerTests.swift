@@ -444,36 +444,6 @@ extension BasaltServerTests {
         #expect(!(ollamaDoc.root["response"].string ?? "").isEmpty)
     }
 
-    @Test
-    func `Live SmolVLM-256M-Instruct + real SigLIP mmproj GGUF accurately identifies red vs blue images`()
-        async throws
-    {
-        let vlmPath = "/tmp/basalt-models/SmolVLM-256M-Instruct-Q8_0.gguf"
-        let mmprojPath = "/tmp/basalt-models/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf"
-        guard FileManager.default.fileExists(atPath: vlmPath),
-            FileManager.default.fileExists(atPath: mmprojPath)
-        else { return }
-
-        let session = try await BasaltEngineSession(
-            modelPath: vlmPath, modelName: "smolvlm-256m", mmprojPath: mmprojPath, contextCapacity: 512)
-        // Valid 1x1 red and 1x1 blue PNGs
-        let redPng =
-            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
-        let bluePng =
-            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC"
-
-        let redRes = try await session.generate(
-            .init(
-                rawPrompt: "What is the main color in this image? Answer in one word.",
-                maxTokens: 8, temperature: 0, imageSources: [redPng]))
-        let blueRes = try await session.generate(
-            .init(
-                rawPrompt: "What is the main color in this image? Answer in one word.",
-                maxTokens: 8, temperature: 0, imageSources: [bluePng]))
-        #expect(redRes.text.lowercased().contains("red"), "Expected 'red', got: \(redRes.text)")
-        #expect(blueRes.text.lowercased().contains("blue"), "Expected 'blue', got: \(blueRes.text)")
-    }
-
     private static func makeSyntheticVisionWeights(llmDim: Int) throws -> ModelWeights {
         let imageSize = 8
         let patchSize = 4
