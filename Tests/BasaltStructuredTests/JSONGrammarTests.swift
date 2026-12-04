@@ -161,13 +161,19 @@ struct JSONGrammarTests {
 
     @Test func `a schema the grammar cannot honour is refused by naming what it cannot`() {
         let refused: [Refusal] = [
-            Refusal("a union of types", #"{"type":["string","null"]}"#, says: "union"),
             Refusal(
-                "an optional property",
-                #"{"type":"object","properties":{"a":{"type":"null"},"b":{"type":"null"}},"required":["a"]}"#,
+                "ambiguous union of overlapping first bytes",
+                #"{"anyOf":[{"type":"string"},{"enum":["a","b"]}]}"#, says: "ambiguous"),
+            Refusal(
+                "unknown required property",
+                #"{"type":"object","properties":{"a":{"type":"null"}},"required":["a","missing"]}"#,
                 says: "required"),
-            Refusal("a reference", ##"{"$ref":"#/$defs/x"}"##, says: "type"),
-            Refusal("anyOf", #"{"anyOf":[{"type":"null"}]}"#, says: "type"),
+            Refusal("a missing local reference", ##"{"$ref":"#/$defs/missing"}"##, says: "resolve"),
+            Refusal(
+                "a recursive reference",
+                ##"{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"]}},"$ref":"#/$defs/node"}"##,
+                says: "recursive"),
+            Refusal("empty anyOf", #"{"anyOf":[]}"#, says: "anyOf"),
             Refusal("a pattern", #"{"type":"string","pattern":"^a"}"#, says: "pattern"),
             Refusal(
                 "unique items", #"{"type":"array","items":{"type":"null"},"uniqueItems":true}"#, says: "uniqueItems"),
@@ -203,6 +209,66 @@ struct JSONGrammarTests {
                     "\(refusal.what): the refusal does not say why: \(error)")
             }
         }
+    }
+
+    @Test func `optional properties, disjoint unions, type arrays, and local $defs/$ref work cleanly`() throws {
+        // 1. Optional properties (including leading, middle, and trailing optionals + shared key prefixes!)
+        let optSchema = #"""
+            {
+              "type": "object",
+              "properties": {
+                "alpha": {"type": "integer", "minimum": 0, "maximum": 9},
+                "alt": {"type": "string"},
+                "beta": {"type": "boolean"},
+                "gamma": {"type": "null"}
+              },
+              "required": ["beta"]
+            }
+            """#
+        let optGrammar = try JSONGrammar(schema: optSchema, whitespaceRun: 1)
+        #expect(Fixtures.accepts(optGrammar, #"{"beta":true}"#))
+        #expect(Fixtures.accepts(optGrammar, #"{"alpha":3,"beta":false}"#))
+        #expect(Fixtures.accepts(optGrammar, #"{"alt":"hi","beta":true,"gamma":null}"#))
+        #expect(Fixtures.accepts(optGrammar, #"{"alpha":1,"alt":"x","beta":true,"gamma":null}"#))
+        // Missing required `beta` or out-of-order or trailing comma must be refused!
+        #expect(!Fixtures.accepts(optGrammar, #"{}"#))
+        #expect(!Fixtures.accepts(optGrammar, #"{"alpha":1}"#))
+        #expect(!Fixtures.accepts(optGrammar, #"{"alpha":1,"gamma":null}"#))
+        #expect(!Fixtures.accepts(optGrammar, #"{"beta":true,}"#))
+        #expect(!Fixtures.accepts(optGrammar, #"{"gamma":null,"beta":true}"#))
+
+        // 2. All-optional object allows `{}` as well as any ordered subset.
+        let allOpt = try JSONGrammar(
+            schema: #"{"type":"object","properties":{"a":{"type":"null"},"b":{"type":"boolean"}},"required":[]}"#,
+            whitespaceRun: 0)
+        #expect(Fixtures.accepts(allOpt, #"{}"#))
+        #expect(Fixtures.accepts(allOpt, #"{"a":null}"#))
+        #expect(Fixtures.accepts(allOpt, #"{"b":false}"#))
+        #expect(Fixtures.accepts(allOpt, #"{"a":null,"b":true}"#))
+        #expect(!Fixtures.accepts(allOpt, #"{"b":true,"a":null}"#))
+
+        // 3. Type array union `["string", "null"]` + `anyOf` + `oneOf` + `$defs`/`$ref`
+        let unionSchema = #"""
+            {
+              "$defs": {
+                "tag": {"type": "object", "properties": {"id": {"type": "integer", "minimum": 1, "maximum": 99}}, "required": ["id"]}
+              },
+              "type": "object",
+              "properties": {
+                "label": {"type": ["string", "null"], "maxLength": 8},
+                "payload": {"anyOf": [{"$ref": "#/$defs/tag"}, {"type": "array", "items": {"type": "boolean"}, "minItems": 1, "maxItems": 3}, {"type": "null"}]},
+                "flag": {"oneOf": [{"type": "boolean"}, {"type": "integer", "minimum": 0, "maximum": 1}]}
+              },
+              "required": ["label", "payload"]
+            }
+            """#
+        let unionGrammar = try JSONGrammar(schema: unionSchema, whitespaceRun: 0)
+        #expect(Fixtures.accepts(unionGrammar, #"{"label":"ok","payload":{"id":7}}"#))
+        #expect(Fixtures.accepts(unionGrammar, #"{"label":null,"payload":[true,false],"flag":1}"#))
+        #expect(Fixtures.accepts(unionGrammar, #"{"label":"abc","payload":null,"flag":false}"#))
+        #expect(!Fixtures.accepts(unionGrammar, #"{"label":123,"payload":null}"#))
+        #expect(!Fixtures.accepts(unionGrammar, #"{"label":"123456789","payload":null}"#))
+        #expect(!Fixtures.accepts(unionGrammar, #"{"label":null,"payload":{"id":0}}"#))
     }
 
     @Test func `annotations are ignored and a const is an enumeration of one`() throws {

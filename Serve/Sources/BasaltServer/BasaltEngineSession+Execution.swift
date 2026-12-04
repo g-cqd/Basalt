@@ -5,6 +5,7 @@ import Foundation
 
 extension BasaltEngineSession {
     struct StreamRunContext {
+        let slotIndex: Int
         let prompt: [Int]
         let reusedPrefix: Int
         let request: GenerationRequest
@@ -37,10 +38,11 @@ extension BasaltEngineSession {
 
         let constraint = try buildGrammarConstraint(schemaJSON: request.jsonSchema)
         let options = buildGenerationOptions(for: request)
-        let (cache, reusedPrefix) = try prepareCacheForPrefix(prompt)
+        let (slotIndex, cache, reusedPrefix) = try prepareSlotForPrefix(prompt)
         let ctx = StreamRunContext(
-            prompt: prompt, reusedPrefix: reusedPrefix, request: request, options: options,
-            constraint: constraint, hasTools: !request.tools.isEmpty, continuation: continuation)
+            slotIndex: slotIndex, prompt: prompt, reusedPrefix: reusedPrefix, request: request,
+            options: options, constraint: constraint, hasTools: !request.tools.isEmpty,
+            continuation: continuation)
         let canZeroBandwidthSpec =
             request.speculate
             && isGreedyUnmodified(options)
@@ -119,7 +121,8 @@ extension BasaltEngineSession {
         }
         state = localState
         state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
-        recordResidentSequence(prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
+        recordResidentSequence(
+            slotIndex: ctx.slotIndex, prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
     }
 
     private func runStandardStream(
@@ -140,7 +143,8 @@ extension BasaltEngineSession {
             }
         }
         state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
-        recordResidentSequence(prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
+        recordResidentSequence(
+            slotIndex: ctx.slotIndex, prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
     }
 
     private static func consumeToken(

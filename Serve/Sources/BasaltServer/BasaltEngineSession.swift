@@ -34,6 +34,13 @@ public actor BasaltEngineSession {
     public nonisolated let backendSummary: String
     public nonisolated let kvCachePrecision: KVCachePrecision
     public nonisolated let draftModelName: String?
+    public nonisolated let slotCount: Int
+
+    struct PrefixCacheSlot {
+        let cache: any KeyValueCache
+        var tokens: [Int] = []
+        var lastUsed: UInt64 = 0
+    }
 
     var model: LanguageModel
     var draftModel: LanguageModel?
@@ -44,9 +51,11 @@ public actor BasaltEngineSession {
     var preparedSpeculativeWidths = false
     var cachedAlphabet: TokenAlphabet?
 
-    /// Live reusable KV cache + resident token prefix for real zero-recompute prompt prefix reuse.
-    var reusableCache: (any KeyValueCache)?
-    var cachedTokens: [Int] = []
+    /// Multi-slot LRU GPU/host KV prefix-cache pool (`--slots N`): retains up to `slotCount`
+    /// independent warm conversations/agent prefixes simultaneously so interleaved requests
+    /// skip re-prefilling without evicting each other!
+    var slots: [PrefixCacheSlot] = []
+    var slotTick: UInt64 = 0
     var reusableDraftCache: (any KeyValueCache)?
 
     public init(
@@ -55,7 +64,8 @@ public actor BasaltEngineSession {
         draftModelPath: String? = nil,
         contextCapacity: Int = 4096,
         cacheBudgetBytes: Int = 2 * 1024 * 1024 * 1024,
-        kvCachePrecision: KVCachePrecision = .float16
+        kvCachePrecision: KVCachePrecision = .float16,
+        slotCount: Int = 4
     ) async throws {
         try await self.init(
             modelURL: URL(fileURLWithPath: modelPath),
@@ -63,7 +73,8 @@ public actor BasaltEngineSession {
             draftModelURL: draftModelPath.map { URL(fileURLWithPath: $0) },
             contextCapacity: contextCapacity,
             cacheBudgetBytes: cacheBudgetBytes,
-            kvCachePrecision: kvCachePrecision)
+            kvCachePrecision: kvCachePrecision,
+            slotCount: slotCount)
     }
 
     public init(
@@ -72,13 +83,15 @@ public actor BasaltEngineSession {
         draftModelURL: URL? = nil,
         contextCapacity: Int = 4096,
         cacheBudgetBytes: Int = 2 * 1024 * 1024 * 1024,
-        kvCachePrecision: KVCachePrecision = .float16
+        kvCachePrecision: KVCachePrecision = .float16,
+        slotCount: Int = 4
     ) async throws {
         self.modelURL = modelURL
         self.modelName = modelName ?? modelURL.deletingPathExtension().lastPathComponent
         self.contextCapacity = contextCapacity
         self.cacheBudgetBytes = cacheBudgetBytes
         self.kvCachePrecision = kvCachePrecision
+        self.slotCount = Swift.max(1, slotCount)
 
         let loader = ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
         let weights = try loader.load(at: modelURL)
@@ -115,7 +128,7 @@ public actor BasaltEngineSession {
             let probeCache = try MetalKeyValueCache(shape: probeShape, on: detectedMetal)
             let (prepared, _) = await lm.preparingDecode(over: probeCache)
             lm = prepared
-            self.reusableCache = probeCache
+            self.slots = [PrefixCacheSlot(cache: probeCache)]
         }
         self.model = lm
 
@@ -240,9 +253,14 @@ public actor BasaltEngineSession {
         tokenizer.decode(tokens, skipSpecial: false)
     }
 
-    /// Returns the currently resident KV-cache prefix length (exposed for observability and tests).
+    /// Returns the total resident tokens across all warm KV-cache prefix slots.
     public var residentPrefixLength: Int {
-        cachedTokens.count
+        slots.reduce(0) { $0 + $1.tokens.count }
+    }
+
+    /// Number of currently allocated KV-cache slots.
+    public var activeSlotCount: Int {
+        slots.count
     }
 
     /// Runs a full completion request (non-streaming), automatically using real KV-cache prefix reuse,
@@ -395,57 +413,98 @@ extension BasaltEngineSession {
         model = prepared
     }
 
-    func prepareCacheForPrefix(
+    func prepareSlotForPrefix(
         _ prompt: [Int]
-    ) throws(EngineError) -> (cache: any KeyValueCache, reusedPrefixCount: Int) {
-        let cache: any KeyValueCache
-        if let existing = reusableCache {
-            cache = existing
-        } else {
-            let created = try makeCache()
-            reusableCache = created
-            cache = created
-        }
-        guard model.architecture.hybrid == nil, !cachedTokens.isEmpty, prompt.count > 1 else {
-            cache.reset()
-            cachedTokens.removeAll(keepingCapacity: true)
-            return (cache, 0)
-        }
-        var common = 0
-        let limit = Swift.min(cachedTokens.count, prompt.count - 1)
-        while common < limit, cachedTokens[common] == prompt[common] { common += 1 }
-        guard common > 0 else {
-            cache.reset()
-            cachedTokens.removeAll(keepingCapacity: true)
-            return (cache, 0)
-        }
-        do {
-            for layer in 0 ..< model.layerCount {
-                let resident = cache.length(ofLayer: layer)
-                guard resident >= common else {
-                    cache.reset()
-                    cachedTokens.removeAll(keepingCapacity: true)
-                    return (cache, 0)
+    ) throws(EngineError) -> (slotIndex: Int, cache: any KeyValueCache, reusedPrefixCount: Int) {
+        slotTick &+= 1
+        // 1. Search warm slots for the longest shared prompt prefix (attention-only models).
+        //    When a slot only matches a trivial boilerplate prefix (< 1/3 of the slot's cached tokens and
+        //    we still have capacity to allocate a dedicated slot for this new conversation), allocate a fresh
+        //    slot instead of overwriting the existing warm conversation!
+        if model.architecture.hybrid == nil, prompt.count > 1 {
+            var bestIdx: Int?
+            var bestLen = 0
+            for idx in slots.indices {
+                let common = Self.commonPrefixLength(slots[idx].tokens, prompt)
+                if common > bestLen {
+                    bestLen = common
+                    bestIdx = idx
                 }
-                if resident > common { try cache.truncate(toLength: common, layer: layer) }
             }
-            cachedTokens = Array(cachedTokens.prefix(common))
-            return (cache, common)
-        } catch {
-            cache.reset()
-            cachedTokens.removeAll(keepingCapacity: true)
-            return (cache, 0)
+            if let idx = bestIdx, bestLen > 0 {
+                let slotTotal = Swift.max(slots[idx].tokens.count, 1)
+                let meaningfulMatch =
+                    slots.count >= slotCount || bestLen * 3 >= slotTotal || bestLen >= 16
+                if meaningfulMatch {
+                    let cache = slots[idx].cache
+                    if Self.truncateCache(cache, layerCount: model.layerCount, to: bestLen) {
+                        slots[idx].tokens = Array(slots[idx].tokens.prefix(bestLen))
+                        slots[idx].lastUsed = slotTick
+                        return (idx, cache, bestLen)
+                    }
+                    cache.reset()
+                    slots[idx].tokens.removeAll(keepingCapacity: true)
+                    slots[idx].lastUsed = slotTick
+                    return (idx, cache, 0)
+                }
+            }
         }
+
+        // 2. No warm prefix matched: prefer an empty slot, else allocate a new slot up to `slotCount`,
+        //    else evict the least-recently-used slot.
+        if let emptyIdx = slots.firstIndex(where: { $0.tokens.isEmpty }) {
+            let cache = slots[emptyIdx].cache
+            cache.reset()
+            slots[emptyIdx].lastUsed = slotTick
+            return (emptyIdx, cache, 0)
+        }
+        if slots.count < slotCount {
+            let created = try makeCache()
+            slots.append(PrefixCacheSlot(cache: created, tokens: [], lastUsed: slotTick))
+            return (slots.count - 1, created, 0)
+        }
+        let lruIdx = slots.indices.min(by: { slots[$0].lastUsed < slots[$1].lastUsed }) ?? 0
+        let cache = slots[lruIdx].cache
+        cache.reset()
+        slots[lruIdx].tokens.removeAll(keepingCapacity: true)
+        slots[lruIdx].lastUsed = slotTick
+        return (lruIdx, cache, 0)
     }
 
-    func recordResidentSequence(prompt: [Int], emitted: [Int], cache: any KeyValueCache) {
+    func recordResidentSequence(
+        slotIndex: Int, prompt: [Int], emitted: [Int], cache: any KeyValueCache
+    ) {
+        guard slotIndex < slots.count else { return }
         guard model.architecture.hybrid == nil, model.layerCount > 0 else {
-            cachedTokens.removeAll(keepingCapacity: true)
+            slots[slotIndex].tokens.removeAll(keepingCapacity: true)
             return
         }
         let resident = cache.length(ofLayer: 0)
         let full = prompt + emitted
-        cachedTokens = Array(full.prefix(Swift.min(resident, full.count)))
+        slots[slotIndex].tokens = Array(full.prefix(Swift.min(resident, full.count)))
+        slots[slotIndex].lastUsed = slotTick
+    }
+
+    private static func commonPrefixLength(_ cached: [Int], _ prompt: [Int]) -> Int {
+        let limit = Swift.min(cached.count, prompt.count - 1)
+        var common = 0
+        while common < limit, cached[common] == prompt[common] { common += 1 }
+        return common
+    }
+
+    private static func truncateCache(
+        _ cache: any KeyValueCache, layerCount: Int, to length: Int
+    ) -> Bool {
+        do {
+            for layer in 0 ..< layerCount {
+                let resident = cache.length(ofLayer: layer)
+                guard resident >= length else { return false }
+                if resident > length { try cache.truncate(toLength: length, layer: layer) }
+            }
+            return true
+        } catch {
+            return false
+        }
     }
 
     func makeCache() throws(EngineError) -> any KeyValueCache {

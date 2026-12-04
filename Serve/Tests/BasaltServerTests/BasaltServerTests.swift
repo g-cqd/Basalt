@@ -140,6 +140,31 @@ struct BasaltServerTests {
         #expect(cached > 5, "expected real KV prefix reuse across turns, got \(cached)")
         #expect(await session.residentPrefixLength > cached)
 
+        // Interleaved second conversation with a different system prompt allocates a second LRU slot
+        // WITHOUT evicting conversation 1 — returning to conversation 1 still hits its warm prefix!
+        let convB = """
+            {"model":"smollm2-135m","messages":[{"role":"system","content":"You are a Swift compiler expert."},{"role":"user","content":"Name one keyword."}],"max_tokens":6,"temperature":0}
+            """
+        let respB = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/v1/chat/completions"),
+            body: .collected(Array(convB.utf8)), context: ctx)
+        #expect(respB.head.status == .ok)
+        #expect(await session.activeSlotCount >= 2)
+
+        let body1Again = """
+            {"model":"smollm2-135m","messages":[{"role":"system","content":"You are concise."},{"role":"user","content":"Say ok."}],"max_tokens":6,"temperature":0}
+            """
+        let resp1Again = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/v1/chat/completions"),
+            body: .collected(Array(body1Again.utf8)), context: ctx)
+        #expect(resp1Again.head.status == .ok)
+        let doc1Again = try AemiJSON.parse(resp1Again.body)
+        let cachedAfterInterleave = doc1Again.root["usage"]["cached_prefix_tokens"].int ?? 0
+        #expect(
+            cachedAfterInterleave > 5,
+            "multi-slot LRU pool must keep conversation 1 warm across interleaved conversation B, got \(cachedAfterInterleave)"
+        )
+
         // response_format json_schema (GaaD + JSONGrammar)
         let schemaBody = """
             {"model":"smollm2-135m","messages":[{"role":"user","content":"Return ok true."}],"max_tokens":24,"temperature":0,"response_format":{"type":"json_schema","json_schema":{"name":"status","schema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}}}

@@ -7,6 +7,9 @@ public struct TokenAlphabet: Sendable {
     /// The same spellings as a trie, which is what a grammar walks; built once with the alphabet.
     @usableFromInline let trie: TokenTrie
 
+    /// Precomputed string-body index for sub-millisecond cold masks inside JSON strings (Roadmap 0013).
+    @usableFromInline let stringBodyIndex: StringBodyIndex
+
     public let vocabularySize: Int
 
     /// Identifiers outside `0..<vocabularySize` are refused (thrown), not silently dropped — otherwise a vocabulary/model mismatch would surface as constraints that silently over-forbid, not as an error.
@@ -27,6 +30,7 @@ public struct TokenAlphabet: Sendable {
         self.spellings = table
         self.byFirstByte = buckets
         self.trie = TokenTrie(spellings: table)
+        self.stringBodyIndex = StringBodyIndex(spellings: table)
         self.vocabularySize = vocabularySize
     }
 

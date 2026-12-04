@@ -11,9 +11,17 @@ public protocol ByteGrammar: Sendable {
     func step(_ state: State, _ byte: UInt8) -> State?
 
     func isComplete(_ state: State) -> Bool
+
+    /// If `state` is currently inside a JSON RFC 8259 string body (`.body` phase where every complete
+    /// non-control, non-`"`, non-`\` UTF-8 character is legal up to `remaining` characters, `Int.max`
+    /// when uncapped), returns that remaining character allowance so `GrammarConstraint` can compute
+    /// the cold mask via `StringBodyIndex` in <1 ms instead of walking the entire vocabulary trie.
+    func jsonStringBodyRemainingCharacters(_ state: State) -> Int?
 }
 
 extension ByteGrammar {
+    public func jsonStringBodyRemainingCharacters(_: State) -> Int? { nil }
+
     /// Runs a whole token's bytes through, all-or-nothing — per byte, not per token, because a token can straddle a grammar decision like `":` or `12,`.
     public func consume(_ state: State, _ bytes: [UInt8]) -> State? {
         guard !bytes.isEmpty else { return nil }
@@ -129,7 +137,12 @@ public struct GrammarConstraint<Grammar: ByteGrammar>: DecodingConstraint {
     func cachedMask() -> CachedTokenMask? {
         guard !grammar.isComplete(state) else { return nil }
         return cache.mask(for: state, vocabularySize: alphabet.vocabularySize) {
-            alphabet.trie.allowedTokens(from: state, under: grammar)
+            if let remaining = grammar.jsonStringBodyRemainingCharacters(state) {
+                return alphabet.stringBodyIndex.allowedTokens(
+                    from: state, remainingCharacters: remaining,
+                    under: grammar, spellings: alphabet.spellings)
+            }
+            return alphabet.trie.allowedTokens(from: state, under: grammar)
         }
     }
 

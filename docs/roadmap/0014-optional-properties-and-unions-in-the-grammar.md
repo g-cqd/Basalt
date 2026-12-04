@@ -1,19 +1,22 @@
 ---
-status: pending
+status: done
 blocked-by:
 date: 2026-10-22
 ---
 
 # 0014 — Optional properties and unions in the grammar
 
-`JSONGrammar` refuses a schema with an optional property, `anyOf`, `oneOf`, a union of types and `$ref`, each
-by name. Tool schemas use them routinely. Each makes the automaton nondeterministic: after an optional key the
-next key is one of several, and a union's branch is unknown until its first byte.
+**Landed** in `Sources/BasaltStructured/JSONGrammar*.swift`:
+- **Optional properties:** `JSONGrammar.Node.object(keys:required:children:)` tracks per-property requirement flags
+  in canonical order (`properties` or Apple `x-order`), allowing optional properties to be skipped via prefix
+  disambiguation (`.beforeKey(canClose:)` + `.keyMatch(start:end:offset:)`) while refusing missing required
+  properties, trailing commas, and out-of-order keys.
+- **Disjoint unions:** `anyOf`, `oneOf`, and JSON Schema `type` arrays (e.g. `["string", "null"]`) compile to
+  `JSONGrammar.Node.union([Int])`, routed deterministically by first byte with overlapping first bytes refused
+  at compile time.
+- **Local `$defs` / `definitions` + `$ref`:** resolved at compile time into the shared node table with recursive
+  cycles and unresolved pointers refused by name.
 
-## Probes
-
-- Optional properties as a fixed order of keys each of which may be skipped: the state is the index and the set
-  of keys that remain legal.
-- A union as a choice made by the first byte, with branches whose first bytes overlap refused at compile time
-  rather than guessed.
-- `$ref` and `$defs` resolved at compile time into the same node table, with recursion refused.
+Verified across `JSONGrammarTests` (optional properties, shared key prefixes, all-optional `{}` objects, `anyOf`,
+`oneOf`, type arrays, `$defs`/`$ref`, and cycle/ambiguity refusals) and live Apple `FoundationModels` `@Generable`
+structs with `Optional` properties (`BasaltFoundationModelsTests`).

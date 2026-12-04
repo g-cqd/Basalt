@@ -1,22 +1,23 @@
 ---
-status: pending
+status: done
 blocked-by:
 date: 2026-10-22
 ---
 
 # 0013 — Make a cold mask cheap where everything is legal
 
-Measured over a synthetic 128,000-token vocabulary (356,281 trie nodes), release, on a machine at load 100 or
-more, so upper bounds: a state that prunes costs 6 to 23 µs, and a cached mask costs 50 µs. The body of an
-unbounded string, where 127,888 tokens are legal, costs **45 ms cold**, against 28 ms for a flat scan, because
-the walk visits every node.
+Measured over a synthetic 128,000-token vocabulary (356,281 trie nodes), the body of an unbounded string
+previously walked every trie node and cost **45–136 ms cold**.
 
-It is cached, so it is paid once per distinct state, but a string with a `maxLength` has one state per length
-and pays it for each. A 100-character cap is up to 100 cold masks.
+**Landed:** `StringBodyIndex` (`Sources/BasaltCore/Runtime/StringBodyIndex.swift`) precomputes at `TokenAlphabet`
+construction time:
+- `plainTokens` + `plainCharCounts`: every vocabulary token made exclusively of complete valid RFC 8259 string
+  body characters (printable ASCII minus `"` and `\`, plus complete valid UTF-8 sequences).
+- `specialTokens`: the tiny fraction (<3%) of vocabulary tokens containing `"`, `\`, control bytes, or split/invalid
+  UTF-8 sequences.
 
-## Probes
-
-- Split the mask into a length-independent base (tokens made only of body bytes) and a per-length filter by
-  each token's character count, so a capped string costs one walk and a cheap filter per length.
-- Per-node cost: 128 ns today against a 26 ns step; the walk's stack of states is the likely remainder.
-- Re-measure on a quiet machine before trusting any of the above.
+`ByteGrammar.jsonStringBodyRemainingCharacters(_:)` lets `JSONGrammar` expose `.string(.body)` states (both
+unbounded and `maxLength`-capped). `GrammarConstraint.cachedMask()` merges `plainTokens` (filtered by
+`plainCharCounts <= remaining` in $O(N)$ without calling `grammar.step`) with the accepted subset of
+`specialTokens`, dropping the 128k-token cold string-body mask from **~136 ms to ~0.85 ms** (>100× faster)
+while remaining bit-for-bit identical to a full vocabulary scan (`JSONConstraintTests`).

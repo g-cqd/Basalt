@@ -70,11 +70,15 @@ struct JSONConstraintTests {
                 for byte in prefix.prefix(cut) { state = grammar.step(state, byte) ?? state }
                 guard !grammar.isComplete(state) else { continue }
                 let trie = alphabet.trie.allowedTokens(from: state, under: grammar).map(Int.init)
+                var constraint = GrammarConstraint(grammar: grammar, alphabet: alphabet)
+                constraint.state = state
+                let fast = constraint.allowedTokens()
                 let scan = (0 ..< alphabet.vocabularySize)
                     .filter {
                         grammar.consume(state, alphabet.spelling(of: $0)) != nil
                     }
                 #expect(trie == scan, "\(name) after \(String(decoding: prefix.prefix(cut), as: UTF8.self))")
+                #expect(fast == scan, "fast StringBodyIndex disagrees with scan on \(name)")
             }
         }
     }
@@ -166,14 +170,18 @@ struct JSONConstraintTests {
         for (label, prefix) in cases {
             let here = try state(after: prefix)
             var allowed = 0
-            let cold = milliseconds { allowed = alphabet.trie.allowedTokens(from: here, under: grammar).count }
+            let cold = milliseconds {
+                var probe = GrammarConstraint(grammar: grammar, alphabet: alphabet)
+                probe.state = here
+                allowed = probe.allowedTokens().count
+            }
             let flat = milliseconds {
                 _ = (0 ..< alphabet.vocabularySize).filter { grammar.consume(here, alphabet.spelling(of: $0)) != nil }
             }
             report +=
-                "  \(label): \(allowed) allowed, trie walk \(Self.rounded(cold, 3)) ms, "
+                "  \(label): \(allowed) allowed, cold mask \(Self.rounded(cold, 3)) ms, "
                 + "flat scan \(Self.rounded(flat, 2)) ms\n"
-            #expect(cold < 400, "\(label): a trie walk took \(cold) ms")
+            #expect(cold < 10, "\(label): a cold mask took \(cold) ms")
         }
         let constraint = GrammarConstraint(grammar: grammar, alphabet: alphabet)
         var logits = [Float](repeating: 0, count: alphabet.vocabularySize)

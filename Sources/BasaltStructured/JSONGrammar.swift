@@ -6,6 +6,14 @@ public import BasaltCore
 /// The schema is compiled once into a table of nodes; a state is then a stack of open containers, a mode, and a
 /// run of whitespace, all values, so testing a byte is a copy and a discard and a mask can be cached by state.
 /// Whitespace runs are capped, because an unbounded run is a way for a sampler to never finish.
+///
+/// Supports:
+/// - Objects with required **and optional** properties (ordered canonically; skipping optional properties
+///   selects deterministically from the prefix-free remaining candidates up to the next required property)
+/// - Arrays (`minItems`, `maxItems`), strings (`minLength`, `maxLength`), bounded integers, RFC 8259 numbers,
+///   booleans, null, string `enum` / `const`
+/// - First-byte-disjoint unions via `anyOf`, `oneOf`, or type arrays (e.g. `["string", "null"]`)
+/// - Non-recursive local `$defs` / `definitions` with `$ref` (`#/$defs/...`, `#/definitions/...`)
 public struct JSONGrammar: ByteGrammar, Hashable {
     public let whitespaceRun: Int
 
@@ -14,14 +22,16 @@ public struct JSONGrammar: ByteGrammar, Hashable {
     let root: Int
 
     enum Node: Sendable, Hashable {
-        /// Each key as its quoted bytes, and the node of each value.
-        case object(keys: [[UInt8]], children: [Int])
+        /// Each key as its quoted bytes, whether it is required, and the node of each value.
+        case object(keys: [[UInt8]], required: [Bool], children: [Int])
         case array(item: Int, minimum: Int, maximum: Int)
         case string(minimum: Int, maximum: Int)
         /// A prefix-free set of byte strings, sorted, each the whole text of one value.
         case literal([[UInt8]])
         case integer(BoundedInteger)
         case number
+        /// A disjoint union of child nodes routed deterministically by their first non-whitespace byte.
+        case union([Int])
     }
 
     /// `schema` is a JSON Schema document, as UTF-8 text.
@@ -36,14 +46,12 @@ public struct JSONGrammar: ByteGrammar, Hashable {
         } catch {
             throw EngineError.malformedField("the schema is not valid JSON: \(error)")
         }
-        var compiler = Compiler()
+        var compiler = Compiler(documentRoot: document.root)
         let root = try compiler.compile(document.root, at: "")
-        switch compiler.nodes[root] {
-            case .integer, .number:
-                throw EngineError.malformedField(
-                    "a top-level number cannot say where it ends: after `1` the next byte could be `2`. "
-                        + "Wrap it in an object or an array")
-            default: break
+        if compiler.canBeTopLevelNumber(root) {
+            throw EngineError.malformedField(
+                "a top-level number cannot say where it ends: after `1` the next byte could be `2`. "
+                    + "Wrap it in an object or an array")
         }
         self.nodes = compiler.nodes
         self.root = root
@@ -58,7 +66,7 @@ public struct JSONGrammar: ByteGrammar, Hashable {
     }
 
     enum Frame: Sendable, Hashable {
-        /// `index` is the property being read.
+        /// `index` is the active property being read (or the earliest candidate property before a key).
         case object(node: Int, index: Int)
         /// `count` is the elements begun so far.
         case array(node: Int, count: Int)
@@ -66,8 +74,12 @@ public struct JSONGrammar: ByteGrammar, Hashable {
 
     enum Mode: Sendable, Hashable {
         case value(Int)
-        case beforeKey
+        /// Expecting a property key (or `}` if `canClose` is true — when all remaining properties are optional).
+        case beforeKey(canClose: Bool)
+        /// Reading a single disambiguated key at `offset` (for `stack.last` `.object(node, index)`).
         case key(offset: Int)
+        /// Reading an ambiguous prefix of one of the candidate keys in `[start ... end]` at `offset`.
+        case keyMatch(start: Int, end: Int, offset: Int)
         case afterKey
         case arrayStart
         case literal(node: Int, low: Int, high: Int, offset: Int)
@@ -82,6 +94,12 @@ public struct JSONGrammar: ByteGrammar, Hashable {
 
     public func isComplete(_ state: State) -> Bool { state.mode == .done }
 
+    public func jsonStringBodyRemainingCharacters(_ state: State) -> Int? {
+        guard case .string(let s) = state.mode, s.phase == .body else { return nil }
+        if s.maximum == Int.max { return Int.max }
+        return Swift.max(0, s.maximum - s.length)
+    }
+
     public func step(_ state: State, _ byte: UInt8) -> State? {
         if Self.isWhitespace(byte), allowsWhitespace(state.mode) {
             guard state.whitespace < whitespaceRun else { return nil }
@@ -93,8 +111,10 @@ public struct JSONGrammar: ByteGrammar, Hashable {
         next.whitespace = 0
         switch state.mode {
             case .value(let node): return startValue(node, byte, next)
-            case .beforeKey: return beforeKey(byte, next)
+            case .beforeKey(let canClose): return beforeKey(canClose: canClose, byte, next)
             case .key(let offset): return keyByte(offset, byte, next)
+            case .keyMatch(let start, let end, let offset):
+                return keyMatchByte(start: start, end: end, offset: offset, byte, next)
             case .afterKey: return afterKey(byte, next)
             case .arrayStart: return arrayStart(byte, next)
             case .literal(let node, let low, let high, let offset):
@@ -122,10 +142,11 @@ public struct JSONGrammar: ByteGrammar, Hashable {
     func startValue(_ node: Int, _ byte: UInt8, _ next: State) -> State? {
         var next = next
         switch nodes[node] {
-            case .object:
+            case .object(let keys, let required, _):
                 guard byte == UInt8(ascii: "{") else { return nil }
                 next.stack.append(.object(node: node, index: 0))
-                next.mode = .beforeKey
+                let canClose = keys.isEmpty || !required.contains(true)
+                next.mode = .beforeKey(canClose: canClose)
                 return next
             case .array:
                 guard byte == UInt8(ascii: "[") else { return nil }
@@ -147,6 +168,12 @@ public struct JSONGrammar: ByteGrammar, Hashable {
                 guard let phase = NumberPhase.start(byte) else { return nil }
                 next.mode = .number(phase: phase, digits: 1)
                 return next
+            case .union(let branches):
+                // Compiler guarantees branches have pairwise-disjoint first bytes, so at most one matches.
+                for branch in branches {
+                    if let matched = startValue(branch, byte, next) { return matched }
+                }
+                return nil
         }
     }
 

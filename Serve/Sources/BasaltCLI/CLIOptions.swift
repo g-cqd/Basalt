@@ -8,6 +8,7 @@ struct CLIOptions {
     var host = "127.0.0.1"
     var port: UInt16 = 8080
     var ctx = 4096
+    var slots = 4
     var kvCache: KVCachePrecision = .float16
     var maxTokens = 256
     var temperature: Float = 0.0
@@ -75,6 +76,7 @@ struct CLIOptions {
             case "--host": if let v = value { host = v }
             case "--port", "-p": if let v = value.flatMap(UInt16.init) { port = v }
             case "--ctx": if let v = value.flatMap(Int.init) { ctx = v }
+            case "--slots": if let v = value.flatMap(Int.init) { slots = Swift.max(1, v) }
             case "--kv-cache":
                 guard let raw = value, let prec = KVCachePrecision(rawValue: raw) else {
                     throw NSError(

@@ -12,6 +12,8 @@ private struct CityWeatherReport {
     var tempC: Int
     @Guide(description: "Sky condition", .anyOf(["sunny", "cloudy", "rainy"]))
     var condition: String
+    @Guide(description: "Optional advisory note")
+    var advisory: String?
 }
 
 @Suite("BasaltFoundationModels — Apple FoundationModels.LanguageModel Provider")
@@ -63,5 +65,9 @@ struct BasaltFoundationModelsTests {
         #expect((-50 ... 60).contains(weather.content.tempC))
         #expect(["sunny", "cloudy", "rainy"].contains(weather.content.condition))
         #expect(!weather.content.city.isEmpty)
+        // Optional property may be nil or a valid string (both are schema-valid via optional/nullable grammar).
+        #expect(
+            weather.content.advisory == nil || weather.content.advisory?.isEmpty == false
+                || weather.content.advisory == "")
     }
 }

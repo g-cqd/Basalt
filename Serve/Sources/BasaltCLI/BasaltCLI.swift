@@ -184,7 +184,8 @@ struct BasaltCLI {
             modelPath: opts.modelPath,
             draftModelPath: opts.draftModelPath,
             contextCapacity: opts.ctx,
-            kvCachePrecision: opts.kvCache)
+            kvCachePrecision: opts.kvCache,
+            slotCount: opts.slots)
     }
 
     private static func printUsage() {
@@ -205,6 +206,7 @@ struct BasaltCLI {
                   --draft-model <path>   Optional smaller draft GGUF for cross-model speculative decoding
                   --kv-cache <mode>      KV cache precision: f16 (default), f32, kivi4, kivi2
                   --ctx <int>            KV cache context capacity (default: 4096)
+                  --slots <int>          LRU KV prefix-cache slot count (default: 4)
               -n, --max-tokens <int>     Maximum generated tokens (default: 256)
               -t, --temperature <float>  Sampling temperature (0 = greedy + lossless speculation)
                   --top-p <float>        Nucleus sampling threshold
