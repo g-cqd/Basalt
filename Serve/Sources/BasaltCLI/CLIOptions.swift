@@ -4,11 +4,15 @@ import Foundation
 struct CLIOptions {
     var pullSpec: String?
     var modelPath = ""
+    var modelDir: String?
+    var ssdCacheDir: String?
     var draftModelPath: String?
+    var dflashModelPath: String?
     var host = "127.0.0.1"
     var port: UInt16 = 8080
     var ctx = 4096
     var slots = 4
+    var maxLoadedModels = 2
     var kvCache: KVCachePrecision = .float16
     var maxTokens = 256
     var temperature: Float = 0.0
@@ -72,7 +76,11 @@ struct CLIOptions {
         if consumeSamplingOption(arg, value: value) { return true }
         switch arg {
             case "--model", "-m": modelPath = value ?? ""
+            case "--model-dir": modelDir = value
+            case "--ssd-cache": ssdCacheDir = value
             case "--draft-model": draftModelPath = value
+            case "--dflash-model": dflashModelPath = value
+            case "--max-models": if let v = value.flatMap(Int.init) { maxLoadedModels = Swift.max(1, v) }
             case "--host": if let v = value { host = v }
             case "--port", "-p": if let v = value.flatMap(UInt16.init) { port = v }
             case "--ctx": if let v = value.flatMap(Int.init) { ctx = v }

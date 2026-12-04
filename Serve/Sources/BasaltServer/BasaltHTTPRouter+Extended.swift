@@ -258,6 +258,8 @@ extension BasaltHTTPRouter {
         modelID: String
     ) -> ServerResponse {
         .serverSentEvents { writer in
+            let keepAlive = startSSEKeepAlive(writer: writer)
+            defer { keepAlive.cancel() }
             if let bytes = try? AemiJSONEncoder(AnthropicMessageStart.self)
                 .encode(
                     AnthropicMessageStart(message: .init(id: messageID, model: modelID)))
@@ -271,6 +273,7 @@ extension BasaltHTTPRouter {
             var outputTokens = 0
             var stopReason = "end_turn"
             for try await event in session.streamGenerate(request) {
+                keepAlive.cancel()
                 if !event.piece.isEmpty,
                     let bytes = try? deltaEnc.encode(
                         AnthropicTextDelta(delta: .init(text: event.piece)))

@@ -57,6 +57,10 @@ public actor BasaltEngineSession {
     var slots: [PrefixCacheSlot] = []
     var slotTick: UInt64 = 0
     var reusableDraftCache: (any KeyValueCache)?
+    /// Optional content-addressed cold-SSD KV & hybrid boundary snapshot store (`--ssd-cache <dir>`).
+    let ssdStore: SSDPrefixCacheStore?
+    /// Known prompt boundary lengths saved to `ssdStore` for this model (enables fast `loadLongestBoundary`).
+    var savedSSDBoundaries: Set<Int> = []
 
     public init(
         modelPath: String,
@@ -65,7 +69,8 @@ public actor BasaltEngineSession {
         contextCapacity: Int = 4096,
         cacheBudgetBytes: Int = 2 * 1024 * 1024 * 1024,
         kvCachePrecision: KVCachePrecision = .float16,
-        slotCount: Int = 4
+        slotCount: Int = 4,
+        ssdCacheDirectory: URL? = nil
     ) async throws {
         try await self.init(
             modelURL: URL(fileURLWithPath: modelPath),
@@ -74,7 +79,8 @@ public actor BasaltEngineSession {
             contextCapacity: contextCapacity,
             cacheBudgetBytes: cacheBudgetBytes,
             kvCachePrecision: kvCachePrecision,
-            slotCount: slotCount)
+            slotCount: slotCount,
+            ssdCacheDirectory: ssdCacheDirectory)
     }
 
     public init(
@@ -84,7 +90,8 @@ public actor BasaltEngineSession {
         contextCapacity: Int = 4096,
         cacheBudgetBytes: Int = 2 * 1024 * 1024 * 1024,
         kvCachePrecision: KVCachePrecision = .float16,
-        slotCount: Int = 4
+        slotCount: Int = 4,
+        ssdCacheDirectory: URL? = nil
     ) async throws {
         self.modelURL = modelURL
         self.modelName = modelName ?? modelURL.deletingPathExtension().lastPathComponent
@@ -92,6 +99,7 @@ public actor BasaltEngineSession {
         self.cacheBudgetBytes = cacheBudgetBytes
         self.kvCachePrecision = kvCachePrecision
         self.slotCount = Swift.max(1, slotCount)
+        self.ssdStore = try ssdCacheDirectory.map { try SSDPrefixCacheStore(directory: $0) }
 
         let loader = ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
         let weights = try loader.load(at: modelURL)
@@ -404,153 +412,5 @@ extension BasaltEngineSession {
             }
         }
         return (true, piece)
-    }
-
-    func ensureSpeculativePrefills(over cache: any KeyValueCache) async {
-        guard !preparedSpeculativeWidths, metal != nil else { return }
-        preparedSpeculativeWidths = true
-        let (prepared, _) = await model.preparingPrefill(widths: [2, 3, 4, 5, 6, 7, 8], over: cache)
-        model = prepared
-    }
-
-    func prepareSlotForPrefix(
-        _ prompt: [Int]
-    ) throws(EngineError) -> (slotIndex: Int, cache: any KeyValueCache, reusedPrefixCount: Int) {
-        slotTick &+= 1
-        // 1. Search warm slots for the longest shared prompt prefix (attention-only models).
-        //    When a slot only matches a trivial boilerplate prefix (< 1/3 of the slot's cached tokens and
-        //    we still have capacity to allocate a dedicated slot for this new conversation), allocate a fresh
-        //    slot instead of overwriting the existing warm conversation!
-        if model.architecture.hybrid == nil, prompt.count > 1 {
-            var bestIdx: Int?
-            var bestLen = 0
-            for idx in slots.indices {
-                let common = Self.commonPrefixLength(slots[idx].tokens, prompt)
-                if common > bestLen {
-                    bestLen = common
-                    bestIdx = idx
-                }
-            }
-            if let idx = bestIdx, bestLen > 0 {
-                let slotTotal = Swift.max(slots[idx].tokens.count, 1)
-                let meaningfulMatch =
-                    slots.count >= slotCount || bestLen * 3 >= slotTotal || bestLen >= 16
-                if meaningfulMatch {
-                    let cache = slots[idx].cache
-                    if Self.truncateCache(cache, layerCount: model.layerCount, to: bestLen) {
-                        slots[idx].tokens = Array(slots[idx].tokens.prefix(bestLen))
-                        slots[idx].lastUsed = slotTick
-                        return (idx, cache, bestLen)
-                    }
-                    cache.reset()
-                    slots[idx].tokens.removeAll(keepingCapacity: true)
-                    slots[idx].lastUsed = slotTick
-                    return (idx, cache, 0)
-                }
-            }
-        }
-
-        // 2. No warm prefix matched: prefer an empty slot, else allocate a new slot up to `slotCount`,
-        //    else evict the least-recently-used slot.
-        if let emptyIdx = slots.firstIndex(where: { $0.tokens.isEmpty }) {
-            let cache = slots[emptyIdx].cache
-            cache.reset()
-            slots[emptyIdx].lastUsed = slotTick
-            return (emptyIdx, cache, 0)
-        }
-        if slots.count < slotCount {
-            let created = try makeCache()
-            slots.append(PrefixCacheSlot(cache: created, tokens: [], lastUsed: slotTick))
-            return (slots.count - 1, created, 0)
-        }
-        let lruIdx = slots.indices.min(by: { slots[$0].lastUsed < slots[$1].lastUsed }) ?? 0
-        let cache = slots[lruIdx].cache
-        cache.reset()
-        slots[lruIdx].tokens.removeAll(keepingCapacity: true)
-        slots[lruIdx].lastUsed = slotTick
-        return (lruIdx, cache, 0)
-    }
-
-    func recordResidentSequence(
-        slotIndex: Int, prompt: [Int], emitted: [Int], cache: any KeyValueCache
-    ) {
-        guard slotIndex < slots.count else { return }
-        guard model.architecture.hybrid == nil, model.layerCount > 0 else {
-            slots[slotIndex].tokens.removeAll(keepingCapacity: true)
-            return
-        }
-        let resident = cache.length(ofLayer: 0)
-        let full = prompt + emitted
-        slots[slotIndex].tokens = Array(full.prefix(Swift.min(resident, full.count)))
-        slots[slotIndex].lastUsed = slotTick
-    }
-
-    private static func commonPrefixLength(_ cached: [Int], _ prompt: [Int]) -> Int {
-        let limit = Swift.min(cached.count, prompt.count - 1)
-        var common = 0
-        while common < limit, cached[common] == prompt[common] { common += 1 }
-        return common
-    }
-
-    private static func truncateCache(
-        _ cache: any KeyValueCache, layerCount: Int, to length: Int
-    ) -> Bool {
-        do {
-            for layer in 0 ..< layerCount {
-                let resident = cache.length(ofLayer: layer)
-                guard resident >= length else { return false }
-                if resident > length { try cache.truncate(toLength: length, layer: layer) }
-            }
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    func makeCache() throws(EngineError) -> any KeyValueCache {
-        let shape = try Self.makeShape(
-            architecture: architecture, layerCount: model.layerCount,
-            capacity: contextCapacity, precision: kvCachePrecision,
-            budgetBytes: cacheBudgetBytes)
-        if let metal { return try MetalKeyValueCache(shape: shape, on: metal) }
-        return try InMemoryKeyValueCache(shape: shape)
-    }
-
-    func makeOrReuseDraftCache(for draft: LanguageModel) throws(EngineError) -> any KeyValueCache {
-        if let existing = reusableDraftCache {
-            existing.reset()
-            return existing
-        }
-        let shape = try Self.makeShape(
-            architecture: draft.architecture, layerCount: draft.layerCount,
-            capacity: contextCapacity, precision: .float16,
-            budgetBytes: cacheBudgetBytes / 2)
-        let created: any KeyValueCache =
-            if let metal {
-                try MetalKeyValueCache(shape: shape, on: metal)
-            } else {
-                try InMemoryKeyValueCache(shape: shape)
-            }
-        reusableDraftCache = created
-        return created
-    }
-
-    static func makeShape(
-        architecture: ArchitectureMetadata,
-        layerCount: Int,
-        capacity: Int,
-        precision: KVCachePrecision,
-        budgetBytes: Int
-    ) throws(EngineError) -> KeyValueCacheShape {
-        let effectiveStorage: QuantisationScheme =
-            architecture.hybrid != nil ? .none(.float16) : precision.storage
-        return try KeyValueCacheShape(
-            layerCount: layerCount,
-            keyValueHeadCount: architecture.keyValueHeadCount,
-            headDimension: architecture.headDimension,
-            capacity: capacity,
-            storage: effectiveStorage,
-            eviction: .refuse,
-            budgetBytes: budgetBytes)
     }
 }

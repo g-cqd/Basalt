@@ -29,8 +29,10 @@ struct BasaltCLI {
                 try await runPull(spec: pullSpec)
                 return
             }
-            guard !opts.modelPath.isEmpty else {
-                writeStderr("error: --model <path.gguf> is required (or use `basalt pull <repo>`)\n\n")
+            guard !opts.modelPath.isEmpty || opts.modelDir != nil else {
+                writeStderr(
+                    "error: --model <path.gguf> or --model-dir <dir> is required (or use `basalt pull <repo>`)\n\n"
+                )
                 printUsage()
                 exit(2)
             }
@@ -68,9 +70,37 @@ struct BasaltCLI {
     }
 
     private static func runServe(_ opts: CLIOptions) async throws {
-        let session = try await makeSession(opts)
+        let ssdURL = opts.ssdCacheDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let modelDirURL = opts.modelDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let session: BasaltEngineSession
+        let registry: BasaltModelRegistry
+        if !opts.modelPath.isEmpty {
+            session = try await makeSession(opts)
+            registry = BasaltModelRegistry(
+                primarySession: session,
+                modelDirectory: modelDirURL,
+                maxLoadedModels: opts.maxLoadedModels,
+                contextCapacity: opts.ctx,
+                kvCachePrecision: opts.kvCache,
+                slotCount: opts.slots,
+                ssdCacheDirectory: ssdURL)
+        } else if let modelDirURL {
+            registry = BasaltModelRegistry(
+                modelDirectory: modelDirURL,
+                maxLoadedModels: opts.maxLoadedModels,
+                contextCapacity: opts.ctx,
+                kvCachePrecision: opts.kvCache,
+                slotCount: opts.slots,
+                ssdCacheDirectory: ssdURL)
+            session = try await registry.session(for: nil).session
+        } else {
+            throw NSError(
+                domain: "BasaltCLI", code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "No model specified for --serve"])
+        }
         let mcp = BasaltMCPServerFactory.makeServer(session: session)
-        let responder = BasaltHTTPRouter.makeResponder(session: session, mcpServer: mcp)
+        let responder = BasaltHTTPRouter.makeResponder(
+            session: session, mcpServer: mcp, registry: registry)
         let config = TransportConfiguration(
             host: opts.host, port: opts.port, backbone: .recommended)
         let server = HTTPServer(
@@ -79,8 +109,9 @@ struct BasaltCLI {
             handlerExecution: .concurrent,
             clock: ContinuousClock())
         let draftDesc = session.draftModelName.map { ", draft=\($0)" } ?? ""
+        let ssdDesc = opts.ssdCacheDir.map { ", ssd=\($0)" } ?? ""
         writeStderr(
-            "basalt listening on http://\(opts.host):\(opts.port) (model=\(session.modelName), kv=\(opts.kvCache.rawValue)\(draftDesc), backends=\(session.backendSummary))\n"
+            "basalt listening on http://\(opts.host):\(opts.port) (model=\(session.modelName), kv=\(opts.kvCache.rawValue), slots=\(opts.slots)\(draftDesc)\(ssdDesc), backends=\(session.backendSummary))\n"
         )
         try await server.run()
     }
@@ -185,7 +216,8 @@ struct BasaltCLI {
             draftModelPath: opts.draftModelPath,
             contextCapacity: opts.ctx,
             kvCachePrecision: opts.kvCache,
-            slotCount: opts.slots)
+            slotCount: opts.slots,
+            ssdCacheDirectory: opts.ssdCacheDir.map { URL(fileURLWithPath: $0, isDirectory: true) })
     }
 
     private static func printUsage() {
@@ -203,7 +235,11 @@ struct BasaltCLI {
 
             OPTIONS:
               -m, --model <path>         Path to local GGUF or MLX checkpoint
+                  --model-dir <dir>      Directory of models for multi-model LRU hot-swap serving
+                  --max-models <int>     Max simultaneously loaded models in --model-dir (default: 2)
+                  --ssd-cache <dir>      Cold-SSD KV + RHT-INT8 hybrid boundary prefix cache directory
                   --draft-model <path>   Optional smaller draft GGUF for cross-model speculative decoding
+                  --dflash-model <path>  Optional DFlash 2 block-parallel speculative draft model
                   --kv-cache <mode>      KV cache precision: f16 (default), f32, kivi4, kivi2
                   --ctx <int>            KV cache context capacity (default: 4096)
                   --slots <int>          LRU KV prefix-cache slot count (default: 4)

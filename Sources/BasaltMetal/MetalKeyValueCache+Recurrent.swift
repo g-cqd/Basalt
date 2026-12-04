@@ -293,6 +293,14 @@ extension MetalKeyValueCache {
         }
     }
 
+    func markRestoredRecurrentDeviceState(consumed: Int, store: RecurrentStateStore) {
+        recurrentAuthority.withLock { authority in
+            store.reset()
+            store.advance(by: consumed)
+            authority = .device
+        }
+    }
+
     /// Bytes of device memory the recurrent state and the copy a chained submission takes of it occupy.
     var recurrentResidentByteCount: Int {
         let live = (recurrentPlanes?.convolution.length ?? 0) + (recurrentPlanes?.delta.length ?? 0)

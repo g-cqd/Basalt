@@ -31,12 +31,18 @@ public final class ANEFeedForwardStage: Sendable {
             inputRowMajorF32: afterAttention, width: width, tokens: tokens)
     }
 
-    /// Runs `afterAttention` (`[width, tokens]` FP32 row-major) directly through `ANECompiledGraph.execute`
-    /// (synchronous direct-evaluate fast path) for benchmarking vs hardware shared events.
-    public func executeDirect(afterAttention: TensorView) throws(EngineError) -> MutableTensor {
+    /// Shared direct-execute helper for `[width, tokens]` row-major FP32 -> ANE `[tokens, 1, width, 1]` FP16
+    /// -> `[width, tokens]` row-major FP32. Used by both `ANEFeedForwardStage` and `ChannelSplitANEFFN`.
+    static func executeDirectRowMajor(
+        compiled: ANECompiledGraph,
+        inputName: String,
+        outputName: String,
+        floats: [Float],
+        width: Int,
+        tokens: Int
+    ) throws(EngineError) -> [Float] {
         var fp16 = MutableTensor(
             dataType: .float16, shape: try TensorShape([tokens, 1, width, 1]))
-        let floats = try afterAttention.materialisedFloat32()
         fp16.withMutableSpan(of: Float16.self) { dst in
             for t in 0 ..< tokens {
                 for c in 0 ..< width {
@@ -45,24 +51,141 @@ public final class ANEFeedForwardStage: Sendable {
             }
         }
         var outMap: [String: MutableTensor] = [
-            "out": MutableTensor(dataType: .float16, shape: try TensorShape([tokens, 1, width, 1]))
+            outputName: MutableTensor(
+                dataType: .float16, shape: try TensorShape([tokens, 1, width, 1]))
         ]
         try compiled.execute(
-            inputs: ["x": try fp16.view(named: "x")], outputs: &outMap, cache: nil)
-        guard let outF16 = outMap["out"] else {
-            throw EngineError.missingTensor(name: "out")
+            inputs: [inputName: try fp16.view(named: inputName)], outputs: &outMap, cache: nil)
+        guard let outF16 = outMap[outputName] else {
+            throw EngineError.missingTensor(name: outputName)
         }
-        var outF32 = MutableTensor(dataType: .float32, shape: try TensorShape([width, tokens]))
+        var outF32 = [Float](repeating: 0, count: width * tokens)
         outF16.withSpan(of: Float16.self) { src in
-            outF32.withMutableSpan(of: Float.self) { dst in
-                for t in 0 ..< tokens {
-                    for c in 0 ..< width {
-                        dst[t * width + c] = Float(src[c * tokens + t])
-                    }
+            for t in 0 ..< tokens {
+                for c in 0 ..< width {
+                    outF32[t * width + c] = Float(src[c * tokens + t])
                 }
             }
         }
         return outF32
+    }
+
+    struct FFNBlockSpec {
+        let name: String
+        let width: Int
+        let ffnChannels: Int
+        let tokens: Int
+        let activation: ActivationFunction
+        let normEpsilon: Float
+        let normGain: TensorView?
+        let gateWeight: TensorView
+        let upWeight: TensorView
+        let downWeight: TensorView
+        let includeResidualAdd: Bool
+        let outputName: String
+
+        init(
+            name: String, width: Int, ffnChannels: Int, tokens: Int,
+            arch: ArchitectureMetadata, normGain: TensorView?,
+            weights: (gate: TensorView, up: TensorView, down: TensorView),
+            includeResidualAdd: Bool, outputName: String
+        ) {
+            self.name = name
+            self.width = width
+            self.ffnChannels = ffnChannels
+            self.tokens = tokens
+            self.activation = arch.activation
+            self.normEpsilon = arch.normEpsilon
+            self.normGain = normGain
+            self.gateWeight = weights.gate
+            self.upWeight = weights.up
+            self.downWeight = weights.down
+            self.includeResidualAdd = includeResidualAdd
+            self.outputName = outputName
+        }
+    }
+
+    /// Builds a Gated-MLP ANE `ComputeGraph` (`[norm ->] gate/up -> act * up -> down [-> + x]`).
+    static func buildFFNComputeGraph(_ spec: FFNBlockSpec) throws(EngineError) -> ComputeGraph {
+        let actOp: GraphOperation =
+            switch spec.activation {
+                case .silu: .silu
+                case .gelu: .gelu
+                case .geluTanh: .geluTanh
+            }
+        let hiddenShape = try TensorShape([spec.tokens, 1, spec.width, 1])
+        let ffnShape = try TensorShape([spec.tokens, 1, spec.ffnChannels, 1])
+        var constants: [String: TensorView] = [
+            "gate.w": spec.gateWeight, "up.w": spec.upWeight, "down.w": spec.downWeight
+        ]
+        var nodes: [GraphNode] = []
+        var normedName = "x"
+        if let gain = spec.normGain {
+            constants["ffn_norm.w"] = try fp16Constant(gain)
+            nodes.append(
+                GraphNode(
+                    operation: .rmsNorm, inputs: ["x", "ffn_norm.w"],
+                    output: GraphValue(name: "normed", shape: hiddenShape, dataType: .float16),
+                    attributes: GraphAttributes(epsilon: spec.normEpsilon)))
+            normedName = "normed"
+        }
+        nodes.append(
+            GraphNode(
+                operation: .matmul, inputs: [normedName, "gate.w"],
+                output: GraphValue(name: "gate", shape: ffnShape, dataType: .float16),
+                attributes: GraphAttributes(transposeRight: true)))
+        nodes.append(
+            GraphNode(
+                operation: .matmul, inputs: [normedName, "up.w"],
+                output: GraphValue(name: "up", shape: ffnShape, dataType: .float16),
+                attributes: GraphAttributes(transposeRight: true)))
+        nodes.append(
+            GraphNode(
+                operation: actOp, inputs: ["gate"],
+                output: GraphValue(name: "act", shape: ffnShape, dataType: .float16)))
+        nodes.append(
+            GraphNode(
+                operation: .multiply, inputs: ["act", "up"],
+                output: GraphValue(name: "gated", shape: ffnShape, dataType: .float16)))
+        let downOutput = spec.includeResidualAdd ? "down" : spec.outputName
+        nodes.append(
+            GraphNode(
+                operation: .matmul, inputs: ["gated", "down.w"],
+                output: GraphValue(name: downOutput, shape: hiddenShape, dataType: .float16),
+                attributes: GraphAttributes(transposeRight: true)))
+        if spec.includeResidualAdd {
+            nodes.append(
+                GraphNode(
+                    operation: .add, inputs: ["x", "down"],
+                    output: GraphValue(
+                        name: spec.outputName, shape: hiddenShape, dataType: .float16)))
+        }
+        return ComputeGraph(
+            name: spec.name,
+            inputs: [GraphValue(name: "x", shape: hiddenShape, dataType: .float16)],
+            outputs: [GraphValue(name: spec.outputName, shape: hiddenShape, dataType: .float16)],
+            constants: constants, nodes: nodes)
+    }
+
+    /// Runs `afterAttention` (`[width, tokens]` FP32 row-major) directly through `ANECompiledGraph.execute`
+    /// (synchronous direct-evaluate fast path) for benchmarking vs hardware shared events.
+    public func executeDirect(afterAttention: TensorView) throws(EngineError) -> MutableTensor {
+        let floats = try afterAttention.materialisedFloat32()
+        let outFloats = try Self.executeDirectRowMajor(
+            compiled: compiled, inputName: "x", outputName: "out",
+            floats: floats, width: width, tokens: tokens)
+        return try RHTStateCodec.makeFloatTensor(outFloats, shape: [width, tokens])
+    }
+
+    static func compileANEGraph(
+        _ graph: ComputeGraph, on ane: ANEGraphBackend
+    ) async throws(EngineError) -> ANECompiledGraph {
+        guard let compiled = try await ane.compile(graph) as? ANECompiledGraph else {
+            throw EngineError.unsupportedOperation(
+                backend: ANEGraphBackend.backendIdentifier.rawValue,
+                operation: "ANEGraphBackend returned non-ANECompiledGraph")
+        }
+        return compiled
     }
 
     /// Compiles one dense transformer layer's FFN sub-block (`x + down(act(gate(norm(x))) * up(norm(x)))`)
@@ -78,75 +201,23 @@ public final class ANEFeedForwardStage: Sendable {
         let width = arch.embeddingDimension
         let ffn = arch.feedForwardDimension(atLayer: index)
         let names = try LayerTensorNames(layer: index, in: weights)
-        let actOp: GraphOperation =
-            switch arch.activation {
-                case .silu: .silu
-                case .gelu: .gelu
-                case .geluTanh: .geluTanh
-            }
-        // ANE MIL channel-sequence layout: TensorShape is innermost-first -> [S, 1, C, 1] -> MIL [1, C, 1, S].
-        let hiddenShape = try TensorShape([tokens, 1, width, 1])
-        let ffnShape = try TensorShape([tokens, 1, ffn, 1])
-
-        var constants: [String: TensorView] = [:]
-        var nodes: [GraphNode] = []
-        var normed = "x"
-        if let gainName = names.feedForwardNorm {
-            let gainView = try weights.view(of: gainName)
-            constants["ffn_norm.w"] = try fp16Constant(gainView)
-            nodes.append(
-                GraphNode(
-                    operation: .rmsNorm, inputs: ["x", "ffn_norm.w"],
-                    output: GraphValue(name: "normed", shape: hiddenShape, dataType: .float16),
-                    attributes: GraphAttributes(epsilon: arch.normEpsilon)))
-            normed = "normed"
+        let normGain = try names.feedForwardNorm.map { (name) throws(EngineError) in
+            try weights.view(of: name)
         }
-
         let gateW = try weights.view(of: names.gate)
         let upW = try weights.view(of: names.up)
         let downW = try weights.view(of: names.down)
-        constants["gate.w"] = try aneWeightConstant(gateW)
-        constants["up.w"] = try aneWeightConstant(upW)
-        constants["down.w"] = try aneWeightConstant(downW)
-
-        nodes.append(
-            GraphNode(
-                operation: .matmul, inputs: [normed, "gate.w"],
-                output: GraphValue(name: "gate", shape: ffnShape, dataType: .float16),
-                attributes: GraphAttributes(transposeRight: true)))
-        nodes.append(
-            GraphNode(
-                operation: .matmul, inputs: [normed, "up.w"],
-                output: GraphValue(name: "up", shape: ffnShape, dataType: .float16),
-                attributes: GraphAttributes(transposeRight: true)))
-        nodes.append(
-            GraphNode(
-                operation: actOp, inputs: ["gate"],
-                output: GraphValue(name: "act", shape: ffnShape, dataType: .float16)))
-        nodes.append(
-            GraphNode(
-                operation: .multiply, inputs: ["act", "up"],
-                output: GraphValue(name: "gated", shape: ffnShape, dataType: .float16)))
-        nodes.append(
-            GraphNode(
-                operation: .matmul, inputs: ["gated", "down.w"],
-                output: GraphValue(name: "down", shape: hiddenShape, dataType: .float16),
-                attributes: GraphAttributes(transposeRight: true)))
-        nodes.append(
-            GraphNode(
-                operation: .add, inputs: ["x", "down"],
-                output: GraphValue(name: "out", shape: hiddenShape, dataType: .float16)))
-
-        let graph = ComputeGraph(
-            name: "ane.ffn.blk\(index).\(width)x\(ffn)@\(tokens)",
-            inputs: [GraphValue(name: "x", shape: hiddenShape, dataType: .float16)],
-            outputs: [GraphValue(name: "out", shape: hiddenShape, dataType: .float16)],
-            constants: constants, nodes: nodes)
-        guard let compiled = try await ane.compile(graph) as? ANECompiledGraph else {
-            throw EngineError.unsupportedOperation(
-                backend: ANEGraphBackend.backendIdentifier.rawValue,
-                operation: "ANEGraphBackend returned non-ANECompiledGraph")
-        }
+        let graph = try buildFFNComputeGraph(
+            FFNBlockSpec(
+                name: "ane.ffn.blk\(index).\(width)x\(ffn)@\(tokens)",
+                width: width, ffnChannels: ffn, tokens: tokens,
+                arch: arch, normGain: normGain,
+                weights: (
+                    try aneWeightConstant(gateW), try aneWeightConstant(upW),
+                    try aneWeightConstant(downW)
+                ),
+                includeResidualAdd: true, outputName: "out"))
+        let compiled = try await compileANEGraph(graph, on: ane)
         return ANEFeedForwardStage(
             layerIndex: index, width: width, tokens: tokens, compiled: compiled, bridge: bridge)
     }

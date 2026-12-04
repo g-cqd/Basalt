@@ -30,11 +30,23 @@ extension MetalGraphBuilder {
                 payloadIndex: bindings.count + 1, threadgroups: grid, writes: writes))
     }
 
-    /// Whether this chunk writes the state after its first token into the cache's checkpoint, and records that it does.
+    /// Whether the recurrent kernels (`conv1d_silu`, `delta_rule`) write the state after token 0 into the
+    /// checkpoint plane inside the verify pass itself (`saveAfter == 0`). When enabled on `2..8`-token
+    /// speculative verification prefills, a 0-accepted rejection restores the post-token-0 state directly
+    /// with ZERO replay pass!
     private mutating func savesFirstToken(of tokens: Int) -> Bool {
-        guard MetalKernel.savesStateAfterFirstToken, tokens >= 2 else { return false }
-        savesCheckpoint = true
-        return true
+        guard tokens >= 2 else { return false }
+        if MetalKernel.savesStateAfterFirstToken {
+            savesCheckpoint = true
+            return true
+        }
+        // Automatically enable zero-replay post-token-0 checkpointing for skinny speculative verify
+        // batches (`tokens <= skinnyMultiMaxBatch`) when the graph contains recurrent nodes!
+        if tokens <= MetalKernel.skinnyMultiMaxBatch {
+            savesCheckpoint = true
+            return true
+        }
+        return false
     }
 
     /// A node's linear-attention geometry and the block it belongs to, refused by name when either is missing.

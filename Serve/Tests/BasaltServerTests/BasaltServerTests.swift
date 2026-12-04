@@ -30,6 +30,45 @@ struct BasaltServerTests {
         try await verifyChatSchemaAndPrefixReuse(responder, session: session, ctx: ctx)
         try await verifyCompletionsAnthropicAndEmbeddings(responder, session: session, ctx: ctx)
         try await verifyMCPEndpoint(responder, ctx: ctx)
+        try await verifyOllamaAndRegistry(responder, session: session, ctx: ctx)
+    }
+
+    @Test
+    func
+        `BasaltModelRegistry splits profiles and SSDPrefixCacheStore persists across fresh BasaltEngineSession restarts`()
+        async throws
+    {
+        let (base, prof) = BasaltModelRegistry.splitProfile("qwen3-4b:thinking")
+        #expect(base == "qwen3-4b")
+        #expect(prof?.name == "thinking")
+        let (plain, noProf) = BasaltModelRegistry.splitProfile("qwen3-4b:unknown")
+        #expect(plain == "qwen3-4b:unknown")
+        #expect(noProf == nil)
+
+        guard FileManager.default.fileExists(atPath: Self.modelPath) else { return }
+        let ssdDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("basalt-serve-ssd-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: ssdDir) }
+
+        let systemPrompt = "You are a concise Apple Silicon GPU engineer."
+        let s1 = try await BasaltEngineSession(
+            modelPath: Self.modelPath, modelName: "smollm2-ssd", contextCapacity: 256,
+            ssdCacheDirectory: ssdDir)
+        let r1 = try await s1.generate(
+            .init(
+                messages: [("system", systemPrompt), ("user", "Hi.")],
+                maxTokens: 6, temperature: 0))
+        #expect(r1.completionTokens > 0)
+
+        // Fresh session simulating a server restart -> shares the prompt prefix saved on SSD!
+        let s2 = try await BasaltEngineSession(
+            modelPath: Self.modelPath, modelName: "smollm2-ssd", contextCapacity: 256,
+            ssdCacheDirectory: ssdDir)
+        let r2 = try await s2.generate(
+            .init(
+                messages: [("system", systemPrompt), ("user", "Hi."), ("assistant", r1.text), ("user", "More?")],
+                maxTokens: 6, temperature: 0))
+        #expect(r2.completionTokens > 0)
     }
 
     @Test
@@ -277,5 +316,57 @@ struct BasaltServerTests {
         let callGenDoc = try AemiJSON.parse(callGenResp.body)
         let genText = callGenDoc.root["result"]["content"][index: 0]["text"].string ?? ""
         #expect(!genText.isEmpty)
+    }
+}
+
+extension BasaltServerTests {
+    private func verifyOllamaAndRegistry(
+        _ responder: MiddlewareChain, session: BasaltEngineSession, ctx: RequestContext
+    ) async throws {
+        let tagsResp = await responder.respond(
+            to: HTTPRequest(method: .get, path: "/api/tags"), body: .collected([]), context: ctx)
+        #expect(tagsResp.head.status == .ok)
+        let tagsDoc = try AemiJSON.parse(tagsResp.body)
+        #expect(tagsDoc.root["models"][index: 0]["name"].string == "smollm2-135m")
+
+        let showResp = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/api/show"),
+            body: .collected(Array(#"{"model":"smollm2-135m"}"#.utf8)), context: ctx)
+        #expect(showResp.head.status == .ok)
+        let showDoc = try AemiJSON.parse(showResp.body)
+        #expect(showDoc.root["details"]["format"].string == "gguf")
+
+        let genResp = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/api/generate"),
+            body: .collected(
+                Array(
+                    #"{"model":"smollm2-135m:fast","prompt":"Hello","stream":false,"options":{"num_predict":5}}"#.utf8)),
+            context: ctx)
+        #expect(genResp.head.status == .ok)
+        let genDoc = try AemiJSON.parse(genResp.body)
+        #expect(genDoc.root["done"].bool == true)
+        #expect(!(genDoc.root["response"].string ?? "").isEmpty)
+
+        let chatResp = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/api/chat"),
+            body: .collected(
+                Array(
+                    #"{"model":"smollm2-135m:concise","messages":[{"role":"user","content":"Hi"}],"stream":false,"options":{"num_predict":5}}"#
+                        .utf8)),
+            context: ctx)
+        #expect(chatResp.head.status == .ok)
+        let chatDoc = try AemiJSON.parse(chatResp.body)
+        #expect(chatDoc.root["done"].bool == true)
+
+        let embResp = await responder.respond(
+            to: HTTPRequest(method: .post, path: "/api/embed"),
+            body: .collected(Array(#"{"model":"smollm2-135m","input":["Hello","World"]}"#.utf8)),
+            context: ctx)
+        #expect(embResp.head.status == .ok)
+        let embDoc = try AemiJSON.parse(embResp.body)
+        #expect(embDoc.root["embeddings"].arrayValue.count == 2)
+        #expect(
+            embDoc.root["embeddings"][index: 0].arrayValue.count
+                == session.architecture.embeddingDimension)
     }
 }

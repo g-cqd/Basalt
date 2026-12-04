@@ -17,13 +17,17 @@ public enum BasaltHTTPRouter {
     /// Default request-body cap enforced by `AemiHTTP`'s `BodyLimitMiddleware` (4 MiB).
     public static let defaultMaxBodyBytes = 4 * 1024 * 1024
 
-    /// Builds the full `AemiHTTP` responder stack (middleware chain wrapping the route table).
+    /// Builds the full `AemiHTTP` responder stack (middleware chain wrapping the route table),
+    /// supporting single-model or `--model-dir` multi-model registry serving.
     public static func makeResponder(
         session: BasaltEngineSession,
         mcpServer: MCPServer,
+        registry: BasaltModelRegistry? = nil,
         maxBodyBytes: Int = defaultMaxBodyBytes
     ) -> MiddlewareChain {
-        let router = makeRouter(session: session, mcpServer: mcpServer)
+        let effectiveRegistry = registry ?? BasaltModelRegistry(primarySession: session)
+        let router = makeRouter(
+            session: session, mcpServer: mcpServer, registry: effectiveRegistry)
         return MiddlewareChain(
             [
                 RequestIDMiddleware(),
@@ -37,8 +41,10 @@ public enum BasaltHTTPRouter {
     /// Builds the bare `AemiHTTP` `Router` without outer middleware (for callers composing their own chain).
     public static func makeRouter(
         session: BasaltEngineSession,
-        mcpServer: MCPServer
+        mcpServer: MCPServer,
+        registry: BasaltModelRegistry? = nil
     ) -> Router {
+        let effectiveRegistry = registry ?? BasaltModelRegistry(primarySession: session)
         let mcpHTTP = MCPHTTPResponder(server: mcpServer, endpointPath: "/mcp", healthPath: nil)
         return Router {
             Route.get("/health") { _, _, _ in
@@ -54,25 +60,12 @@ public enum BasaltHTTPRouter {
             }
             RouteGroup("/v1") {
                 Route.get("/models") { _, _, _ in
-                    let arch = session.architecture
-                    return encodeJSON(
-                        ModelListResponse(
-                            object: "list",
-                            data: [
-                                ModelCard(
-                                    id: session.modelName,
-                                    object: "model",
-                                    owned_by: "basalt",
-                                    architecture: arch.architecture,
-                                    layers: arch.layerCount,
-                                    embedding_dimension: arch.embeddingDimension,
-                                    vocabulary_size: arch.vocabularySize,
-                                    backends: session.backendSummary)
-                            ]))
+                    await handleListModels(session: session, registry: effectiveRegistry)
                 }
                 Route.post("/chat/completions") { request, body, context in
                     await handleChatCompletions(
-                        request: request, body: body, context: context, session: session)
+                        request: request, body: body, context: context,
+                        registry: effectiveRegistry)
                 }
                 Route.post("/completions") { request, body, context in
                     await handleTextCompletions(
@@ -86,10 +79,54 @@ public enum BasaltHTTPRouter {
                     await handleEmbeddings(request: request, body: body, session: session)
                 }
             }
+            RouteGroup("/api") {
+                Route.get("/tags") { _, _, _ in await handleOllamaTags(registry: effectiveRegistry) }
+                Route.post("/show") { request, body, _ in
+                    await handleOllamaShow(request: request, body: body, registry: effectiveRegistry)
+                }
+                Route.post("/generate") { request, body, _ in
+                    await handleOllamaGenerate(request: request, body: body, registry: effectiveRegistry)
+                }
+                Route.post("/chat") { request, body, _ in
+                    await handleOllamaChat(request: request, body: body, registry: effectiveRegistry)
+                }
+                Route.post("/embed") { request, body, _ in
+                    await handleOllamaEmbed(request: request, body: body, registry: effectiveRegistry)
+                }
+            }
             Route.post("/mcp") { request, body, context in
                 await mcpHTTP.respond(to: request, body: body, context: context)
             }
         }
+    }
+}
+
+extension BasaltHTTPRouter {
+    private static func handleListModels(
+        session: BasaltEngineSession, registry: BasaltModelRegistry
+    ) async -> ServerResponse {
+        let arch = session.architecture
+        let entries = await registry.listModels()
+        let cards: [ModelCard] =
+            entries.isEmpty
+            ? [
+                ModelCard(
+                    id: session.modelName, object: "model", owned_by: "basalt",
+                    architecture: arch.architecture, layers: arch.layerCount,
+                    embedding_dimension: arch.embeddingDimension,
+                    vocabulary_size: arch.vocabularySize, backends: session.backendSummary)
+            ]
+            : entries.map { entry in
+                let isPrimary = entry.id == session.modelName
+                return ModelCard(
+                    id: entry.id, object: "model", owned_by: "basalt",
+                    architecture: isPrimary ? arch.architecture : "gguf",
+                    layers: isPrimary ? arch.layerCount : 0,
+                    embedding_dimension: isPrimary ? arch.embeddingDimension : 0,
+                    vocabulary_size: isPrimary ? arch.vocabularySize : 0,
+                    backends: session.backendSummary)
+            }
+        return encodeJSON(ModelListResponse(object: "list", data: cards))
     }
 
     // MARK: - /tokenize & /detokenize
@@ -126,7 +163,7 @@ public enum BasaltHTTPRouter {
         request: HTTPRequest,
         body: RequestBody,
         context: RequestContext,
-        session: BasaltEngineSession
+        registry: BasaltModelRegistry
     ) async -> ServerResponse {
         let decoded: ChatCompletionRequest
         do {
@@ -136,7 +173,14 @@ public enum BasaltHTTPRouter {
             return .problem(status: .badRequest, detail: "Invalid chat completions payload.")
         }
 
-        let genReq = buildChatRequest(decoded)
+        let resolved: (session: BasaltEngineSession, profile: BasaltModelRegistry.Profile?)
+        do {
+            resolved = try await registry.session(for: decoded.model)
+        } catch {
+            return .problem(status: .notFound, detail: String(describing: error))
+        }
+        let session = resolved.session
+        let genReq = buildChatRequest(decoded, profile: resolved.profile)
         let completionID = context.id.map { "chatcmpl-\($0)" } ?? "chatcmpl-basalt"
         let created = Int(Date().timeIntervalSince1970)
         let modelID = decoded.model ?? session.modelName
@@ -172,9 +216,10 @@ public enum BasaltHTTPRouter {
     }
 
     private static func buildChatRequest(
-        _ decoded: ChatCompletionRequest
+        _ decoded: ChatCompletionRequest,
+        profile: BasaltModelRegistry.Profile? = nil
     ) -> BasaltEngineSession.GenerationRequest {
-        let messages: [(String, String)] = decoded.messages.map { msg in
+        var messages: [(String, String)] = decoded.messages.map { msg in
             var content = msg.content ?? ""
             if let calls = msg.tool_calls, !calls.isEmpty {
                 let rendered =
@@ -189,10 +234,14 @@ public enum BasaltHTTPRouter {
             }
             return (msg.role, content)
         }
+        if let prefix = profile?.systemPrefix {
+            messages.insert(("system", prefix), at: 0)
+        }
         return BasaltEngineSession.GenerationRequest(
             messages: messages,
-            maxTokens: decoded.max_completion_tokens ?? decoded.max_tokens ?? 128,
-            temperature: decoded.temperature ?? 0.0,
+            maxTokens: decoded.max_completion_tokens ?? decoded.max_tokens
+                ?? profile?.defaultMaxTokens ?? 128,
+            temperature: decoded.temperature ?? profile?.defaultTemperature ?? 0.0,
             topP: decoded.top_p,
             topK: decoded.top_k,
             minP: decoded.min_p,
@@ -221,6 +270,8 @@ public enum BasaltHTTPRouter {
     ) -> ServerResponse {
         let chunkEncoder = AemiJSONEncoder(ChatStreamChunk.self)
         return .serverSentEvents { writer in
+            let keepAlive = startSSEKeepAlive(writer: writer)
+            defer { keepAlive.cancel() }
             let openChunk = ChatStreamChunk(
                 id: completionID, object: "chat.completion.chunk", created: created, model: modelID,
                 choices: [
@@ -234,6 +285,7 @@ public enum BasaltHTTPRouter {
                 try? await writer.write(sseFrame(payload))
             }
             for try await event in session.streamGenerate(request) {
+                keepAlive.cancel()
                 if !event.piece.isEmpty {
                     let chunk = ChatStreamChunk(
                         id: completionID, object: "chat.completion.chunk", created: created,

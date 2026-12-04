@@ -268,13 +268,9 @@ public struct ZeroBandwidthSpeculativeDecoder: Sendable {
         guard !prompt.isEmpty else {
             throw EngineError.shapeMismatch(expected: [1], actual: [0])
         }
-        let isHybrid = target.architecture.hybrid != nil
-        let rewinding = cache as? any RecurrentStateRewinding
-        if isHybrid, rewinding == nil {
-            throw EngineError.unsupportedArchitecture(
-                feature: "zero-bandwidth speculative rollback over recurrent state",
-                detail: "hybrid models require a RecurrentStateRewinding cache (such as MetalKeyValueCache)")
-        }
+        let (isHybrid, rewinding) = try Self.validatedRewindingCache(
+            target: target, cache: cache,
+            feature: "zero-bandwidth speculative rollback over recurrent state")
         let clampedPrefix = Swift.max(0, Swift.min(options.cachedPrefixCount, prompt.count - 1))
         var tokens = prompt
         var emitted: [Int] = []
@@ -311,9 +307,11 @@ public struct ZeroBandwidthSpeculativeDecoder: Sendable {
             stats.proposed += draft.tokens.count
 
             let preRoundCovered = stats.covered
-            if isHybrid, !draft.tokens.isEmpty { try rewinding?.saveCheckpoint() }
             let candidates = tokens + draft.tokens
             let scored = Array(candidates[preRoundCovered...])
+            try Self.checkpointBeforeVerifyIfNeeded(
+                target: target, isHybrid: isHybrid, draftIsEmpty: draft.tokens.isEmpty,
+                scoredCount: scored.count, rewinding: rewinding, cache: cache)
             let rows =
                 try target.forward(
                     tokens: scored, positions: Array(preRoundCovered ..< candidates.count), cache: cache
@@ -406,31 +404,9 @@ public struct ZeroBandwidthSpeculativeDecoder: Sendable {
         from preRoundCovered: Int,
         to desiredCovered: Int
     ) throws(EngineError) {
-        if let rewinding {
-            try rewinding.restoreCheckpoint()
-            let replayCount = desiredCovered - preRoundCovered
-            guard replayCount > 0 else { return }
-            let replay = Array(tokens[preRoundCovered ..< desiredCovered])
-            let replayPos = Array(preRoundCovered ..< desiredCovered)
-            if let prefill = target.compiledPrefills[replayCount],
-                prefill.accepts(cache), prefill.sharedTail == nil
-            {
-                _ = try prefill.normalisedStates(
-                    tokens: replay, positions: replayPos, cache: cache)
-            } else if replayCount == 1, let decoder = target.compiledDecoder,
-                decoder.accepts(cache)
-            {
-                _ = try decoder.logits(token: replay[0], position: replayPos[0], cache: cache)
-            } else {
-                _ = try target.normalisedStates(
-                    tokens: replay, positions: replayPos, cache: cache, scratch: nil)
-            }
-            return
-        }
-        for layer in 0 ..< target.layerCount {
-            let keep = Swift.min(desiredCovered, cache.length(ofLayer: layer))
-            try cache.truncate(toLength: keep, layer: layer)
-        }
+        try Self.rewindSpeculativeCache(
+            target: target, cache: cache, rewinding: rewinding,
+            tokens: tokens, from: preRoundCovered, to: desiredCovered)
     }
 
     private func buildProposals<Grammar: ByteGrammar>(
@@ -509,5 +485,83 @@ public struct ZeroBandwidthSpeculativeDecoder: Sendable {
         var logits = Array(rows[(rowIdx * vocab) ..< ((rowIdx + 1) * vocab)])
         if let constraint { try constraint.mask(&logits) }
         return SamplingPolicy.argmax(logits)
+    }
+}
+
+extension ZeroBandwidthSpeculativeDecoder {
+    /// Shared check for hybrid models that require `RecurrentStateRewinding` during speculative decode.
+    static func validatedRewindingCache(
+        target: LanguageModel, cache: any KeyValueCache, feature: String
+    ) throws(EngineError) -> (isHybrid: Bool, rewinding: (any RecurrentStateRewinding)?) {
+        let isHybrid = target.architecture.hybrid != nil
+        let rewinding = cache as? any RecurrentStateRewinding
+        if isHybrid, rewinding == nil {
+            throw EngineError.unsupportedArchitecture(
+                feature: feature,
+                detail: "hybrid models require a RecurrentStateRewinding cache")
+        }
+        return (isHybrid, rewinding)
+    }
+
+    /// Saves a host checkpoint before speculative verification only when the compiled verify kernel
+    /// does not already write an in-kernel post-token-0 checkpoint (`2..8`-token skinny prefill).
+    static func checkpointBeforeVerifyIfNeeded(
+        target: LanguageModel,
+        isHybrid: Bool,
+        draftIsEmpty: Bool,
+        scoredCount: Int,
+        rewinding: (any RecurrentStateRewinding)?,
+        cache: any KeyValueCache
+    ) throws(EngineError) {
+        let hasInKernelCheckpoint =
+            isHybrid && scoredCount >= 2 && scoredCount <= 8
+            && target.compiledPrefills[scoredCount]?.accepts(cache) == true
+            && target.compiledPrefills[scoredCount]?.sharedTail == nil
+        if isHybrid, !draftIsEmpty, !hasInKernelCheckpoint {
+            try rewinding?.saveCheckpoint()
+        }
+    }
+
+    /// Rewinds `cache` (attention KV truncation or recurrent checkpoint + minimal replay) back to
+    /// `desiredCovered`. Shared by `ZeroBandwidthSpeculativeDecoder` and `DFlashSpeculativeDecoder`.
+    static func rewindSpeculativeCache(
+        target: LanguageModel,
+        cache: any KeyValueCache,
+        rewinding: (any RecurrentStateRewinding)?,
+        tokens: [Int],
+        from preRoundCovered: Int,
+        to desiredCovered: Int
+    ) throws(EngineError) {
+        if let rewinding {
+            // If the compiled verify kernel already wrote an in-kernel checkpoint after token 0
+            // (`checkpointPosition == preRoundCovered + 1`), restoring jumps straight past token 0:
+            // - On a 0-accepted rejection (`desiredCovered == preRoundCovered + 1`), replayCount == 0 -> ZERO replay!
+            // - On a partial acceptance, replay skips token 0 (`replayStart = checkpointPos`).
+            let checkpointPos = rewinding.checkpointPosition ?? preRoundCovered
+            try rewinding.restoreCheckpoint()
+            let replayStart = Swift.max(preRoundCovered, Swift.min(checkpointPos, desiredCovered))
+            let replayCount = desiredCovered - replayStart
+            guard replayCount > 0 else { return }
+            let replay = Array(tokens[replayStart ..< desiredCovered])
+            let replayPos = Array(replayStart ..< desiredCovered)
+            if let prefill = target.compiledPrefills[replayCount],
+                prefill.accepts(cache), prefill.sharedTail == nil
+            {
+                _ = try prefill.normalisedStates(
+                    tokens: replay, positions: replayPos, cache: cache)
+            } else if replayCount == 1, let decoder = target.compiledDecoder,
+                decoder.accepts(cache)
+            {
+                _ = try decoder.logits(token: replay[0], position: replayPos[0], cache: cache)
+            } else {
+                _ = try target.normalisedStates(
+                    tokens: replay, positions: replayPos, cache: cache, scratch: nil)
+            }
+            return
+        }
+        for layer in 0 ..< target.layerCount {
+            let keep = Swift.min(desiredCovered, cache.length(ofLayer: layer))
+            try cache.truncate(toLength: keep, layer: layer)
+        }
     }
 }

@@ -1,0 +1,214 @@
+import BasaltCore
+public import Foundation
+
+/// Multi-model lifecycle manager for `--model-dir` serving (inspired by `oMLX`'s ModelManager):
+/// - Discovers `.gguf` files and MLX directories under `modelDirectory` (plus any explicitly pinned models).
+/// - Loads models lazily on first request, supports pinned models (`pinnedNames`), enforces a maximum
+///   loaded model count (`maxLoadedModels`) via LRU eviction of unpinned models, and supports idle TTL
+///   unloading (`idleTTLSeconds`) plus named **profiles** (`model:fast`, `model:thinking`, `model:json`).
+public actor BasaltModelRegistry {
+    public struct Profile: Sendable, Equatable {
+        public let name: String
+        public let defaultTemperature: Float?
+        public let defaultMaxTokens: Int?
+        public let systemPrefix: String?
+
+        public init(
+            name: String,
+            defaultTemperature: Float? = nil,
+            defaultMaxTokens: Int? = nil,
+            systemPrefix: String? = nil
+        ) {
+            self.name = name
+            self.defaultTemperature = defaultTemperature
+            self.defaultMaxTokens = defaultMaxTokens
+            self.systemPrefix = systemPrefix
+        }
+    }
+
+    public struct Entry: Sendable {
+        public let id: String
+        public let url: URL
+        public let byteSize: Int64
+        public let isLoaded: Bool
+        public let isPinned: Bool
+    }
+
+    private struct LoadedSlot {
+        let session: BasaltEngineSession
+        var lastUsed: Date
+        let isPinned: Bool
+    }
+
+    public let defaultModelID: String?
+    public let maxLoadedModels: Int
+    public let idleTTLSeconds: TimeInterval
+    private let contextCapacity: Int
+    private let kvCachePrecision: KVCachePrecision
+    private let slotCount: Int
+    private let ssdCacheDirectory: URL?
+    private var catalog: [String: (url: URL, byteSize: Int64)] = [:]
+    private var pinnedIDs: Set<String>
+    private var loaded: [String: LoadedSlot] = [:]
+
+    public static let builtInProfiles: [String: Profile] = [
+        "fast": Profile(name: "fast", defaultTemperature: 0.0, defaultMaxTokens: 512),
+        "thinking": Profile(
+            name: "thinking", defaultTemperature: 0.6, defaultMaxTokens: 4096,
+            systemPrefix: "Think step by step carefully before answering."),
+        "concise": Profile(
+            name: "concise", defaultTemperature: 0.0, defaultMaxTokens: 256,
+            systemPrefix: "Be concise and direct.")
+    ]
+
+    /// Creates a registry backed by an already-loaded primary session (single-model mode) or a directory.
+    public init(
+        primarySession: BasaltEngineSession? = nil,
+        modelDirectory: URL? = nil,
+        pinnedModels: Set<String> = [],
+        maxLoadedModels: Int = 2,
+        idleTTLSeconds: TimeInterval = 600,
+        contextCapacity: Int = 4096,
+        kvCachePrecision: KVCachePrecision = .float16,
+        slotCount: Int = 4,
+        ssdCacheDirectory: URL? = nil
+    ) {
+        self.pinnedIDs = pinnedModels
+        self.maxLoadedModels = Swift.max(1, maxLoadedModels)
+        self.idleTTLSeconds = Swift.max(30, idleTTLSeconds)
+        self.contextCapacity = contextCapacity
+        self.kvCachePrecision = kvCachePrecision
+        self.slotCount = slotCount
+        self.ssdCacheDirectory = ssdCacheDirectory
+
+        if let primarySession {
+            let id = primarySession.modelName
+            let size = Self.fileSize(of: primarySession.modelURL)
+            self.catalog[id] = (primarySession.modelURL, size)
+            self.pinnedIDs.insert(id)
+            self.loaded[id] = LoadedSlot(session: primarySession, lastUsed: Date(), isPinned: true)
+            self.defaultModelID = id
+        } else {
+            self.defaultModelID = nil
+        }
+
+        if let modelDirectory {
+            for (id, info) in Self.discoverModels(in: modelDirectory) where self.catalog[id] == nil {
+                self.catalog[id] = info
+            }
+        }
+    }
+
+    /// Parses `"model-id:profile"` into `(baseModelID, Profile?)`.
+    public static func splitProfile(_ requested: String) -> (modelID: String, profile: Profile?) {
+        guard let colon = requested.lastIndex(of: ":") else { return (requested, nil) }
+        let suffix = String(requested[requested.index(after: colon)...])
+        guard let profile = builtInProfiles[suffix] else { return (requested, nil) }
+        let base = String(requested[..<colon])
+        return (base, profile)
+    }
+
+    /// Lists every discovered model in sorted order with load/pin state.
+    public func listModels() -> [Entry] {
+        catalog.keys.sorted()
+            .compactMap { id in
+                guard let info = catalog[id] else { return nil }
+                return Entry(
+                    id: id, url: info.url, byteSize: info.byteSize,
+                    isLoaded: loaded[id] != nil, isPinned: pinnedIDs.contains(id))
+            }
+    }
+
+    /// Resolves `requestedModel` (supporting `model:profile` and fallback to default model), lazily
+    /// loading from disk and evicting LRU unpinned models when `loaded.count >= maxLoadedModels`.
+    public func session(
+        for requestedModel: String?
+    ) async throws -> (session: BasaltEngineSession, profile: Profile?) {
+        evictExpiredLocked(now: Date())
+        let raw = requestedModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (baseName, profile) =
+            if let raw, !raw.isEmpty { Self.splitProfile(raw) } else { ("", nil) }
+
+        let targetID: String
+        if !baseName.isEmpty, catalog[baseName] != nil {
+            targetID = baseName
+        } else if let def = defaultModelID, catalog[def] != nil {
+            targetID = def
+        } else if let first = catalog.keys.sorted().first {
+            targetID = first
+        } else {
+            throw EngineError.missingTensor(name: requestedModel ?? "default-model")
+        }
+
+        if var existing = loaded[targetID] {
+            existing.lastUsed = Date()
+            loaded[targetID] = existing
+            return (existing.session, profile)
+        }
+
+        evictIfAtCapacityLocked()
+        guard let info = catalog[targetID] else {
+            throw EngineError.missingTensor(name: targetID)
+        }
+        let session = try await BasaltEngineSession(
+            modelURL: info.url,
+            modelName: targetID,
+            contextCapacity: contextCapacity,
+            kvCachePrecision: kvCachePrecision,
+            slotCount: slotCount,
+            ssdCacheDirectory: ssdCacheDirectory)
+        loaded[targetID] = LoadedSlot(
+            session: session, lastUsed: Date(), isPinned: pinnedIDs.contains(targetID))
+        return (session, profile)
+    }
+
+    /// Unloads any unpinned models idle longer than `idleTTLSeconds`.
+    public func evictExpired(now: Date = Date()) {
+        evictExpiredLocked(now: now)
+    }
+
+    private func evictExpiredLocked(now: Date) {
+        let expired = loaded.filter { !$0.value.isPinned && now.timeIntervalSince($0.value.lastUsed) > idleTTLSeconds }
+        for key in expired.keys { loaded.removeValue(forKey: key) }
+    }
+
+    private func evictIfAtCapacityLocked() {
+        while loaded.count >= maxLoadedModels {
+            guard
+                let victim =
+                    loaded
+                    .filter({ !$0.value.isPinned })
+                    .min(by: { $0.value.lastUsed < $1.value.lastUsed })?
+                    .key
+            else { break }
+            loaded.removeValue(forKey: victim)
+        }
+    }
+
+    /// Scans `directory` for `.gguf` files and MLX directories (containing `config.json` + `.safetensors`).
+    public static func discoverModels(in directory: URL) -> [String: (url: URL, byteSize: Int64)] {
+        guard
+            let items = try? FileManager.default.contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+                options: .skipsHiddenFiles)
+        else { return [:] }
+        var found: [String: (url: URL, byteSize: Int64)] = [:]
+        for item in items {
+            if item.pathExtension.lowercased() == "gguf" {
+                let id = item.deletingPathExtension().lastPathComponent
+                found[id] = (item, fileSize(of: item))
+            } else if (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                let cfg = item.appendingPathComponent("config.json")
+                if FileManager.default.fileExists(atPath: cfg.path) {
+                    found[item.lastPathComponent] = (item, fileSize(of: item))
+                }
+            }
+        }
+        return found
+    }
+
+    private static func fileSize(of url: URL) -> Int64 {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attrs?[.size] as? Int64) ?? 0
+    }
+}
