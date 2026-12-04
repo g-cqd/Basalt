@@ -2,11 +2,19 @@
   "originHash" : "f68b30677d5f9d772ab85e287b9fa628eb018cc7ba240643917d31f8624c2d26",
   "pins" : [
     {
+      "identity" : "abysm",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/g-cqd/Abysm.git",
+      "state" : {
+        "revision" : "b5b5ee04a2102f269c24c83573d1fe3ee40d8fff"
+      }
+    },
+    {
       "identity" : "aemi",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/Aemi.git",
       "state" : {
-        "revision" : "c9d567f6784b644631f69ca8625b137dadc64e9d"
+        "revision" : "2929dafcee8a1077c5bb1330d23c5083e45d3939"
       }
     },
     {
@@ -14,7 +22,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiJSON.git",
       "state" : {
-        "revision" : "9eb6718cca61363d93ecbaf577b1b349dfd68c59"
+        "revision" : "e88dd4aa5ab4f968c02c1cca87e366693600ed44"
       }
     },
     {
@@ -22,7 +30,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiRegex.git",
       "state" : {
-        "revision" : "9d5a37c68e4e4baa113018945407d23397b4c67c"
+        "revision" : "5b12a410000bf4fb35dc033a048f02cffa9f538a"
       }
     },
     {
@@ -59,6 +67,14 @@
       "state" : {
         "revision" : "f479398f73b14dbd1d25f4e01fd667171ddc9f18",
         "version" : "1.6.0"
+      }
+    },
+    {
+      "identity" : "obfuscation",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/g-cqd/Obfuscation.git",
+      "state" : {
+        "revision" : "54edf49d7d1ebd52036e8c808cde49934576ca3b"
       }
     },
     {
@@ -131,15 +147,6 @@
       "state" : {
         "revision" : "0c0290ff6b24942dadb83a929ffaaa1481df04a2",
         "version" : "1.1.1"
-      }
-    },
-    {
-      "identity" : "swift-runtime-interposer",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/ordo-one/swift-runtime-interposer.git",
-      "state" : {
-        "revision" : "7631b4611a446868f1ecc94fde10b4b14c41f711",
-        "version" : "2.0.0"
       }
     },
     {

@@ -1,6 +1,7 @@
 import BasaltANE
 import BasaltBackends
 import BasaltCore
+import BasaltFormats
 import Foundation
 import Metal
 import Testing
@@ -115,5 +116,121 @@ struct ANESharedEventAndMultiplexerTests {
         var maxErr: Float = 0
         for i in 0 ..< m.count { maxErr = Swift.max(maxErr, abs(m[i] - r[i])) }
         #expect(maxErr < 0.02, "Multiplexed ANE+CPU output diverged from oracle: maxErr=\(maxErr)")
+    }
+
+    @Test
+    func
+        `Live multi-layer heterogeneous prefill (ANE FFN + ANESharedEventPair + Reference/GPU attention) matches oracle on SmolLM2`()
+        async throws
+    {
+        let path = "/tmp/basalt-models/SmolLM2-135M-Instruct-f16.gguf"
+        guard FileManager.default.fileExists(atPath: path),
+            let ane = try? NumericalGate.backend(),
+            let dev = MTLCreateSystemDefaultDevice()
+        else { return }
+
+        let weights = try GGUFFormat.load(at: URL(fileURLWithPath: path))
+        let ref = ReferenceBackend()
+        let dispatcher = BackendDispatcher(backends: [ref])
+        let depth = 4
+        let promptTokens = [1, 49151, 9690, 198, 2683, 359, 253, 5356]
+        let positions = Array(0 ..< promptTokens.count)
+
+        // Oracle: pure single-device 4-layer LanguageModel prefill.
+        let oracleModel = try LanguageModel(
+            weights: weights, dispatcher: dispatcher, layerCount: depth)
+        let cacheShape = try KeyValueCacheShape(
+            layerCount: depth,
+            keyValueHeadCount: weights.architecture.keyValueHeadCount,
+            headDimension: weights.architecture.headDimension,
+            capacity: 64,
+            budgetBytes: 64 << 20)
+        let oracleCache = try InMemoryKeyValueCache(shape: cacheShape)
+        let oracleLogits = try oracleModel.logitsOfLastPosition(
+            tokens: promptTokens, positions: positions, cache: oracleCache)
+
+        // Heterogeneous: compile layers 0..<4 FFN onto ANE with ANESharedEventPair zero-copy hardware bridge!
+        let offload = try await ANEMultiLayerPrefillOffload.compile(
+            weights: weights, layerRange: 0 ..< depth, tokens: promptTokens.count,
+            ane: ane, device: dev)
+        var heteroModel = try LanguageModel(
+            weights: weights, dispatcher: dispatcher, layerCount: depth)
+        heteroModel.prefillOffloads[promptTokens.count] = offload
+        let heteroCache = try InMemoryKeyValueCache(shape: cacheShape)
+        let heteroLogits = try heteroModel.logitsOfLastPosition(
+            tokens: promptTokens, positions: positions, cache: heteroCache)
+
+        #expect(heteroLogits.count == oracleLogits.count)
+        let oracleTop = Self.argmax(oracleLogits)
+        let heteroTop = Self.argmax(heteroLogits)
+        #expect(
+            heteroTop == oracleTop,
+            "Heterogeneous ANE-FFN prefill top-1 token \(heteroTop) != oracle \(oracleTop)")
+        var maxDiff: Float = 0
+        for i in 0 ..< oracleLogits.count {
+            maxDiff = Swift.max(maxDiff, abs(oracleLogits[i] - heteroLogits[i]))
+        }
+        #expect(
+            maxDiff < 0.25,
+            "Heterogeneous 4-layer ANE-FFN + SharedEvent prefill diverged from FP32 oracle: maxDiff=\(maxDiff)")
+    }
+
+    @Test func `Live multi-layer MultiplexedComputeBackend (ANE + CPU) prefill matches oracle on SmolLM2`()
+        throws
+    {
+        let path = "/tmp/basalt-models/SmolLM2-135M-Instruct-f16.gguf"
+        guard FileManager.default.fileExists(atPath: path),
+            let ane = try? NumericalGate.backend()
+        else { return }
+
+        let weights = try GGUFFormat.load(at: URL(fileURLWithPath: path))
+        let ref = ReferenceBackend()
+        let aneLane = ANEMatrixLane(ane: ane)
+        let mux = try MultiplexedComputeBackend(
+            lanes: [
+                .init(backend: aneLane, weightShare: 0.7, columnAlignment: 64),
+                .init(backend: ref, weightShare: 0.3, columnAlignment: 16)
+            ],
+            minimumWorkThreshold: 8 * 576 * 576)
+
+        let depth = 2
+        let promptTokens = [1, 9690, 198, 2683, 359, 253, 5356, 17]
+        let positions = Array(0 ..< promptTokens.count)
+        let cacheShape = try KeyValueCacheShape(
+            layerCount: depth,
+            keyValueHeadCount: weights.architecture.keyValueHeadCount,
+            headDimension: weights.architecture.headDimension,
+            capacity: 64,
+            budgetBytes: 64 << 20)
+
+        let oracleModel = try LanguageModel(
+            weights: weights, dispatcher: BackendDispatcher(backends: [ref]), layerCount: depth)
+        let oracleLogits = try oracleModel.logitsOfLastPosition(
+            tokens: promptTokens, positions: positions,
+            cache: try InMemoryKeyValueCache(shape: cacheShape))
+
+        let muxModel = try LanguageModel(
+            weights: weights, dispatcher: BackendDispatcher(backends: [mux, ref]),
+            layerCount: depth)
+        let muxLogits = try muxModel.logitsOfLastPosition(
+            tokens: promptTokens, positions: positions,
+            cache: try InMemoryKeyValueCache(shape: cacheShape))
+
+        #expect(Self.argmax(muxLogits) == Self.argmax(oracleLogits))
+        var maxDiff: Float = 0
+        for i in 0 ..< oracleLogits.count {
+            maxDiff = Swift.max(maxDiff, abs(oracleLogits[i] - muxLogits[i]))
+        }
+        #expect(maxDiff < 0.25, "Multiplexed ANE+CPU prefill diverged from oracle: maxDiff=\(maxDiff)")
+    }
+
+    private static func argmax(_ values: [Float]) -> Int {
+        var bestIdx = 0
+        var bestVal = -Float.infinity
+        for (i, v) in values.enumerated() where v > bestVal {
+            bestVal = v
+            bestIdx = i
+        }
+        return bestIdx
     }
 }

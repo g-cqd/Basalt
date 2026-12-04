@@ -70,6 +70,16 @@ let package = Package(
         // and is for measurement, never for a shipped client.
         .library(name: "CBasaltMeter", targets: ["CBasaltMeter"])
     ],
+    // `HuggingFaceTokenizers`: enabled by default so `BasaltText` and its tests build out of the box.
+    // Downstream packages that also link `swift-crypto` 5.x (such as `Serve/` on `AemiHTTP` + `AemiMCP`)
+    // depend on Basalt with `traits: []` so `swift-transformers` (currently pinned to `swift-crypto < 5`)
+    // is neither resolved nor built, while using Basalt's native GGUF tokenizer instead.
+    traits: [
+        .trait(
+            name: "HuggingFaceTokenizers",
+            description: "Build BasaltText with huggingface/swift-transformers."),
+        .default(enabledTraits: ["HuggingFaceTokenizers"])
+    ],
     dependencies: [
         // The vocabulary layer, for ``BasaltText`` only. Considered and
         // rejected: hand-rolling byte-level BPE and SentencePiece, which is a
@@ -132,19 +142,26 @@ let package = Package(
         // two revisions below are the ones AemiJSON's `main` names together.
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
-            revision: "9eb6718cca61363d93ecbaf577b1b349dfd68c59"),
+            revision: "e88dd4aa5ab4f968c02c1cca87e366693600ed44"),
         // Shared low-level primitives (`AemiKernel`'s UTF-8 validation, which
         // defines what a well-formed string is), and the `lint` and `format`
         // command plugins `Scripts/quality.sh` and the reusable workflow run.
         .package(
             url: "https://github.com/g-cqd/Aemi.git",
-            revision: "c9d567f6784b644631f69ca8625b137dadc64e9d"),
+            revision: "2929dafcee8a1077c5bb1330d23c5083e45d3939"),
         // Linear-time RE# symbolic derivative DFA engine (Varatalu, Veanes & Ernits, POPL 2025)
         // for regex-constrained decoding and JSON Schema `pattern` enforcement in `BasaltStructured`.
         // Already in the resolved graph beneath `AemiJSON`; pinned to the exact same revision.
         .package(
             url: "https://github.com/g-cqd/AemiRegex.git",
-            revision: "9d5a37c68e4e4baa113018945407d23397b4c67c")
+            revision: "5b12a410000bf4fb35dc033a048f02cffa9f538a"),
+        // Runtime-verified Objective-C interop for the isolated private-API targets (`BasaltMPSGraph`,
+        // `BasaltANE`): checks selector existence and type encodings once against the live ObjC runtime,
+        // records every resolution for ADR-0002 drift canaries, and uses direct IMP fast paths with
+        // `@try/@catch` containment so missing or renamed selectors fail cleanly instead of crashing.
+        .package(
+            url: "https://github.com/g-cqd/Abysm.git",
+            revision: "b5b5ee04a2102f269c24c83573d1fe3ee40d8fff")
     ],
     targets: [
         .target(
@@ -163,11 +180,15 @@ let package = Package(
             name: "BasaltText",
             dependencies: [
                 "BasaltCore",
-                .product(name: "Tokenizers", package: "swift-transformers"),
+                .product(
+                    name: "Tokenizers", package: "swift-transformers",
+                    condition: .when(traits: ["HuggingFaceTokenizers"])),
                 // `Hub` is named for its `Config` type only. Nothing here
                 // reaches the network: every tokenizer is built from a file
                 // already on disk or from a header already in memory.
-                .product(name: "Hub", package: "swift-transformers"),
+                .product(
+                    name: "Hub", package: "swift-transformers",
+                    condition: .when(traits: ["HuggingFaceTokenizers"])),
                 .product(name: "Jinja", package: "swift-jinja"),
                 .product(name: "AemiJSON", package: "AemiJSON"),
                 .product(name: "AemiJSONCore", package: "AemiJSON")
@@ -196,7 +217,9 @@ let package = Package(
             ]),
         .target(
             name: "BasaltANE",
-            dependencies: ["BasaltCore", "CBasaltANE"],
+            dependencies: [
+                "BasaltCore", "CBasaltANE", .product(name: "Abysm", package: "Abysm")
+            ],
             swiftSettings: .strict,
             linkerSettings: [.linkedFramework("Metal")]),
         // The GPU. `.process` on the three `.metal` files compiles them into a
@@ -263,7 +286,10 @@ let package = Package(
         // ``BasaltMPS`` names a private symbol, so a client that must stay clean
         // links that and not this.
         .target(
-            name: "BasaltMPSGraph", dependencies: ["BasaltCore", "BasaltMPS"],
+            name: "BasaltMPSGraph",
+            dependencies: [
+                "BasaltCore", "BasaltMPS", .product(name: "Abysm", package: "Abysm")
+            ],
             swiftSettings: .strict),
         // Per-block energy and exact DRAM byte counters, from IOReport. C for
         // the same reason as the bridge: the entry points are exported by
@@ -281,7 +307,7 @@ let package = Package(
             // gate checks every compiled region against `ReferenceBackend`, and
             // the oracle belongs in the tests rather than shipped alongside the
             // thing it judges.
-            dependencies: ["BasaltANE", "BasaltCore", "BasaltBackends"],
+            dependencies: ["BasaltANE", "BasaltCore", "BasaltBackends", "BasaltFormats"],
             swiftSettings: .strict),
         // Reads `docs/` from disk and checks the documentation law's shape. Depends on nothing in the
         // engine on purpose: it must keep passing while the engine does not build.

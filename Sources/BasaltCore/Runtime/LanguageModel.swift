@@ -8,7 +8,7 @@ public struct LanguageModel: Sendable {
 
     let weights: ModelWeights
     let dispatcher: BackendDispatcher
-    private let layers: [TransformerLayer]
+    let layers: [TransformerLayer]
     let cacheRequirements: DecoderCacheRequirements
 
     let embeddingName: String
@@ -22,6 +22,10 @@ public struct LanguageModel: Sendable {
 
     /// A compiled region per prompt-chunk width, keyed by width because a region's geometry (and thus which widths need their own) is resolved when it compiles.
     public internal(set) var compiledPrefills: [Int: CompiledPrefill] = [:]
+
+    /// Optional heterogeneous prefill offload (e.g., `ANEMultiLayerPrefillOffload` using `ANESharedEventPair`
+    /// zero-copy hardware events or `MultiplexedComputeBackend`), keyed by chunk token count.
+    public var prefillOffloads: [Int: any PrefillFeedForwardOffload] = [:]
 
     /// Whether the head and embedding are the same tensor — halves the memory budget for the output projection when true, and is what a "missing" `output.weight` actually means.
     public var tiesWordEmbeddings: Bool { outputName == embeddingName }
@@ -153,7 +157,7 @@ public struct LanguageModel: Sendable {
         }
     }
 
-    private func embed(
+    func embed(
         _ tokens: [Int], scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
         let width = architecture.embeddingDimension
@@ -175,7 +179,7 @@ public struct LanguageModel: Sendable {
         return hidden
     }
 
-    private func normalise(
+    func normalise(
         _ input: TensorView, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
         let request = try NormalisationRequest(

@@ -7,6 +7,8 @@ Native/target
 Native/target/
 Benchmarks/.build
 Benchmarks/.build/
+Serve/.build
+Serve/.build/
 Benchmarks/Comparison/diestate
 Benchmarks/Comparison/socwatt
 Benchmarks/Comparison/results/

@@ -28,6 +28,15 @@ struct ANERuntimeTests {
         }
     }
 
+    @Test(.enabled(if: ANERuntime.isAvailable))
+    func `Abysm runtime contract verifies all private ANE bridge selectors and signatures`() {
+        let report = ANERuntimeContract.audit()
+        #expect(report.coreBridgeValid, "core bridge drift: \(report.failures)")
+        #expect(report.directEvaluateValid, "direct evaluate drift: \(report.failures)")
+        #expect(report.sharedEventsValid, "shared events drift: \(report.failures)")
+        #expect(report.failures.isEmpty, "unexpected failures: \(report.failures)")
+    }
+
     @Test func `the probe is stable across calls`() {
         // It caches four class pointers behind a pthread_once, and a second
         // caller seeing a half-initialised result would message nil and get a

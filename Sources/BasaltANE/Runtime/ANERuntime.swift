@@ -25,10 +25,18 @@ public enum ANERuntime {
         }
     }
 
-    /// Cheap after the first call: only the first `dlopen`s the framework and matches an IO service.
+    /// Cheap after the first call: only the first `dlopen`s the framework and matches an IO service,
+    /// and verifies the private Objective-C bridge selectors & type encodings once through `Abysm`
+    /// (roadmap 0005 / ADR-0002 drift canary).
     public static var availability: Availability {
         let code = basalt_ane_probe()
-        guard code != 0 else { return .available }
+        guard code != 0 else {
+            let report = cachedContractAudit
+            guard report.coreBridgeValid else {
+                return .interfaceChanged(report.failures.joined(separator: "; "))
+            }
+            return .available
+        }
         let detail = unsafe String(cString: basalt_ane_probe_detail())
         switch code {
             case 1: return .frameworkUnavailable(detail)
@@ -36,6 +44,8 @@ public enum ANERuntime {
             default: return .deviceAbsent(detail)
         }
     }
+
+    private static let cachedContractAudit: ANERuntimeContract.AuditReport = ANERuntimeContract.audit()
 
     public static var isAvailable: Bool { availability == .available }
 

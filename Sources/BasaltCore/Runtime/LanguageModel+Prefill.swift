@@ -15,7 +15,10 @@ extension LanguageModel {
             return try decoder.logits(token: tokens[0], position: positions[0], cache: uniform)
         }
         let normalised: MutableTensor
-        if let uniform, let prefill = compiledPrefills[tokens.count], prefill.accepts(uniform) {
+        if let offload = prefillOffloads[tokens.count] {
+            normalised = try heterogeneousPrefillNormalisedStates(
+                tokens: tokens, positions: positions, cache: cache, offload: offload, scratch: scratch)
+        } else if let uniform, let prefill = compiledPrefills[tokens.count], prefill.accepts(uniform) {
             try cacheRequirements.validate(cache, tokenCount: tokens.count)
             normalised = try prefill.normalisedStates(tokens: tokens, positions: positions, cache: uniform)
         } else {

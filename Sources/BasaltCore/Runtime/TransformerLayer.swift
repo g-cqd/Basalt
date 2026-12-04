@@ -159,7 +159,7 @@ public struct TransformerLayer: Sendable {
 }
 
 extension TransformerLayer {
-    private func requireCompatible(_ cache: any DecoderCache) throws(EngineError) {
+    func requireCompatible(_ cache: any DecoderCache) throws(EngineError) {
         let keyValueHeads = layerGeometry?.keyValueHeadCount ?? architecture.keyValueHeadCount
         let keyDim = layerGeometry?.keyDimension ?? architecture.headDimension
         let valDim = layerGeometry?.valueDimension ?? architecture.headDimension
@@ -184,7 +184,7 @@ extension TransformerLayer {
 
     /// The attention sub-block and its residual add. `normalised` is the pre-norm buffer, returned for the
     /// caller to give back once the whole block is done.
-    private func attentionHalf(
+    func attentionHalf(
         hidden: TensorView, positions: [Int], cache: any DecoderCache, scratch: ScratchArena?,
         isBidirectional: Bool = false
     ) throws(EngineError) -> (output: MutableTensor, normalised: MutableTensor?) {
@@ -266,7 +266,7 @@ extension TransformerLayer {
     }
 
     /// The feed-forward sub-block and its residual add; gives `afterAttention` back once it is summed.
-    private func feedForwardHalf(
+    func feedForwardHalf(
         afterAttention: MutableTensor, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
         var normalisedAgain: MutableTensor?

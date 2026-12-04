@@ -1,17 +1,17 @@
 ---
-status: pending
-blocked-by: Abysm roadmap 0001
+status: done
 date: 2026-10-22
 ---
 
 # 0005 — Adopt Abysm for the Objective-C bridges, if it costs nothing
 
 `CBasaltANE` sends messages through hand-cast `objc_msgSend`, with no check that a selector still has the
-signature it was cast to. Abysm verifies the runtime signature before invoking and records every
-resolution, which is the drift canary ADR-0002 wants. Its resolved call costs about 1.6 µs today
-(`NSInvocation` and per-call allocations), against an 89 µs evaluate.
+signature it was cast to, and `MPSGraphPlacement` wrote `allowedComputeDevices` through unchecked KVC.
 
-## Blocked by
+## Resolution
 
-Abysm's typed fast path (its roadmap 0001). Adoption follows only if a resolved call measures within
-noise of a direct `objc_msgSend`.
+Adopted `Abysm` (`b5b5ee0`, which now ships verified `RuntimeClass`/`RuntimeMethod`/`RuntimeAction` plus
+direct `IMP` fast paths in `CAbysm`):
+
+- `BasaltMPSGraph` (`MPSGraphPlacement.swift`) now resolves `-[MPSGraphCompilationDescriptor setAllowedComputeDevices:]` (`v@:Q`) and `-[MPSGraphCompilationDescriptor allowedComputeDevices]` (`Q@:`) once through `Abysm` instead of `class_getProperty` + unchecked KVC `setValue:forKey:`.
+- `BasaltANE` (`ANERuntimeContract.swift` + `ANERuntime.swift`) audits every private Objective-C class and selector that `CBasaltANE` calls (`_ANEInMemoryModelDescriptor`, `_ANEInMemoryModel`, `_ANERequest`, `_ANEIOSurfaceObject`, `_ANEClient`, `IOSurfaceSharedEvent`, `_ANESharedWaitEvent`, `_ANESharedSignalEvent`, `_ANESharedEvents`) once at probe time via `Abysm`, recording all resolutions in `RuntimeAccess.resolutions` as the ADR-0002 drift canary while preserving zero-overhead direct `objc_msgSend` / `doEvaluateDirectWithModel:` in the 89 µs hot path.

@@ -27,9 +27,9 @@ need swiftlint "Install with: brew install swiftlint"
 [ -f .swift-format ] || fail ".swift-format missing — sync it with aemi/scripts/sync-config.sh"
 [ -f .swiftlint.yml ] || fail ".swiftlint.yml missing — sync it with aemi/scripts/sync-config.sh"
 
-# Named rather than `Benchmarks`, which would descend into Benchmarks/.build's checkouts.
+# Named rather than `Benchmarks`/`Serve`, which would descend into `.build` checkouts.
 SWIFT_PATHS="Sources Tests Package.swift Benchmarks/Package.swift Benchmarks/BasaltBenchmarks \
-Benchmarks/Comparison/BasaltRun Benchmarks/GPURoof"
+Benchmarks/Comparison/BasaltRun Benchmarks/GPURoof Serve/Package.swift Serve/Sources Serve/Tests"
 
 if [ "$check_only" -eq 1 ]; then
     printf '==> swift-format (check)\n'
@@ -43,7 +43,7 @@ else
 fi
 
 printf '==> swiftlint (metrics, --strict)\n'
-swiftlint lint --strict --quiet --config .swiftlint.yml || fail "SwiftLint metric violations"
+swiftlint lint --strict --quiet --config .swiftlint.yml Sources Serve/Sources || fail "SwiftLint metric violations"
 
 printf '==> no TODO or FIXME in Swift sources\n'
 # Work is tracked in docs/roadmap, not in shipped comments.
@@ -74,6 +74,9 @@ cargo test --manifest-path Native/Cargo.toml --release --quiet || fail "Native/ 
 
 printf '==> benchmarks package builds\n'
 swift build --package-path Benchmarks -c release || fail "the benchmarks package does not build"
+
+printf '==> serve package builds and tests (release)\n'
+swift test --package-path Serve -c release || fail "the serve package tests failed"
 
 printf '==> build and test (release)\n'
 # Optimized tests with testability explicitly enabled: a debug build measures a program nobody ships.

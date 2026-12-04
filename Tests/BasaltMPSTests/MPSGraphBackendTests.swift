@@ -32,21 +32,13 @@ struct MPSGraphBackendTests {
     /// `NSUnknownKeyException`, which Swift cannot catch — so an absent property
     /// would be a crash rather than a fallback. `isSupported` is the read that
     /// makes the write safe, and calling it must itself never trap.
-    @Test func `the placement key is probed rather than assumed`() {
-        // The assertion is that asking does not trap. On a build that still has
-        // the property this is true, and on one that does not, `probe` refuses
-        // with a reason instead.
-        let supported = MPSGraphPlacement.isSupported
-        if !supported {
-            guard
-                case .unavailable(let reason) = MPSGraphBackend.probe(
-                    placement: .gpu, calibration: .appleM1)
-            else {
-                Issue.record("a placement was accepted with no property to write it to")
-                return
-            }
-            #expect(reason.contains(MPSGraphPlacement.key))
-        }
+    @Test func `the placement key is probed rather than assumed`() throws {
+        // On macOS 27 this private selector exists and Abysm verifies its exact `v@:Q` / `Q@:` encodings.
+        #expect(MPSGraphPlacement.isSupported, "Abysm failed to verify MPSGraphPlacement setter selector")
+        let desc = try #require(MPSGraphPlacement.gpu.descriptor())
+        #expect(MPSGraphPlacement.currentMask(of: desc) == 1)
+        let descAny = try #require(MPSGraphPlacement.any.descriptor())
+        #expect(MPSGraphPlacement.currentMask(of: descAny) == 7)
     }
 
     /// The GPU bit is mandatory, and the type makes the alternative unwritable.
