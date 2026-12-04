@@ -7,6 +7,8 @@ struct MetalGraphStep: Sendable {
         case cacheAppend
         /// `attention_split2_f16` or `attention_split2_f32`; head dimension must stay part of `Equatable` since it selects a distinct pipeline (the register-allocated accumulator's trip count is compile-time).
         case attentionSplit(headDimension: Int)
+        /// Flash-Decoding split-K stage 1 (`flash_decode_f16` / `flash_decode_f32`) for few-head long-context decode.
+        case attentionFlashDecode(headDimension: Int)
         case attentionFlash(headDimension: Int)
     }
 

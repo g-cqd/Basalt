@@ -12,6 +12,7 @@ struct TransformerBlockLowering {
     var cacheLayer: Int? = nil
     var usesGemma4Attention: Bool = false
     var perLayerInputName: String? = nil
+    var flashDecodeSplits: Int? = nil
 
     func emit(
         into builder: inout DecodeGraphBuilder, reading input: String,
@@ -104,7 +105,8 @@ struct TransformerBlockLowering {
                     layerIndex: slot,
                     isBidirectional: isBidirectional ? true : nil,
                     slidingWindow: slidingWindow,
-                    readsSharedCache: ownsKV ? nil : true)),
+                    readsSharedCache: ownsKV ? nil : true,
+                    flashDecodeSplits: flashDecodeSplits)),
             by: outputGate, width: queryWidth, into: &builder)
 
         let projected = try project(

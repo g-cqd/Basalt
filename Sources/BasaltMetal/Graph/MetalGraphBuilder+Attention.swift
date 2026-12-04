@@ -142,14 +142,22 @@ extension MetalGraphBuilder {
                 layer: geometry.layer))
     }
 
-    /// One threadgroup owns a (token, head)'s whole ring walk and
-    /// normalises in its own epilogue. Chunked splits feeding a combine
-    /// launch measured 1.01-1.13x slower at every width once the reduction
-    /// kept its accumulator in registers, so the chunked form was deleted.
+    /// One threadgroup owns a (token, head)'s whole ring walk and normalises in its own epilogue,
+    /// EXCEPT for few-head single-token decode (`tokens == 1 && heads <= 8`), where Flash-Decoding
+    /// split-K (`flash_decode_{f16,f32}` + `flash_decode_combine`, Dao et al. 2023) partitions the KV
+    /// ring across `splitCount = 4` threadgroups per head so long-context decode saturates all GPU cores
+    /// instead of leaving >50% of cores idle!
     private mutating func emitRegisterReduction(
         _ node: GraphNode, queries: MetalGraphStep.Binding, geometry: MetalAttentionGeometry
     ) throws(EngineError) {
         let headDimension = geometry.headDimension
+        if geometry.flashDecodeSplits > 1,
+            context.flashPipelines.flashDecodePair(headDimension: headDimension) != nil
+        {
+            try emitFlashDecodeSplitK(
+                node, queries: queries, geometry: geometry, splits: geometry.flashDecodeSplits)
+            return
+        }
         guard context.flashPipelines.splitPair(headDimension: headDimension) != nil else {
             throw refusal(
                 "attention \(node.output.name): head dimension \(headDimension) is odd, past "
@@ -173,6 +181,60 @@ extension MetalGraphBuilder {
                 payload: .attention(geometry.parameters), payloadIndex: 4,
                 threadgroups: MTLSize(width: geometry.heads, height: geometry.tokens, depth: 1),
                 writes: [.buffer(output)], scratch: .fixed(scratchBytes),
+                layer: geometry.layer))
+    }
+
+    private mutating func emitFlashDecodeSplitK(
+        _ node: GraphNode, queries: MetalGraphStep.Binding, geometry: MetalAttentionGeometry,
+        splits: Int
+    ) throws(EngineError) {
+        let headDimension = geometry.headDimension
+        let scratchBytes =
+            (headDimension + 2) * Self.simdgroupsPerThreadgroup * MemoryLayout<Float>.stride
+        let partialBytes =
+            geometry.tokens * geometry.heads * splits * (headDimension + 2)
+            * MemoryLayout<Float>.stride
+        guard
+            let partialBuf = context.device.makeBuffer(
+                length: Swift.max(partialBytes, 16), options: .storageModeShared)
+        else {
+            throw EngineError.allocationTooLarge(
+                requested: partialBytes, limit: allocationLimit)
+        }
+        buffers.append(MetalBufferBox(partialBuf))
+        activationByteCount += partialBuf.length
+        let partialsSlot = buffers.count - 1
+        let output = try activation(node.output)
+
+        var params = geometry.parameters
+        params.splitCount = UInt32(splits)
+
+        // Stage 1: parallel split-K KV ring reduction across `splits` threadgroups per `(head, token)`.
+        steps.append(
+            MetalGraphStep(
+                kernel: .attentionFlashDecode(headDimension: headDimension),
+                bindings: [
+                    queries, MetalGraphStep.Binding(.cacheKeys, at: 1),
+                    MetalGraphStep.Binding(.cacheValues, at: 2),
+                    MetalGraphStep.Binding(.buffer(partialsSlot), at: 3)
+                ],
+                payload: .attention(params), payloadIndex: 4,
+                threadgroups: MTLSize(
+                    width: geometry.heads, height: geometry.tokens, depth: splits),
+                writes: [.buffer(partialsSlot)], scratch: .fixed(scratchBytes),
+                layer: geometry.layer))
+
+        // Stage 2: log-sum-exp combine across `0 ..< splits` into final output.
+        steps.append(
+            MetalGraphStep(
+                kernel: .fixed(.flashDecodeCombine),
+                bindings: [
+                    MetalGraphStep.Binding(.buffer(partialsSlot), at: 0),
+                    MetalGraphStep.Binding(.buffer(output), at: 1)
+                ],
+                payload: .attention(params), payloadIndex: 2,
+                threadgroups: MTLSize(width: geometry.heads, height: geometry.tokens, depth: 1),
+                writes: [.buffer(output)],
                 layer: geometry.layer))
     }
 }

@@ -11,6 +11,7 @@ struct MetalAttentionGeometry {
     let isBidirectional: Bool
     let slidingWindow: Int
     let readsSharedCache: Bool
+    let flashDecodeSplits: Int
     /// Positions this node attends for, derived from the output's width rather than declared.
     let tokens: Int
 
@@ -61,6 +62,7 @@ struct MetalAttentionGeometry {
         self.isBidirectional = node.attributes.isBidirectional == true
         self.slidingWindow = node.attributes.slidingWindow ?? 0
         self.readsSharedCache = node.attributes.readsSharedCache == true
+        self.flashDecodeSplits = node.attributes.flashDecodeSplits ?? 1
         self.tokens = node.output.shape.elementCount / queryWidth
     }
 }

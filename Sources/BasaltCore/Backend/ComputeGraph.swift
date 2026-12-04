@@ -166,13 +166,18 @@ public struct GraphAttributes: Sendable, Hashable {
     /// its own keys/values (e.g. Gemma 4 `shared_kv_layers`).
     public var readsSharedCache: Bool?
 
+    /// On an `attention` node: Flash-Decoding split-K partition count (`> 1` partitions the KV ring across
+    /// `flashDecodeSplits` threadgroups per `(head, token)` for long-context decode on float16/float32 caches).
+    public var flashDecodeSplits: Int?
+
     public init(
         epsilon: Float? = nil, axis: Int? = nil, scale: Float? = nil,
         transposeRight: Bool? = nil, theta: Float? = nil, pairing: RotaryPairing? = nil,
         headDimension: Int? = nil, headCount: Int? = nil, keyValueHeadCount: Int? = nil,
         layerIndex: Int? = nil, rowLength: Int? = nil, rotaryDimension: Int? = nil,
         part: Int? = nil, recurrentSlot: Int? = nil, linearGeometry: LinearAttentionGeometry? = nil,
-        isBidirectional: Bool? = nil, slidingWindow: Int? = nil, readsSharedCache: Bool? = nil
+        isBidirectional: Bool? = nil, slidingWindow: Int? = nil, readsSharedCache: Bool? = nil,
+        flashDecodeSplits: Int? = nil
     ) {
         self.epsilon = epsilon
         self.axis = axis
@@ -192,5 +197,6 @@ public struct GraphAttributes: Sendable, Hashable {
         self.isBidirectional = isBidirectional
         self.slidingWindow = slidingWindow
         self.readsSharedCache = readsSharedCache
+        self.flashDecodeSplits = flashDecodeSplits
     }
 }

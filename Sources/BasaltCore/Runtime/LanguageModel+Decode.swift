@@ -5,9 +5,17 @@ extension LanguageModel {
     ) async -> (model: LanguageModel, declined: String?) {
         let graph: ComputeGraph
         do {
+            // Enable Flash-Decoding split-K automatically for long-context float16/float32 caches
+            // on few-head GQA/MQA checkpoints (e.g. Gemma 4, Qwen3.5) so decode saturates all GPU cores.
+            let isFloatingKV =
+                cache.shape.storage == .none(.float16) || cache.shape.storage == .none(.float32)
+            let fdSplits: Int? =
+                (isFloatingKV && cache.shape.capacity >= 2048 && architecture.headCount <= 16)
+                ? 4 : nil
             graph = try DecodeGraph.lower(
                 of: weights, support: support, layerCount: layerCount,
-                outputNorm: outputNormName, head: outputName)
+                outputNorm: outputNormName, head: outputName,
+                flashDecodeSplits: fdSplits)
         } catch {
             return (self, "the decode step could not be lowered: \(error)")
         }

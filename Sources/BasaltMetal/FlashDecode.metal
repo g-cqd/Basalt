@@ -9,7 +9,7 @@ using namespace metal;
 #define FD_THREADS 256u
 #define FD_SIMDGROUPS 8u
 #define FD_POSITIONS 4u
-#define FD_MAX_TRIPS 4u
+#define FD_MAX_TRIPS 8u
 
 constant uint FD_HEAD [[function_constant(3)]];
 
@@ -36,8 +36,11 @@ constant uint FD_HEAD [[function_constant(3)]];
         const uint kvHead = head / (p.headCount / p.keyValueHeadCount);             \
         const uint visible = p.bidirectional != 0u                                  \
             ? p.length : min(p.length, token + (p.length - p.tokenCount) + 1u);     \
-        const uint chunk = ((visible + splits - 1u) / splits + 3u) & ~3u;           \
-        const uint sliceStart = min(split * chunk, visible);                        \
+        const uint windowStart = (p.bidirectional == 0u && p.slidingWindow > 0u     \
+            && visible > p.slidingWindow) ? (visible - p.slidingWindow) : 0u;       \
+        const uint activeLen = visible - windowStart;                               \
+        const uint chunk = ((activeLen + splits - 1u) / splits + 3u) & ~3u;         \
+        const uint sliceStart = min(windowStart + split * chunk, visible);          \
         const uint sliceEnd = min(sliceStart + chunk, visible);                     \
                                                                                     \
         device float *dst = partials                                                \
@@ -61,8 +64,10 @@ constant uint FD_HEAD [[function_constant(3)]];
             acc[k] = float2(0.0f);                                                  \
         }                                                                           \
                                                                                     \
+        const uint stridePairs =                                                    \
+            (p.cacheHeadStride != 0u ? p.cacheHeadStride : hd) / 2u;                \
         const ulong plane =                                                         \
-            (ulong)(p.layer * p.keyValueHeadCount + kvHead) * p.capacity * pairs;   \
+            (ulong)(p.layer * p.keyValueHeadCount + kvHead) * p.capacity * stridePairs; \
         device const type2 *keys2 = (device const type2 *)keyStore + plane;         \
         device const type2 *values2 = (device const type2 *)valueStore + plane;     \
         float runningMax = -INFINITY, runningSum = 0.0f;                            \
@@ -77,7 +82,7 @@ constant uint FD_HEAD [[function_constant(3)]];
                 slots[b] = slot;                                                    \
             }                                                                       \
             for (uint b = 0u; b < FD_POSITIONS; ++b) {                              \
-                device const type2 *key = keys2 + (ulong)slots[b] * pairs;          \
+                device const type2 *key = keys2 + (ulong)slots[b] * stridePairs;    \
                 float partial = 0.0f;                                               \
                 for (uint k = 0u; k < trips; ++k) {                                 \
                     const uint pair = lane + 32u * k;                               \
@@ -103,7 +108,7 @@ constant uint FD_HEAD [[function_constant(3)]];
                 if (pair < pairs) {                                                 \
                     float2 total = acc[k] * rescale;                                \
                     for (uint b = 0u; b < FD_POSITIONS; ++b) {                      \
-                        const float2 vv = float2(values2[(ulong)slots[b] * pairs + pair]); \
+                        const float2 vv = float2(values2[(ulong)slots[b] * stridePairs + pair]); \
                         total = fma(float2(w[b]), vv, total);                       \
                     }                                                               \
                     acc[k] = total;                                                 \
