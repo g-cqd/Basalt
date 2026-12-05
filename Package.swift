@@ -70,6 +70,12 @@ let package = Package(
         // with `@Generable` guided generation (via Basalt's `JSONGrammar`), `Tool` calling,
         // `Transcript` streaming, reasoning tags, and KV-cache prefix reuse.
         .library(name: "BasaltFoundationModels", targets: ["BasaltFoundationModels"]),
+        // Standalone Apple Silicon hardware-acceleration SDK (zero LLM / tokenizer dependencies):
+        // exposes runtime capability probing (`SiliconCapabilities`), native NEON ANE shader
+        // compilation & zero-copy Metal↔ANE `IOSurface` + `MTLSharedEvent` pipelining (`ANEShader`,
+        // `MetalANEEventBridge`), AGX binary-archive auditing (`AGXBinaryArchive`), and AMX
+        // FP16/BF16/GENLUT Q4 matrix kernels (`AMXCompute`) for game engines and custom shaders.
+        .library(name: "BasaltSilicon", targets: ["BasaltSilicon"]),
         // Per-block energy and exact DRAM byte counters. A product only so the
         // benchmarks package can link it; it names IOReport, a private library,
         // and is for measurement, never for a shipped client.
@@ -305,6 +311,15 @@ let package = Package(
             dependencies: [
                 "BasaltCore", "BasaltFormats", "BasaltBackends", "BasaltMetal", "BasaltStructured"
             ],
+            swiftSettings: .strict),
+        .target(
+            name: "BasaltSilicon",
+            dependencies: ["CBasaltANE", "CBasaltAMX"],
+            swiftSettings: .strict,
+            linkerSettings: [.linkedFramework("Metal")]),
+        .testTarget(
+            name: "BasaltSiliconTests",
+            dependencies: ["BasaltSilicon"],
             swiftSettings: .strict),
         // Per-block energy and exact DRAM byte counters, from IOReport. C for
         // the same reason as the bridge: the entry points are exported by

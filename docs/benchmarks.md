@@ -1,0 +1,94 @@
+# Benchmarks & Verification
+
+Basalt's engineering rule is stated in [`docs/WHITE-PAPER.md`](WHITE-PAPER.md): **every performance claim is paired, exact-output verified, built in Release mode, and names the machine and OS build.**
+
+## Verified Apple M3 Comparison vs `llama.cpp`
+
+- **Machine:** Apple M3 (10-core `applegpu_g15g`, 16-core `h15g` ANE, 16 GB unified memory, 100 GB/s nominal / 92.8 GB/s measured GPU DRAM read roof)
+- **OS & Toolchain:** macOS 27.2.1 (`26B131`), Swift 6.4.2 Release
+- **Workload:** ~800 prompt tokens (`Benchmarks/Comparison/prompt-long.txt`), 64 greedy decode tokens (`tg64`), **EXACT** bit-for-bit greedy token parity verified against `llama.cpp` (`llama-bench`) and `ReferenceBackend`.
+
+### Compiled Metal vs `llama.cpp` (Idle GPU)
+
+| Model | Basalt Prefill (`t/s`) | `llama.cpp` Prefill (`t/s`) | Prefill Ratio | Basalt Decode (`t/s`) | `llama.cpp` Decode (`t/s`) | Decode Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `SmolLM2-135M f16` | **8,541** | 8,484 | `1.01×` | **249.4** | 193.0 | **`1.29×`** |
+| `SmolLM2-135M Q8_0` | 7,861 | 8,154 | `0.96×` | **401.7** | 226.8 | **`1.77×`** |
+| `Qwen3-0.6B Q8_0` | 2,183 | 2,267 | `0.96×` | **116.0** | 99.6 | **`1.16×`** |
+| `Gemma-4-E2B Q4_0` | 1,533 | 1,802 | `0.85×` | 43.2 | 44.1 | `0.98×` |
+| `Qwen3.5-4B Q4_K_M` | **250.2** | 233.0 | **`1.07×`** | **25.0** | 21.8 | **`1.15×`** |
+
+### Full Fused ANE: The Killer Combo (`--ane-hybrid`) & Pure ANE (`--ane`)
+
+Chunk width `--ane-chunk 256`, ~800 prompt tokens, 64 greedy decode tokens, **EXACT** greedy token parity:
+
+| Model | Mode | Prefill (`t/s`) | Decode (`t/s`) | GPU Usage |
+| --- | --- | ---: | ---: | --- |
+| `SmolLM2-135M f16` | Killer Combo (`--ane-hybrid`) | **6,397** | **229.8** | Decode only |
+| | Pure ANE (`--ane`) | **6,437** | **104.6** | **0% GPU** |
+| `SmolLM2-135M Q8_0` | Killer Combo (`--ane-hybrid`) | **5,898** | **333.4** | Decode only |
+| | Pure ANE (`--ane`) | **4,753** | **105.3** | **0% GPU** |
+| `Qwen3-0.6B Q8_0` | Killer Combo (`--ane-hybrid`) | **1,347** | **77.1** | Decode only |
+| | Pure ANE (`--ane`) | **2,031** *(379 ms TTFT)* | **40.4** | **0% GPU** |
+
+### Hardware Roofline Utilization (Apple M3)
+
+| Metric | M3 Hardware Ceiling | Basalt Measured | Utilization |
+| --- | --- | --- | ---: |
+| GPU DRAM Read Bandwidth (Decode GEMV) | 92.8 GB/s | **88.4 – 90.4 GB/s** (`Q4_0` / `Q8_0` / `Q4_K`) | **95–97%** |
+| GPU FP16 Matrix Throughput (Prefill GEMM) | 3.04 TFLOP/s (Apple MPS) | **2.64 – 2.85 TFLOP/s** (packed 4/6/8-bit direct) | **87–94%** |
+| Structured JSON 128k Vocab Mask (Unbounded String) | — | **1.00 ms** cold / **0.077 ms** cached | **179×** vs flat scan |
+
+### Native NEON ANE HWX Compiler, AMX Extended ISA & AGX Raytracing (M1 / M2 Pro / M3)
+
+| Workload | Machine / Build | Measured | Speedup / Notes |
+| --- | --- | ---: | --- |
+| ANE NEON HWX INT4 `2048×2048` (`S=128`) | M3 (`h15g`, `26B131`) | **`0.13 ms`** compile · **`178.0 µs`** eval (**6.03 TOPS**) | **12.5×–25.5×** faster compile+load & **1.54×–1.66×** faster eval vs MIL FP16 |
+| ANE NEON HWX INT4+SiLU `2048×2048` (`S=128`) | M2 Pro (`h14s`, `26B123`) | **`0.16 ms`** compile · **`488.5 µs`** eval (**2.20 TOPS**) | Byte-identical 16-bank `__KERN_0` layout to M3 (`maxErr = 0.0075`) |
+| ANE HWX Disk Cache (`SmolLM2-135M-f16` 30-layer) | M3 (`h15g`, `26B131`) | **`2.81 s`** warm vs `16.07 s` cold | **5.7×** faster `ANEFullTransformerTests` (**9.7×** on FFN stages) |
+| ANE Path-Tracing Denoiser (`512×512`, 3× 3×3 conv) | M2 Pro (`h14s`, `26B123`) | **`1.71 ms`** (**584 FPS**, **4.58 TFLOP/s**) | Runs at **0% GPU** via `MetalANEEventBridge` |
+| ANE Neural Radiance Cache (`65K` hits, 4-layer MLP) | M2 Pro (`h14s`, `26B123`) | **`1.31 ms`** (**49.9 M hits/s**, **1.25 TFLOP/s**) | Replaces multi-bounce SW BVH at **0% GPU** |
+| AMX `genlut` mode 13 + `matint` Q4×INT8 (`16×4096×4096` cold DRAM) | M3 (`26B131`) | **`0.892 ms`** (**601.8 GOP/s**) | **2.90×** faster than FP16 AMX (`2.583 ms`, 32 MB vs 8 MB weights) |
+| AMX Dual-Cluster FP16→FP32 (`2×` P-core threads) | M2 Pro (`26B123`) | **2.91 TFLOP/s** | `1.86×` scaling across M2 Pro's 2 independent P-cluster AMX units |
+| Metal Raytracing (32K tris, 1.05M rays) | M3 (`g15g`) vs M2 Pro (`g14s`) | **`1.10 ms`** (`955.2 Mrays/s`) vs `2.74 ms` (`382.4 Mrays/s`) | `2.5×` HW RT (`0x5f`) advantage on M3 over M2 Pro SW BVH |
+
+## Running Benchmarks Yourself
+
+```bash
+# 1. Build basalt-run and the comparison harness
+Benchmarks/Comparison/build.sh
+
+# 2. Verify exact token parity against llama.cpp before measuring
+Benchmarks/Comparison/bench.py verify
+
+# 3. Run paired AB/BA comparison (quiet machine) or shared-load protocol
+Benchmarks/Comparison/bench.py measure
+Benchmarks/Comparison/bench.py compare-loaded
+
+# 4. Run microbenchmarks (ordo-one package-benchmark)
+cd Benchmarks && swift package benchmark
+
+# 5. Run opt-in Metal attribution & DRAM traffic suites
+BASALT_MEASURE=1 swift test -c release --enable-testable-imports --filter MetalDecodeAttributionTests
+```
+
+## Quality Gate & Verification (`Scripts/quality.sh`)
+
+`Scripts/quality.sh --check` is the single canonical gate enforced locally and in CI:
+
+1. **`swift-format --strict`** across all Swift sources, tests, `Serve/`, and `Benchmarks/` (using Aemi's canonical `.swift-format`).
+2. **`swiftlint --strict`** size and complexity metrics on `Sources` and `Serve/Sources` (never conflicts with `swift-format`).
+3. **Zero `TODO` / `FIXME`** markers in Swift sources (open work is tracked in `docs/roadmap/`).
+4. **Static analyzers (`Scripts/analyzers.sh`):** `deadwood` (unused code), `dolly` (duplication against `.dolly-baseline.json`), and `arcleak` (memory/retain-cycle leaks).
+5. **Python harnesses:** `test_test_report.py`, `test_run_tests.py`, and `Benchmarks/Comparison` protocol unit tests.
+6. **Rust `Native/` workspace:** `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings`, and `cargo test --release`.
+7. **Companion builds & tests:** `Benchmarks` Release build and `Serve` Release test suite (including live CLI/HTTP/MCP, Killer Combo, Pure ANE, and SmolVLM-256M vision tests).
+8. **All 12 root Release test targets** via `Scripts/run-tests.py`, reporting started/passed/failed/cancelled/skipped counts by name (including `BasaltDocumentationTests` enforcing the documentation law).
+
+### Fixture Management
+
+```bash
+Scripts/fixtures.sh --list   # show present vs missing pinned checkpoints
+Scripts/fixtures.sh          # download & SHA-256 verify core tier into /tmp/basalt-models
+Scripts/fixtures.sh extra    # also fetch extra tier
+```

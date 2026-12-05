@@ -50,6 +50,7 @@ public final class ANESharedEventPair: @unchecked Sendable {
 
 extension ANEModel {
     func submitAsync(
+        // @dl:accept -- BasaltANE and standalone BasaltSilicon both bridge basalt_ane_model_evaluate_async_events
         events: ANESharedEventPair, waitValue: UInt64, signalValue: UInt64
     ) throws(EngineError) {
         var message = [CChar](repeating: 0, count: 512)

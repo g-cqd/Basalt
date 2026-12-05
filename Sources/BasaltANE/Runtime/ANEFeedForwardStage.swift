@@ -1,4 +1,5 @@
 public import BasaltCore
+import CBasaltANE
 public import Metal
 
 /// Live multi-layer heterogeneous prefill helper that compiles a transformer model's dense feed-forward
@@ -32,7 +33,7 @@ public final class ANEFeedForwardStage: Sendable {
     }
 
     /// Shared direct-execute helper for `[width, tokens]` row-major FP32 -> ANE `[tokens, 1, width, 1]` FP16
-    /// -> `[width, tokens]` row-major FP32. Used by both `ANEFeedForwardStage` and `ChannelSplitANEFFN`.
+    /// -> `[width, tokens]` row-major FP32, using ARM64 NEON 8×8 vectorized boundary transposes.
     static func executeDirectRowMajor(
         compiled: ANECompiledGraph,
         inputName: String,
@@ -43,11 +44,13 @@ public final class ANEFeedForwardStage: Sendable {
     ) throws(EngineError) -> [Float] {
         var fp16 = MutableTensor(
             dataType: .float16, shape: try TensorShape([tokens, 1, width, 1]))
-        fp16.withMutableSpan(of: Float16.self) { dst in
-            for t in 0 ..< tokens {
-                for c in 0 ..< width {
-                    dst[c * tokens + t] = Float16(floats[t * width + c])
-                }
+        unsafe fp16.withUnsafeMutableBytes { dstRaw in
+            floats.withUnsafeBufferPointer { srcBuf in
+                guard let srcPtr = srcBuf.baseAddress,
+                    let dstPtr = unsafe dstRaw.baseAddress?.assumingMemoryBound(to: UInt16.self)
+                else { return }
+                unsafe basalt_ane_neon_f32_to_f16_transpose(
+                    srcPtr, dstPtr, Int32(width), Int32(tokens))
             }
         }
         var outMap: [String: MutableTensor] = [
@@ -60,11 +63,13 @@ public final class ANEFeedForwardStage: Sendable {
             throw EngineError.missingTensor(name: outputName)
         }
         var outF32 = [Float](repeating: 0, count: width * tokens)
-        outF16.withSpan(of: Float16.self) { src in
-            for t in 0 ..< tokens {
-                for c in 0 ..< width {
-                    outF32[t * width + c] = Float(src[c * tokens + t])
-                }
+        unsafe outF16.bytes.withUnsafeBytes { srcRaw in
+            outF32.withUnsafeMutableBufferPointer { dstBuf in
+                guard let srcPtr = unsafe srcRaw.baseAddress?.assumingMemoryBound(to: UInt16.self),
+                    let dstPtr = dstBuf.baseAddress
+                else { return }
+                unsafe basalt_ane_neon_f16_to_f32_transpose(
+                    srcPtr, dstPtr, Int32(width), Int32(tokens))
             }
         }
         return outF32

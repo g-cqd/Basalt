@@ -20,5 +20,5 @@ Documents the zero-CPU-wait hardware event bridge between Metal GPU command queu
 
 - `Sources/CBasaltANE/CBasaltANE.m` (`basalt_ane_shared_event_pair_create`, `basalt_ane_model_evaluate_async_events`)
 - `Sources/BasaltANE/Runtime/ANESharedEventPair.swift`
-- `Sources/BasaltANE/Runtime/ANEMatrixLane.swift`
-- `Sources/BasaltCore/Backend/MultiplexedComputeBackend.swift`
+- `Sources/BasaltANE/Runtime/ANEFullTransformerProgram.swift` & `ANEFullTransformer.swift` (superseded the earlier column-split `MultiplexedComputeBackend` + `ANEMatrixLane` prototype, which were removed in commit `f8e7f58` in favor of full fused multi-layer ANE prefill + Metal KV handoff and `ChannelSplitANEFFN`)
+

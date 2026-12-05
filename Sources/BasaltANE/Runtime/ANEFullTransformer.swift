@@ -216,9 +216,17 @@ extension ANEFullTransformer {
         let qDim = arch.headCount * arch.headDimension
         let kvDim = arch.keyValueHeadCount * arch.headDimension
         let paramsPerLayer = d * (qDim + 2 * kvDim + qDim) + 3 * d * arch.feedForwardDimension
-        let isFP16 =
-            (try? weights.view(of: "blk.0.ffn_gate.weight").quantisation) == .none(.float16)
-        let bytesPerLayer = Swift.max(1, paramsPerLayer * (isFP16 ? 2 : 1))
+        let gateQuant = try? weights.view(of: "blk.0.ffn_gate.weight").quantisation
+        let bytesPerLayer: Int
+        if gateQuant == .none(.float16) {
+            bytesPerLayer = Swift.max(1, paramsPerLayer * 2)
+        } else if let q = gateQuant,
+            ANEFullTransformerProgram.Builder.isNativeInt4Quantisation(q)
+        {
+            bytesPerLayer = Swift.max(1, (paramsPerLayer + 1) / 2)
+        } else {
+            bytesPerLayer = Swift.max(1, paramsPerLayer)
+        }
         let layersPerStage = Swift.max(1, Swift.min(arch.layerCount, (176 << 20) / bytesPerLayer))
         var ranges: [Range<Int>] = []
         var start = 0

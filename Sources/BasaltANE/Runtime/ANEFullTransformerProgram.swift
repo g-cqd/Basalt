@@ -27,6 +27,7 @@ extension ANEFullTransformerProgram {
     enum ConstantDecl {
         case fp16(name: String, dims: [Int])
         case int8(name: String, scaleName: String, dims: [Int])
+        case int4(name: String, scaleName: String, dims: [Int])
     }
 
     struct ProjectionSpec {
@@ -188,6 +189,18 @@ extension ANEFullTransformerProgram.Builder {
             constantSpecs.append(.fp16(name: name, dims: dims))
             return
         }
+        // Native ANE per-channel INT4 (`constexpr_blockwise_shift_scale`) is gated to 4-bit
+        // weight checkpoints with even `inC` (nibble-aligned rows) — verified on M1 (`h13g`),
+        // M2 Pro (`h14s`), and M3 (`h15g`). Halves weight footprint vs INT8 (4× vs FP16).
+        if inC.isMultiple(of: 2), Self.isNativeInt4Quantisation(view.quantisation) {
+            let (qData, sHalves) = try Self.packInt4PerChannel(view, outC: outC, inC: inC)
+            let sData = sHalves.withUnsafeBytes { raw in unsafe Data(raw) }
+            let scaleName = "\(name).__s"
+            blobEntries.append((name, qData))
+            blobEntries.append((scaleName, sData))
+            constantSpecs.append(.int4(name: name, scaleName: scaleName, dims: dims))
+            return
+        }
         let (qData, sData) = try Self.packInt8PerChannel(view, outC: outC, inC: inC)
         let scaleName = "\(name).__s"
         blobEntries.append((name, qData))
@@ -208,6 +221,13 @@ extension ANEFullTransformerProgram.Builder {
                     throw EngineError.missingTensor(name: scaleName)
                 }
                 emitter.affineDequantizeConstant(
+                    identifier: id.sym, dimensions: dims, quantizedOffset: id.off, scaleOffset: sOff)
+            case .int4(let name, let scaleName, let dims):
+                let id = try reserveConstantID(name, in: blob)
+                guard let sOff = blob.headerOffset(of: scaleName) else {
+                    throw EngineError.missingTensor(name: scaleName)
+                }
+                emitter.blockwiseInt4Constant(
                     identifier: id.sym, dimensions: dims, quantizedOffset: id.off, scaleOffset: sOff)
         }
     }
@@ -285,27 +305,6 @@ extension ANEFullTransformerProgram.Builder {
         if view.quantisation == .none(.float16) { return view.bytes }
         let halves = try view.materialisedFloat32().map { Float16($0) }
         return halves.withUnsafeBytes { raw in unsafe Data(raw) }
-    }
-
-    private static func packInt8PerChannel(
-        _ view: TensorView, outC: Int, inC: Int
-    ) throws(EngineError) -> (Data, Data) {
-        let floats = try view.materialisedFloat32()
-        var qData = Data(capacity: outC * inC)
-        var sHalves = [Float16](repeating: 0, count: outC)
-        for r in 0 ..< outC {
-            let base = r * inC
-            var peak: Float = 0
-            for c in 0 ..< inC { peak = Swift.max(peak, abs(floats[base + c])) }
-            let sc16 = Float16(peak / 127.0)
-            sHalves[r] = sc16
-            let inv = Float(sc16) > 0 ? 1.0 / Float(sc16) : 0
-            for c in 0 ..< inC {
-                let q = (floats[base + c] * inv).rounded(.toNearestOrAwayFromZero)
-                qData.append(UInt8(bitPattern: Int8(Swift.min(Swift.max(q, -127), 127))))
-            }
-        }
-        return (qData, sHalves.withUnsafeBytes { raw in unsafe Data(raw) })
     }
 }
 

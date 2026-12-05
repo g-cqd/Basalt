@@ -81,6 +81,7 @@ const char *basalt_ane_probe_detail(void) { return probeDetail; }
 @property(nonatomic, strong) id request;
 @property(nonatomic, assign) BOOL surfacesMapped;
 @property(nonatomic, assign) BOOL canEvaluateDirect;
+@property(nonatomic, assign) BOOL isPrecompiled;
 /// `(__bridge id)IOSurfaceRef`, retained by the arrays.
 @property(nonatomic, strong) NSMutableArray *inputSurfaces;
 @property(nonatomic, strong) NSMutableArray *outputSurfaces;
@@ -394,6 +395,16 @@ int32_t basalt_ane_model_evaluate(BasaltANEModel *model, char *error, size_t err
             box.canEvaluateDirect = NO;
             nsError = nil;
         }
+        if (box.isPrecompiled && box.sharedClient && box.innerModel) {
+            BOOL ok = ((BOOL(*)(id, SEL, id, id, id, unsigned, NSError **))objc_msgSend)(
+                box.sharedClient, @selector(evaluateWithModel:options:request:qos:error:),
+                box.innerModel, @{}, box.request, kQoS, &nsError);
+            if (!ok) {
+                copyError(error, error_capacity, @"evaluate_precompiled", nsError);
+                return 2;
+            }
+            return 0;
+        }
         BOOL ok = ((BOOL(*)(id, SEL, unsigned, id, id, NSError **))objc_msgSend)(
             box.model, @selector(evaluateWithQoS:options:request:error:), kQoS, @{}, box.request,
             &nsError);
@@ -560,10 +571,304 @@ void basalt_ane_model_destroy(BasaltANEModel *model) {
                 box.sharedClient, unmapSel, box.innerModel, box.request);
         }
         NSError *unloadError = nil;
-        // No bundle to clean up: it was removed as soon as `load` returned,
-        // which is the last moment anything reads it.
-        ((BOOL(*)(id, SEL, unsigned, NSError **))objc_msgSend)(
-            box.model, @selector(unloadWithQoS:error:), kQoS, &unloadError);
+        if (box.isPrecompiled && box.sharedClient && box.innerModel) {
+            ((BOOL(*)(id, SEL, id, id, unsigned, NSError **))objc_msgSend)(
+                box.sharedClient, @selector(unloadModel:options:qos:error:),
+                box.innerModel, @{}, kQoS, &unloadError);
+        } else {
+            // No bundle to clean up: it was removed as soon as `load` returned,
+            // which is the last moment anything reads it.
+            ((BOOL(*)(id, SEL, unsigned, NSError **))objc_msgSend)(
+                box.model, @selector(unloadWithQoS:error:), kQoS, &unloadError);
+        }
     }
     pthread_mutex_unlock(&lifecycleLock);
+}
+
+int32_t basalt_ane_hwx_host_arch(void) {
+    if (basalt_ane_probe() != 0) return BASALT_ANE_ARCH_UNKNOWN;
+    @autoreleasepool {
+        Class devCls = objc_getClass("_ANEDeviceInfo");
+        if (!devCls || ![devCls respondsToSelector:@selector(aneSubTypeAndVariant)]) {
+            return BASALT_ANE_ARCH_UNKNOWN;
+        }
+        NSString *sub = ((id(*)(Class, SEL))objc_msgSend)(devCls, @selector(aneSubTypeAndVariant));
+        if (!sub) return BASALT_ANE_ARCH_UNKNOWN;
+        NSString *lower = [sub lowercaseString];
+        if ([lower hasPrefix:@"h14"]) return BASALT_ANE_ARCH_H14G;
+        if ([lower hasPrefix:@"h15"]) return BASALT_ANE_ARCH_H15G;
+        return BASALT_ANE_ARCH_UNKNOWN;
+    }
+}
+
+static int32_t gPrecompiledSupported = -1;
+
+static void probePrecompiledHWX(void) {
+    int32_t arch = basalt_ane_hwx_host_arch();
+    if (arch != BASALT_ANE_ARCH_H14G && arch != BASALT_ANE_ARCH_H15G) {
+        gPrecompiledSupported = 0;
+        return;
+    }
+    /* Synthesize the smallest valid 64×64 S=16 FP16 HWX in NEON and actually load it through
+       `_ANEClient` to verify that this OS build permits precompiled loads without code-57 refusal. */
+    const int32_t cin = 64, cout = 64, seq = 16;
+    uint16_t *w = calloc((size_t)cin * (size_t)cout, sizeof(uint16_t));
+    size_t cap = basalt_ane_hwx_estimate_bytes(cin, cout, seq, BASALT_ANE_WEIGHT_FP16, BASALT_ANE_ACT_NONE);
+    uint8_t *hwx = malloc(cap);
+    size_t hwxLen = 0;
+    if (!w || !hwx) {
+        free(w);
+        free(hwx);
+        gPrecompiledSupported = 0;
+        return;
+    }
+    int32_t rc = basalt_ane_hwx_compile_dense(
+        arch, cin, cout, seq, BASALT_ANE_WEIGHT_FP16, BASALT_ANE_ACT_NONE,
+        w, NULL, NULL, hwx, cap, &hwxLen);
+    free(w);
+    if (rc != 0) {
+        free(hwx);
+        gPrecompiledSupported = 0;
+        return;
+    }
+    size_t surfBytes = 64 * 64; /* stride64=64 for S=16, 64 channels */
+    char err[256] = {0};
+    BasaltANEModel *probeModel = basalt_ane_model_create_hwx(
+        hwx, hwxLen, &surfBytes, 1, &surfBytes, 1, err, sizeof err);
+    free(hwx);
+    if (probeModel) {
+        basalt_ane_model_destroy(probeModel);
+        gPrecompiledSupported = 1;
+    } else {
+        gPrecompiledSupported = 0;
+    }
+}
+
+int32_t basalt_ane_hwx_precompiled_supported(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, probePrecompiledHWX);
+    return gPrecompiledSupported == 1 ? 1 : 0;
+}
+
+typedef int (*BasaltANECCompileFn)(CFDictionaryRef, CFDictionaryRef, void *, void *);
+
+int32_t basalt_ane_compile_mil_to_hwx(
+    const char *mil_text, size_t mil_length,
+    const void *weights, size_t weights_length,
+    uint8_t **out_hwx, size_t *out_hwx_length,
+    char *error, size_t error_capacity
+) {
+    if (!mil_text || mil_length == 0 || !out_hwx || !out_hwx_length) {
+        copyError(error, error_capacity, @"anec-invalid-args", nil);
+        return 1;
+    }
+    *out_hwx = NULL;
+    *out_hwx_length = 0;
+    int32_t arch = basalt_ane_hwx_host_arch();
+    if (arch != BASALT_ANE_ARCH_H14G && arch != BASALT_ANE_ARCH_H15G) {
+        copyError(error, error_capacity, @"anec-unsupported-arch", nil);
+        return 2;
+    }
+    static BasaltANECCompileFn compileFn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *handle = dlopen(
+            "/System/Library/PrivateFrameworks/ANECompiler.framework/ANECompiler", RTLD_NOW);
+        if (handle) compileFn = (BasaltANECCompileFn)dlsym(handle, "ANECCompile");
+    });
+    if (!compileFn) {
+        copyError(error, error_capacity, @"anec-symbol-missing", nil);
+        return 3;
+    }
+
+    pthread_mutex_lock(&lifecycleLock);
+    @autoreleasepool {
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *root = [NSTemporaryDirectory()
+            stringByAppendingPathComponent:[NSString stringWithFormat:@"basalt-anec-%@",
+                                                                      NSUUID.UUID.UUIDString]];
+        NSString *inDir = [[root stringByAppendingPathComponent:@"in"] stringByAppendingString:@"/"];
+        NSString *wDir = [inDir stringByAppendingPathComponent:@"weights"];
+        NSString *outDir = [[root stringByAppendingPathComponent:@"out"] stringByAppendingString:@"/"];
+        NSError *fsErr = nil;
+        if (![fm createDirectoryAtPath:wDir withIntermediateDirectories:YES attributes:nil error:&fsErr]
+            || ![fm createDirectoryAtPath:outDir withIntermediateDirectories:YES attributes:nil error:&fsErr]) {
+            [fm removeItemAtPath:root error:nil];
+            copyError(error, error_capacity, @"anec-mkdir", fsErr);
+            pthread_mutex_unlock(&lifecycleLock);
+            return 4;
+        }
+        if (!writeNoFollow([inDir stringByAppendingPathComponent:@"model.mil"], mil_text, mil_length)) {
+            [fm removeItemAtPath:root error:nil];
+            copyError(error, error_capacity, @"anec-write-mil", nil);
+            pthread_mutex_unlock(&lifecycleLock);
+            return 5;
+        }
+        if (weights && weights_length > 0) {
+            if (!writeNoFollow([wDir stringByAppendingPathComponent:@"weight.bin"], weights, weights_length)) {
+                [fm removeItemAtPath:root error:nil];
+                copyError(error, error_capacity, @"anec-write-weights", nil);
+                pthread_mutex_unlock(&lifecycleLock);
+                return 6;
+            }
+        }
+        NSString *target = (arch == BASALT_ANE_ARCH_H14G) ? @"h14g" : @"h15g";
+        NSDictionary *params = @{
+            @"InputNetworks": @[@{@"NetworkPlistName": @"model.mil", @"NetworkPlistPath": inDir}],
+            @"OutputFilePath": outDir,
+            @"OutputFileName": @"model.hwx",
+        };
+        NSDictionary *opts = @{@"TargetArchitecture": target};
+        int st = compileFn((__bridge CFDictionaryRef)params, (__bridge CFDictionaryRef)opts, NULL, NULL);
+        NSData *hwxData = (st == 0)
+            ? [NSData dataWithContentsOfFile:[outDir stringByAppendingPathComponent:@"model.hwx"]]
+            : nil;
+        [fm removeItemAtPath:root error:nil];
+        if (st != 0 || !hwxData || hwxData.length < 0xc000) {
+            copyError(error, error_capacity, @"anec-compile", nil);
+            pthread_mutex_unlock(&lifecycleLock);
+            return 7;
+        }
+        uint8_t *copy = malloc(hwxData.length);
+        if (!copy) {
+            copyError(error, error_capacity, @"anec-oom", nil);
+            pthread_mutex_unlock(&lifecycleLock);
+            return 8;
+        }
+        memcpy(copy, hwxData.bytes, hwxData.length);
+        *out_hwx = copy;
+        *out_hwx_length = hwxData.length;
+        pthread_mutex_unlock(&lifecycleLock);
+        return 0;
+    }
+}
+
+BasaltANEModel *basalt_ane_model_create_hwx(
+    const uint8_t *hwx_bytes, size_t hwx_length,
+    const size_t *input_bytes, int32_t input_count,
+    const size_t *output_bytes, int32_t output_count,
+    char *error, size_t error_capacity
+) {
+    if (!hwx_bytes || hwx_length < 0xc000 || input_count <= 0 || output_count <= 0
+        || !input_bytes || !output_bytes) {
+        copyError(error, error_capacity, @"hwx-invalid-args", nil);
+        return NULL;
+    }
+    if (basalt_ane_probe() != 0) {
+        copyError(error, error_capacity, @"probe", nil);
+        return NULL;
+    }
+    pthread_mutex_lock(&lifecycleLock);
+    @autoreleasepool {
+        Class aneModelClass = objc_getClass("_ANEModel");
+        Class aneClientClass = objc_getClass("_ANEClient");
+        if (!aneModelClass || !aneClientClass) {
+            copyError(error, error_capacity, @"hwx-classes-missing", nil);
+            pthread_mutex_unlock(&lifecycleLock);
+            return NULL;
+        }
+        id client = ((id(*)(Class, SEL))objc_msgSend)(aneClientClass, @selector(sharedConnection));
+        if (!client) {
+            copyError(error, error_capacity, @"hwx-client", nil);
+            pthread_mutex_unlock(&lifecycleLock);
+            return NULL;
+        }
+
+        NSString *fileName = [NSString stringWithFormat:@"basalt-hwx-%@.hwx", NSUUID.UUID.UUIDString];
+        NSString *hwxPath = [NSTemporaryDirectory() stringByAppendingPathComponent:fileName];
+        if (!writeNoFollow(hwxPath, hwx_bytes, hwx_length)) {
+            copyError(error, error_capacity, @"hwx-write", nil);
+            pthread_mutex_unlock(&lifecycleLock);
+            return NULL;
+        }
+
+        id inner = ((id(*)(Class, SEL, id, id))objc_msgSend)(
+            aneModelClass, @selector(modelAtURL:key:),
+            [NSURL fileURLWithPath:hwxPath], @"basalt");
+        if (!inner) {
+            [NSFileManager.defaultManager removeItemAtPath:hwxPath error:nil];
+            copyError(error, error_capacity, @"hwx-model", nil);
+            pthread_mutex_unlock(&lifecycleLock);
+            return NULL;
+        }
+
+        NSDictionary *loadOpts = @{
+            @"kANEFModelType": @"kANEFModelPreCompiled",
+            @"kANEFPerformanceStatsMask": @(0x7f),
+            @"kANEFModelLoadPerformanceStats": @1,
+        };
+        NSError *nsError = nil;
+        BOOL loaded = ((BOOL(*)(id, SEL, id, id, unsigned, NSError **))objc_msgSend)(
+            client, @selector(loadModel:options:qos:error:), inner, loadOpts, kQoS, &nsError);
+        [NSFileManager.defaultManager removeItemAtPath:hwxPath error:nil];
+        if (!loaded) {
+            copyError(error, error_capacity, @"hwx-load", nsError);
+            pthread_mutex_unlock(&lifecycleLock);
+            return NULL;
+        }
+
+        BasaltANEModelBox *box = [BasaltANEModelBox new];
+        box.isPrecompiled = YES;
+        box.sharedClient = client;
+        box.innerModel = inner;
+        box.model = inner;
+        box.inputSurfaces = [NSMutableArray arrayWithCapacity:input_count];
+        box.outputSurfaces = [NSMutableArray arrayWithCapacity:output_count];
+        box.inputCapacities = [NSMutableArray arrayWithCapacity:input_count];
+        box.outputCapacities = [NSMutableArray arrayWithCapacity:output_count];
+
+        NSMutableArray *wrappedInputs = NSMutableArray.new, *inputIndices = NSMutableArray.new;
+        NSMutableArray *wrappedOutputs = NSMutableArray.new, *outputIndices = NSMutableArray.new;
+        for (int32_t index = 0; index < input_count; index++) {
+            IOSurfaceRef surface = makeSurface(input_bytes[index]);
+            if (IOSurfaceLock(surface, 0, NULL) == kIOReturnSuccess) {
+                void *base = IOSurfaceGetBaseAddress(surface);
+                if (base) memset(base, 0, input_bytes[index]);
+                IOSurfaceUnlock(surface, 0, NULL);
+            }
+            [box.inputSurfaces addObject:CFBridgingRelease(surface)];
+            [box.inputCapacities addObject:@(input_bytes[index])];
+            [wrappedInputs addObject:((id(*)(Class, SEL, IOSurfaceRef))objc_msgSend)(
+                                         surfaceObjectClass, @selector(objectWithIOSurface:),
+                                         surface)];
+            [inputIndices addObject:@(index)];
+        }
+        for (int32_t index = 0; index < output_count; index++) {
+            IOSurfaceRef surface = makeSurface(output_bytes[index]);
+            [box.outputSurfaces addObject:CFBridgingRelease(surface)];
+            [box.outputCapacities addObject:@(output_bytes[index])];
+            [wrappedOutputs addObject:((id(*)(Class, SEL, IOSurfaceRef))objc_msgSend)(
+                                          surfaceObjectClass, @selector(objectWithIOSurface:),
+                                          surface)];
+            [outputIndices addObject:@(index)];
+        }
+        box.request = ((id(*)(Class, SEL, id, id, id, id, id, id, id))objc_msgSend)(
+            requestClass,
+            @selector(requestWithInputs:inputIndices:outputs:outputIndices:weightsBuffer:perfStats:
+                                       procedureIndex:),
+            wrappedInputs, inputIndices, wrappedOutputs, outputIndices, nil, nil, @0);
+        if (!box.request) {
+            NSError *uErr = nil;
+            ((BOOL(*)(id, SEL, id, id, unsigned, NSError **))objc_msgSend)(
+                client, @selector(unloadModel:options:qos:error:), inner, @{}, kQoS, &uErr);
+            copyError(error, error_capacity, @"hwx-request", nil);
+            pthread_mutex_unlock(&lifecycleLock);
+            return NULL;
+        }
+
+        SEL mapSel = @selector(mapIOSurfacesWithModel:request:cacheInference:error:);
+        SEL directSel = @selector(doEvaluateDirectWithModel:options:request:qos:error:);
+        if ([client respondsToSelector:mapSel] && [client respondsToSelector:directSel]) {
+            NSError *mapErr = nil;
+            BOOL mapped = ((BOOL(*)(id, SEL, id, id, BOOL, NSError **))objc_msgSend)(
+                client, mapSel, inner, box.request, YES, &mapErr);
+            if (mapped) {
+                box.surfacesMapped = YES;
+                box.canEvaluateDirect = YES;
+            }
+        }
+        BasaltANEModel *handle = (BasaltANEModel *)CFBridgingRetain(box);
+        pthread_mutex_unlock(&lifecycleLock);
+        return handle;
+    }
 }

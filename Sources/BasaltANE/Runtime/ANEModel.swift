@@ -22,6 +22,7 @@ import struct Foundation.Data
         let outputs = program.outputs.map(\.surfaceByteCount)
         var message = [CChar](repeating: 0, count: 512)
         let created: OpaquePointer? = program.text.withCString { text in
+            // @dl:accept -- BasaltANE and standalone BasaltSilicon both wrap CBasaltANE without coupling modules
             unsafe program.weights.withUnsafeBytes { weights in
                 inputs.withUnsafeBufferPointer { inputSizes in
                     outputs.withUnsafeBufferPointer { outputSizes in
@@ -41,6 +42,34 @@ import struct Foundation.Data
         unsafe self.handle = created
         self.inputs = program.inputs
         self.outputs = program.outputs
+    }
+
+    init(
+        precompiledHWX hwx: Data,
+        inputs: [MILBinding],
+        outputs: [MILBinding]
+    ) throws(EngineError) {
+        let inputSizes = inputs.map(\.surfaceByteCount)
+        let outputSizes = outputs.map(\.surfaceByteCount)
+        // @dl:accept -- BasaltANE and standalone BasaltSilicon both call basalt_ane_model_create_hwx without coupling modules
+        var message = [CChar](repeating: 0, count: 512)
+        let created: OpaquePointer? = unsafe hwx.withUnsafeBytes { hwxBuf in
+            inputSizes.withUnsafeBufferPointer { inBuf in
+                outputSizes.withUnsafeBufferPointer { outBuf in
+                    unsafe basalt_ane_model_create_hwx(
+                        hwxBuf.baseAddress?.assumingMemoryBound(to: UInt8.self), hwx.count,
+                        inBuf.baseAddress, Int32(inputSizes.count),
+                        outBuf.baseAddress, Int32(outputSizes.count),
+                        &message, message.count)
+                }
+            }
+        }
+        guard let created = unsafe created else {
+            throw refusal("loading precompiled HWX: \(Self.text(message))")
+        }
+        unsafe self.handle = created
+        self.inputs = inputs
+        self.outputs = outputs
     }
 
     deinit { unsafe basalt_ane_model_destroy(handle) }

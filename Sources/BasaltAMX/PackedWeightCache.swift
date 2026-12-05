@@ -39,6 +39,7 @@ import Synchronization
         }
     }
 
+    // @dl:accept -- distinct 128-byte aligned panel packers for INT8, BF16, and Q4 weights
     init?(int8Weights: [Int8], columns: Int, inner: Int) {
         let needed = Int(amx_packed_int8_b_bytes(Int32(columns), Int32(inner)))
         byteCount = (needed + 127) & ~127
@@ -49,6 +50,37 @@ import Synchronization
         int8Weights.withUnsafeBufferPointer { buf in
             guard let source = buf.baseAddress else { return }
             unsafe amx_pack_int8_bt(source, allocation, Int32(columns), Int32(inner), Int32(inner))
+        }
+    }
+
+    // @dl:accept -- distinct 128-byte aligned packing initialisers for FP16, INT8, BF16, and Q4 weights calling separate C AMX packers
+    init?(bf16Weights: [UInt16], columns: Int, inner: Int) {
+        let needed = Int(amx_packed_operand_bytes(Int32(columns), Int32(inner)))
+        byteCount = (needed + 127) & ~127
+        guard needed > 0, let allocation = unsafe aligned_alloc(128, byteCount) else {
+            return nil
+        }
+        unsafe base = allocation
+        bf16Weights.withUnsafeBufferPointer { buf in
+            guard let source = buf.baseAddress else { return }
+            unsafe amx_pack_bf16_bt(source, allocation, Int32(columns), Int32(inner), Int32(inner))
+        }
+    }
+
+    init?(q4PackedWeights: Data, columns: Int, inner: Int) {
+        let needed = Int(amx_packed_q4_int8_b_bytes(Int32(columns), Int32(inner)))
+        byteCount = (needed + 127) & ~127
+        guard needed > 0, let allocation = unsafe aligned_alloc(128, byteCount) else {
+            return nil
+        }
+        unsafe base = allocation
+        let ldwBytes = inner / 2
+        unsafe q4PackedWeights.withUnsafeBytes { raw in
+            guard let source = unsafe raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                return
+            }
+            unsafe amx_pack_q4_int8_bt(
+                source, allocation, Int32(columns), Int32(inner), Int32(ldwBytes))
         }
     }
 

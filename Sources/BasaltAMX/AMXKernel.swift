@@ -33,13 +33,16 @@ extension AMXThreadToken {
 
     // Exact signed int8 × int8 -> int32 GEMM (`C = A · Wᵀ`) via AMX `matint` (`0x8004280004000000`).
     borrowing func multiplyInt8(
+        // @dl:accept -- distinct C AMX microkernel wrappers (INT8, BF16, Q4) have distinct element types
         activations: [Int8], panels: borrowing PackedPanels,
+        // @dl:accept -- INT8 and BF16 AMX entry points have distinct pointer element types
         rows: Int32, columns: Int32, inner: Int32, into out: inout [Int32]
     ) throws(EngineError) {
         let status: Int32 = activations.withUnsafeBufferPointer { aBuf in
             out.withUnsafeMutableBufferPointer { cBuf in
                 guard let a = aBuf.baseAddress, let c = cBuf.baseAddress else { return Int32(1) }
                 return unsafe amx_gemm_int8_packed_bt(
+                    // @dl:accept -- each AMX entry point passes its own C kernel pointer and element type
                     a, unsafe panels.base, c, rows, columns, inner, inner, columns)
             }
         }
@@ -73,5 +76,49 @@ extension AMXThreadToken {
             for i in 0 ..< out.count { unsafe dst[i] = Float(out[i]) }
         }
         return floatData
+    }
+
+    /// Native Apple M2/M3 AMX BF16 × BF16 -> FP32 GEMM (`matfp` mode 1).
+    // @dl:accept -- distinct C AMX entry points (`amx_gemm_fp16_packed_bt`, `amx_gemm_bf16_packed_bt`, `amx_gemm_q4_int8_packed_bt`) with different element types
+    borrowing func multiplyBF16(
+        activations: [UInt16], panels: borrowing PackedPanels,
+        rows: Int32, columns: Int32, inner: Int32, into out: inout [Float]
+    ) throws(EngineError) {
+        let status: Int32 = activations.withUnsafeBufferPointer { aBuf in
+            out.withUnsafeMutableBufferPointer { cBuf in
+                guard let a = aBuf.baseAddress, let c = cBuf.baseAddress else { return Int32(1) }
+                return unsafe amx_gemm_bf16_packed_bt(
+                    a, unsafe panels.base, c, rows, columns, inner, inner, columns)
+            }
+        }
+        guard status == 0 else {
+            let scratch = Int((rows + 31) / 32 * 32) * Int((inner + 7) & ~7) * 2
+            throw EngineError.allocationTooLarge(requested: scratch, limit: 0)
+        }
+    }
+
+    /// Fused Apple M2/M3 AMX `genlut` (mode 13) + `matint` (`s8->s32`) Q4 × INT8 -> INT32 GEMM.
+    borrowing func multiplyQ4Int8(
+        activations: [Int8], panels: borrowing PackedPanels, lut16: [Int8]? = nil,
+        rows: Int32, columns: Int32, inner: Int32, into out: inout [Int32]
+    ) throws(EngineError) {
+        let status: Int32 = activations.withUnsafeBufferPointer { aBuf in
+            out.withUnsafeMutableBufferPointer { cBuf in
+                guard let a = aBuf.baseAddress, let c = cBuf.baseAddress else { return Int32(1) }
+                if let lut = lut16 {
+                    return lut.withUnsafeBufferPointer { lBuf in
+                        unsafe amx_gemm_q4_int8_packed_bt(
+                            a, unsafe panels.base, lBuf.baseAddress, c,
+                            rows, columns, inner, inner, columns)
+                    }
+                }
+                return unsafe amx_gemm_q4_int8_packed_bt(
+                    a, unsafe panels.base, nil, c, rows, columns, inner, inner, columns)
+            }
+        }
+        guard status == 0 else {
+            let scratch = Int((rows + 15) / 16 * 16) * Int((inner + 7) & ~7)
+            throw EngineError.allocationTooLarge(requested: scratch, limit: 0)
+        }
     }
 }

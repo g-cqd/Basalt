@@ -30,23 +30,52 @@ public final class ANECompiledGraph: CompiledGraph {
         self.backend = backend
         self.coveredNodes = coveredNodes
         self.dispatchOverheadSeconds = dispatchOverheadSeconds
-        let model = try ANEModel(program: program)
-        func staging(_ bindings: [MILBinding]) throws(EngineError) -> [MutableTensor] {
-            var buffers: [MutableTensor] = []
-            buffers.reserveCapacity(bindings.count)
-            for binding in bindings {
-                buffers.append(
-                    MutableTensor(
-                        dataType: .float16,
-                        shape: try TensorShape([binding.layout.elementCount])))
-            }
-            return buffers
+        // On architectures where live precompiled HWX loading is verified (M2 Pro `h14s`, M3 `h15g`),
+        // try the on-disk HWX cache first (eliminating repeat Apple MIL compilation); otherwise fall
+        // straight through to `_ANEInMemoryModel` (e.g. M1 `h13g`).
+        let model: ANEModel
+        if let cached = ANEHWXCache.loadOrCompile(program: program) {
+            model = cached
+        } else {
+            model = try ANEModel(program: program)
         }
         state = Mutex(
             State(
                 model: consume model,
-                inputStaging: try staging(program.inputs),
-                outputStaging: try staging(program.outputs)))
+                inputStaging: try Self.makeStaging(program.inputs),
+                outputStaging: try Self.makeStaging(program.outputs)))
+    }
+
+    init(
+        precompiledHWX hwx: Data,
+        program: MILProgram,
+        backend: BackendIdentifier,
+        coveredNodes: Range<Int>,
+        dispatchOverheadSeconds: Double
+    ) throws(EngineError) {
+        self.program = program
+        self.backend = backend
+        self.coveredNodes = coveredNodes
+        self.dispatchOverheadSeconds = dispatchOverheadSeconds
+        let model = try ANEModel(
+            precompiledHWX: hwx, inputs: program.inputs, outputs: program.outputs)
+        state = Mutex(
+            State(
+                model: consume model,
+                inputStaging: try Self.makeStaging(program.inputs),
+                outputStaging: try Self.makeStaging(program.outputs)))
+    }
+
+    private static func makeStaging(_ bindings: [MILBinding]) throws(EngineError) -> [MutableTensor] {
+        var buffers: [MutableTensor] = []
+        buffers.reserveCapacity(bindings.count)
+        for binding in bindings {
+            buffers.append(
+                MutableTensor(
+                    dataType: .float16,
+                    shape: try TensorShape([binding.layout.elementCount])))
+        }
+        return buffers
     }
 
     /// Surfaces are matched by name, never position — but `program.inputs` is already in surface (mangled-identifier) order, so the loop index below happens to equal the surface index.

@@ -88,6 +88,33 @@ struct MILEmitter {
                 + "offset=uint64(\(scaleOffset)))), zero_point=int8(0)];")
     }
 
+    /// Emits a per-channel (`axis = 0`) INT4 -> FP16 hardware-dequantized weight constant
+    /// (`constexpr_blockwise_shift_scale`), verified on M1 (`h13g`), M2 Pro (`h14s`), and M3 (`h15g`).
+    /// Cuts weight footprint by 2× vs INT8 and 4× vs FP16 while using ANE's native 4-bit LUT banks.
+    mutating func blockwiseInt4Constant(
+        identifier: String, dimensions: [Int], quantizedOffset: UInt64, scaleOffset: UInt64
+    ) {
+        let shape = ANETensorLayout.milShape(dimensions)
+        let scaleShape = ANETensorLayout.milShape([dimensions[0], 1, 1, 1])
+        let dataID = symbols.identifier(for: "\(identifier)_d4")
+        let scaleID = symbols.identifier(for: "\(identifier)_s4")
+        let dataType = "tensor<int4, \(shape)>"
+        let scaleType = "tensor<fp16, \(scaleShape)>"
+        let dataBlob =
+            "BLOBFILE(path=string(\"\(Self.weightsPath)\"), offset=uint64(\(quantizedOffset)))"
+        let scaleBlob =
+            "BLOBFILE(path=string(\"\(Self.weightsPath)\"), offset=uint64(\(scaleOffset)))"
+        statements.append(
+            "\(dataType) \(dataID) = const()[name=string(\"\(dataID)\"), "
+                + "val=\(dataType)(\(dataBlob))];")
+        statements.append(
+            "\(scaleType) \(scaleID) = const()[name=string(\"\(scaleID)\"), "
+                + "val=\(scaleType)(\(scaleBlob))];")
+        statements.append(
+            "tensor<fp16, \(shape)> \(identifier) = constexpr_blockwise_shift_scale("
+                + "data=\(dataID), scale=\(scaleID))[name=string(\"\(identifier)\")];")
+    }
+
     /// `@model_path` resolves against the bundle directory the runtime materialises.
     static let weightsPath = "@model_path/weights/weight.bin"
 

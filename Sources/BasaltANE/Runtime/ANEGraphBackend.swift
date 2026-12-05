@@ -48,14 +48,26 @@ public struct ANEGraphBackend: GraphBackend, ProbeableBackend {
 
     /// Compile is a blocking call into a system daemon (hundreds of ms), so it runs on a dedicated thread rather than the cooperative pool, which it would otherwise starve.
     public func compile(_ graph: ComputeGraph) async throws(EngineError) -> any CompiledGraph {
+        let coveredNodes = 0 ..< graph.nodes.count
+        let overhead = ANEGraphConstraints.dispatchOverheadSeconds
+        // Architecture-gated native NEON HWX fast path (M2 `h14g`/`h14s` and M3 `h15g` only):
+        // compiles eligible single-projection or fused-activation graphs directly in NEON SIMD
+        // without MIL emission or Apple's `ANECCompile` service.
+        if ANEHWXCache.isSupportedOnHost {
+            try graph.validate()
+            if let nativeGraph = ANENativeCompiler.tryCompileNativeDense(
+                graph: graph, backend: Self.backendIdentifier,
+                coveredNodes: coveredNodes, dispatchOverheadSeconds: overhead)
+            {
+                return nativeGraph
+            }
+        }
         let program = try MILLowering.lower(graph)
         guard program.constantByteCount <= maximumCompiledConstantBytes else {
             throw refusal(
                 "region \(graph.name) compiles in \(program.constantByteCount) bytes of "
                     + "constants, over the \(maximumCompiledConstantBytes) this backend accepts")
         }
-        let coveredNodes = 0 ..< graph.nodes.count
-        let overhead = ANEGraphConstraints.dispatchOverheadSeconds
         let outcome: Result<ANECompiledGraph, EngineError> = await withCheckedContinuation {
             continuation in
             let thread = Thread {

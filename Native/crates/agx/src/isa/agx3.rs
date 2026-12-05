@@ -82,6 +82,41 @@ pub enum MatrixDtype {
     FloatToFloat,
 }
 
+/// SIMD-wide reduction operator in AGX3's 8-byte reduction instruction
+/// (`docs/domain/agx/0018-agx3-simd-barriers-memory-and-rt.md`, HARDWARE-VERIFIED on M3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdReduceOp {
+    /// `simd_sum` (`b0 = 0x3f`, `b1 = 0x06`, `b6 = 0x14`).
+    Sum,
+    /// `simd_product` (`b0 = 0xbf`, `b1 = 0x06`, `b6 = 0x14`).
+    Product,
+    /// `simd_min` (`b0 = 0xbf`, `b1 = 0x05`, `b6 = 0x08`).
+    Min,
+    /// `simd_max` (`b0 = 0xbf`, `b1 = 0x07`, `b6 = 0x08`).
+    Max,
+}
+
+/// Lane-exchange mode in AGX3's 10-byte shuffle/broadcast instruction
+/// (`docs/domain/agx/0018-agx3-simd-barriers-memory-and-rt.md`, HARDWARE-VERIFIED on M3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdShuffleMode {
+    /// `simd_shuffle_xor(x, lane)` (`b0 = 0xc7`, `b1 = 0x04`).
+    SimdXor,
+    /// `quad_shuffle_xor(x, lane)` (`b0 = 0xc7`, `b1 = 0x00`).
+    QuadXor,
+    /// `simd_broadcast(x, lane)` (`b0 = 0x47`, `b1 = 0x04`).
+    Broadcast,
+}
+
+/// Threadgroup/device synchronization barrier in AGX3's 6-byte `0x07` barrier form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarrierScope {
+    /// `threadgroup_barrier(mem_flags::mem_threadgroup)` (`07 04 54 61 09 00`).
+    Threadgroup,
+    /// `threadgroup_barrier(mem_flags::mem_device)` (`07 04 54 85 08 00`).
+    Device,
+}
+
 /// Recognised AGX3 (G15+) instruction forms verified on Apple M3 (`applegpu_g15g`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instruction {
@@ -137,6 +172,49 @@ pub enum Instruction {
         /// Exact 12-byte encoding for lossless round-trip and checked patching.
         raw: [u8; 12],
     },
+    /// 8-byte SIMD-wide floating-point reduction (`simd_sum` / `simd_product` / `simd_min` / `simd_max`),
+    /// hardware-verified on Apple M3 (`applegpu_g15g`) by live `MTLBinaryArchive` patching.
+    SimdReduce {
+        /// Reduction operator.
+        op: SimdReduceOp,
+        /// Operand/register routing bytes `b2..=b5` (e.g. `[0x56, 0x00, 0x02, 0x00]`).
+        routing: [u8; 4],
+    },
+    /// 10-byte SIMD/quad lane exchange (`simd_shuffle_xor` / `quad_shuffle_xor` / `simd_broadcast`),
+    /// hardware-verified on Apple M3 (`applegpu_g15g`) by live `MTLBinaryArchive` patching.
+    SimdShuffle {
+        /// Exchange mode (`SimdXor`, `QuadXor`, or `Broadcast`).
+        mode: SimdShuffleMode,
+        /// Operand/register routing bytes `b2..=b5`.
+        routing: [u8; 4],
+        /// Lane mask / source lane (`0..31`), encoded in byte 6 as `lane << 1`.
+        lane: u8,
+    },
+    /// 6-byte hardware execution/memory barrier (`07 04 54 <scope_hi> <scope_lo> 00`).
+    Barrier {
+        /// Memory scope (`Threadgroup` or `Device`).
+        scope: BarrierScope,
+    },
+    /// 14-byte AGX3 device memory load (`b0 = 0x67`, width byte `b5 in {1, 2, 4}`).
+    DeviceLoad {
+        /// Vector width in 32-bit words (`1` = f32, `2` = f16x4/f32x2, `4` = f32x4).
+        words: u8,
+        /// Full 14-byte encoding for lossless round-trip.
+        raw: [u8; 14],
+    },
+    /// 14-byte AGX3 device memory store (`b0 = 0xe7`, width byte `b5 in {1, 2, 4}`).
+    DeviceStore {
+        /// Vector width in 32-bit words (`1` = f32, `2` = f16x4/f32x2, `4` = f32x4).
+        words: u8,
+        /// Full 14-byte encoding for lossless round-trip.
+        raw: [u8; 14],
+    },
+    /// 14-byte AGX3 hardware raytracing intersection/traversal unit request (`b0 = 0x5f`),
+    /// unique to G15+ (Apple M3+; absent on M1/M2 AGX2 where Metal compiles a 3.6 KB software BVH loop).
+    RayTrace {
+        /// Full 14-byte encoding for lossless round-trip and auditing.
+        raw: [u8; 14],
+    },
     /// 2-byte scoreboard wait / pipeline sync (`0x06 <mask>`; `0x06 0x00` is a 2-byte hardware no-op,
     /// `0x06 0x80` waits on memory/load scoreboard completion before dependent ALU/HMMA).
     Wait {
@@ -151,11 +229,82 @@ impl Instruction {
     /// Decodes a recognised AGX3 instruction at the start of `bytes`, returning `(instruction, byte_length)`.
     #[must_use]
     pub fn decode(bytes: &[u8]) -> Option<(Self, usize)> {
+        Self::decode_control_and_simd(bytes)
+            .or_else(|| Self::decode_memory_and_matrix(bytes))
+            .or_else(|| Self::decode_alu(bytes))
+    }
+
+    fn decode_control_and_simd(bytes: &[u8]) -> Option<(Self, usize)> {
         if let [0x0e, 0x00, ..] = bytes {
             return Some((Self::Stop, 2));
         }
         if let [0x06, mask, ..] = *bytes {
             return Some((Self::Wait { mask }, 2));
+        }
+        if let [0x07, 0x04, 0x54, b3, b4, 0x00, ..] = *bytes {
+            let scope = match (b3, b4) {
+                (0x61, 0x09) => Some(BarrierScope::Threadgroup),
+                (0x85, 0x08) => Some(BarrierScope::Device),
+                _ => None,
+            };
+            if let Some(scope) = scope {
+                return Some((Self::Barrier { scope }, 6));
+            }
+        }
+        if let [b0, b1, b2, b3, b4, b5, b6, 0x12, ..] = *bytes {
+            let op = match (b0, b1, b6) {
+                (0x3f, 0x06, 0x14) => Some(SimdReduceOp::Sum),
+                (0xbf, 0x06, 0x14) => Some(SimdReduceOp::Product),
+                (0xbf, 0x05, 0x08) => Some(SimdReduceOp::Min),
+                (0xbf, 0x07, 0x08) => Some(SimdReduceOp::Max),
+                _ => None,
+            };
+            if let Some(op) = op {
+                return Some((Self::SimdReduce { op, routing: [b2, b3, b4, b5] }, 8));
+            }
+        }
+        if let [b0, b1, b2, b3, b4, b5, b6, 0x2c, 0x04, 0x00, ..] = *bytes
+            && (b6 & 1) == 0
+        {
+            let mode = match (b0, b1) {
+                (0xc7, 0x04) => Some(SimdShuffleMode::SimdXor),
+                (0xc7, 0x00) => Some(SimdShuffleMode::QuadXor),
+                (0x47, 0x04) => Some(SimdShuffleMode::Broadcast),
+                _ => None,
+            };
+            if let Some(mode) = mode {
+                return Some((Self::SimdShuffle { mode, routing: [b2, b3, b4, b5], lane: b6 >> 1 }, 10));
+            }
+        }
+        None
+    }
+
+    fn decode_memory_and_matrix(bytes: &[u8]) -> Option<(Self, usize)> {
+        if let [0x67, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, ..] = *bytes
+            && matches!(b5, 1 | 2 | 4)
+            && b6 == 0x20
+        {
+            return Some((
+                Self::DeviceLoad { words: b5, raw: [0x67, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13] },
+                14,
+            ));
+        }
+        if let [0xe7, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, ..] = *bytes
+            && matches!(b5, 1 | 2 | 4)
+            && b6 == 0x21
+        {
+            return Some((
+                Self::DeviceStore { words: b5, raw: [0xe7, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13] },
+                14,
+            ));
+        }
+        if let [0x5f, 0x02, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, ..] = *bytes
+            && matches!(b2, 0x04 | 0x54 | 0x56)
+        {
+            return Some((
+                Self::RayTrace { raw: [0x5f, 0x02, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13] },
+                14,
+            ));
         }
         if let [0xcf, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, ..] = *bytes
             && (b2 & 0xfc) == 0x54
@@ -173,6 +322,10 @@ impl Instruction {
                 ));
             }
         }
+        None
+    }
+
+    fn decode_alu(bytes: &[u8]) -> Option<(Self, usize)> {
         if let [0x09, b1, 0x1e, b3, b4, b5, b6, 0xc0, ..] = *bytes {
             return Some((Self::Fma32 { payload: [b1, 0x1e, b3, b4, b5, b6] }, 8));
         }
@@ -264,25 +417,54 @@ impl Instruction {
                 vec![0x0b, src_a, op_byte, src_b, s4, s5, 0x00, 0x80, 0x00, 0x00]
             }
             Self::SimdgroupMma { raw, .. } => raw.to_vec(),
+            Self::SimdReduce { op, routing } => {
+                let (b0, b1, b6) = match op {
+                    SimdReduceOp::Sum => (0x3f, 0x06, 0x14),
+                    SimdReduceOp::Product => (0xbf, 0x06, 0x14),
+                    SimdReduceOp::Min => (0xbf, 0x05, 0x08),
+                    SimdReduceOp::Max => (0xbf, 0x07, 0x08),
+                };
+                vec![b0, b1, routing[0], routing[1], routing[2], routing[3], b6, 0x12]
+            }
+            Self::SimdShuffle { mode, routing, lane } => {
+                let (b0, b1) = match mode {
+                    SimdShuffleMode::SimdXor => (0xc7, 0x04),
+                    SimdShuffleMode::QuadXor => (0xc7, 0x00),
+                    SimdShuffleMode::Broadcast => (0x47, 0x04),
+                };
+                vec![b0, b1, routing[0], routing[1], routing[2], routing[3], lane << 1, 0x2c, 0x04, 0x00]
+            }
+            Self::Barrier { scope } => match scope {
+                BarrierScope::Threadgroup => vec![0x07, 0x04, 0x54, 0x61, 0x09, 0x00],
+                BarrierScope::Device => vec![0x07, 0x04, 0x54, 0x85, 0x08, 0x00],
+            },
+            Self::DeviceLoad { raw, .. } | Self::DeviceStore { raw, .. } | Self::RayTrace { raw } => raw.to_vec(),
             Self::Wait { mask } => vec![0x06, mask],
             Self::Stop => vec![0x0e, 0x00],
         }
     }
 }
 
-/// Counts hardware-verified AGX3 HMMA (`0xcf`), memory scoreboard wait (`0x06 0x80`), and 2-byte nop
-/// (`0x06 0x00`) patterns across a compiled `__TEXT,__text` slice for binary-archive auditing.
+/// Counts hardware-verified AGX3 HMMA (`0xcf`), SIMD reduction/shuffle, barrier, raytracing (`0x5f`),
+/// memory scoreboard wait (`0x06 0x80`), and 2-byte nop (`0x06 0x00`) patterns across a compiled
+/// `__TEXT,__text` slice for binary-archive auditing.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ArchiveAudit {
     /// Count of 12-byte `SimdgroupMma` (`0xcf`) instructions decoded.
     pub hmma_count: usize,
+    /// Count of 14-byte hardware `RayTrace` (`0x5f`) instructions decoded (G15+ only).
+    pub raytrace_count: usize,
+    /// Count of 8-byte `SimdReduce` / 10-byte `SimdShuffle` instructions decoded.
+    pub simd_count: usize,
+    /// Count of 6-byte `Barrier` (`0x07`) instructions decoded.
+    pub barrier_count: usize,
     /// Count of 2-byte `Wait { mask: 0x80 }` scoreboard barriers decoded.
     pub wait_mem_count: usize,
     /// Count of 2-byte `Wait { mask: 0x00 }` padding/nop slots decoded.
     pub nop_count: usize,
 }
 
-/// Scans an AGX3 `__TEXT,__text` byte stream for HMMA and scoreboard-wait instruction density.
+/// Scans an AGX3 `__TEXT,__text` byte stream for HMMA, RT, SIMD, barrier, and scoreboard-wait density.
 #[must_use]
 pub fn audit_text(text: &[u8]) -> ArchiveAudit {
     let mut audit = ArchiveAudit::default();
@@ -294,6 +476,11 @@ pub fn audit_text(text: &[u8]) -> ArchiveAudit {
         if let Some((inst, len)) = Instruction::decode(slice) {
             match inst {
                 Instruction::SimdgroupMma { .. } => audit.hmma_count = audit.hmma_count.saturating_add(1),
+                Instruction::RayTrace { .. } => audit.raytrace_count = audit.raytrace_count.saturating_add(1),
+                Instruction::SimdReduce { .. } | Instruction::SimdShuffle { .. } => {
+                    audit.simd_count = audit.simd_count.saturating_add(1);
+                }
+                Instruction::Barrier { .. } => audit.barrier_count = audit.barrier_count.saturating_add(1),
                 Instruction::Wait { mask: 0x80 } => audit.wait_mem_count = audit.wait_mem_count.saturating_add(1),
                 Instruction::Wait { mask: 0x00 } => audit.nop_count = audit.nop_count.saturating_add(1),
                 _ => {}

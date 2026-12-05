@@ -213,6 +213,7 @@ public enum RHTStateCodec {
         }
     }
 
+    // @dl:accept -- standalone BasaltSilicon reads little-endian Mach-O words without importing BasaltCore
     static func readUInt32(_ data: Data, at offset: Int) -> UInt32 {
         UInt32(data[offset])
             | (UInt32(data[offset + 1]) << 8)
