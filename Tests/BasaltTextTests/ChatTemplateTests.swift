@@ -8,54 +8,57 @@ import Testing
 struct ChatTemplateTests {
     // MARK: - Rendering
 
-    @Test func `a conversation renders into the exact framing the model was trained on`() throws {
-        let tokenizer = try GGUFVocabularyTests.smolLM2()
-        let template = try #require(tokenizer.chatTemplate)
-        let rendered = try template.render(
-            [.system("Be brief."), .user("Hello")], addingGenerationPrompt: false)
+    #if HuggingFaceTokenizers
+        @Test func `a conversation renders into the exact framing the model was trained on`() throws {
+            let tokenizer = try GGUFVocabularyTests.smolLM2()
+            let template = try #require(tokenizer.chatTemplate)
+            let rendered = try template.render(
+                [.system("Be brief."), .user("Hello")], addingGenerationPrompt: false)
 
-        #expect(
-            rendered == """
-                <|im_start|>system
-                Be brief.<|im_end|>
-                <|im_start|>user
-                Hello<|im_end|>
+            #expect(
+                rendered == """
+                    <|im_start|>system
+                    Be brief.<|im_end|>
+                    <|im_start|>user
+                    Hello<|im_end|>
 
-                """)
-    }
-
-    @Test func `the generation prompt opens an assistant turn and nothing else`() throws {
-        let tokenizer = try GGUFVocabularyTests.smolLM2()
-        let template = try #require(tokenizer.chatTemplate)
-        let messages: [ChatMessage] = [.system("Be brief."), .user("Hello")]
-        let without = try template.render(messages, addingGenerationPrompt: false)
-        let with = try template.render(messages, addingGenerationPrompt: true)
-
-        #expect(with.hasPrefix(without))
-        #expect(with.dropFirst(without.count) == "<|im_start|>assistant\n")
-    }
-
-    @Test func `a template that reads a special token by name gets its text`() throws {
-        // TinyLlama's ends every turn with `{{ eos_token }}`; a context without
-        // it renders nothing there and the model never sees a turn end.
-        let tokenizer = try GGUFVocabularyTests.tinyLlama()
-        let template = try #require(tokenizer.chatTemplate)
-        let rendered = try template.render([.user("Hello")], addingGenerationPrompt: true)
-
-        #expect(rendered.contains("</s>"))
-        #expect(rendered.contains("<|user|>"))
-        #expect(rendered.hasSuffix("<|assistant|>\n"))
-    }
-
-    @Test func `a missing template is an absence rather than an empty string`() throws {
-        var metadata = try Self.minimalByteLevelMetadata()
-        metadata[GGUFVocabulary.Key.chatTemplate] = nil
-        let tokenizer = try ModelTokenizer(ggufMetadata: metadata)
-        #expect(tokenizer.chatTemplate == nil)
-        #expect(throws: TokenizerError.noChatTemplate) {
-            try tokenizer.encode([.user("hi")])
+                    """)
         }
-    }
+
+        @Test func `the generation prompt opens an assistant turn and nothing else`() throws {
+            let tokenizer = try GGUFVocabularyTests.smolLM2()
+            let template = try #require(tokenizer.chatTemplate)
+            let messages: [ChatMessage] = [.system("Be brief."), .user("Hello")]
+            let without = try template.render(messages, addingGenerationPrompt: false)
+            let with = try template.render(messages, addingGenerationPrompt: true)
+
+            #expect(with.hasPrefix(without))
+            #expect(with.dropFirst(without.count) == "<|im_start|>assistant\n")
+        }
+
+        @Test func `a template that reads a special token by name gets its text`() throws {
+            // TinyLlama's ends every turn with `{{ eos_token }}`; a context without
+            // it renders nothing there and the model never sees a turn end.
+            let tokenizer = try GGUFVocabularyTests.tinyLlama()
+            let template = try #require(tokenizer.chatTemplate)
+            let rendered = try template.render([.user("Hello")], addingGenerationPrompt: true)
+
+            #expect(rendered.contains("</s>"))
+            #expect(rendered.contains("<|user|>"))
+            #expect(rendered.hasSuffix("<|assistant|>\n"))
+        }
+
+        @Test func `a missing template is an absence rather than an empty string`() throws {
+            var metadata = try Self.minimalByteLevelMetadata()
+            metadata[GGUFVocabulary.Key.chatTemplate] = nil
+            let tokenizer = try ModelTokenizer(ggufMetadata: metadata)
+            #expect(tokenizer.chatTemplate == nil)
+            #expect(throws: TokenizerError.noChatTemplate) {
+                try tokenizer.encode([.user("hi")])
+            }
+        }
+
+    #endif
 
     @Test func `a template that is not valid Jinja is refused at construction`() {
         #expect(throws: TokenizerError.self) {
@@ -80,31 +83,34 @@ struct ChatTemplateTests {
         #expect(rendered.hasSuffix("[go]"))
     }
 
-    // MARK: - Rendering and encoding together
+    #if HuggingFaceTokenizers
+        // MARK: - Rendering and encoding together
 
-    @Test func `encoding a conversation does not double the framing`() throws {
-        // The template emits its own markers; asking `encode` to add them too
-        // is the classic way to make a fine-tuned model answer badly. The check
-        // is that the rendered text and the encoded ids decode to each other.
-        let tokenizer = try GGUFVocabularyTests.smolLM2()
-        let template = try #require(tokenizer.chatTemplate)
-        let messages: [ChatMessage] = [.user("Hello")]
-        let rendered = try template.render(messages, addingGenerationPrompt: true)
-        let identifiers = try tokenizer.encode(messages, addingGenerationPrompt: true)
+        @Test func `encoding a conversation does not double the framing`() throws {
+            // The template emits its own markers; asking `encode` to add them too
+            // is the classic way to make a fine-tuned model answer badly. The check
+            // is that the rendered text and the encoded ids decode to each other.
+            let tokenizer = try GGUFVocabularyTests.smolLM2()
+            let template = try #require(tokenizer.chatTemplate)
+            let messages: [ChatMessage] = [.user("Hello")]
+            let rendered = try template.render(messages, addingGenerationPrompt: true)
+            let identifiers = try tokenizer.encode(messages, addingGenerationPrompt: true)
 
-        #expect(tokenizer.decode(identifiers) == rendered)
-        #expect(identifiers.first == tokenizer.identifier(for: "<|im_start|>"))
-    }
+            #expect(tokenizer.decode(identifiers) == rendered)
+            #expect(identifiers.first == tokenizer.identifier(for: "<|im_start|>"))
+        }
 
-    @Test func `an MLX checkpoint's template comes from its tokenizer config`() throws {
-        let tokenizer = try RoundTripTests.llama32()
-        let template = try #require(tokenizer.chatTemplate)
-        let rendered = try template.render([.user("Hello")], addingGenerationPrompt: true)
+        @Test func `an MLX checkpoint's template comes from its tokenizer config`() throws {
+            let tokenizer = try RoundTripTests.llama32()
+            let template = try #require(tokenizer.chatTemplate)
+            let rendered = try template.render([.user("Hello")], addingGenerationPrompt: true)
 
-        #expect(rendered.hasPrefix("<|begin_of_text|>"))
-        #expect(rendered.contains("<|start_header_id|>user<|end_header_id|>"))
-        #expect(rendered.hasSuffix("<|start_header_id|>assistant<|end_header_id|>\n\n"))
-    }
+            #expect(rendered.hasPrefix("<|begin_of_text|>"))
+            #expect(rendered.contains("<|start_header_id|>user<|end_header_id|>"))
+            #expect(rendered.hasSuffix("<|start_header_id|>assistant<|end_header_id|>\n\n"))
+        }
+
+    #endif
 
     // MARK: - Helpers
 

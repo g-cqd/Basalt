@@ -75,15 +75,19 @@ let package = Package(
         // and is for measurement, never for a shipped client.
         .library(name: "CBasaltMeter", targets: ["CBasaltMeter"])
     ],
-    // `HuggingFaceTokenizers`: enabled by default so `BasaltText` and its tests build out of the box.
-    // Downstream packages that also link `swift-crypto` 5.x (such as `Serve/` on `AemiHTTP` + `AemiMCP`)
-    // depend on Basalt with `traits: []` so `swift-transformers` (currently pinned to `swift-crypto < 5`)
-    // is neither resolved nor built, while using Basalt's native GGUF tokenizer instead.
+    // `HuggingFaceTokenizers`: opt-in trait (disabled by default) because `huggingface/swift-transformers`
+    // currently caps `swift-crypto` at `< 5.0.0`, while `Aemi` requires `swift-crypto >= 5.2.0` (the first
+    // version past its published advisories). With the trait off, Basalt resolves cleanly against the family
+    // on `swift-crypto` 5.x and uses its native `BasaltCore.GGUFTokenizer` + `BasaltText` (`ChatTemplate`,
+    // `GGUFVocabulary`, `TokenPieces`, `TokenStreamDecoder`, `PieceEncoding`, `SentencePieceMerges`).
+    // Re-enable as a default trait once `huggingface/swift-transformers` and `swift-huggingface` accept
+    // `swift-crypto` 5.x.
     traits: [
         .trait(
             name: "HuggingFaceTokenizers",
-            description: "Build BasaltText with huggingface/swift-transformers."),
-        .default(enabledTraits: ["HuggingFaceTokenizers"])
+            description:
+                "Build BasaltText's ModelTokenizer with huggingface/swift-transformers (requires swift-crypto < 5 until upstream bumps)."
+        )
     ],
     dependencies: [
         // The vocabulary layer, for ``BasaltText`` only. Considered and
@@ -147,26 +151,26 @@ let package = Package(
         // two revisions below are the ones AemiJSON's `main` names together.
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
-            revision: "e88dd4aa5ab4f968c02c1cca87e366693600ed44"),
+            revision: "a98f407d7817d5e27b8ca68a679bebaf90c9b6a8"),
         // Shared low-level primitives (`AemiKernel`'s UTF-8 validation, which
         // defines what a well-formed string is), and the `lint` and `format`
         // command plugins `Scripts/quality.sh` and the reusable workflow run.
         .package(
             url: "https://github.com/g-cqd/Aemi.git",
-            revision: "2929dafcee8a1077c5bb1330d23c5083e45d3939"),
+            revision: "bfd74c8ca7d26531f8d71e6c4635c7370009b3ba"),
         // Linear-time RE# symbolic derivative DFA engine (Varatalu, Veanes & Ernits, POPL 2025)
         // for regex-constrained decoding and JSON Schema `pattern` enforcement in `BasaltStructured`.
         // Already in the resolved graph beneath `AemiJSON`; pinned to the exact same revision.
         .package(
             url: "https://github.com/g-cqd/AemiRegex.git",
-            revision: "5b12a410000bf4fb35dc033a048f02cffa9f538a"),
+            revision: "2002089ccc150f408d4fe9f5823aaab14a368ba0"),
         // Runtime-verified Objective-C interop for the isolated private-API targets (`BasaltMPSGraph`,
         // `BasaltANE`): checks selector existence and type encodings once against the live ObjC runtime,
         // records every resolution for ADR-0002 drift canaries, and uses direct IMP fast paths with
         // `@try/@catch` containment so missing or renamed selectors fail cleanly instead of crashing.
         .package(
             url: "https://github.com/g-cqd/Abysm.git",
-            revision: "b5b5ee04a2102f269c24c83573d1fe3ee40d8fff")
+            revision: "e8bcb894fad0ae2f30ffa65420bab291d2686654")
     ],
     targets: [
         .target(

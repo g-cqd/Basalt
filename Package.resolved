@@ -1,12 +1,12 @@
 {
-  "originHash" : "a6dfe8920263fb8ee9a9f3343a8cdc49f4f722caf11b2509d632207fb2d814ab",
+  "originHash" : "5d9ef14f89f9e70deb2bf4c641b7d25e4c2ff39702e95a3b4f9b0ebe3be85cf3",
   "pins" : [
     {
       "identity" : "abysm",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/Abysm.git",
       "state" : {
-        "revision" : "b5b5ee04a2102f269c24c83573d1fe3ee40d8fff"
+        "revision" : "e8bcb894fad0ae2f30ffa65420bab291d2686654"
       }
     },
     {
@@ -14,7 +14,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/Aemi.git",
       "state" : {
-        "revision" : "2929dafcee8a1077c5bb1330d23c5083e45d3939"
+        "revision" : "bfd74c8ca7d26531f8d71e6c4635c7370009b3ba"
       }
     },
     {
@@ -22,7 +22,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiJSON.git",
       "state" : {
-        "revision" : "e88dd4aa5ab4f968c02c1cca87e366693600ed44"
+        "revision" : "a98f407d7817d5e27b8ca68a679bebaf90c9b6a8"
       }
     },
     {
@@ -30,16 +30,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiRegex.git",
       "state" : {
-        "revision" : "5b12a410000bf4fb35dc033a048f02cffa9f538a"
-      }
-    },
-    {
-      "identity" : "eventsource",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/mattt/EventSource.git",
-      "state" : {
-        "revision" : "c3c9534a38895f13a6fd929ea18619c97f889631",
-        "version" : "1.6.1"
+        "revision" : "2002089ccc150f408d4fe9f5823aaab14a368ba0"
       }
     },
     {
@@ -47,7 +38,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/Obfuscation.git",
       "state" : {
-        "revision" : "54edf49d7d1ebd52036e8c808cde49934576ca3b"
+        "revision" : "e09b19aaf4aebb91a5619b9ae86524c6ae9d94ef"
       }
     },
     {
@@ -73,17 +64,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-crypto.git",
       "state" : {
-        "revision" : "da9d28d69ebe3894b18376c8f2395c2f37b8448f",
-        "version" : "4.5.2"
-      }
-    },
-    {
-      "identity" : "swift-huggingface",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/huggingface/swift-huggingface.git",
-      "state" : {
-        "revision" : "84ced3d4fa31b1bc8c74f420d346f690cb6b0f35",
-        "version" : "1.0.1"
+        "revision" : "b0b1963823fe828065ef49c09c8c9489f43cf7be",
+        "version" : "5.2.0"
       }
     },
     {
@@ -93,6 +75,15 @@
       "state" : {
         "revision" : "1e4d0dc69f7ec1277131fb3853808229c5991825",
         "version" : "2.5.2"
+      }
+    },
+    {
+      "identity" : "swift-subprocess",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swiftlang/swift-subprocess.git",
+      "state" : {
+        "revision" : "dbe21bd7dfd4ffef8c32588918542a8abfa1b54c",
+        "version" : "1.0.2"
       }
     },
     {
@@ -111,24 +102,6 @@
       "state" : {
         "revision" : "640e5755b5826f4437eaeedd366fd776737db62c",
         "version" : "1.9.0"
-      }
-    },
-    {
-      "identity" : "swift-transformers",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/huggingface/swift-transformers",
-      "state" : {
-        "revision" : "402a8a1105f52038b0949d9596981fc9e32bed17",
-        "version" : "1.4.0"
-      }
-    },
-    {
-      "identity" : "yyjson",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/ibireme/yyjson.git",
-      "state" : {
-        "revision" : "6447536015f3d600f3d65323b10976103b337ca7",
-        "version" : "0.13.0"
       }
     }
   ],

@@ -1,12 +1,12 @@
 {
-  "originHash" : "eaa33bad5d201fb05dfb0d25e06ea66b92e9ceb49afccebb91d0de6c27bf02f0",
+  "originHash" : "aedab8f09a016c767ef54a24daeb16ca2bc8c53c82756e18f34ba8e4a9438ea4",
   "pins" : [
     {
       "identity" : "abysm",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/Abysm.git",
       "state" : {
-        "revision" : "b5b5ee04a2102f269c24c83573d1fe3ee40d8fff"
+        "revision" : "e8bcb894fad0ae2f30ffa65420bab291d2686654"
       }
     },
     {
@@ -14,7 +14,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/Aemi.git",
       "state" : {
-        "revision" : "2929dafcee8a1077c5bb1330d23c5083e45d3939"
+        "revision" : "bfd74c8ca7d26531f8d71e6c4635c7370009b3ba"
       }
     },
     {
@@ -22,7 +22,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiHTTP.git",
       "state" : {
-        "revision" : "c535082d797021345c2b5ace7af88d3a1b8ac057"
+        "revision" : "7ab675ca9bfc32d87eaa40b417efc6c03b510714"
       }
     },
     {
@@ -30,7 +30,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiJSON.git",
       "state" : {
-        "revision" : "e88dd4aa5ab4f968c02c1cca87e366693600ed44"
+        "revision" : "a98f407d7817d5e27b8ca68a679bebaf90c9b6a8"
       }
     },
     {
@@ -38,7 +38,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiMCP.git",
       "state" : {
-        "revision" : "02e22bcb823e8c7b279bd5fd6c67a7aecf52fbf0"
+        "revision" : "aa99debb6efb8ec76e6dd975512548f8772e999a"
       }
     },
     {
@@ -46,7 +46,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiRegex.git",
       "state" : {
-        "revision" : "5b12a410000bf4fb35dc033a048f02cffa9f538a"
+        "revision" : "2002089ccc150f408d4fe9f5823aaab14a368ba0"
       }
     },
     {
@@ -54,7 +54,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/Obfuscation.git",
       "state" : {
-        "revision" : "54edf49d7d1ebd52036e8c808cde49934576ca3b"
+        "revision" : "e09b19aaf4aebb91a5619b9ae86524c6ae9d94ef"
       }
     },
     {
