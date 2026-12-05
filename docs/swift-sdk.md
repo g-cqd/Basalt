@@ -14,7 +14,7 @@ dependencies: [
 
 - **Public Apple SDK only (App Store / hardened sandbox safe):** link `BasaltCore`, `BasaltFormats`, `BasaltText`, `BasaltStructured`, `BasaltBackends`, `BasaltMetal`, `BasaltAccelerate`, `BasaltMPS`, and/or `BasaltFoundationModels`. None of these products reference private frameworks or reserved instructions.
 - **Opt-in hardware research / private-API products:** link `BasaltANE` (`AppleNeuralEngine`), `BasaltAMX` (reserved AArch64 opcodes), `BasaltSilicon` (standalone AGX2/AGX3 binary-archive + NEON ANE HWX + zero-copy Metal↔ANE + AMX SDK with zero LLM/tokenizer dependencies), `BasaltMPSGraph` (one private KVC key), or `CBasaltMeter` (`IOReport`) only when explicitly desired.
-- **Trait `HuggingFaceTokenizers`:** Enabled by default for `BasaltText`. If your app links `swift-crypto 5.x` (e.g. alongside `AemiHTTP` / `AemiMCP`), depend on `Basalt` with `traits: []` and use `BasaltCore.GGUFTokenizer` directly.
+- **Trait `HuggingFaceTokenizers`:** Opt-in (disabled by default) because `huggingface/swift-transformers` currently caps `swift-crypto < 5.0.0` while the `Aemi` family uses `swift-crypto 5.2+`. With the default configuration, `BasaltText` resolves cleanly on `swift-crypto 5.x` using native `GGUFTokenizer` (`NativeGGUFTokenizer.swift`) + `ChatTemplate`; opt in via `traits: ["HuggingFaceTokenizers"]` only when using `swift-crypto < 5`.
 
 ## Option A: Apple `FoundationModels` Integration (Simplest)
 

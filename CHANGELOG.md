@@ -4,6 +4,12 @@ All notable changes to `Basalt` are documented here.
 
 ## Unreleased
 
+### `BasaltSilicon` SDK, Native NEON ANE HWX Compiler & AMX Extended ISA
+- Added standalone `BasaltSilicon` product (zero LLM/tokenizer dependencies): `SiliconCapabilities`, `AGXBinaryArchive` (`AGX2Decoder` 161-descriptor table + `AGX3Instruction` decoder/auditor/patcher), `ANEShader`, `MetalANEEventBridge` / `SharedIOSurfaceBuffer`, and `AMXCompute`.
+- Added native ARM64 NEON ANE HWX compiler (`CBasaltANEHWX.c`, `ANENativeCompiler`) supporting FP16/INT8/INT4 + LUT activations (`h14g`/`h15g`, up to **6.03 TOPS** on M3), architecture-gated on-disk HWX cache (`ANEHWXCache`, **5.7×–9.7×** warm speedup), and native per-channel INT4 MIL (`constexpr_blockwise_shift_scale`).
+- Added AMX BF16 (`matfp` mode 1) and fused `genlut` Q4×INT8 microkernels (`CBasaltAMXExtended.c`), plus hardware specs `docs/domain/agx/0018` and `docs/domain/ane/0011`.
+- Made `HuggingFaceTokenizers` an opt-in package trait so `Basalt` resolves cleanly on `swift-crypto 5.2+` across the `Aemi` family (`NativeGGUFTokenizer`).
+
 ### Full Fused ANE Transformer Engine & Accelerators
 - Added **Full Fused Multi-Layer ANE Transformer Engine** (`ANEFullTransformerProgram`, `ANEFullTransformer`) compiling entire multi-layer transformer stages (RMSNorm, FP16 or per-channel INT8 `constexpr_affine_dequantize` Q/K/V/O convs, optional QK-norm, grouped-conv RoPE, full multi-head GQA causal attention over static KV capacity `C`, SwiGLU/GeGLU FFN, final RMSNorm) into 1–3 fused ANE procedures (<176 MiB/stage, zero per-layer CPU round-trips).
 - Added **The Killer Combo (`--ane-hybrid`)**: auto-chunked fused ANE prefill with direct channel-major FP16 KV scatter (`ChannelMajorFP16KeyValueSink`) into `MetalKeyValueCache` followed by compiled Metal decode (up to **6,397 t/s** prefill / **333.4 t/s** decode on Apple M3).

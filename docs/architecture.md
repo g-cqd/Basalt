@@ -73,7 +73,7 @@ flowchart TD
 
 ### Package Trait: `HuggingFaceTokenizers`
 
-Enabled by default so `BasaltText` resolves `huggingface/swift-transformers`. Companion packages that link `swift-crypto 5.x` (such as `Serve/` on `AemiHTTP` + `AemiMCP`) depend on `Basalt` with `traits: []` and use `BasaltCore.GGUFTokenizer` directly.
+Opt-in (disabled by default) because `huggingface/swift-transformers` currently caps `swift-crypto < 5.0.0`, while `Aemi` requires `swift-crypto >= 5.2.0`. By default, `BasaltText` compiles cleanly on `swift-crypto 5.x` using `BasaltCore.GGUFTokenizer` (`NativeGGUFTokenizer`) + `TokenPieces` + `ChatTemplate`.
 
 ## Companion Workspaces
 
