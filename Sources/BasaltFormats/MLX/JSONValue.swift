@@ -11,7 +11,7 @@ extension AemiJSONEngine.JSONValue {
             case .null: nil
             case .bool(let value): .boolean(value)
             case .int(let value): .integer(value)
-            case .double(let value): .float(value)
+            case .number(let value): .float(value)
             case .string(let value): .string(value)
             case .array(let values): .array(values.compactMap(\.metadataValue))
             case .object(let fields):
@@ -22,7 +22,7 @@ extension AemiJSONEngine.JSONValue {
     var intValue: Int? {
         switch self {
             case .int(let value): Int(exactly: value)
-            case .double(let value): Int(exactly: value.rounded())
+            case .number(let value): Int(exactly: value.rounded())
             default: nil
         }
     }
