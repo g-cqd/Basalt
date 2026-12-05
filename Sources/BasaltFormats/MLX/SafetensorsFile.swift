@@ -45,7 +45,7 @@ struct SafetensorsFile: Sendable {
 
         let root: JSONValue
         do {
-            root = try AemiJSON.JSONDecoder().decode(JSONValue.self, from: [UInt8](headerBytes))
+            root = try JSONValue(AemiJSON.parse([UInt8](headerBytes)).root)
         } catch {
             throw EngineError.malformedField("safetensors header is not JSON: \(error)")
         }

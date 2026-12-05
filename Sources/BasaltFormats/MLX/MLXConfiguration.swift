@@ -204,7 +204,7 @@ struct MLXConfiguration: Sendable {
     }
 
     private static func flatten(_ data: Data) -> ModelMetadata {
-        guard let root = try? AemiJSON.JSONDecoder().decode(JSONValue.self, from: [UInt8](data)),
+        guard let root = try? JSONValue(AemiJSON.parse([UInt8](data)).root),
             case .object(let fields) = root
         else { return ModelMetadata() }
         var metadata = ModelMetadata()

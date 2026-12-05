@@ -157,19 +157,19 @@ let package = Package(
         // two revisions below are the ones AemiJSON's `main` names together.
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
-            revision: "c8279962315caa365e273f85da512b64ac046e6b"),
+            revision: "90e30b91b77934231a1ae14ffe7d379f533a913e"),
         // Shared low-level primitives (`AemiKernel`'s UTF-8 validation, which
         // defines what a well-formed string is), and the `lint` and `format`
         // command plugins `Scripts/quality.sh` and the reusable workflow run.
         .package(
             url: "https://github.com/g-cqd/Aemi.git",
-            revision: "b86504c0479f3e566490e447febc8d70a621822b"),
+            revision: "3f1a8630486aded74a342b16cd6110d159ea6531"),
         // Linear-time RE# symbolic derivative DFA engine (Varatalu, Veanes & Ernits, POPL 2025)
         // for regex-constrained decoding and JSON Schema `pattern` enforcement in `BasaltStructured`.
         // Already in the resolved graph beneath `AemiJSON`; pinned to the exact same revision.
         .package(
             url: "https://github.com/g-cqd/AemiRegex.git",
-            revision: "0afa4b8ec39dee2b75002e69fe95dea2ae7ecf12"),
+            revision: "128b00754b637a43be030d93ccc3960884208425"),
         // Runtime-verified Objective-C interop for the isolated private-API targets (`BasaltMPSGraph`,
         // `BasaltANE`): checks selector existence and type encodings once against the live ObjC runtime,
         // records every resolution for ADR-0002 drift canaries, and uses direct IMP fast paths with
