@@ -208,12 +208,12 @@ struct MLXConfiguration: Sendable {
             case .object(let fields) = root
         else { return ModelMetadata() }
         var metadata = ModelMetadata()
-        let sourceFields: [String: JSONValue]
-        if fields["hidden_size"] == nil, case .object(let inner)? = fields["text_config"] {
-            sourceFields = inner
-        } else {
-            sourceFields = fields
-        }
+        let sourceFields =
+            if fields["hidden_size"] == nil, case .object(let inner)? = fields["text_config"] {
+                inner
+            } else {
+                fields
+            }
         for key in sourceFields.keys.sorted() {
             guard let value = sourceFields[key]?.metadataValue else { continue }
             metadata[key] = value
