@@ -183,6 +183,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case attentionSplitKIVI2 = "attention_split_kivi2"
     case attentionFusedDecodeFloat16 = "attention_fused_decode_f16"
     case attentionFusedDecodeFloat32 = "attention_fused_decode_f32"
+    case attentionFusedDecodeSplitFloat16 = "attention_fused_decode_split_f16"
+    case attentionFusedDecodeSplitFloat32 = "attention_fused_decode_split_f32"
 
     case attentionFlashFloat16 = "attention_flash_f16"
     case attentionFlashFloat32 = "attention_flash_f32"
@@ -259,6 +261,7 @@ extension MetalKernel {
                 .attentionSplitFloat16, .attentionSplitFloat32,
                 .attentionSplitKIVI4, .attentionSplitKIVI2,
                 .attentionFusedDecodeFloat16, .attentionFusedDecodeFloat32,
+                .attentionFusedDecodeSplitFloat16, .attentionFusedDecodeSplitFloat32,
                 .flashDecodeFloat16, .flashDecodeFloat32:
                 true
             default: false
@@ -270,7 +273,9 @@ extension MetalKernel {
         switch self {
             case .attentionSplitFloat16, .attentionSplitFloat32: 1
             case .attentionSplitKIVI4, .attentionSplitKIVI2: 2
-            case .flashDecodeFloat16, .flashDecodeFloat32: 3
+            case .flashDecodeFloat16, .flashDecodeFloat32,
+                .attentionFusedDecodeSplitFloat16, .attentionFusedDecodeSplitFloat32:
+                3
             case .attentionFusedDecodeFloat16, .attentionFusedDecodeFloat32: 4
             default: 0
         }

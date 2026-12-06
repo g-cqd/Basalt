@@ -232,17 +232,38 @@ public enum ANEDenseActivation: Int32, Sendable, Equatable {
         isOutput: Bool, index: Int, device: any MTLDevice
     ) throws(SiliconError) -> SharedIOSurfaceBuffer {
         var allocSize = 0
+        let flag: Int32 = isOutput ? 1 : 0
         guard
             let base = unsafe basalt_ane_model_surface_base(
-                handle, isOutput ? 1 : 0, Int32(index), &allocSize),
+                handle, flag, Int32(index), &allocSize),
             allocSize > 0,
-            let mtlBuf = unsafe device.makeBuffer(
-                bytesNoCopy: base, length: allocSize, options: .storageModeShared, deallocator: nil)
+            let retainedSurface = unsafe basalt_ane_model_surface_retain_use(
+                handle, flag, Int32(index))
         else {
             throw .sharedBufferUnavailable
         }
+        guard
+            let mtlBuf = unsafe device.makeBuffer(
+                bytesNoCopy: base, length: allocSize, options: .storageModeShared,
+                deallocator: { [self] _, _ in
+                    // Keeps both the kernel IOSurface use count and this ANEShader alive until
+                    // Metal / IOGPUFamily finishes destroying its resource mapping.
+                    unsafe basalt_ane_surface_release_use(retainedSurface)
+                    _ = self
+                })
+        else {
+            unsafe basalt_ane_surface_release_use(retainedSurface)
+            throw .sharedBufferUnavailable
+        }
         return unsafe SharedIOSurfaceBuffer(
-            metalBuffer: mtlBuf, baseAddress: base, byteCount: allocSize)
+            metalBuffer: mtlBuf, owner: self, baseAddress: base, byteCount: allocSize)
+    }
+
+    /// Blocks up to `timeoutMilliseconds` until all in-flight asynchronous ANE executions on this
+    /// shader have finished their firmware completion callbacks.
+    @discardableResult
+    public func waitUntilIdle(timeoutMilliseconds: UInt64 = 5_000) -> Bool {
+        unsafe basalt_ane_model_wait_idle(handle, timeoutMilliseconds) == 0
     }
 
     /// Copies row-strided input data into input `IOSurface` at `index`.

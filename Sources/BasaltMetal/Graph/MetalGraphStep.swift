@@ -11,6 +11,8 @@ struct MetalGraphStep: Sendable {
         case attentionFlashDecode(headDimension: Int)
         /// Single-dispatch fused RoPE + KV-append + split-K decode attention (`attention_fused_decode_{f16,f32}`).
         case attentionFusedDecode(headDimension: Int)
+        /// Stage-1 fused split-K RoPE + KV-append + Flash-Decoding (`attention_fused_decode_split_{f16,f32}`).
+        case attentionFusedDecodeSplit(headDimension: Int)
         case attentionFlash(headDimension: Int)
     }
 

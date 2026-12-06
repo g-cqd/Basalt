@@ -41,6 +41,14 @@ int32_t basalt_ane_model_uses_direct_evaluate(const BasaltANEModel *model);
 /// enabling zero-copy `MTLDevice.makeBuffer(bytesNoCopy:length:options:.storageModeShared, deallocator: nil)` sharing between Metal and ANE!
 void *basalt_ane_model_surface_base(const BasaltANEModel *model, int32_t is_output, int32_t index, size_t *out_alloc_size);
 
+/// Retains and increments the kernel IOSurface use count for a zero-copy external consumer (e.g. Metal
+/// `MTLBuffer`). Pair every non-NULL return with `basalt_ane_surface_release_use`.
+void *basalt_ane_model_surface_retain_use(
+    const BasaltANEModel *model, int32_t is_output, int32_t index);
+
+/// Decrements the kernel IOSurface use count and releases the retained `IOSurfaceRef`.
+void basalt_ane_surface_release_use(void *retained_surface);
+
 /// Hardware-synchronized Metal↔ANE shared event pair (backed by `IOSurfaceSharedEvent` + `MTLSharedEvent`).
 typedef struct BasaltANESharedEventPair BasaltANESharedEventPair;
 
@@ -71,6 +79,10 @@ int32_t basalt_ane_model_evaluate_async_events(
 /// Waits up to `timeout_ms` milliseconds for the last submitted async event evaluation to finish its completion callback.
 /// Returns 0 if completed, 1 if timed out.
 int32_t basalt_ane_shared_event_wait_completion(BasaltANESharedEventPair *pair, uint64_t timeout_ms);
+
+/// Blocks up to `timeout_ms` until every in-flight async evaluation on `model` has completed its
+/// ANE completion callback. Called automatically before unmapping/unloading during destroy.
+int32_t basalt_ane_model_wait_idle(BasaltANEModel *model, uint64_t timeout_ms);
 
 void basalt_ane_shared_event_pair_destroy(BasaltANESharedEventPair *pair);
 

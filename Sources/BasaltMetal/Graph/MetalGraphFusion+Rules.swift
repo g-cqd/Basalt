@@ -158,7 +158,7 @@ extension MetalGraphFusion {
         guard node.operation == .attention, node.inputs.count == 3,
             node.attributes.isBidirectional != true,
             node.attributes.readsSharedCache != true,
-            (node.attributes.flashDecodeSplits ?? 1) <= 1,
+            node.attributes.kvCacheIsQuantised != true,
             let headDimension = node.attributes.headDimension,
             headDimension > 0, headDimension % 2 == 0,
             headDimension <= FlashPipelineCache.widestSplitHead,

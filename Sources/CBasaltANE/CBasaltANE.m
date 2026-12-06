@@ -87,9 +87,19 @@ const char *basalt_ane_probe_detail(void) { return probeDetail; }
 @property(nonatomic, strong) NSMutableArray *outputSurfaces;
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *inputCapacities;
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *outputCapacities;
+@property(nonatomic, strong) dispatch_group_t inFlightGroup;
+@property(nonatomic, strong) NSLock *evalLock;
 @end
 
 @implementation BasaltANEModelBox
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _inFlightGroup = dispatch_group_create();
+        _evalLock = [[NSLock alloc] init];
+    }
+    return self;
+}
 @end
 
 /// Serialises every model-lifecycle call into the daemon.
@@ -104,6 +114,16 @@ const char *basalt_ane_probe_detail(void) { return probeDetail; }
 /// operations of hundreds of milliseconds; the arithmetic path, `evaluate`, is
 /// deliberately *not* under this lock and stays concurrent across models.
 static pthread_mutex_t lifecycleLock = PTHREAD_MUTEX_INITIALIZER;
+
+/// Upper bound on how long any call waits for a previous asynchronous ANE submission to report
+/// completion. Bounded so a firmware that never signals turns into an error, never a hang.
+static const int64_t kInFlightDrainNanos = 10LL * NSEC_PER_SEC;
+
+/// Returns YES when every in-flight async evaluation tracked by `group` completed within the bound.
+static BOOL drainInFlight(dispatch_group_t group) {
+    if (!group) return YES;
+    return dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, kInFlightDrainNanos)) == 0;
+}
 
 static void copyError(char *buffer, size_t capacity, NSString *phase, NSError *error) {
     if (!buffer || capacity == 0) return;
@@ -386,12 +406,22 @@ int32_t basalt_ane_model_evaluate(BasaltANEModel *model, char *error, size_t err
     if (!model) return 1;
     @autoreleasepool {
         BasaltANEModelBox *box = (__bridge BasaltANEModelBox *)model;
+        [box.evalLock lock];
+        if (!drainInFlight(box.inFlightGroup)) {
+            [box.evalLock unlock];
+            copyError(error, error_capacity, @"evaluate: previous async evaluation never completed", nil);
+            return 5;
+        }
+        int32_t rc = 0;
         NSError *nsError = nil;
         if (box.canEvaluateDirect && box.sharedClient && box.innerModel) {
             BOOL ok = ((BOOL(*)(id, SEL, id, id, id, unsigned, NSError **))objc_msgSend)(
                 box.sharedClient, @selector(doEvaluateDirectWithModel:options:request:qos:error:),
                 box.innerModel, @{}, box.request, kQoS, &nsError);
-            if (ok) return 0;
+            if (ok) {
+                [box.evalLock unlock];
+                return 0;
+            }
             box.canEvaluateDirect = NO;
             nsError = nil;
         }
@@ -401,18 +431,19 @@ int32_t basalt_ane_model_evaluate(BasaltANEModel *model, char *error, size_t err
                 box.innerModel, @{}, box.request, kQoS, &nsError);
             if (!ok) {
                 copyError(error, error_capacity, @"evaluate_precompiled", nsError);
-                return 2;
+                rc = 2;
             }
-            return 0;
+        } else {
+            BOOL ok = ((BOOL(*)(id, SEL, unsigned, id, id, NSError **))objc_msgSend)(
+                box.model, @selector(evaluateWithQoS:options:request:error:), kQoS, @{},
+                box.request, &nsError);
+            if (!ok) {
+                copyError(error, error_capacity, @"evaluate", nsError);
+                rc = 2;
+            }
         }
-        BOOL ok = ((BOOL(*)(id, SEL, unsigned, id, id, NSError **))objc_msgSend)(
-            box.model, @selector(evaluateWithQoS:options:request:error:), kQoS, @{}, box.request,
-            &nsError);
-        if (!ok) {
-            copyError(error, error_capacity, @"evaluate", nsError);
-            return 2;
-        }
-        return 0;
+        [box.evalLock unlock];
+        return rc;
     }
 }
 
@@ -434,15 +465,43 @@ void *basalt_ane_model_surface_base(
     return IOSurfaceGetBaseAddress(surface);
 }
 
+void *basalt_ane_model_surface_retain_use(
+    const BasaltANEModel *model, int32_t is_output, int32_t index
+) {
+    if (!model) return NULL;
+    BasaltANEModelBox *box = (__bridge BasaltANEModelBox *)model;
+    NSArray *arr = is_output ? box.outputSurfaces : box.inputSurfaces;
+    if (index < 0 || (NSUInteger)index >= arr.count) return NULL;
+    IOSurfaceRef surface = (__bridge IOSurfaceRef)arr[index];
+    CFRetain(surface);
+    IOSurfaceIncrementUseCount(surface);
+    return (void *)surface;
+}
+
+void basalt_ane_surface_release_use(void *retained_surface) {
+    if (!retained_surface) return;
+    IOSurfaceRef surface = (IOSurfaceRef)retained_surface;
+    IOSurfaceDecrementUseCount(surface);
+    CFRelease(surface);
+}
+
 @interface BasaltANESharedEventBox : NSObject
 @property (nonatomic, strong) id ioWaitEvent;
 @property (nonatomic, strong) id ioSignalEvent;
 @property (nonatomic, strong) id mtlWaitEvent;
 @property (nonatomic, strong) id mtlSignalEvent;
 @property (nonatomic, strong) dispatch_semaphore_t completionSemaphore;
+@property (nonatomic, strong) dispatch_group_t inFlightGroup;
 @end
 
 @implementation BasaltANESharedEventBox
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _inFlightGroup = dispatch_group_create();
+    }
+    return self;
+}
 @end
 
 BasaltANESharedEventPair *basalt_ane_shared_event_pair_create(void *mtl_device) {
@@ -508,6 +567,16 @@ int32_t basalt_ane_model_evaluate_async_events(
         Class sigCls = objc_getClass("_ANESharedSignalEvent");
         if (!evCls || !waitCls || !sigCls) return 3;
 
+        [box.evalLock lock];
+        // Wait for any previous async submission on this same _ANERequest before mutating
+        // sharedEvents / completionHandler on box.request.
+        if (!drainInFlight(box.inFlightGroup)) {
+            [box.evalLock unlock];
+            copyError(error, error_capacity,
+                      @"evaluate_async_events: previous async evaluation never completed", nil);
+            return 5;
+        }
+
         id waitObj = ((id(*)(Class, SEL, uint64_t, id))objc_msgSend)(
             waitCls, @selector(waitEventWithValue:sharedEvent:), wait_value, evBox.ioWaitEvent);
         // eventType = 0 is verified on macOS 27.2.1 (26B131) to signal in ANE firmware on completion.
@@ -518,12 +587,22 @@ int32_t basalt_ane_model_evaluate_async_events(
             evCls, @selector(sharedEventsWithSignalEvents:waitEvents:), @[sigObj], @[waitObj]);
 
         ((void(*)(id, SEL, id))objc_msgSend)(box.request, @selector(setSharedEvents:), sharedEv);
-        // ANEServicesThread unconditionally invokes completionHandler when sharedEvents is non-nil.
+        // Strongly retain box & evBox inside the completion block so neither the mapped IOSurfaces
+        // nor the IOSurfaceSharedEvent/MTLSharedEvent objects can ever be torn down while ANE
+        // firmware is still executing.
+        dispatch_group_t modelGroup = box.inFlightGroup;
+        dispatch_group_t eventGroup = evBox.inFlightGroup;
         dispatch_semaphore_t sem = evBox.completionSemaphore;
+        dispatch_group_enter(modelGroup);
+        dispatch_group_enter(eventGroup);
         void (^handler)(BOOL, NSError *) = ^(BOOL ok, NSError *cbErr) {
             (void)ok;
             (void)cbErr;
+            (void)box;
+            (void)evBox;
             dispatch_semaphore_signal(sem);
+            dispatch_group_leave(eventGroup);
+            dispatch_group_leave(modelGroup);
         };
         ((void(*)(id, SEL, id))objc_msgSend)(box.request, @selector(setCompletionHandler:), handler);
 
@@ -535,7 +614,10 @@ int32_t basalt_ane_model_evaluate_async_events(
         BOOL ok = ((BOOL(*)(id, SEL, id, id, id, unsigned, NSError * __autoreleasing *))objc_msgSend)(
             box.sharedClient, @selector(doEvaluateDirectWithModel:options:request:qos:error:),
             box.innerModel, opts, box.request, kQoS, &nsError);
+        [box.evalLock unlock];
         if (!ok) {
+            dispatch_group_leave(eventGroup);
+            dispatch_group_leave(modelGroup);
             copyError(error, error_capacity, @"evaluate_async_events", nsError);
             return 4;
         }
@@ -550,8 +632,21 @@ int32_t basalt_ane_shared_event_wait_completion(BasaltANESharedEventPair *pair, 
     return dispatch_semaphore_wait(box.completionSemaphore, deadline) == 0 ? 0 : 1;
 }
 
+int32_t basalt_ane_model_wait_idle(BasaltANEModel *model, uint64_t timeout_ms) {
+    if (!model) return 0;
+    BasaltANEModelBox *box = (__bridge BasaltANEModelBox *)model;
+    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout_ms * NSEC_PER_MSEC));
+    return dispatch_group_wait(box.inFlightGroup, deadline) == 0 ? 0 : 1;
+}
+
 void basalt_ane_shared_event_pair_destroy(BasaltANESharedEventPair *pair) {
     if (!pair) return;
+    BasaltANESharedEventBox *peeking = (__bridge BasaltANESharedEventBox *)pair;
+    if (!drainInFlight(peeking.inFlightGroup)) {
+        // The firmware may still signal these events. Releasing them now would let IOGPUFamily
+        // touch a freed MTLSharedEvent, which is a kernel panic, not an error: leak deliberately.
+        return;
+    }
     @autoreleasepool {
         (void)CFBridgingRelease(pair);
     }
@@ -559,11 +654,23 @@ void basalt_ane_shared_event_pair_destroy(BasaltANESharedEventPair *pair) {
 
 void basalt_ane_model_destroy(BasaltANEModel *model) {
     if (!model) return;
+    {
+        BasaltANEModelBox *peeking = (__bridge BasaltANEModelBox *)model;
+        if (!drainInFlight(peeking.inFlightGroup)) {
+            // Unmapping IOSurfaces the ANE is still executing on is a kernel use-after-free.
+            // Leaking one model is strictly better than panicking the machine.
+            return;
+        }
+    }
     // Under the same lock as creation: an unload racing another model's compile
     // is one of the ways the daemon returns a bare NO.
     pthread_mutex_lock(&lifecycleLock);
     @autoreleasepool {
         BasaltANEModelBox *box = CFBridgingRelease(model);
+        if (box.request) {
+            ((void(*)(id, SEL, id))objc_msgSend)(box.request, @selector(setSharedEvents:), nil);
+            ((void(*)(id, SEL, id))objc_msgSend)(box.request, @selector(setCompletionHandler:), nil);
+        }
         SEL unmapSel = @selector(unmapIOSurfacesWithModel:request:);
         if (box.surfacesMapped && box.sharedClient && box.innerModel
             && [box.sharedClient respondsToSelector:unmapSel]) {

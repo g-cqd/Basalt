@@ -112,7 +112,7 @@ public final class MetalCompiledGraph: CompiledGraph {
         guard requirement.layerCount > 0 else { return true }
         let disallowsKIVI = program.steps.contains {
             switch $0.kernel {
-                case .attentionFlash, .attentionFusedDecode: true
+                case .attentionFlash, .attentionFusedDecode, .attentionFusedDecodeSplit: true
                 default: false
             }
         }

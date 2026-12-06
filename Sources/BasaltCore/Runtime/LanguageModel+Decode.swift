@@ -15,7 +15,8 @@ extension LanguageModel {
             graph = try DecodeGraph.lower(
                 of: weights, support: support, layerCount: layerCount,
                 outputNorm: outputNormName, head: outputName,
-                flashDecodeSplits: fdSplits)
+                flashDecodeSplits: fdSplits,
+                kvCacheIsQuantised: !isFloatingKV)
         } catch {
             return (self, "the decode step could not be lowered: \(error)")
         }

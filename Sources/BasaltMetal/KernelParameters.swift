@@ -165,6 +165,7 @@ struct FusedDecodeAttentionParams: Sendable {
     var interleaved: UInt32 = 0
     var queryTableOffset: UInt32 = 0
     var keyTableOffset: UInt32 = 0
+    var splitCount: UInt32 = 1
 }
 
 /// The hybrid kernels' parameters, each the C twin of a struct in `Hybrid.metal`, field for field.

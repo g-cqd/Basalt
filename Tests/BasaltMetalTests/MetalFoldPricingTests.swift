@@ -94,7 +94,8 @@ struct MetalFoldPricingTests {
             let kind: String
             switch steps[consumer].kernel {
                 case .cacheAppend: kind = "append"
-                case .attentionSplit, .attentionFusedDecode: kind = "attention"
+                case .attentionSplit, .attentionFusedDecode, .attentionFusedDecodeSplit:
+                    kind = "attention"
                 default: kind = "other"
             }
             guard kinds.contains(kind) else { continue }

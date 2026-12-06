@@ -3,7 +3,7 @@ import Foundation
 import Metal
 import Testing
 
-@Suite("BasaltSilicon Standalone Accelerator SDK")
+@Suite("BasaltSilicon Standalone Accelerator SDK", .serialized)
 struct BasaltSiliconTests {
     @Test("Capabilities probe detects Apple Silicon GPU, ANE, and AMX cleanly")
     func capabilitiesProbe() {
@@ -22,29 +22,12 @@ struct BasaltSiliconTests {
             let queue = device.makeCommandQueue()
         else { return }
 
-        // Compile a native NEON INT4 + SiLU ANE shader (256 -> 256, S=64) in < 1 ms.
-        let cin = 256
-        let cout = 256
-        let seq = 64
+        let (cin, cout, seq) = (256, 256, 64)
         let scale: Float = 0.0625
-        let scales = [UInt16](repeating: Float16(scale).bitPattern, count: cout)
-        var packedW = [UInt8](repeating: 0, count: (cin * cout) / 2)
-        for o in 0 ..< cout {
-            for i in stride(from: 0, to: cin, by: 2) {
-                let q0 = UInt8(bitPattern: Int8(((o * 7 + i * 3) % 11) - 5)) & 0x0f
-                let q1 = UInt8(bitPattern: Int8(((o * 7 + (i + 1) * 3) % 11) - 5)) & 0x0f
-                packedW[o * (cin / 2) + i / 2] = q0 | (q1 << 4)
-            }
-        }
+        let (packedW, scales) = Self.makeInt4Fixture(cin: cin, cout: cout, scale: scale)
         let shader = try ANEShader.compileNativeDense(
-            inputChannels: cin,
-            outputChannels: cout,
-            spatialWidth: seq,
-            precision: .int4,
-            activation: .silu,
-            weights: Data(packedW),
-            scalesFP16: scales
-        )
+            inputChannels: cin, outputChannels: cout, spatialWidth: seq,
+            precision: .int4, activation: .silu, weights: Data(packedW), scalesFP16: scales)
         #expect(shader.usesDirectEvaluation)
 
         let inShared = try shader.sharedInputBuffer(at: 0, device: device)
@@ -124,6 +107,21 @@ struct BasaltSiliconTests {
             }
         }
         #expect(maxErr < 0.08, "maxErr=\(maxErr)")
+    }
+
+    private static func makeInt4Fixture(
+        cin: Int, cout: Int, scale: Float
+    ) -> (packed: [UInt8], scales: [UInt16]) {
+        let scales = [UInt16](repeating: Float16(scale).bitPattern, count: cout)
+        var packed = [UInt8](repeating: 0, count: (cin * cout) / 2)
+        for o in 0 ..< cout {
+            for i in stride(from: 0, to: cin, by: 2) {
+                let q0 = UInt8(bitPattern: Int8(((o * 7 + i * 3) % 11) - 5)) & 0x0f
+                let q1 = UInt8(bitPattern: Int8(((o * 7 + (i + 1) * 3) % 11) - 5)) & 0x0f
+                packed[o * (cin / 2) + i / 2] = q0 | (q1 << 4)
+            }
+        }
+        return (packed, scales)
     }
 
     @Test("AGXBinaryArchive disassembles, audits, and checked-patches live Metal archive slices on AGX3")

@@ -169,6 +169,8 @@ public struct GraphAttributes: Sendable, Hashable {
     /// On an `attention` node: Flash-Decoding split-K partition count (`> 1` partitions the KV ring across
     /// `flashDecodeSplits` threadgroups per `(head, token)` for long-context decode on float16/float32 caches).
     public var flashDecodeSplits: Int?
+    /// `true` when the target KV cache uses quantised KIVI storage (4-bit/2-bit) rather than float16/float32.
+    public var kvCacheIsQuantised: Bool?
     public var topK: Int?
     public var inputIsPerPair: Bool?
 
@@ -179,7 +181,8 @@ public struct GraphAttributes: Sendable, Hashable {
         layerIndex: Int? = nil, rowLength: Int? = nil, rotaryDimension: Int? = nil,
         part: Int? = nil, recurrentSlot: Int? = nil, linearGeometry: LinearAttentionGeometry? = nil,
         isBidirectional: Bool? = nil, slidingWindow: Int? = nil, readsSharedCache: Bool? = nil,
-        flashDecodeSplits: Int? = nil, topK: Int? = nil, inputIsPerPair: Bool? = nil
+        flashDecodeSplits: Int? = nil, kvCacheIsQuantised: Bool? = nil,
+        topK: Int? = nil, inputIsPerPair: Bool? = nil
     ) {
         self.epsilon = epsilon
         self.axis = axis
@@ -199,6 +202,7 @@ public struct GraphAttributes: Sendable, Hashable {
         self.isBidirectional = isBidirectional
         self.slidingWindow = slidingWindow
         self.readsSharedCache = readsSharedCache
-        (self.flashDecodeSplits, self.topK, self.inputIsPerPair) = (flashDecodeSplits, topK, inputIsPerPair)
+        (self.flashDecodeSplits, self.kvCacheIsQuantised) = (flashDecodeSplits, kvCacheIsQuantised)
+        (self.topK, self.inputIsPerPair) = (topK, inputIsPerPair)
     }
 }

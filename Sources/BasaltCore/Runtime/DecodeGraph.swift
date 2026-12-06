@@ -7,7 +7,8 @@ public enum DecodeGraph {
         isBidirectional: Bool = false,
         layerRange: Range<Int>? = nil,
         skipOutputNorm: Bool = false,
-        flashDecodeSplits: Int? = nil
+        flashDecodeSplits: Int? = nil,
+        kvCacheIsQuantised: Bool = false
     ) throws(EngineError) -> ComputeGraph {
         let architecture = weights.architecture
         guard tokenCount >= 1 else {
@@ -47,7 +48,8 @@ public enum DecodeGraph {
                 cacheLayer: support.kvCacheSlot(ofLayer: index, architecture: architecture),
                 usesGemma4Attention: support.usesGemma4Attention,
                 perLayerInputName: pleByLayer[index],
-                flashDecodeSplits: flashDecodeSplits)
+                flashDecodeSplits: flashDecodeSplits,
+                kvCacheIsQuantised: kvCacheIsQuantised)
             stream = try lowering.emit(
                 into: &builder, reading: stream,
                 rotary: rotarySpecs[layerRotaryIndex[index]].tables, of: weights)

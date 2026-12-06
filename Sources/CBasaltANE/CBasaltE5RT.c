@@ -62,6 +62,7 @@ typedef struct {
 static E5API g_e5;
 static pthread_once_t g_e5_once = PTHREAD_ONCE_INIT;
 static int32_t g_e5_ready = 0;
+static pthread_mutex_t g_e5_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
 
 #define LOAD_SYM(field, name)                              \
     do {                                                   \
@@ -232,7 +233,9 @@ static int write_file_all(const char *path, const void *data, size_t len) {
     return 0;
 }
 
-BasaltE5Pipeline *basalt_e5rt_pipeline_create(
+static void basalt_e5rt_pipeline_destroy_locked(BasaltE5Pipeline *pipe);
+
+static BasaltE5Pipeline *basalt_e5rt_pipeline_create_locked(
     int32_t stage_count,
     const uint8_t *mil_bytes,
     const size_t *mil_offsets,
@@ -262,7 +265,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
     char *root = mkdtemp(tmpl);
     if (!root) {
         write_err(error, error_capacity, "mkdtemp failed", errno);
-        basalt_e5rt_pipeline_destroy(pipe);
+        basalt_e5rt_pipeline_destroy_locked(pipe);
         return NULL;
     }
     pipe->temp_root = strdup(root);
@@ -281,13 +284,13 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
         (rc = g_e5.opts_set_recomp(opts, 1)) != 0 ||
         (rc = g_e5.opts_set_seg(opts, "graph")) != 0) {
         write_err(error, error_capacity, "e5rt compiler setup", rc);
-        basalt_e5rt_pipeline_destroy(pipe);
+        basalt_e5rt_pipeline_destroy_locked(pipe);
         return NULL;
     }
 
     if ((rc = g_e5.stream_create(&pipe->stream)) != 0) {
         write_err(error, error_capacity, "stream_create", rc);
-        basalt_e5rt_pipeline_destroy(pipe);
+        basalt_e5rt_pipeline_destroy_locked(pipe);
         return NULL;
     }
 
@@ -301,21 +304,21 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
             snprintf(blob_path, sizeof blob_path, "%s/weight.bin", weights_dir);
             if (write_file_all(blob_path, weight_bytes + weight_offsets[s], weight_lengths[s]) != 0) {
                 write_err(error, error_capacity, "write weight.bin", errno);
-                basalt_e5rt_pipeline_destroy(pipe);
+                basalt_e5rt_pipeline_destroy_locked(pipe);
                 return NULL;
             }
         }
         snprintf(mil_path, sizeof mil_path, "%s/model.mil", stage_dir);
         if (write_file_all(mil_path, mil_bytes + mil_offsets[s], mil_lengths[s]) != 0) {
             write_err(error, error_capacity, "write model.mil", errno);
-            basalt_e5rt_pipeline_destroy(pipe);
+            basalt_e5rt_pipeline_destroy_locked(pipe);
             return NULL;
         }
 
         void *lib = NULL, *fn = NULL, *oo = NULL, *op = NULL;
         if ((rc = g_e5.compile(comp, mil_path, opts, &lib)) != 0 || !lib) {
             write_err(error, error_capacity, "e5_compiler_compile", rc);
-            basalt_e5rt_pipeline_destroy(pipe);
+            basalt_e5rt_pipeline_destroy_locked(pipe);
             return NULL;
         }
         char op_name[32];
@@ -326,7 +329,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
             (rc = g_e5.op_opts_set_intermed(oo, 1)) != 0 ||
             (rc = g_e5.op_create(&op, oo)) != 0 || !op) {
             write_err(error, error_capacity, "op_create", rc);
-            basalt_e5rt_pipeline_destroy(pipe);
+            basalt_e5rt_pipeline_destroy_locked(pipe);
             return NULL;
         }
         pipe->ops[pipe->op_count++] = op;
@@ -346,7 +349,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
                 if ((rc = g_e5.op_in_port(op, nm, &port)) != 0) {
                     free(names);
                     write_err(error, error_capacity, "retain_input_port", rc);
-                    basalt_e5rt_pipeline_destroy(pipe);
+                    basalt_e5rt_pipeline_destroy_locked(pipe);
                     return NULL;
                 }
                 size_t bytes = port_byte_size(port);
@@ -356,7 +359,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
                         if (alloc_e5_buffer(pipe, bytes, &b, &ptr) != 0) {
                             free(names);
                             write_err(error, error_capacity, "alloc hidden input", 1);
-                            basalt_e5rt_pipeline_destroy(pipe);
+                            basalt_e5rt_pipeline_destroy_locked(pipe);
                             return NULL;
                         }
                         pipe->hidden[in_slot].name = strdup("x");
@@ -367,7 +370,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
                     if ((rc = g_e5.port_bind(port, pipe->hidden[in_slot].buf)) != 0) {
                         free(names);
                         write_err(error, error_capacity, "bind hidden input", rc);
-                        basalt_e5rt_pipeline_destroy(pipe);
+                        basalt_e5rt_pipeline_destroy_locked(pipe);
                         return NULL;
                     }
                 } else {
@@ -380,7 +383,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
                         if (alloc_e5_buffer(pipe, bytes, &b, &ptr) != 0) {
                             free(names);
                             write_err(error, error_capacity, "alloc shared input", 1);
-                            basalt_e5rt_pipeline_destroy(pipe);
+                            basalt_e5rt_pipeline_destroy_locked(pipe);
                             return NULL;
                         }
                         append_named(&pipe->shared_inputs, &pipe->shared_count, &pipe->shared_cap,
@@ -390,7 +393,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
                     if ((rc = g_e5.port_bind(port, target_buf)) != 0) {
                         free(names);
                         write_err(error, error_capacity, "bind shared input", rc);
-                        basalt_e5rt_pipeline_destroy(pipe);
+                        basalt_e5rt_pipeline_destroy_locked(pipe);
                         return NULL;
                     }
                 }
@@ -409,7 +412,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
                 if ((rc = g_e5.op_out_port(op, nm, &port)) != 0) {
                     free(names);
                     write_err(error, error_capacity, "retain_output_port", rc);
-                    basalt_e5rt_pipeline_destroy(pipe);
+                    basalt_e5rt_pipeline_destroy_locked(pipe);
                     return NULL;
                 }
                 size_t bytes = port_byte_size(port);
@@ -419,7 +422,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
                         if (alloc_e5_buffer(pipe, bytes, &b, &ptr) != 0) {
                             free(names);
                             write_err(error, error_capacity, "alloc hidden output", 1);
-                            basalt_e5rt_pipeline_destroy(pipe);
+                            basalt_e5rt_pipeline_destroy_locked(pipe);
                             return NULL;
                         }
                         pipe->hidden[out_slot].name = strdup("out");
@@ -430,7 +433,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
                     if ((rc = g_e5.port_bind(port, pipe->hidden[out_slot].buf)) != 0) {
                         free(names);
                         write_err(error, error_capacity, "bind hidden output", rc);
-                        basalt_e5rt_pipeline_destroy(pipe);
+                        basalt_e5rt_pipeline_destroy_locked(pipe);
                         return NULL;
                     }
                     pipe->final_hidden_slot = out_slot;
@@ -440,7 +443,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
                         (rc = g_e5.port_bind(port, b)) != 0) {
                         free(names);
                         write_err(error, error_capacity, "bind aux output", rc);
-                        basalt_e5rt_pipeline_destroy(pipe);
+                        basalt_e5rt_pipeline_destroy_locked(pipe);
                         return NULL;
                     }
                 }
@@ -459,7 +462,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
                 if ((rc = g_e5.op_inout_port(op, nm, &port)) != 0) {
                     free(names);
                     write_err(error, error_capacity, "retain_inout_port", rc);
-                    basalt_e5rt_pipeline_destroy(pipe);
+                    basalt_e5rt_pipeline_destroy_locked(pipe);
                     return NULL;
                 }
                 size_t bytes = port_byte_size(port);
@@ -468,7 +471,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
                     (rc = g_e5.port_bind(port, b)) != 0) {
                     free(names);
                     write_err(error, error_capacity, "bind state port", rc);
-                    basalt_e5rt_pipeline_destroy(pipe);
+                    basalt_e5rt_pipeline_destroy_locked(pipe);
                     return NULL;
                 }
                 append_named(&pipe->states, &pipe->state_count, &pipe->state_cap, nm, b, ptr, bytes);
@@ -478,7 +481,7 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
 
         if ((rc = g_e5.stream_encode(pipe->stream, op)) != 0) {
             write_err(error, error_capacity, "stream_encode", rc);
-            basalt_e5rt_pipeline_destroy(pipe);
+            basalt_e5rt_pipeline_destroy_locked(pipe);
             return NULL;
         }
     }
@@ -486,7 +489,28 @@ BasaltE5Pipeline *basalt_e5rt_pipeline_create(
     return pipe;
 }
 
-void basalt_e5rt_pipeline_destroy(BasaltE5Pipeline *pipe) {
+BasaltE5Pipeline *basalt_e5rt_pipeline_create(
+    int32_t stage_count,
+    const uint8_t *mil_bytes,
+    const size_t *mil_offsets,
+    const size_t *mil_lengths,
+    const uint8_t *weight_bytes,
+    const size_t *weight_offsets,
+    const size_t *weight_lengths,
+    uint64_t device_mask,
+    char *error,
+    size_t error_capacity
+) {
+    pthread_mutex_lock(&g_e5_lifecycle_lock);
+    BasaltE5Pipeline *res = basalt_e5rt_pipeline_create_locked(
+        stage_count, mil_bytes, mil_offsets, mil_lengths,
+        weight_bytes, weight_offsets, weight_lengths,
+        device_mask, error, error_capacity);
+    pthread_mutex_unlock(&g_e5_lifecycle_lock);
+    return res;
+}
+
+static void basalt_e5rt_pipeline_destroy_locked(BasaltE5Pipeline *pipe) {
     if (!pipe) return;
     if (pipe->stream && g_e5.stream_release) g_e5.stream_release(&pipe->stream);
     for (int32_t i = 0; i < pipe->op_count; i++) {
@@ -507,6 +531,13 @@ void basalt_e5rt_pipeline_destroy(BasaltE5Pipeline *pipe) {
         free(pipe->temp_root);
     }
     free(pipe);
+}
+
+void basalt_e5rt_pipeline_destroy(BasaltE5Pipeline *pipe) {
+    if (!pipe) return;
+    pthread_mutex_lock(&g_e5_lifecycle_lock);
+    basalt_e5rt_pipeline_destroy_locked(pipe);
+    pthread_mutex_unlock(&g_e5_lifecycle_lock);
 }
 
 int32_t basalt_e5rt_pipeline_write_input(

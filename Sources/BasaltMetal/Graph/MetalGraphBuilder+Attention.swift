@@ -37,7 +37,7 @@ extension MetalGraphBuilder {
         }
         if fold == .fusedDecodeAttention
             || (fold == nil && MetalGraphFusion.fusesDecodeAttention && geometry.tokens == 1
-                && !geometry.isBidirectional && geometry.flashDecodeSplits <= 1
+                && !geometry.isBidirectional && node.attributes.kvCacheIsQuantised != true
                 && context.flashPipelines.fusedDecodePair(headDimension: geometry.headDimension) != nil)
         {
             try emitFusedDecodeAttention(node, geometry: geometry, absorbed: absorbed)
@@ -296,6 +296,7 @@ extension MetalGraphBuilder {
             (headDimension + 2) * Self.simdgroupsPerThreadgroup * MemoryLayout<Float>.stride
         let output = try activation(node.output)
 
+        let splits = Swift.max(geometry.flashDecodeSplits, 1)
         let params = FusedDecodeAttentionParams(
             headCount: UInt32(geometry.heads),
             keyValueHeadCount: UInt32(geometry.keyValueHeads),
@@ -305,22 +306,78 @@ extension MetalGraphBuilder {
             slidingWindow: UInt32(Swift.max(geometry.slidingWindow, 0)),
             hasQueryRope: qRope != nil ? 1 : 0,
             hasKeyRope: kRope != nil ? 1 : 0,
-            interleaved: pairing == .interleaved ? 1 : 0)
+            interleaved: pairing == .interleaved ? 1 : 0,
+            splitCount: UInt32(splits))
+
+        let baseBindings = [
+            qBinding, kBinding, vBinding,
+            MetalGraphStep.Binding(.cacheKeys, at: 3),
+            MetalGraphStep.Binding(.cacheValues, at: 4),
+            MetalGraphStep.Binding(.buffer(output), at: 5),
+            qCosBinding, qSinBinding, kCosBinding, kSinBinding
+        ]
+        if splits > 1,
+            context.flashPipelines.fusedDecodeSplitPair(headDimension: headDimension) != nil
+        {
+            try appendFusedDecodeSplitSteps(
+                geometry: geometry, splits: splits, params: params,
+                baseBindings: baseBindings, output: output, scratchBytes: scratchBytes)
+            return
+        }
 
         steps.append(
             MetalGraphStep(
                 kernel: .attentionFusedDecode(headDimension: headDimension),
-                bindings: [
-                    qBinding, kBinding, vBinding,
-                    MetalGraphStep.Binding(.cacheKeys, at: 3),
-                    MetalGraphStep.Binding(.cacheValues, at: 4),
-                    MetalGraphStep.Binding(.buffer(output), at: 5),
-                    qCosBinding, qSinBinding, kCosBinding, kSinBinding
-                ],
+                bindings: baseBindings,
                 payload: .fusedDecodeAttention(params), payloadIndex: 6,
                 threadgroups: MTLSize(width: geometry.heads, height: 1, depth: 1),
                 writes: [.cacheKeys, .cacheValues, .buffer(output)],
                 scratch: .fixed(scratchBytes),
+                layer: geometry.layer))
+    }
+
+    private mutating func appendFusedDecodeSplitSteps(
+        geometry: MetalAttentionGeometry,
+        splits: Int,
+        params: FusedDecodeAttentionParams,
+        baseBindings: [MetalGraphStep.Binding],
+        output: Int,
+        scratchBytes: Int
+    ) throws(EngineError) {
+        let partialBytes =
+            geometry.heads * splits * (geometry.headDimension + 2) * MemoryLayout<Float>.stride
+        guard
+            let partialBuf = context.device.makeBuffer(
+                length: Swift.max(partialBytes, 16), options: .storageModeShared)
+        else {
+            throw EngineError.allocationTooLarge(requested: partialBytes, limit: allocationLimit)
+        }
+        buffers.append(MetalBufferBox(partialBuf))
+        activationByteCount += partialBuf.length
+        let partialsSlot = buffers.count - 1
+        var stageBindings = baseBindings
+        stageBindings[5] = MetalGraphStep.Binding(.buffer(partialsSlot), at: 5)
+        steps.append(
+            MetalGraphStep(
+                kernel: .attentionFusedDecodeSplit(headDimension: geometry.headDimension),
+                bindings: stageBindings,
+                payload: .fusedDecodeAttention(params), payloadIndex: 6,
+                threadgroups: MTLSize(width: geometry.heads, height: 1, depth: splits),
+                writes: [.cacheKeys, .cacheValues, .buffer(partialsSlot)],
+                scratch: .fixed(scratchBytes),
+                layer: geometry.layer))
+        var combineParams = geometry.parameters
+        combineParams.splitCount = UInt32(splits)
+        steps.append(
+            MetalGraphStep(
+                kernel: .fixed(.flashDecodeCombine),
+                bindings: [
+                    MetalGraphStep.Binding(.buffer(partialsSlot), at: 0),
+                    MetalGraphStep.Binding(.buffer(output), at: 1)
+                ],
+                payload: .attention(combineParams), payloadIndex: 2,
+                threadgroups: MTLSize(width: geometry.heads, height: 1, depth: 1),
+                writes: [.buffer(output)],
                 layer: geometry.layer))
     }
 }

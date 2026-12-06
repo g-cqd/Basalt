@@ -1,5 +1,6 @@
 import CBasaltANE
 public import Metal
+import Synchronization
 
 /// Errors thrown by `BasaltSilicon` compute, ANE, and shared-memory execution primitives.
 public enum SiliconError: Error, Sendable, Equatable {
@@ -19,14 +20,22 @@ public enum SiliconError: Error, Sendable, Equatable {
     /// Zero-copy `MTLBuffer` (`.storageModeShared`) directly aliasing the ANE `IOSurface` pages.
     public let metalBuffer: any MTLBuffer
 
+    /// Strong lifetime anchor keeping the owning `ANEShader` (and its `IOSurface`) alive at least
+    /// as long as this buffer wrapper exists.
+    private let owner: AnyObject
+
     /// Raw page-aligned base pointer to the shared memory (for CPU/NEON inspection or direct writes).
     let baseAddress: UnsafeMutableRawPointer
 
     /// Allocated byte capacity of the shared `IOSurface`.
     public let byteCount: Int
 
-    init(metalBuffer: any MTLBuffer, baseAddress: UnsafeMutableRawPointer, byteCount: Int) {
+    init(
+        metalBuffer: any MTLBuffer, owner: AnyObject,
+        baseAddress: UnsafeMutableRawPointer, byteCount: Int
+    ) {
         self.metalBuffer = metalBuffer
+        self.owner = owner
         unsafe self.baseAddress = baseAddress
         self.byteCount = byteCount
     }
@@ -57,6 +66,14 @@ public enum SiliconError: Error, Sendable, Equatable {
 
     /// Event the ANE signals in firmware when outputs are ready (`encodeWaitForEvent(_:value:)`).
     public let aneToGPUEvent: any MTLSharedEvent
+
+    private let ticketCounter = Atomic<UInt64>(0)
+
+    /// Returns a strictly monotonic non-zero event value safe to use with `encodeSignalEvent` /
+    /// `enqueueAsync` / `encodeWaitForEvent` across concurrent threads.
+    public func nextTicket() -> UInt64 {
+        ticketCounter.wrappingAdd(1, ordering: .relaxed).newValue
+    }
 
     public init(device: any MTLDevice) throws(SiliconError) {
         let rawDevice = unsafe Unmanaged.passUnretained(device as AnyObject).toOpaque()

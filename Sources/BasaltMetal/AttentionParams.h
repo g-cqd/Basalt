@@ -54,6 +54,7 @@ struct FusedDecodeAttentionParams {
     uint interleaved;       // 1 for GGUF (i, i+1), 0 for HF/MLX (i, i + headDimension/2)
     uint queryTableOffset;  // chained decode step offset into queryCos/querySin
     uint keyTableOffset;    // chained decode step offset into keyCos/keySin
+    uint splitCount;        // > 1 partitions visible KV ring across tg.z splits (fused split-K stage 1)
 };
 
 #endif
