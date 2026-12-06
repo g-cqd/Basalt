@@ -29,16 +29,16 @@ let package = Package(
         .package(path: "..", traits: []),
         .package(
             url: "https://github.com/g-cqd/Aemi.git",
-            revision: "c78245d7034063405df05b510c055435d3349bca"),
+            revision: "716ab57e9e4693ff009487351f737a7d422c6660"),
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
-            revision: "b84651921105bd24c3e9b820f7641c8bc351706b"),
+            revision: "cb67fc89c93e2897f8939c5c59a53aa07025f497"),
         .package(
             url: "https://github.com/g-cqd/AemiHTTP.git",
-            revision: "163c96962b1279ad7e2ef3ed36eca19aca4e7ec4"),
+            revision: "32d7050d9610ee9e1aeb207060a0f82c2e5487d2"),
         .package(
             url: "https://github.com/g-cqd/AemiMCP.git",
-            revision: "32bd1099a6a3cb8d0cd2bd1b7bea936d614e597c")
+            revision: "c3b2e0a0fa31f16ca3395ab27f71be1e0499dc15")
     ],
     targets: [
         .target(
