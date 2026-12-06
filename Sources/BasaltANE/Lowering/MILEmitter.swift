@@ -126,6 +126,10 @@ struct MILEmitter {
         statements.append("\(type) \(result) = \(name)(\(list))[name=string(\"\(result)\")];")
     }
 
+    mutating func writeState(state: String, data: String) {
+        statements.append("write_state(input=\(state), data=\(data));")
+    }
+
     /// The shorter of two verified-to-compile buildInfo dictionaries; the published examples' longer one also compiles but carries nothing the compiler reads.
     func program(signature: [String], returns: [String]) -> String {
         var text = "program(1.3)\n"

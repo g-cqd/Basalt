@@ -163,4 +163,61 @@ BasaltANEModel *basalt_ane_model_create_hwx(
     const size_t *output_bytes, int32_t output_count,
     char *error, size_t error_capacity);
 
+// MARK: - Espresso e5rt Chained Multi-Stage ANE Execution Stream
+
+/// Opaque handle to an Espresso e5rt chained execution pipeline: multiple compiled MIL stages
+/// encoded onto one `e5rt_execution_stream` with ping-pong `hidden` buffers, shared read-only
+/// step inputs (`qcos`, `qsin`, `kcos`, `ksin`, `mask`, `slot_oh`, `slot_keep`), and
+/// resident `state<>` inout buffers (zero per-stage host round-trips, one submit per token).
+typedef struct BasaltE5Pipeline BasaltE5Pipeline;
+
+/// Returns 0 when Espresso.framework exposes all required `e5rt_*` symbols on this macOS build.
+int32_t basalt_e5rt_probe(void);
+
+/// Compiles `stage_count` MIL programs (each with its own optional weight blob) via Espresso's
+/// `e5rt_e5_compiler_compile` (`device_mask`: 0x4 = ANE-only, 0x5 = ANE+CPU, 0x7 = Auto), binds
+/// ping-pong hidden buffers (`x` <-> `out`), broadcasts shared per-step inputs across every stage,
+/// binds resident `state<>` inout buffers per stage, and encodes all stages onto one stream.
+BasaltE5Pipeline *basalt_e5rt_pipeline_create(
+    int32_t stage_count,
+    const uint8_t *mil_bytes,
+    const size_t *mil_offsets,
+    const size_t *mil_lengths,
+    const uint8_t *weight_bytes,
+    const size_t *weight_offsets,
+    const size_t *weight_lengths,
+    uint64_t device_mask,
+    char *error,
+    size_t error_capacity);
+
+/// Destroys the pipeline, releasing its e5rt stream, operations, buffers, and temporary cache directory.
+void basalt_e5rt_pipeline_destroy(BasaltE5Pipeline *pipeline);
+
+/// Writes dense bytes into a shared input buffer by name (`"x"`, `"qcos"`, `"qsin"`, `"kcos"`,
+/// `"ksin"`, `"mask"`, `"slot_oh"`, `"slot_keep"`, etc.). Returns 0 on success.
+int32_t basalt_e5rt_pipeline_write_input(
+    BasaltE5Pipeline *pipeline, const char *name, const void *source, size_t byte_count);
+
+/// Copies the final stage's `"out"` hidden buffer into `destination`. Returns 0 on success.
+int32_t basalt_e5rt_pipeline_read_output(
+    const BasaltE5Pipeline *pipeline, void *destination, size_t byte_count);
+
+/// Zeros every resident `state<>` buffer across all stages (e.g. on `reset()`). Returns 0 on success.
+int32_t basalt_e5rt_pipeline_zero_states(BasaltE5Pipeline *pipeline);
+
+/// Writes dense bytes into a named resident `state<>` buffer (e.g. `"kc_0"`, `"vc_0"`).
+int32_t basalt_e5rt_pipeline_write_state(
+    BasaltE5Pipeline *pipeline, const char *name, const void *source, size_t byte_count);
+
+/// Reads dense bytes from a named resident `state<>` buffer (diagnostics / verification).
+int32_t basalt_e5rt_pipeline_read_state(
+    const BasaltE5Pipeline *pipeline, const char *name, void *destination, size_t byte_count);
+
+/// Executes every encoded stage in the chained stream with ONE host submission. Returns 0 on success.
+int32_t basalt_e5rt_pipeline_execute(
+    BasaltE5Pipeline *pipeline, char *error, size_t error_capacity);
+
+/// Returns the number of resident `state<>` inout buffers bound across all stages.
+int32_t basalt_e5rt_pipeline_state_count(const BasaltE5Pipeline *pipeline);
+
 #endif  // CBASALT_ANE_H

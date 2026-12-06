@@ -73,4 +73,13 @@ final class FlashPipelineCache: Sendable {
         else { return nil }
         return MetalStepEncoding.Pipeline(float32: float32, float16: float16)
     }
+
+    /// Single-dispatch fused RoPE + KV-append + online-softmax decode attention pipeline pair.
+    func fusedDecodePair(headDimension: Int) -> MetalStepEncoding.Pipeline? {
+        guard headDimension % 2 == 0, headDimension <= Self.widestSplitHead,
+            let float32 = pipeline(.attentionFusedDecodeFloat32, headDimension: headDimension),
+            let float16 = pipeline(.attentionFusedDecodeFloat16, headDimension: headDimension)
+        else { return nil }
+        return MetalStepEncoding.Pipeline(float32: float32, float16: float16)
+    }
 }

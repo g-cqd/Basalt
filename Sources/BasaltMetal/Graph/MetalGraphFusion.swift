@@ -20,6 +20,8 @@ struct MetalGraphFusion: Sendable {
             case biasedProjection
             /// z = W·rms(x) + b in one launch: the normalisation is replicated across sibling projections, the bias add is moved and owned by this launch alone.
             case normalisedBiasedProjection
+            /// Single-dispatch decode attention: absorbs Q RoPE + K RoPE + KV append + online-softmax attention into one launch.
+            case fusedDecodeAttention
         }
 
         let kind: Kind
@@ -77,6 +79,10 @@ struct MetalGraphFusion: Sendable {
 
     @TaskLocal static var foldsProjectionBias = true
 
+    /// When enabled, single-token decode attention absorbs both Q and K RoPE nodes and the KV cache append
+    /// into one `attention_fused_decode_{f16,f32}` launch (cutting 2 dispatches & 1 barrier per layer).
+    @TaskLocal static var fusesDecodeAttention = true
+
     /// Skips validation — for tests exercising `objections(against:readers:)` on a plan it would reject. Production plans come from `init(of:readers:)`.
     init(actions: [Action]) { self.actions = actions }
 
@@ -111,6 +117,12 @@ struct MetalGraphFusion: Sendable {
     private static func fold(
         at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
     ) -> Fold? {
+        if fusesDecodeAttention,
+            let fold = fusedDecodeAttentionFold(
+                at: index, of: graph, readers: readers, spoken: spoken)
+        {
+            return fold
+        }
         if let fold = rotatedAppendFold(at: index, of: graph, readers: readers, spoken: spoken) {
             return fold
         }

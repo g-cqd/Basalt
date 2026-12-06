@@ -48,6 +48,9 @@ struct MetalHybridAttributionTests {
             case .attention(let p):
                 let plane = Int(p.keyValueHeadCount) * Int(p.headDimension) * attentionLength * 2
                 return 2 * plane + 2 * Int(p.tokenCount) * Int(p.headCount) * Int(p.headDimension) * float
+            case .fusedDecodeAttention(let p):
+                let plane = Int(p.keyValueHeadCount) * Int(p.headDimension) * attentionLength * 2
+                return 2 * plane + 2 * Int(p.headCount) * Int(p.headDimension) * float
             case .convolution(let p):
                 let (channels, tokens, width) = (Int(p.channels), Int(p.tokens), Int(p.width))
                 return (2 * tokens * channels + channels * width + 2 * (width - 1) * channels) * float
@@ -140,7 +143,8 @@ struct MetalHybridAttributionTests {
             switch step.kernel {
                 case .fixed(let kernel): label = kernel.rawValue
                 case .cacheAppend: label = "kv_append"
-                case .attentionSplit, .attentionFlashDecode, .attentionFlash: label = "attention"
+                case .attentionSplit, .attentionFlashDecode, .attentionFusedDecode, .attentionFlash:
+                    label = "attention"
             }
             let alone = try compiled.probeStepsSeconds([index], cache: cache, iterations: 6)
             var row = rows[label] ?? Row()

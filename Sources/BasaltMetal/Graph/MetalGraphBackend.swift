@@ -70,6 +70,7 @@ extension MetalBackend: GraphBackend {
 struct MetalPlanKnobs: Sendable {
     let replicatesNormalisation: Bool
     let foldsProjectionBias: Bool
+    let fusesDecodeAttention: Bool
     let q4KBlockFoldPays: Bool
     let q6KBlockFoldPays: Bool
     let mlxFourBitRowsPerSimdgroup: Int
@@ -82,6 +83,7 @@ struct MetalPlanKnobs: Sendable {
         MetalPlanKnobs(
             replicatesNormalisation: MetalGraphFusion.replicatesNormalisation,
             foldsProjectionBias: MetalGraphFusion.foldsProjectionBias,
+            fusesDecodeAttention: MetalGraphFusion.fusesDecodeAttention,
             q4KBlockFoldPays: MetalKernel.q4KBlockFoldPays,
             q6KBlockFoldPays: MetalKernel.q6KBlockFoldPays,
             mlxFourBitRowsPerSimdgroup: MetalKernel.mlxFourBitRowsPerSimdgroup,
@@ -95,16 +97,18 @@ struct MetalPlanKnobs: Sendable {
     func apply<Result>(_ body: () -> Result) -> Result {
         MetalGraphFusion.$replicatesNormalisation.withValue(replicatesNormalisation) {
             MetalGraphFusion.$foldsProjectionBias.withValue(foldsProjectionBias) {
-                MetalKernel.$q4KBlockFoldPays.withValue(q4KBlockFoldPays) {
-                    MetalKernel.$q6KBlockFoldPays.withValue(q6KBlockFoldPays) {
-                        MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(mlxFourBitRowsPerSimdgroup) {
-                            MetalKernel.$readsPackedWeights.withValue(readsPackedWeights) {
-                                MetalKernel.$packedTileRows.withValue(packedTileRows) {
-                                    MetalKernel.$projectsTwoPositionsByGEMV.withValue(
-                                        projectsTwoPositionsByGEMV
-                                    ) {
-                                        MetalKernel.$savesStateAfterFirstToken.withValue(
-                                            savesStateAfterFirstToken, operation: body)
+                MetalGraphFusion.$fusesDecodeAttention.withValue(fusesDecodeAttention) {
+                    MetalKernel.$q4KBlockFoldPays.withValue(q4KBlockFoldPays) {
+                        MetalKernel.$q6KBlockFoldPays.withValue(q6KBlockFoldPays) {
+                            MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(mlxFourBitRowsPerSimdgroup) {
+                                MetalKernel.$readsPackedWeights.withValue(readsPackedWeights) {
+                                    MetalKernel.$packedTileRows.withValue(packedTileRows) {
+                                        MetalKernel.$projectsTwoPositionsByGEMV.withValue(
+                                            projectsTwoPositionsByGEMV
+                                        ) {
+                                            MetalKernel.$savesStateAfterFirstToken.withValue(
+                                                savesStateAfterFirstToken, operation: body)
+                                        }
                                     }
                                 }
                             }

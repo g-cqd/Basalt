@@ -100,7 +100,7 @@ extension MetalDecodeChain {
                     substitution, payload: Self.turning(original, at: step))
                 unrolled.steps.append(moved)
                 switch moved.payload {
-                    case .append, .attention:
+                    case .append, .attention, .fusedDecodeAttention:
                         // Not interned: sharing a slot across steps before they are patched would give every step the same ring position, each overwriting the last.
                         let offset = unrolled.payloads.appendUnique(moved.payload)
                         guard let layer = moved.layer else { continue }

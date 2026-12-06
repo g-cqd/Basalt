@@ -58,6 +58,16 @@ extension MetalDecodeChain {
                     UInt32(index) * parameters.headCount * parameters.headDimension
                     * parameters.tokenCount
                 return .append(parameters)
+            case .fusedDecodeAttention(var parameters):
+                if parameters.hasQueryRope != 0 {
+                    parameters.queryTableOffset =
+                        UInt32(index) * parameters.headCount * parameters.headDimension
+                }
+                if parameters.hasKeyRope != 0 {
+                    parameters.keyTableOffset =
+                        UInt32(index) * parameters.keyValueHeadCount * parameters.headDimension
+                }
+                return .fusedDecodeAttention(parameters)
             default:
                 return step.payload
         }

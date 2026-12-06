@@ -9,6 +9,8 @@ struct MetalGraphStep: Sendable {
         case attentionSplit(headDimension: Int)
         /// Flash-Decoding split-K stage 1 (`flash_decode_f16` / `flash_decode_f32`) for few-head long-context decode.
         case attentionFlashDecode(headDimension: Int)
+        /// Single-dispatch fused RoPE + KV-append + split-K decode attention (`attention_fused_decode_{f16,f32}`).
+        case attentionFusedDecode(headDimension: Int)
         case attentionFlash(headDimension: Int)
     }
 
@@ -55,6 +57,8 @@ struct MetalGraphStep: Sendable {
         case append(CacheParams)
         /// `length` and `start` are filled in per token.
         case attention(AttentionParams)
+        /// Single-dispatch fused decode attention: `length`, `start`, `appendSlot`, `capacity`, `cacheHeadStride` patched per token.
+        case fusedDecodeAttention(FusedDecodeAttentionParams)
 
         case argmax(ArgmaxParams)
         case gather(GatherParams)
@@ -135,7 +139,7 @@ struct MetalGraphStep: Sendable {
             case .elementwise, .split, .moeRouter, .moeCombine: .elementwise
             case .convolution, .l2Norm, .delta: .recurrence
             case .append: .cacheAppend
-            case .attention: .attention
+            case .attention, .fusedDecodeAttention: .attention
             case .argmax, .gather: .sampling
         }
     }

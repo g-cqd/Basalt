@@ -58,6 +58,7 @@ struct MetalConstantTable {
             case .elementwise(let parameters): slot(parameters)
             case .append(let parameters): slot(parameters)
             case .attention(let parameters): slot(parameters)
+            case .fusedDecodeAttention(let parameters): slot(parameters)
             case .argmax(let parameters): slot(parameters)
             case .gather(let parameters): slot(parameters)
             case .convolution(let parameters): slot(parameters)
@@ -116,6 +117,13 @@ extension MetalCompiledGraph {
                     parameters.length = UInt32(plan?.length ?? 0)
                     parameters.start = UInt32(plan?.start ?? 0)
                     parameters.layerCount = layerCount
+                    parameters.cacheHeadStride = headStride
+                    unsafe write(parameters, to: table, at: dynamic.offset)
+                case .fusedDecodeAttention(var parameters):
+                    parameters.capacity = capacity
+                    parameters.length = UInt32(plan?.length ?? 0)
+                    parameters.start = UInt32(plan?.start ?? 0)
+                    parameters.appendSlot = UInt32(plan?.slot ?? 0)
                     parameters.cacheHeadStride = headStride
                     unsafe write(parameters, to: table, at: dynamic.offset)
                 default: continue

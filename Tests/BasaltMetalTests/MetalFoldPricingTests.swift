@@ -94,7 +94,7 @@ struct MetalFoldPricingTests {
             let kind: String
             switch steps[consumer].kernel {
                 case .cacheAppend: kind = "append"
-                case .attentionSplit: kind = "attention"
+                case .attentionSplit, .attentionFusedDecode: kind = "attention"
                 default: kind = "other"
             }
             guard kinds.contains(kind) else { continue }
@@ -171,31 +171,36 @@ struct MetalFoldPricingTests {
     @Test("what a decode step would cost under each remaining fold")
     func decodePricing() throws {
         guard let backend = MetalFixtures.backend() else { return }
-        let cases: [(name: String, steps: Int, groups: Int, transform: ([MetalGraphStep]) -> [MetalGraphStep])] = [
-            // 361 in 241 before the combine folded into the registered split's
-            // one-chunk epilogue; the thirty launches and thirty groups it
-            // returned are a level of every block.
-            ("baseline (key rotation, normalisation and combine already folded)", 331, 211, { $0 }),
-            (
-                "+ query rotation into the reduction", 301, 211,
-                { Self.foldRopes($0, into: ["attention"]) }
-            )
+        struct PricingCase {
+            let name: String
+            let steps: Int
+            let groups: Int
+            let transform: ([MetalGraphStep]) -> [MetalGraphStep]
+        }
+        // Fused decode attention absorbs Q RoPE + K RoPE + KV append into attention_fused_decode
+        // (271 steps in 181 groups across 30 layers — down from 331/211).
+        let fusedBaseline = try derive(backend: backend, tokenCount: 1) { $0 }
+        #expect(fusedBaseline.steps == 271)
+        #expect(fusedBaseline.groups == 181)
+
+        let cases = [
+            PricingCase(
+                name: "unfused baseline (key rotation, normalisation and combine folded)",
+                steps: 331, groups: 211, transform: { $0 }),
+            PricingCase(
+                name: "+ query rotation into the reduction",
+                steps: 301, groups: 211, transform: { Self.foldRopes($0, into: ["attention"]) })
         ]
-        for (name, steps, groups, transform) in cases {
-            let derived = try derive(backend: backend, tokenCount: 1, transform)
-            print("[pricing] decode  \(derived.steps) steps in \(derived.groups) groups  — \(name)")
-            #expect(derived.steps == steps, "launches under \(name)")
-            #expect(derived.groups == groups, "groups under \(name)")
+        try MetalGraphFusion.$fusesDecodeAttention.withValue(false) {
+            for item in cases {
+                let derived = try derive(backend: backend, tokenCount: 1, item.transform)
+                print(
+                    "[pricing] decode  \(derived.steps) steps in \(derived.groups) groups  — \(item.name)"
+                )
+                #expect(derived.steps == item.steps, "launches under \(item.name)")
+                #expect(derived.groups == item.groups, "groups under \(item.name)")
+            }
         }
-        // Stated as the difference rather than left to be read off two rows: the
-        // remaining fold is thirty launches and zero barriers, and the barrier
-        // count is the only term the indirect command buffer is sensitive to.
-        let baseline = try derive(backend: backend, tokenCount: 1) { $0 }
-        let folded = try derive(backend: backend, tokenCount: 1) {
-            Self.foldRopes($0, into: ["attention"])
-        }
-        #expect(baseline.steps - folded.steps == 30)
-        #expect(baseline.groups == folded.groups)
     }
 
     /// *Which* launches share a group once the key rotation is folded away.
@@ -213,10 +218,21 @@ struct MetalFoldPricingTests {
     /// are the key projection's output and the rotation tables — all written
     /// two groups earlier — so it is free to be dispatched beside the *query*
     /// rotation, which was never anything to do with it.
-    @Test("the append joins the query rotation's group and not the reduction's")
+    @Test("the append joins the query rotation's group when fused decode is off, and collapses to 1 launch when on")
     func appendJoinsTheQueryRotation() throws {
         guard let backend = MetalFixtures.backend() else { return }
-        let program = try program(backend: backend, layers: 1, tokenCount: 1)
+        // Default (fusesDecodeAttention == true): both rotations + append + reduction collapse into ONE launch.
+        let fusedProgram = try program(backend: backend, layers: 1, tokenCount: 1)
+        let fusedSteps = fusedProgram.steps.filter {
+            guard case .fusedDecodeAttention = $0.payload else { return false }
+            return true
+        }
+        #expect(fusedSteps.count == 1)
+
+        // With fused decode disabled: exactly one rotation survives beside the append before the reduction.
+        let program = try MetalGraphFusion.$fusesDecodeAttention.withValue(false) {
+            try self.program(backend: backend, layers: 1, tokenCount: 1)
+        }
         func group(containing predicate: (MetalGraphStep) -> Bool) -> Int? {
             program.groups.firstIndex { range in
                 range.contains { predicate(program.steps[$0]) }
@@ -234,8 +250,6 @@ struct MetalFoldPricingTests {
             guard case .attention = $0.payload else { return false }
             return true
         }
-        // Exactly one rotation survives — the query one — and it is dispatched
-        // with the append rather than before it.
         let rotations = program.steps.filter {
             guard case .rope = $0.payload else { return false }
             return true

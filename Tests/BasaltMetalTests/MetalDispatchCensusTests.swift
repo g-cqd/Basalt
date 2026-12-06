@@ -235,21 +235,19 @@ struct MetalDispatchCensusTests {
     /// argument has flipped, and this now pins the fact rather than its
     /// absence so the ICB post-mortem in ``MetalCompiledGraph`` is reread
     /// against a true premise.
-    @Test("the census is past the indirect command buffer's old break-even")
+    @Test("the fused decode attention census stays below the ICB break-even")
     func indirectCommandBufferBreakEvenHasBeenCrossed() {
+        // Fusing Q RoPE + K RoPE + KV append + online-softmax decode attention into one launch
+        // cut 60 launches and 30 barriers per 30-layer step (331/211 -> 271/181 = 1.497),
+        // pulling the region back below the ICB's 1.552 launches/group break-even because
+        // direct encoding now has even fewer launches to amortise.
         let ratio = Double(Self.decodeSteps) / Double(Self.decodeGroups)
-        // Printed in thousandths rather than formatted: `String(format:)` is an
-        // unsafe construct under this package's strict memory safety, and a
-        // integer division says the same thing.
         let thousandths = Self.decodeSteps * 1000 / Self.decodeGroups
         print(
             "[census] decode  \(Self.decodeSteps)/\(Self.decodeGroups) = \(thousandths)/1000 "
                 + "launches a group, old break-even 1552/1000")
-        #expect(ratio > Self.indirectBreakEvenRatio)
-        // Not a wide margin: the region sits about one percent past the
-        // threshold, which is why the arithmetic is written out rather than
-        // left as a remembered number.
-        #expect(ratio < 1.7)
+        #expect(ratio < Self.indirectBreakEvenRatio)
+        #expect(ratio > 1.4)
     }
 
     /// `launches / groups` at which an indirect command buffer stops losing,
@@ -265,7 +263,7 @@ struct MetalDispatchCensusTests {
     /// **422 before the normalisations were folded into their projections**,
     /// which removed 61 of them — two per block and the region's tail. Twelve
     /// per block and one for the head.
-    static let decodeSteps = 331
+    static let decodeSteps = 271
     /// Groups those fall into — and therefore ``MetalCompiledGraph/barrierCount``
     /// plus one.
     ///
@@ -306,7 +304,7 @@ struct MetalDispatchCensusTests {
     /// work, which deleted the level itself. Note what that does to the ICB
     /// arithmetic above: 331 launches in 211 groups is a ratio of 1.569, past
     /// the 1.552 break-even for the first time.
-    static let decodeGroups = 211
+    static let decodeGroups = 181
     /// Launches a thirty-layer prompt chunk encodes.
     ///
     /// **One more than a decode step now, where it used to be sixty fewer.** The

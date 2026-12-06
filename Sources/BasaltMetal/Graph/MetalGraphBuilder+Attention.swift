@@ -8,10 +8,10 @@ import Metal
 /// between them is the cache, which is state rather than a value an SSA list
 /// could carry.
 extension MetalGraphBuilder {
-    /// `rotatingKeysBy`: the `rope` node folded into the append,
-    /// whose rotation the append evaluates as it stores.
+    /// Emits either a single-dispatch fused decode attention (Q/K RoPE + KV append + online softmax)
+    /// or the general two-dispatch `kv_append` + reduction path.
     mutating func emitAttention(
-        _ node: GraphNode, rotatingKeysBy rotation: GraphNode? = nil
+        _ node: GraphNode, fold: MetalGraphFusion.Fold.Kind? = nil, absorbed: [GraphNode] = []
     ) throws(EngineError) {
         let geometry = try MetalAttentionGeometry(of: node)
         if geometry.readsSharedCache {
@@ -35,6 +35,15 @@ extension MetalGraphBuilder {
                 "attention \(node.output.name) takes three operands — this step's rotated queries, "
                     + "keys and values")
         }
+        if fold == .fusedDecodeAttention
+            || (fold == nil && MetalGraphFusion.fusesDecodeAttention && geometry.tokens == 1
+                && !geometry.isBidirectional && geometry.flashDecodeSplits <= 1
+                && context.flashPipelines.fusedDecodePair(headDimension: geometry.headDimension) != nil)
+        {
+            try emitFusedDecodeAttention(node, geometry: geometry, absorbed: absorbed)
+            return
+        }
+        let rotation = fold == .rotatedAppend ? absorbed.first : nil
         let keys = try MetalFoldedKeyRotation(attention: node, rotation: rotation)
         try checkOperands(of: node, geometry: geometry, keys: keys)
         try requireCache(for: node, geometry: geometry)
@@ -235,6 +244,83 @@ extension MetalGraphBuilder {
                 payload: .attention(params), payloadIndex: 2,
                 threadgroups: MTLSize(width: geometry.heads, height: geometry.tokens, depth: 1),
                 writes: [.buffer(output)],
+                layer: geometry.layer))
+    }
+
+    /// Single-dispatch decode attention fusing optional Q RoPE + optional K RoPE + KV cache append
+    /// + split-K online softmax + butterfly merge into ONE launch.
+    private mutating func emitFusedDecodeAttention(
+        _ node: GraphNode, geometry: MetalAttentionGeometry, absorbed: [GraphNode]
+    ) throws(EngineError) {
+        let headDimension = geometry.headDimension
+        guard context.flashPipelines.fusedDecodePair(headDimension: headDimension) != nil else {
+            throw refusal(
+                "fused decode attention \(node.output.name): head dimension \(headDimension) "
+                    + "cannot specialise attention_fused_decode")
+        }
+        let qRope = absorbed.first { $0.output.name == node.inputs[0] }
+        let kRope = absorbed.first { $0.output.name == node.inputs[1] }
+
+        let querySource = qRope?.inputs[0] ?? node.inputs[0]
+        let keySource = kRope?.inputs[0] ?? node.inputs[1]
+        let valueSource = node.inputs[2]
+
+        guard try elementCount(of: querySource) == geometry.queryWidth else {
+            throw EngineError.shapeMismatch(
+                expected: [geometry.queryWidth], actual: [try elementCount(of: querySource)])
+        }
+        guard try elementCount(of: keySource) == geometry.keyWidth,
+            try elementCount(of: valueSource) == geometry.keyWidth
+        else {
+            throw EngineError.shapeMismatch(
+                expected: [geometry.keyWidth], actual: [try elementCount(of: keySource)])
+        }
+
+        try requireCache(for: node, geometry: geometry)
+        attentionLayers.append((layer: geometry.layer, tokenCount: 1))
+
+        let qBinding = try binding(of: querySource).at(0)
+        let kBinding = try binding(of: keySource).at(1)
+        let vBinding = try binding(of: valueSource).at(2)
+        let qCosBinding =
+            if let qRope { try binding(of: qRope.inputs[1]).at(7) } else { qBinding.at(7) }
+        let qSinBinding =
+            if let qRope { try binding(of: qRope.inputs[2]).at(8) } else { qBinding.at(8) }
+        let kCosBinding =
+            if let kRope { try binding(of: kRope.inputs[1]).at(9) } else { kBinding.at(9) }
+        let kSinBinding =
+            if let kRope { try binding(of: kRope.inputs[2]).at(10) } else { kBinding.at(10) }
+
+        let pairing = qRope?.attributes.pairing ?? kRope?.attributes.pairing ?? .halved
+        let scratchBytes =
+            (headDimension + 2) * Self.simdgroupsPerThreadgroup * MemoryLayout<Float>.stride
+        let output = try activation(node.output)
+
+        let params = FusedDecodeAttentionParams(
+            headCount: UInt32(geometry.heads),
+            keyValueHeadCount: UInt32(geometry.keyValueHeads),
+            headDimension: UInt32(headDimension),
+            layer: UInt32(geometry.layer),
+            scale: geometry.scale,
+            slidingWindow: UInt32(Swift.max(geometry.slidingWindow, 0)),
+            hasQueryRope: qRope != nil ? 1 : 0,
+            hasKeyRope: kRope != nil ? 1 : 0,
+            interleaved: pairing == .interleaved ? 1 : 0)
+
+        steps.append(
+            MetalGraphStep(
+                kernel: .attentionFusedDecode(headDimension: headDimension),
+                bindings: [
+                    qBinding, kBinding, vBinding,
+                    MetalGraphStep.Binding(.cacheKeys, at: 3),
+                    MetalGraphStep.Binding(.cacheValues, at: 4),
+                    MetalGraphStep.Binding(.buffer(output), at: 5),
+                    qCosBinding, qSinBinding, kCosBinding, kSinBinding
+                ],
+                payload: .fusedDecodeAttention(params), payloadIndex: 6,
+                threadgroups: MTLSize(width: geometry.heads, height: 1, depth: 1),
+                writes: [.cacheKeys, .cacheValues, .buffer(output)],
+                scratch: .fixed(scratchBytes),
                 layer: geometry.layer))
     }
 }

@@ -34,4 +34,26 @@ struct AttentionParams {
     uint cacheHeadStride; // stride per cached position in elements (0 == headDimension; patched from cache.shape.headDimension)
 };
 
+/// Single-dispatch decode attention fusing Q RoPE + K RoPE + KV cache append + online-softmax split-K
+/// reduction + butterfly merge into ONE launch (eliminating the rope_apply + kv_append dispatches and
+/// two memory barriers per layer; inspired by AGXForge attn_twin.metal).
+struct FusedDecodeAttentionParams {
+    uint headCount;
+    uint keyValueHeadCount;
+    uint headDimension;
+    uint length;            // positions resident AFTER this step's append (patched per token)
+    uint capacity;          // ring capacity (patched per token)
+    uint start;             // ring slot of oldest resident position (patched per token)
+    uint appendSlot;        // ring slot where this step's K/V is written (patched per token)
+    uint layer;
+    float scale;
+    uint slidingWindow;     // > 0 limits query to the last slidingWindow resident positions
+    uint cacheHeadStride;   // stride per cached position in elements (0 == headDimension; patched)
+    uint hasQueryRope;      // 1 if queryCos/querySin rotate queries in-kernel
+    uint hasKeyRope;        // 1 if keyCos/keySin rotate keys in-kernel before storing
+    uint interleaved;       // 1 for GGUF (i, i+1), 0 for HF/MLX (i, i + headDimension/2)
+    uint queryTableOffset;  // chained decode step offset into queryCos/querySin
+    uint keyTableOffset;    // chained decode step offset into keyCos/keySin
+};
+
 #endif

@@ -110,11 +110,13 @@ public final class MetalCompiledGraph: CompiledGraph {
         }
         // A region of linear-attention blocks alone attends over nothing, and asks nothing of the keys and values.
         guard requirement.layerCount > 0 else { return true }
-        let usesFlash = program.steps.contains {
-            if case .attentionFlash = $0.kernel { return true }
-            return false
+        let disallowsKIVI = program.steps.contains {
+            switch $0.kernel {
+                case .attentionFlash, .attentionFusedDecode: true
+                default: false
+            }
         }
-        if usesFlash, device.kiviOffsets != nil { return false }
+        if disallowsKIVI, device.kiviOffsets != nil { return false }
         let headMatch =
             requirement.allowsMixedHeadDimension
             ? device.shape.headDimension >= requirement.headDimension

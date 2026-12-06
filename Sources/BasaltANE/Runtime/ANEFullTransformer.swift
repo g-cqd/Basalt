@@ -25,7 +25,12 @@ public final class ANEFullTransformer: Sendable {
     let inverseFrequencies: [Float]
     let prefillStages: [CompiledStage]
     let decodeStages: [CompiledStage]?
+    let e5DecodePipeline: ANEE5ChainedPipeline?
     let kvState: Mutex<ANEKVState>
+
+    /// `true` when Pure-ANE decode runs on an Espresso `e5rt` chained execution stream with
+    /// ping-pong hidden buffers and resident `state<>` KV buffers (one host submission per token).
+    public var usesE5ChainedDecode: Bool { e5DecodePipeline != nil }
 
     struct CompiledStage: Sendable {
         let layerRange: Range<Int>
@@ -49,7 +54,8 @@ public final class ANEFullTransformer: Sendable {
         prefillChunkWidth: Int,
         pastCapacity: Int,
         prefillStages: [CompiledStage],
-        decodeStages: [CompiledStage]?
+        decodeStages: [CompiledStage]?,
+        e5DecodePipeline: ANEE5ChainedPipeline?
     ) {
         self.weights = weights
         self.architecture = weights.architecture
@@ -61,6 +67,7 @@ public final class ANEFullTransformer: Sendable {
         self.pastCapacity = pastCapacity
         self.prefillStages = prefillStages
         self.decodeStages = decodeStages
+        self.e5DecodePipeline = e5DecodePipeline
         self.stageCount = prefillStages.count
 
         let kvDim = weights.architecture.keyValueHeadCount * weights.architecture.headDimension
@@ -75,7 +82,8 @@ public final class ANEFullTransformer: Sendable {
         weights: ModelWeights,
         prefillChunkWidth: Int = 256,
         pastCapacity: Int = 1024,
-        compileDecode: Bool = false
+        compileDecode: Bool = false,
+        useE5ChainedDecode: Bool = false
     ) async throws(EngineError) -> ANEFullTransformer {
         guard case .available = ANERuntime.availability else {
             throw EngineError.unsupportedOperation(
@@ -102,11 +110,17 @@ public final class ANEFullTransformer: Sendable {
         let prefillStages = try await compileStageRanges(
             weights: weights, support: support, ranges: ranges,
             sequenceLength: prefillChunkWidth, pastCapacity: pastCapacity)
+        let decodePast = Swift.max(pastCapacity, prefillChunkWidth)
+        var e5Decode: ANEE5ChainedPipeline?
+        if compileDecode, useE5ChainedDecode, ANEE5ChainedPipeline.isAvailable {
+            e5Decode = try? await compileE5ChainedDecode(
+                weights: weights, support: support, ranges: ranges, pastCapacity: decodePast)
+        }
         let decodeStages: [CompiledStage]? =
-            if compileDecode {
+            if compileDecode, e5Decode == nil {
                 try await compileStageRanges(
                     weights: weights, support: support, ranges: ranges,
-                    sequenceLength: 1, pastCapacity: Swift.max(pastCapacity, prefillChunkWidth))
+                    sequenceLength: 1, pastCapacity: decodePast)
             } else {
                 nil
             }
@@ -114,7 +128,7 @@ public final class ANEFullTransformer: Sendable {
             weights: weights, support: support, embeddingName: embName, outputHeadName: headName,
             inverseFrequencies: support.rotary.table(ofLayer: 0),
             prefillChunkWidth: prefillChunkWidth, pastCapacity: pastCapacity,
-            prefillStages: prefillStages, decodeStages: decodeStages)
+            prefillStages: prefillStages, decodeStages: decodeStages, e5DecodePipeline: e5Decode)
     }
 
     public func reset() {
@@ -125,6 +139,7 @@ public final class ANEFullTransformer: Sendable {
                 state.vPlanes[l] = [Float16](repeating: 0, count: state.vPlanes[l].count)
             }
         }
+        try? e5DecodePipeline?.zeroStates()
     }
 
     /// Executes full fused ANE prefill over `tokens` (arbitrary length, auto-chunked in blocks of
@@ -160,6 +175,9 @@ public final class ANEFullTransformer: Sendable {
             }
             offset += validCount
         }
+        if let e5DecodePipeline {
+            try syncPrefilledKVToE5States(e5DecodePipeline)
+        }
         return try RHTStateCodec.makeFloatTensor(lastHidden, shape: [dim, 1])
     }
 
@@ -168,14 +186,20 @@ public final class ANEFullTransformer: Sendable {
         token: Int,
         position: Int
     ) throws(EngineError) -> MutableTensor {
-        guard let decodeStages else {
-            throw EngineError.unsupportedOperation(
-                backend: "ane.full", operation: "decodeNormalisedState requires compileDecode: true")
-        }
         guard position < pastCapacity else {
             throw EngineError.cacheCapacityExceeded(requested: position + 1, capacity: pastCapacity)
         }
         let dim = architecture.embeddingDimension
+        if let e5DecodePipeline {
+            let outFP16 = try runE5ChainedDecode(
+                pipeline: e5DecodePipeline, token: token, position: position)
+            return try RHTStateCodec.makeFloatTensor(
+                (0 ..< dim).map { Float(outFP16[$0]) }, shape: [dim, 1])
+        }
+        guard let decodeStages else {
+            throw EngineError.unsupportedOperation(
+                backend: "ane.full", operation: "decodeNormalisedState requires compileDecode: true")
+        }
         let outFP16 = try runStages(
             stages: decodeStages, tokens: [token], startPosition: position, validCount: 1,
             mirrorTo: nil)

@@ -11,6 +11,24 @@ struct ANEFullTransformerProgram {
         let sequenceLength: Int
         let pastCapacity: Int
         let includeFinalNorm: Bool
+        /// When `true`, KV caches are MIL `state<tensor<fp16, [1, kvDim, 1, pastCapacity]>>`
+        /// inout buffers updated in-place on device via `read_state` / `write_state` (for `e5rt`
+        /// chained single-submit decode streams).
+        let useResidentStateKV: Bool
+
+        init(
+            layerRange: Range<Int>,
+            sequenceLength: Int,
+            pastCapacity: Int,
+            includeFinalNorm: Bool,
+            useResidentStateKV: Bool = false
+        ) {
+            self.layerRange = layerRange
+            self.sequenceLength = sequenceLength
+            self.pastCapacity = pastCapacity
+            self.includeFinalNorm = includeFinalNorm
+            self.useResidentStateKV = useResidentStateKV
+        }
     }
 
     static func build(
@@ -83,7 +101,7 @@ extension ANEFullTransformerProgram {
         let totalK: Int
 
         var emitter = MILEmitter()
-        var blobEntries: [(name: String, bytes: Data)] = []
+        var blobEntries: [(name: String, dtype: ANEWeightsBlob.BlobDataType, bytes: Data)] = []
         var constantSpecs: [ConstantDecl] = []
         var constID: [String: String] = [:]
         var scalars: SharedScalars
@@ -105,7 +123,8 @@ extension ANEFullTransformerProgram {
             )
             (self.qDim, self.kvDim) = (a.headCount * a.headDimension, a.keyValueHeadCount * a.headDimension)
             (self.seq, self.pastC, self.totalK) = (
-                spec.sequenceLength, spec.pastCapacity, spec.pastCapacity + spec.sequenceLength
+                spec.sequenceLength, spec.pastCapacity,
+                spec.useResidentStateKV ? spec.pastCapacity : (spec.pastCapacity + spec.sequenceLength)
             )
             var initEmitter = MILEmitter()
             self.scalars = try Self.makeSharedScalars(
@@ -115,13 +134,21 @@ extension ANEFullTransformerProgram {
         }
 
         mutating func finish() throws(EngineError) -> MILProgram {
-            let blob = ANEWeightsBlob(constants: blobEntries)
+            let blob =
+                spec.useResidentStateKV
+                ? ANEWeightsBlob(typedConstants: blobEntries)
+                : ANEWeightsBlob(constants: blobEntries.map { ($0.name, $0.bytes) })
             for decl in constantSpecs { try bindConstant(decl, in: blob) }
             let (signature, inputBindings) = try emitInputs()
             var cur = emitter.symbols.identifier(for: "x")
             for idx in spec.layerRange { cur = emitTransformerBlock(layer: idx, input: cur) }
             if spec.includeFinalNorm {
                 cur = emitRMSNorm(cur, gain: constID["final_norm"], channels: dim, stem: "final_n")
+            }
+            if spec.useResidentStateKV {
+                let outSym = emitter.symbols.identifier(for: "out")
+                emitter.operation("identity", result: outSym, dimensions: [1, dim, 1, seq], arguments: [("x", cur)])
+                cur = outSym
             }
             outputSpecs.insert(("out", cur, [1, dim, 1, seq]), at: 0)
             let (returns, outputBindings) = try finalizeOutputs()
@@ -139,7 +166,10 @@ extension ANEFullTransformerProgram.Builder {
         let rotSpecs = nKV == nH ? [("rope_rot_q", nH, qDim)] : [("rope_rot_q", nH, qDim), ("rope_rot_k", nKV, kvDim)]
         for (name, heads, width) in rotSpecs {
             blobEntries.append(
-                (name, MILLowering.rotationKernel(headDimension: hd, heads: heads, pairing: arch.ropePairing)))
+                (
+                    name, .fp16,
+                    MILLowering.rotationKernel(headDimension: hd, heads: heads, pairing: arch.ropePairing)
+                ))
             constantSpecs.append(.fp16(name: name, dims: [width, hd, 1, 1]))
         }
         for idx in spec.layerRange { try packLayerWeights(layer: idx) }
@@ -176,7 +206,7 @@ extension ANEFullTransformerProgram.Builder {
     }
 
     private mutating func addVector(_ name: String, tensor: String, width: Int) throws(EngineError) {
-        blobEntries.append((name, try Self.fp16Bytes(of: try weights.view(of: tensor))))
+        blobEntries.append((name, .fp16, try Self.fp16Bytes(of: try weights.view(of: tensor))))
         constantSpecs.append(.fp16(name: name, dims: [1, width, 1, 1]))
     }
 
@@ -185,7 +215,7 @@ extension ANEFullTransformerProgram.Builder {
     ) throws(EngineError) {
         let dims = [outC, inC, 1, 1]
         if view.quantisation == .none(.float16) {
-            blobEntries.append((name, view.bytes))
+            blobEntries.append((name, .fp16, view.bytes))
             constantSpecs.append(.fp16(name: name, dims: dims))
             return
         }
@@ -196,15 +226,15 @@ extension ANEFullTransformerProgram.Builder {
             let (qData, sHalves) = try Self.packInt4PerChannel(view, outC: outC, inC: inC)
             let sData = sHalves.withUnsafeBytes { raw in unsafe Data(raw) }
             let scaleName = "\(name).__s"
-            blobEntries.append((name, qData))
-            blobEntries.append((scaleName, sData))
+            blobEntries.append((name, .int4, qData))
+            blobEntries.append((scaleName, .fp16, sData))
             constantSpecs.append(.int4(name: name, scaleName: scaleName, dims: dims))
             return
         }
         let (qData, sData) = try Self.packInt8PerChannel(view, outC: outC, inC: inC)
         let scaleName = "\(name).__s"
-        blobEntries.append((name, qData))
-        blobEntries.append((scaleName, sData))
+        blobEntries.append((name, .int8, qData))
+        blobEntries.append((scaleName, .fp16, sData))
         constantSpecs.append(.int8(name: name, scaleName: scaleName, dims: dims))
     }
 
@@ -273,7 +303,7 @@ extension ANEFullTransformerProgram.Builder {
             ("x", [1, dim, 1, seq]), ("qcos", [1, qDim, 1, seq]), ("qsin", [1, qDim, 1, seq]),
             ("kcos", [1, kvDim, 1, seq]), ("ksin", [1, kvDim, 1, seq]), ("mask", [seq, totalK])
         ]
-        if pastC > 0 {
+        if !spec.useResidentStateKV, pastC > 0 {
             for idx in spec.layerRange {
                 specs.append(("kc_\(idx)", [1, kvDim, 1, pastC]))
                 specs.append(("vc_\(idx)", [1, kvDim, 1, pastC]))
@@ -286,6 +316,21 @@ extension ANEFullTransformerProgram.Builder {
             let layout = try ANETensorLayout.classify(milDimensions: dims, of: name)
             sig.append("\(layout.milType) \(id)")
             binds.append(MILBinding(name: name, milIdentifier: id, layout: layout))
+        }
+        if spec.useResidentStateKV, pastC > 0 {
+            let begID = emitter.symbols.identifier(for: "kv_beg")
+            let endID = emitter.symbols.identifier(for: "kv_end")
+            sig.append("tensor<int32, [4]> \(begID)")
+            sig.append("tensor<int32, [4]> \(endID)")
+            for idx in spec.layerRange {
+                for prefix in ["kc", "vc"] {
+                    let name = "\(prefix)_\(idx)"
+                    let id = emitter.symbols.identifier(for: name)
+                    let layout = try ANETensorLayout.classify(
+                        milDimensions: [1, kvDim, 1, pastC], of: name)
+                    sig.append("state<\(layout.milType)> \(id)")
+                }
+            }
         }
         return (sig, binds)
     }
@@ -330,8 +375,10 @@ extension ANEFullTransformerProgram.Builder {
             spec: .init(rotKey: kRotKey, cosName: "kcos", sinName: "ksin", channels: kvDim, groups: scalars.gK),
             stem: "\(p)_kr")
 
-        outputSpecs.append(("k_\(idx)", k, [1, kvDim, 1, seq]))
-        outputSpecs.append(("v_\(idx)", v, [1, kvDim, 1, seq]))
+        if !spec.useResidentStateKV {
+            outputSpecs.append(("k_\(idx)", k, [1, kvDim, 1, seq]))
+            outputSpecs.append(("v_\(idx)", v, [1, kvDim, 1, seq]))
+        }
 
         let ctx = emitMultiHeadAttention(layer: idx, q: q, k: k, v: v)
         let oProj = emitLinear(ctx, weightKey: "\(p)_wo", biasKey: "\(p)_ob", outC: dim, stem: "\(p)_o")
@@ -343,8 +390,15 @@ extension ANEFullTransformerProgram.Builder {
         layer idx: Int, q: String, k: String, v: String
     ) -> String {
         let p = "l\(idx)"
-        let kFull = pastC > 0 ? concatPastKV(pastName: "kc_\(idx)", current: k, stem: "\(p)_kf") : k
-        let vFull = pastC > 0 ? concatPastKV(pastName: "vc_\(idx)", current: v, stem: "\(p)_vf") : v
+        let kFull: String
+        let vFull: String
+        if spec.useResidentStateKV, pastC > 0 {
+            kFull = updateResidentStateKV(stateName: "kc_\(idx)", current: k, stem: "\(p)_kf")
+            vFull = updateResidentStateKV(stateName: "vc_\(idx)", current: v, stem: "\(p)_vf")
+        } else {
+            kFull = pastC > 0 ? concatPastKV(pastName: "kc_\(idx)", current: k, stem: "\(p)_kf") : k
+            vFull = pastC > 0 ? concatPastKV(pastName: "vc_\(idx)", current: v, stem: "\(p)_vf") : v
+        }
 
         let kHeads = (0 ..< nKV).map { sliceAndSqueeze(kFull, head: $0, seqLen: totalK, stem: "\(p)_k\($0)") }
         let vHeads = (0 ..< nKV).map { sliceAndSqueeze(vFull, head: $0, seqLen: totalK, stem: "\(p)_v\($0)") }
@@ -394,7 +448,7 @@ extension ANEFullTransformerProgram.Builder {
         return emitBinary("add", afterAttn, down, dims: [1, dim, 1, seq], stem: "\(p)_out")
     }
 
-    private mutating func emitOp(
+    mutating func emitOp(
         _ name: String, dims: [Int], args: [(String, String)], stem: String
     ) -> String {
         let out = emitter.symbols.temporary(stem)
@@ -410,7 +464,7 @@ extension ANEFullTransformerProgram.Builder {
         return emitBinary("add", proj, b, dims: [1, outC, 1, seq], stem: "\(stem)_b")
     }
 
-    private mutating func emitConv(
+    mutating func emitConv(
         _ x: String, w: String, outC: Int, groups: String, stem: String
     ) -> String {
         emitOp(
@@ -421,7 +475,7 @@ extension ANEFullTransformerProgram.Builder {
             ], stem: stem)
     }
 
-    private mutating func emitBinary(
+    mutating func emitBinary(
         _ op: String, _ lhs: String, _ rhs: String, dims: [Int], stem: String
     ) -> String {
         emitOp(op, dims: dims, args: [("x", lhs), ("y", rhs)], stem: stem)
@@ -433,7 +487,7 @@ extension ANEFullTransformerProgram.Builder {
         emitOp("matmul", dims: dims, args: [("transpose_x", trX), ("transpose_y", trY), ("x", x), ("y", y)], stem: stem)
     }
 
-    private mutating func emitConcat(
+    mutating func emitConcat(
         _ values: [String], axis: String, dims: [Int], stem: String
     ) -> String {
         emitOp(
@@ -442,59 +496,5 @@ extension ANEFullTransformerProgram.Builder {
                 ("axis", axis), ("interleave", scalars.interleaveFalse),
                 ("values", "(\(values.joined(separator: ", ")))")
             ], stem: stem)
-    }
-
-    private mutating func concatPastKV(pastName: String, current: String, stem: String) -> String {
-        emitConcat(
-            [emitter.symbols.identifier(for: pastName), current],
-            axis: scalars.catSeqAxis, dims: [1, kvDim, 1, totalK], stem: stem)
-    }
-
-    private mutating func sliceHead(_ x: String, head h: Int, seqLen: Int, stem: String) -> String {
-        let start = h * hd
-        let beg = emitter.int32VectorConstant([0, start, 0, 0], stem: "sb_\(start)")
-        let end = emitter.int32VectorConstant([1, start + hd, 1, seqLen], stem: "se_\(start)_\(seqLen)")
-        return emitOp(
-            "slice_by_index", dims: [1, hd, 1, seqLen], args: [("begin", beg), ("end", end), ("x", x)], stem: stem)
-    }
-
-    private mutating func sliceAndSqueeze(_ x: String, head h: Int, seqLen: Int, stem: String) -> String {
-        let sl = sliceHead(x, head: h, seqLen: seqLen, stem: "\(stem)_s")
-        return emitOp("squeeze", dims: [hd, seqLen], args: [("axes", scalars.sqAxes), ("x", sl)], stem: "\(stem)_2d")
-    }
-
-    mutating func emitRMSNorm(_ x: String, gain: String?, channels: Int, stem: String) -> String {
-        let dims = [1, channels, 1, seq]
-        let sq = emitBinary("mul", x, x, dims: dims, stem: "\(stem)_sq")
-        let ms = emitOp(
-            "reduce_mean", dims: [1, 1, 1, seq],
-            args: [("axes", scalars.normAxis), ("keep_dims", scalars.keepDims), ("x", sq)], stem: "\(stem)_ms")
-        let inv = emitOp(
-            "rsqrt", dims: [1, 1, 1, seq], args: [("epsilon", scalars.epsStr), ("x", ms)], stem: "\(stem)_inv")
-        let nrm = emitBinary("mul", x, inv, dims: dims, stem: "\(stem)_n")
-        guard let gain else { return nrm }
-        return emitBinary("mul", nrm, gain, dims: dims, stem: "\(stem)_g")
-    }
-
-    private mutating func emitPerHeadRMSNorm(_ x: String, gain: String, heads: Int, stem: String) -> String {
-        let parts = (0 ..< heads)
-            .map { h in
-                emitRMSNorm(
-                    sliceHead(x, head: h, seqLen: seq, stem: "\(stem)_s\(h)"), gain: gain, channels: hd,
-                    stem: "\(stem)_h\(h)")
-            }
-        return parts.count == 1
-            ? parts[0]
-            : emitConcat(parts, axis: scalars.catAxis, dims: [1, heads * hd, 1, seq], stem: "\(stem)_c")
-    }
-
-    private mutating func emitRoPE(
-        _ x: String, spec r: ANEFullTransformerProgram.RoPESpec, stem: String
-    ) -> String {
-        let turned = emitConv(x, w: constID[r.rotKey]!, outC: r.channels, groups: r.groups, stem: "\(stem)_r")
-        let dims = [1, r.channels, 1, seq]
-        let p1 = emitBinary("mul", x, emitter.symbols.identifier(for: r.cosName), dims: dims, stem: "\(stem)_c")
-        let p2 = emitBinary("mul", turned, emitter.symbols.identifier(for: r.sinName), dims: dims, stem: "\(stem)_s")
-        return emitBinary("add", p1, p2, dims: dims, stem: stem)
     }
 }

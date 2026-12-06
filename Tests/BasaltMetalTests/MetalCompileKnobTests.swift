@@ -65,18 +65,20 @@ extension MetalCompileKnobTests {
     func `every knob is re-established on another thread`() async throws {
         let read = await MetalGraphFusion.$foldsProjectionBias.withValue(false) {
             await MetalGraphFusion.$replicatesNormalisation.withValue(false) {
-                await MetalKernel.$q4KBlockFoldPays.withValue(true) {
-                    await MetalKernel.$q6KBlockFoldPays.withValue(false) {
-                        await MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(4) {
-                            await MetalKernel.$readsPackedWeights.withValue(true) {
-                                await MetalKernel.$packedTileRows.withValue(128) {
-                                    let knobs = MetalPlanKnobs.current
-                                    return await withCheckedContinuation { continuation in
-                                        Thread {
-                                            continuation.resume(
-                                                returning: knobs.apply { MetalPlanKnobs.current })
+                await MetalGraphFusion.$fusesDecodeAttention.withValue(false) {
+                    await MetalKernel.$q4KBlockFoldPays.withValue(true) {
+                        await MetalKernel.$q6KBlockFoldPays.withValue(false) {
+                            await MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(4) {
+                                await MetalKernel.$readsPackedWeights.withValue(true) {
+                                    await MetalKernel.$packedTileRows.withValue(128) {
+                                        let knobs = MetalPlanKnobs.current
+                                        return await withCheckedContinuation { continuation in
+                                            Thread {
+                                                continuation.resume(
+                                                    returning: knobs.apply { MetalPlanKnobs.current })
+                                            }
+                                            .start()
                                         }
-                                        .start()
                                     }
                                 }
                             }
@@ -87,6 +89,7 @@ extension MetalCompileKnobTests {
         }
         #expect(!read.foldsProjectionBias)
         #expect(!read.replicatesNormalisation)
+        #expect(!read.fusesDecodeAttention)
         #expect(read.q4KBlockFoldPays)
         #expect(!read.q6KBlockFoldPays)
         #expect(read.mlxFourBitRowsPerSimdgroup == 4)

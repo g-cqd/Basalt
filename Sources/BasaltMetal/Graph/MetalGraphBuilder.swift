@@ -168,7 +168,7 @@ struct MetalGraphBuilder {
         for step in steps {
             let offset = table.append(step.payload)
             switch step.payload {
-                case .append, .attention:
+                case .append, .attention, .fusedDecodeAttention:
                     guard let layer = step.layer else { continue }
                     dynamic.append(
                         MetalCompiledGraph.DynamicPayload(

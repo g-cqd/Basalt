@@ -23,7 +23,7 @@ extension MetalGraphBuilder {
             case .rope: try emitRope(node)
             case .attention:
                 try emitAttention(
-                    node, rotatingKeysBy: fold == .rotatedAppend ? absorbed.first : nil)
+                    node, fold: fold, absorbed: absorbed)
             case .add:
                 if fold == .residualNorm, let norm = absorbed.first {
                     try emitResidualNorm(node, normalisedBy: norm)

@@ -335,9 +335,10 @@ struct MetalDecodeGraphTests {
         // it removes from a thirty-block step are ~0.37 ms of a token measured
         // at 6.5.
         let compiled = try await backend.compile(graph)
-        // Eleven a block since the combine folded into the registered split's
-        // one-chunk epilogue; twelve before it, and the head.
-        #expect((compiled as? MetalCompiledGraph)?.stepCount == 3 * 11 + 1)
+        // Nine a block since Q RoPE + K RoPE + KV append + online-softmax split-K decode attention
+        // fused into one `attention_fused_decode` launch (eleven before it, twelve before combine fold),
+        // plus one for the output head.
+        #expect((compiled as? MetalCompiledGraph)?.stepCount == 3 * 9 + 1)
         #expect(compiled.coveredNodes == 0 ..< graph.nodes.count)
     }
 

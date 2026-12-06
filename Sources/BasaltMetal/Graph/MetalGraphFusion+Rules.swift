@@ -149,6 +149,66 @@ extension MetalGraphFusion {
             dropped: [node.output.name, activatedName])
     }
 
+    /// Single-token decode attention absorbing Q and/or K whole-head `rope` nodes together with
+    /// the KV-cache append into one `attention_fused_decode_{f16,f32}` launch.
+    static func fusedDecodeAttentionFold(
+        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
+    ) -> Fold? {
+        let node = graph.nodes[index]
+        guard node.operation == .attention, node.inputs.count == 3,
+            node.attributes.isBidirectional != true,
+            node.attributes.readsSharedCache != true,
+            (node.attributes.flashDecodeSplits ?? 1) <= 1,
+            let headDimension = node.attributes.headDimension,
+            headDimension > 0, headDimension % 2 == 0,
+            headDimension <= FlashPipelineCache.widestSplitHead,
+            let heads = node.attributes.headCount,
+            let keyValueHeads = node.attributes.keyValueHeadCount,
+            heads > 0, keyValueHeads > 0, heads % keyValueHeads == 0
+        else { return nil }
+        let queryWidth = heads * headDimension
+        let keyWidth = keyValueHeads * headDimension
+        // Decode only: exactly one token.
+        guard node.output.shape.elementCount == queryWidth else { return nil }
+
+        func matchRope(_ operand: String, expectedWidth: Int) -> (index: Int, pairing: RotaryPairing)? {
+            guard readers.useCount(of: operand) == 1, !readers.escaping.contains(operand),
+                let prod = readers.producer(of: operand), !spoken[prod], prod < index
+            else { return nil }
+            let rope = graph.nodes[prod]
+            guard rope.operation == .rope, rope.inputs.count == 3,
+                rope.attributes.rotaryDimension == nil,
+                rope.attributes.headDimension == headDimension,
+                let pairing = rope.attributes.pairing,
+                rope.output.shape.elementCount == expectedWidth,
+                rope.output.shape.leadingDimension == expectedWidth
+            else { return nil }
+            for inp in rope.inputs {
+                if let p = readers.producer(of: inp), p >= index { return nil }
+            }
+            return (prod, pairing)
+        }
+
+        let qMatch = matchRope(node.inputs[0], expectedWidth: queryWidth)
+        let kMatch = matchRope(node.inputs[1], expectedWidth: keyWidth)
+        if let q = qMatch, let k = kMatch, q.pairing != k.pairing { return nil }
+
+        var absorbed: [Int] = []
+        var dropped: [String] = []
+        if let q = qMatch {
+            absorbed.append(q.index)
+            dropped.append(node.inputs[0])
+        }
+        if let k = kMatch {
+            absorbed.append(k.index)
+            dropped.append(node.inputs[1])
+        }
+        guard !absorbed.isEmpty else { return nil }
+        absorbed.sort()
+        return Fold(
+            kind: .fusedDecodeAttention, host: index, absorbed: absorbed, dropped: dropped)
+    }
+
     /// An attention node whose keys are rotated by the node in front of it.
     static func rotatedAppendFold(
         at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]

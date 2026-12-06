@@ -146,6 +146,27 @@ struct AttentionParams: Sendable {
     var cacheHeadStride: UInt32 = 0
 }
 
+/// Parameters for single-dispatch fused decode attention (`attention_fused_decode_{f16,f32}`).
+/// Must match `FusedDecodeAttentionParams` in `AttentionParams.h` field for field.
+struct FusedDecodeAttentionParams: Sendable {
+    var headCount: UInt32
+    var keyValueHeadCount: UInt32
+    var headDimension: UInt32
+    var length: UInt32 = 0
+    var capacity: UInt32 = 0
+    var start: UInt32 = 0
+    var appendSlot: UInt32 = 0
+    var layer: UInt32
+    var scale: Float
+    var slidingWindow: UInt32 = 0
+    var cacheHeadStride: UInt32 = 0
+    var hasQueryRope: UInt32 = 0
+    var hasKeyRope: UInt32 = 0
+    var interleaved: UInt32 = 0
+    var queryTableOffset: UInt32 = 0
+    var keyTableOffset: UInt32 = 0
+}
+
 /// The hybrid kernels' parameters, each the C twin of a struct in `Hybrid.metal`, field for field.
 struct ConvolutionParams: Sendable {
     var channels: UInt32

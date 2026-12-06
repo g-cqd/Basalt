@@ -179,6 +179,17 @@ struct MetalStepEncoding: @unchecked Sendable {
             }
             return specialised
         }
+        if case .attentionFusedDecode(let headDimension) = kernel {
+            guard
+                let specialised = context.flashPipelines.fusedDecodePair(
+                    headDimension: headDimension)
+            else {
+                fatalError(
+                    "fused decode attention pipeline for head \(headDimension) vanished between "
+                        + "compile and encode; one context must both build and encode a region")
+            }
+            return specialised
+        }
         let kernels = variants(of: kernel)
         let kiviPipelines: (kivi4: (any MTLComputePipelineState)?, kivi2: (any MTLComputePipelineState)?) =
             switch kernel {
@@ -201,6 +212,7 @@ struct MetalStepEncoding: @unchecked Sendable {
             // Names only, for threadgroup width — the actual pipeline for `.attentionSplit` resolves through the specialised cache above, not this pair.
             case .attentionSplit: (.attentionSplitFloat32, .attentionSplitFloat16)
             case .attentionFlashDecode: (.flashDecodeFloat32, .flashDecodeFloat16)
+            case .attentionFusedDecode: (.attentionFusedDecodeFloat32, .attentionFusedDecodeFloat16)
             case .attentionFlash: (.attentionFlashFloat32, .attentionFlashFloat16)
         }
     }
