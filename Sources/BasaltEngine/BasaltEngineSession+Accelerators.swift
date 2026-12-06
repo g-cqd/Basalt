@@ -3,6 +3,7 @@ import BasaltANE
 import BasaltAccelerate
 import BasaltBackends
 import BasaltCore
+import BasaltFormats
 import BasaltMetal
 import Foundation
 import Metal
@@ -162,5 +163,85 @@ extension BasaltEngineSession {
     static func resolveEffectiveAccelerator(aneNote: String?, hasMetal: Bool) -> String {
         if let aneNote, !aneNote.contains("fallback") { return aneNote }
         return hasMetal ? "metal" : "cpu"
+    }
+}
+
+extension BasaltEngineSession {
+    struct AuxiliaryModels {
+        let draftModel: LanguageModel?
+        let draftModelName: String?
+        let draftCache: (any KeyValueCache)?
+        let dflashDrafter: DFlashBlockHeadDrafter?
+        let dflashModelName: String?
+        let visionEncoder: VisionEncoder?
+        let visionModelName: String?
+    }
+
+    struct AuxiliaryLoadContext {
+        let loader: ModelLoader
+        let targetModel: LanguageModel
+        let dispatcher: BackendDispatcher
+        let detectedMetal: MetalBackend?
+        let contextCapacity: Int
+        let cacheBudgetBytes: Int
+        let draftModelURL: URL?
+        let dflashModelURL: URL?
+        let mmprojURL: URL?
+        let progress: (@Sendable (EngineLoadPhase) -> Void)?
+    }
+
+    static func loadAuxiliaryModels(_ ctx: AuxiliaryLoadContext) async throws -> AuxiliaryModels {
+        let (loader, targetModel, dispatcher) = (ctx.loader, ctx.targetModel, ctx.dispatcher)
+        let (detectedMetal, contextCapacity, cacheBudgetBytes) = (
+            ctx.detectedMetal, ctx.contextCapacity, ctx.cacheBudgetBytes
+        )
+        let (draftModelURL, dflashModelURL, mmprojURL, progress) = (
+            ctx.draftModelURL, ctx.dflashModelURL, ctx.mmprojURL, ctx.progress
+        )
+        var draftModel: LanguageModel?
+        var draftModelName: String?
+        var draftCache: (any KeyValueCache)?
+        if let draftModelURL {
+            progress?(.loadingAuxiliary("draft model"))
+            let draftWeights = try loader.load(at: draftModelURL)
+            var dm = try LanguageModel(
+                weights: draftWeights, dispatcher: dispatcher, allowLayerVariation: true)
+            if let detectedMetal {
+                let dShape = try makeShape(
+                    architecture: draftWeights.architecture, support: dm.support,
+                    capacity: contextCapacity, precision: .float16,
+                    budgetBytes: cacheBudgetBytes / 2)
+                let dCache = try MetalKeyValueCache(shape: dShape, on: detectedMetal)
+                let (preparedDraft, _) = await dm.preparingDecode(over: dCache)
+                dm = preparedDraft
+                draftCache = dCache
+            }
+            draftModel = dm
+            draftModelName = draftModelURL.deletingPathExtension().lastPathComponent
+        }
+
+        var dflashDrafter: DFlashBlockHeadDrafter?
+        var dflashModelName: String?
+        if let dflashModelURL {
+            progress?(.loadingAuxiliary("DFlash drafter"))
+            let dflashWeights = try loader.load(at: dflashModelURL)
+            dflashDrafter = try DFlashBlockHeadDrafter(
+                target: targetModel, dflashWeights: dflashWeights)
+            dflashModelName = dflashModelURL.deletingPathExtension().lastPathComponent
+        }
+
+        var visionEncoder: VisionEncoder?
+        var visionModelName: String?
+        if let mmprojURL {
+            progress?(.loadingAuxiliary("vision projector"))
+            let visionWeights = try loader.load(at: mmprojURL)
+            visionEncoder = try VisionEncoder(weights: visionWeights, dispatcher: dispatcher)
+            visionModelName = mmprojURL.deletingPathExtension().lastPathComponent
+        }
+
+        return AuxiliaryModels(
+            draftModel: draftModel, draftModelName: draftModelName, draftCache: draftCache,
+            dflashDrafter: dflashDrafter, dflashModelName: dflashModelName,
+            visionEncoder: visionEncoder, visionModelName: visionModelName)
     }
 }

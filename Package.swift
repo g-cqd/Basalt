@@ -65,6 +65,11 @@ let package = Package(
         // declared in no SDK header and is set by key-value coding. A client that
         // must name no private API links ``BasaltMPS`` and not this.
         .library(name: "BasaltMPSGraph", targets: ["BasaltMPSGraph"]),
+        // High-level, HTTP-free in-process inference session (`BasaltEngineSession`), header-only
+        // checkpoint inspection (`ModelInfo`), multi-model LRU registry (`BasaltModelRegistry`),
+        // sampling defaults, multimodal image loader, and sandbox-safe Hugging Face GGUF puller
+        // (`HuggingFaceModelPuller`) — consumable directly by macOS apps depending on `g-cqd/Basalt`.
+        .library(name: "BasaltEngine", targets: ["BasaltEngine"]),
         // First-class Apple `FoundationModels.LanguageModel` + `LanguageModelExecutor` provider
         // so any GGUF checkpoint runs natively inside `FoundationModels.LanguageModelSession`
         // with `@Generable` guided generation (via Basalt's `JSONGrammar`), `Tool` calling,
@@ -305,6 +310,18 @@ let package = Package(
             dependencies: [
                 "BasaltCore", "BasaltMPS", .product(name: "Abysm", package: "Abysm")
             ],
+            swiftSettings: .strict),
+        .target(
+            name: "BasaltEngine",
+            dependencies: [
+                "BasaltCore", "BasaltFormats", "BasaltBackends", "BasaltMetal", "BasaltStructured",
+                "BasaltAMX", "BasaltAccelerate", "BasaltANE",
+                .product(name: "AemiJSON", package: "AemiJSON")
+            ],
+            swiftSettings: .strict),
+        .testTarget(
+            name: "BasaltEngineTests",
+            dependencies: ["BasaltEngine", "BasaltCore"],
             swiftSettings: .strict),
         .target(
             name: "BasaltFoundationModels",

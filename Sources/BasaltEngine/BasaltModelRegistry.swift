@@ -48,6 +48,7 @@ public actor BasaltModelRegistry {
     private let slotCount: Int
     private let ssdCacheDirectory: URL?
     private let acceleratorMode: AcceleratorMode
+    private let samplingDefaults: SamplingDefaults?
     private var catalog: [String: (url: URL, byteSize: Int64)] = [:]
     private var pinnedIDs: Set<String>
     private var loaded: [String: LoadedSlot] = [:]
@@ -73,7 +74,8 @@ public actor BasaltModelRegistry {
         kvCachePrecision: KVCachePrecision = .float16,
         slotCount: Int = 4,
         ssdCacheDirectory: URL? = nil,
-        acceleratorMode: AcceleratorMode = .metal
+        acceleratorMode: AcceleratorMode = .metal,
+        samplingDefaults: SamplingDefaults? = nil
     ) {
         self.pinnedIDs = pinnedModels
         self.maxLoadedModels = Swift.max(1, maxLoadedModels)
@@ -83,6 +85,7 @@ public actor BasaltModelRegistry {
         self.slotCount = slotCount
         self.ssdCacheDirectory = ssdCacheDirectory
         self.acceleratorMode = acceleratorMode
+        self.samplingDefaults = samplingDefaults
 
         if let primarySession {
             let id = primarySession.modelName
@@ -160,7 +163,8 @@ public actor BasaltModelRegistry {
             kvCachePrecision: kvCachePrecision,
             slotCount: slotCount,
             ssdCacheDirectory: ssdCacheDirectory,
-            acceleratorMode: acceleratorMode)
+            acceleratorMode: acceleratorMode,
+            samplingDefaults: samplingDefaults)
         loaded[targetID] = LoadedSlot(
             session: session, lastUsed: Date(), isPinned: pinnedIDs.contains(targetID))
         return (session, profile)

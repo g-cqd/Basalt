@@ -1,6 +1,7 @@
 import AemiJSON
 import AemiMCP
 import BasaltCore
+import BasaltEngine
 import BasaltFoundationModels
 import BasaltServer
 import Foundation
@@ -74,6 +75,7 @@ struct BasaltCLI {
         let modelDirURL = opts.modelDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let session: BasaltEngineSession
         let registry: BasaltModelRegistry
+        let serverSampling = makeSamplingDefaults(opts)
         if !opts.modelPath.isEmpty {
             session = try await makeSession(opts)
             registry = BasaltModelRegistry(
@@ -84,7 +86,8 @@ struct BasaltCLI {
                 kvCachePrecision: opts.kvCache,
                 slotCount: opts.slots,
                 ssdCacheDirectory: ssdURL,
-                acceleratorMode: opts.acceleratorMode)
+                acceleratorMode: opts.acceleratorMode,
+                samplingDefaults: serverSampling)
         } else if let modelDirURL {
             registry = BasaltModelRegistry(
                 modelDirectory: modelDirURL,
@@ -93,7 +96,8 @@ struct BasaltCLI {
                 kvCachePrecision: opts.kvCache,
                 slotCount: opts.slots,
                 ssdCacheDirectory: ssdURL,
-                acceleratorMode: opts.acceleratorMode)
+                acceleratorMode: opts.acceleratorMode,
+                samplingDefaults: serverSampling)
             session = try await registry.session(for: nil).session
         } else {
             throw NSError(
@@ -225,6 +229,18 @@ struct BasaltCLI {
         writeStdout("\n")
     }
 
+    private static func makeSamplingDefaults(_ opts: CLIOptions) -> SamplingDefaults? {
+        guard
+            opts.topK != nil || opts.topP != nil || opts.minP != nil
+                || opts.repetitionPenalty != 1.0
+        else { return nil }
+        return SamplingDefaults(
+            topK: opts.topK ?? SamplingDefaults.standard.topK,
+            topP: opts.topP ?? SamplingDefaults.standard.topP,
+            minP: opts.minP ?? SamplingDefaults.standard.minP,
+            repetitionPenalty: opts.repetitionPenalty)
+    }
+
     private static func makeSession(_ opts: CLIOptions) async throws -> BasaltEngineSession {
         try await BasaltEngineSession(
             modelPath: opts.modelPath,
@@ -235,7 +251,8 @@ struct BasaltCLI {
             kvCachePrecision: opts.kvCache,
             slotCount: opts.slots,
             ssdCacheDirectory: opts.ssdCacheDir.map { URL(fileURLWithPath: $0, isDirectory: true) },
-            acceleratorMode: opts.acceleratorMode)
+            acceleratorMode: opts.acceleratorMode,
+            samplingDefaults: makeSamplingDefaults(opts))
     }
 
     private static func printUsage() {

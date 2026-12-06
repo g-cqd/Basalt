@@ -2,6 +2,7 @@ import AemiJSON
 public import AemiMCP
 import AemiMCPHTTP
 import BasaltCore
+import BasaltEngine
 import Foundation
 import HTTPCore
 public import HTTPServer
@@ -278,7 +279,10 @@ extension BasaltHTTPRouter {
             logitBias: parseLogitBias(decoded.logit_bias),
             jsonSchema: resolveJSONSchema(from: decoded.response_format),
             tools: decoded.tools ?? [],
-            imageSources: imageSources)
+            imageSources: imageSources,
+            continueFinalMessage:
+                decoded.continue_final_message == true
+                || decoded.add_generation_prompt == false)
     }
 
     private static func makeChatSSE(

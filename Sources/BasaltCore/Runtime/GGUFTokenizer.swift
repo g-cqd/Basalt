@@ -104,6 +104,9 @@ public struct GGUFTokenizer: Sendable {
         self.byteDecoder = dec
     }
 
+    /// `true` when SentencePiece `add_space_prefix` is enabled and leading space should be stripped once at start of decode.
+    public var stripsLeadingSpaceOnDecode: Bool { !isByteLevel && addSpacePrefix }
+
     /// Returns the vocabulary token ID for an exact special or literal token string, or `nil`.
     public func tokenID(for literal: String) -> Int? { tokenToId[literal] }
 
@@ -148,6 +151,14 @@ public struct GGUFTokenizer: Sendable {
             if !raw.isEmpty { spellings[id] = raw }
         }
         return try TokenAlphabet(spellings: spellings, vocabularySize: vocabularySize)
+    }
+
+    /// Decodes a single token ID into its raw UTF-8 bytes (preserving partial multi-byte sequences
+    /// across BPE token boundaries for streaming).
+    public func tokenBytes(of id: Int, skipSpecial: Bool = true) -> [UInt8] {
+        guard id >= 0, id < tokens.count else { return [] }
+        if skipSpecial, stopTokens.contains(id) || id == bosToken { return [] }
+        return rawBytes(of: id)
     }
 
     private func rawBytes(of id: Int) -> [UInt8] {

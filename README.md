@@ -118,6 +118,53 @@ let session = LanguageModelSession(model: BasaltLanguageModel(path: "/path/to/mo
 let reply = try await session.respond(to: "Name three properties of unified memory.")
 ```
 
+### Embedding Basalt In-Process (`BasaltEngine`)
+
+For macOS apps that want in-process streaming, prefix caching, header-only metadata inspection, and Hugging Face GGUF downloads without running `basalt --serve`, depend on the root **`BasaltEngine`** library product:
+
+```swift
+import BasaltEngine
+
+// 1. Inspect GGUF metadata + memory estimate without loading weights or compiling Metal
+let info = try ModelInfo.read(url: modelURL)
+let mem = info.estimatedMemory(contextCapacity: 8192, slotCount: 2)
+
+// 2. Load with progress phases, stream UTF-8-safe deltas, and unload deterministically
+let session = try await BasaltEngineSession(
+    modelURL: modelURL, contextCapacity: 8192, slotCount: 2, acceleratorMode: .metal,
+    progress: { phase in print(phase.fractionCompleted, phase) })
+
+for try await event in session.stream(ChatGenerationRequest(
+    messages: [(role: "user", content: "Explain unified memory.")],
+    maxTokens: 256, temperature: 0.9, continueFinalMessage: false))
+{
+    print(event.piece, terminator: "")
+}
+await session.unload()
+
+// 3. List & download GGUF files into your app's sandbox container (resume + SHA-256)
+let files = try await HuggingFaceModelPuller.listGGUFFiles(repo: "bartowski/SmolLM2-135M-Instruct-GGUF")
+let result = try await HuggingFaceModelPuller.download(
+    repo: "bartowski/SmolLM2-135M-Instruct-GGUF",
+    filePath: files[0].path,
+    to: appSupportModelsDirectory,
+    expectedSHA256: files[0].sha256)
+```
+
+#### App Embedding & Sandbox Checklist
+
+- **Metal toolchain (Xcode 27+):** A fresh Xcode installation cannot build `BasaltMetal` until the Metal Toolchain component is installed:
+  ```bash
+  xcodebuild -downloadComponent MetalToolchain
+  ```
+- **Resource bundle (`default.metallib`):** `BasaltMetal` compiles its `.metal` shaders into a SwiftPM resource bundle (`Basalt_BasaltMetal.bundle`, loaded via `Bundle.module`). Xcode app targets copy this automatically; apps assembled outside Xcode (`swift build` + manual `.app` bundle) must copy `Basalt_BasaltMetal.bundle` into `YourApp.app/Contents/Resources/`.
+- **App Sandbox:**
+  - ANE probing (`ANEGraphBackend.probe`) fails closed and falls back cleanly to Metal/CPU when Apple Neural Engine private services are blocked inside the App Sandbox.
+  - Pass an explicit app-container directory to `HuggingFaceModelPuller.download(..., to:)` and `BasaltEngineSession(..., ssdCacheDirectory:)` so Basalt never writes to `~/.cache`.
+  - Only the `com.apple.security.network.client` entitlement is needed for `HuggingFaceModelPuller`; offline inference needs no network entitlement.
+- **Sampling defaults:** When `temperature > 0` and `topK` / `topP` / `minP` are omitted, `BasaltEngineSession` applies `SamplingDefaults.recommended(forArchitecture:)` (e.g. `topK: 64, topP: 0.95, minP: 0.05` on Gemma; `topK: 40, topP: 0.95, minP: 0.05` standard). Override per request, via `samplingDefaults:`, or server-wide with `basalt --serve --top-k ... --top-p ... --min-p ...`.
+- **Swift toolchain:** Basalt targets Swift 6.4+ (`.swift-version` pins `6.4.0`, `StrictMemorySafety` enabled); newer 6.x toolchains are supported via `Package.swift` (`swift-tools-version: 6.4`).
+
 See [`docs/swift-sdk.md`](docs/swift-sdk.md) for the complete library guide, `MetalKeyValueCache`, structured JSON decoding, and state/error contracts.
 
 ## Support Matrix

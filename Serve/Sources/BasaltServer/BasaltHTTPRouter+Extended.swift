@@ -1,5 +1,6 @@
 import AemiJSON
 import BasaltCore
+import BasaltEngine
 import Foundation
 import HTTPCore
 import HTTPServer

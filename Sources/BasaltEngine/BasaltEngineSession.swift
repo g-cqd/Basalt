@@ -40,6 +40,11 @@ public actor BasaltEngineSession {
     public nonisolated let acceleratorMode: AcceleratorMode
     public nonisolated let effectiveAcceleratorMode: String
     public nonisolated let slotCount: Int
+    public nonisolated let modelInfo: ModelInfo
+    public nonisolated let samplingDefaults: SamplingDefaults
+
+    /// Alias for `effectiveAcceleratorMode`.
+    public nonisolated var effectiveAccelerator: String { effectiveAcceleratorMode }
 
     struct PrefixCacheSlot {
         let cache: any KeyValueCache
@@ -66,6 +71,7 @@ public actor BasaltEngineSession {
     var preparedPrefillWidths = false
     var preparedSpeculativeWidths = false
     var cachedAlphabet: TokenAlphabet?
+    var isUnloaded = false
 
     /// Multi-slot LRU GPU/host KV prefix-cache pool (`--slots N`): retains up to `slotCount`
     /// independent warm conversations/agent prefixes simultaneously with exclusive per-request
@@ -91,7 +97,10 @@ public actor BasaltEngineSession {
         kvCachePrecision: KVCachePrecision = .float16,
         slotCount: Int = 4,
         ssdCacheDirectory: URL? = nil,
-        acceleratorMode: AcceleratorMode = .metal
+        acceleratorMode: AcceleratorMode = .metal,
+        samplingDefaults: SamplingDefaults? = nil,
+        precompilePrefill: Bool = false,
+        progress: (@Sendable (EngineLoadPhase) -> Void)? = nil
     ) async throws {
         try await self.init(
             modelURL: URL(fileURLWithPath: modelPath),
@@ -104,7 +113,10 @@ public actor BasaltEngineSession {
             kvCachePrecision: kvCachePrecision,
             slotCount: slotCount,
             ssdCacheDirectory: ssdCacheDirectory,
-            acceleratorMode: acceleratorMode)
+            acceleratorMode: acceleratorMode,
+            samplingDefaults: samplingDefaults,
+            precompilePrefill: precompilePrefill,
+            progress: progress)
     }
 
     public init(
@@ -118,7 +130,10 @@ public actor BasaltEngineSession {
         kvCachePrecision: KVCachePrecision = .float16,
         slotCount: Int = 4,
         ssdCacheDirectory: URL? = nil,
-        acceleratorMode: AcceleratorMode = .metal
+        acceleratorMode: AcceleratorMode = .metal,
+        samplingDefaults: SamplingDefaults? = nil,
+        precompilePrefill: Bool = false,
+        progress: (@Sendable (EngineLoadPhase) -> Void)? = nil
     ) async throws {
         self.modelURL = modelURL
         self.modelName = modelName ?? modelURL.deletingPathExtension().lastPathComponent
@@ -129,15 +144,23 @@ public actor BasaltEngineSession {
         self.slotCount = Swift.max(1, slotCount)
         self.ssdStore = try ssdCacheDirectory.map { try SSDPrefixCacheStore(directory: $0) }
 
+        progress?(.mappingWeights)
         let loader = ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
         let weights = try loader.load(at: modelURL)
+        let info = ModelInfo.from(weights: weights, url: modelURL)
+        self.modelInfo = info
+        self.samplingDefaults = samplingDefaults ?? info.recommendedSampling
         self.architecture = weights.architecture
+
+        progress?(.loadingTokenizer)
         self.tokenizer = try GGUFTokenizer(weights: weights)
 
+        progress?(.probingBackends)
         let discovered = try Self.discoverBackends(mode: acceleratorMode)
         let detectedMetal = discovered.metal
         self.metal = detectedMetal
 
+        progress?(.buildingModel)
         let dispatcher = BackendDispatcher(backends: discovered.backends)
         self.dispatcher = dispatcher
         var lm = try LanguageModel(
@@ -157,6 +180,7 @@ public actor BasaltEngineSession {
             allowLayerVariation: true)
 
         if let detectedMetal {
+            progress?(.compilingDecode)
             let probeShape = try Self.makeShape(
                 architecture: weights.architecture, support: lm.support,
                 capacity: contextCapacity, precision: kvCachePrecision,
@@ -164,48 +188,51 @@ public actor BasaltEngineSession {
             let probeCache = try MetalKeyValueCache(shape: probeShape, on: detectedMetal)
             let (prepared, _) = await lm.preparingDecode(over: probeCache)
             lm = prepared
+            if precompilePrefill {
+                progress?(.compilingPrefill)
+                let widths = [4, 8, 16, 32, 64, 128, 256].filter { $0 <= contextCapacity }
+                if !widths.isEmpty {
+                    let (withPrefill, _) = await lm.preparingPrefill(widths: widths, over: probeCache)
+                    lm = withPrefill
+                    self.preparedPrefillWidths = true
+                }
+            }
             self.slots = [PrefixCacheSlot(cache: probeCache)]
         }
         self.model = lm
 
-        if let draftModelURL {
-            let draftWeights = try loader.load(at: draftModelURL)
-            var dm = try LanguageModel(
-                weights: draftWeights, dispatcher: dispatcher, allowLayerVariation: true)
-            if let detectedMetal {
-                let dShape = try Self.makeShape(
-                    architecture: draftWeights.architecture, support: dm.support,
-                    capacity: contextCapacity, precision: .float16,
-                    budgetBytes: cacheBudgetBytes / 2)
-                let dCache = try MetalKeyValueCache(shape: dShape, on: detectedMetal)
-                let (preparedDraft, _) = await dm.preparingDecode(over: dCache)
-                dm = preparedDraft
-                self.reusableDraftCache = dCache
-            }
-            self.draftModel = dm
-            self.draftModelName = draftModelURL.deletingPathExtension().lastPathComponent
-        } else {
-            self.draftModel = nil
-            self.draftModelName = nil
-        }
+        let aux = try await Self.loadAuxiliaryModels(
+            AuxiliaryLoadContext(
+                loader: loader, targetModel: lm, dispatcher: dispatcher,
+                detectedMetal: detectedMetal, contextCapacity: contextCapacity,
+                cacheBudgetBytes: cacheBudgetBytes, draftModelURL: draftModelURL,
+                dflashModelURL: dflashModelURL, mmprojURL: mmprojURL, progress: progress))
+        self.draftModel = aux.draftModel
+        self.draftModelName = aux.draftModelName
+        self.reusableDraftCache = aux.draftCache
+        self.dflashDrafter = aux.dflashDrafter
+        self.dflashModelName = aux.dflashModelName
+        self.visionEncoder = aux.visionEncoder
+        self.visionModelName = aux.visionModelName
+        progress?(.ready)
+    }
 
-        if let dflashModelURL {
-            let dflashWeights = try loader.load(at: dflashModelURL)
-            self.dflashDrafter = try DFlashBlockHeadDrafter(target: lm, dflashWeights: dflashWeights)
-            self.dflashModelName = dflashModelURL.deletingPathExtension().lastPathComponent
-        } else {
-            self.dflashDrafter = nil
-            self.dflashModelName = nil
-        }
-
-        if let mmprojURL {
-            let visionWeights = try loader.load(at: mmprojURL)
-            self.visionEncoder = try VisionEncoder(weights: visionWeights, dispatcher: dispatcher)
-            self.visionModelName = mmprojURL.deletingPathExtension().lastPathComponent
-        } else {
-            self.visionEncoder = nil
-            self.visionModelName = nil
-        }
+    /// Releases GPU KV caches, auxiliary draft/vision encoders, ANE pipelines, and cached grammar
+    /// state so an embedding app can immediately reclaim unified memory before dropping the session.
+    public func unload() {
+        isUnloaded = true
+        for slot in slots { slot.cache.reset() }
+        slots.removeAll(keepingCapacity: false)
+        reusableDraftCache?.reset()
+        reusableDraftCache = nil
+        draftModel = nil
+        dflashDrafter = nil
+        visionEncoder = nil
+        fullANE = nil
+        cachedAlphabet = nil
+        let pending = slotWaiters
+        slotWaiters.removeAll(keepingCapacity: false)
+        for waiter in pending { waiter.continuation.resume() }
     }
 
     /// Attaches a pre-built `VisionEncoder` (for custom / synthetic multimodal testing or embedding).
@@ -238,6 +265,7 @@ extension BasaltEngineSession {
         public let tools: [ToolDefinitionWire]
         public let imageSources: [String]
         public let speculate: Bool
+        public let continueFinalMessage: Bool
 
         public init(
             messages: [(role: String, content: String)] = [],
@@ -261,7 +289,8 @@ extension BasaltEngineSession {
             jsonSchema: String? = nil,
             tools: [ToolDefinitionWire] = [],
             imageSources: [String] = [],
-            speculate: Bool = true
+            speculate: Bool = true,
+            continueFinalMessage: Bool = false
         ) {
             self.messages = messages
             self.rawPrompt = rawPrompt
@@ -285,6 +314,7 @@ extension BasaltEngineSession {
             self.tools = tools
             self.imageSources = imageSources
             self.speculate = speculate
+            self.continueFinalMessage = continueFinalMessage
         }
     }
 
@@ -359,6 +389,13 @@ extension BasaltEngineSession {
     }
 
     /// Streams verified text pieces live token-by-token while maintaining GPU KV-cache prefix reuse.
+    /// Convenience alias for `streamGenerate(_:)`.
+    public nonisolated func stream(
+        _ request: GenerationRequest
+    ) -> AsyncThrowingStream<StreamEvent, any Error> {
+        streamGenerate(request)
+    }
+
     public nonisolated func streamGenerate(
         _ request: GenerationRequest
     ) -> AsyncThrowingStream<StreamEvent, any Error> {
@@ -443,7 +480,7 @@ extension BasaltEngineSession {
                 turns.insert((role: "system", content: appendix), at: 0)
             }
         }
-        return tokenizer.formatChat(turns)
+        return tokenizer.formatChat(turns, continueFinalMessage: request.continueFinalMessage)
     }
 
     func buildGrammarConstraint(schemaJSON: String?) throws -> GrammarConstraint<JSONGrammar>? {
@@ -459,3 +496,6 @@ extension BasaltEngineSession {
         return GrammarConstraint(grammar: try JSONGrammar(schema: schemaJSON), alphabet: alphabet)
     }
 }
+
+/// Convenience top-level alias for `BasaltEngineSession.GenerationRequest`.
+public typealias ChatGenerationRequest = BasaltEngineSession.GenerationRequest

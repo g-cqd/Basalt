@@ -44,14 +44,8 @@ let package = Package(
         .target(
             name: "BasaltServer",
             dependencies: [
+                .product(name: "BasaltEngine", package: "Basalt"),
                 .product(name: "BasaltCore", package: "Basalt"),
-                .product(name: "BasaltFormats", package: "Basalt"),
-                .product(name: "BasaltBackends", package: "Basalt"),
-                .product(name: "BasaltMetal", package: "Basalt"),
-                .product(name: "BasaltANE", package: "Basalt"),
-                .product(name: "BasaltAMX", package: "Basalt"),
-                .product(name: "BasaltAccelerate", package: "Basalt"),
-                .product(name: "BasaltStructured", package: "Basalt"),
                 .product(name: "AemiJSON", package: "AemiJSON"),
                 .product(name: "AemiJSONCore", package: "AemiJSON"),
                 .product(name: "AemiHTTP", package: "AemiHTTP"),
@@ -65,6 +59,7 @@ let package = Package(
             name: "BasaltCLI",
             dependencies: [
                 "BasaltServer",
+                .product(name: "BasaltEngine", package: "Basalt"),
                 .product(name: "BasaltCore", package: "Basalt"),
                 .product(name: "BasaltFoundationModels", package: "Basalt"),
                 .product(name: "AemiJSON", package: "AemiJSON"),
@@ -78,6 +73,7 @@ let package = Package(
             name: "BasaltServerTests",
             dependencies: [
                 "BasaltServer",
+                .product(name: "BasaltEngine", package: "Basalt"),
                 .product(name: "BasaltCore", package: "Basalt"),
                 .product(name: "BasaltFormats", package: "Basalt"),
                 .product(name: "BasaltBackends", package: "Basalt"),

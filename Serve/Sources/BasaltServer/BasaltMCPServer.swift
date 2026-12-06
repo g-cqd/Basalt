@@ -1,6 +1,7 @@
 import AemiJSON
 public import AemiMCP
 import BasaltCore
+import BasaltEngine
 import Foundation
 
 /// Model Context Protocol (`AemiMCP`) server exposing Basalt inference as native MCP tools:

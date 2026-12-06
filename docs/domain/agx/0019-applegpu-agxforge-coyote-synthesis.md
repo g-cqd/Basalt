@@ -62,3 +62,14 @@ vtable (slot 4 = `printInst`) decodes both **AGX2** (`agx2-apple-macos`, `g14s`)
      `PackedGEMM.metal`, `AttentionKIVI.metal`) are already ahead of `mlx-metal-kernels` (whose
      `q4_gate_up_matvec_tiled` uses scalar `threadgroup` tree reductions rather than `simd_sum`, and
      whose `fused_qkv_rope_decode.metal` is still a 5-line placeholder with no Apple Silicon measurements).
+
+## 4. Claims & Verdicts
+
+| # | Claim | Evidence | Verdict |
+|---|---|---|---|
+| 1 | Apple `GPUCompiler.framework` `libLLVM.dylib` decodes AGX2 (`g14s`) and AGX3 (`g15g`) machine words live on macOS 27.2 / 27.2.1 when `MCInstPrinterCtorFn` (slot 17) is supplied. | `Native/tools/verify-agx-oracle.sh`: `agx2` 17,905 opcodes / `agx3` 18,452 opcodes; 17,692/17,692 `words.tsv` corpus matches (`0` failures). | **HARDWARE-VERIFIED** |
+| 2 | Basalt Native NEON HWX beats Coyote `mil_spec` by 14–34× on 2048×2048 compile+load and 3–6× on ANE FP16/SwiGLU/MLP eval latency on M3 (`h15g`). | Paired live M3 (`h15g`) hardware runs comparing Basalt `ANEShader` vs Coyote `coyote` + `mil_spec` (section 2 table). | **HARDWARE-VERIFIED** |
+| 3 | Fusing Q RoPE + K RoPE + KV append + online-softmax split-K decode attention into one Metal dispatch (`attention_fused_decode_{f16,f32}`) cuts 2 launches and 1 barrier per layer and improves M3 decode tok/s across SmolLM2, Qwen3, Gemma 4, and Qwen 3.5. | `MetalDispatchCensusTests` (331/211 → 271/181 steps/groups across 30 layers) and live M3 release `basalt --serve` measurements (+7.9% to +28.3% decode tok/s). | **HARDWARE-VERIFIED** |
+| 4 | Espresso `e5rt_execution_stream` chains multi-stage MIL graphs with ping-pong hidden buffers and resident `state<>` KV buffers updated via `slice_update` in one host submit per token. | `ANEE5ChainedPipelineTests` (synthetic 2-stage ping-pong state persistence + live `SmolLM2-135M` `ANEFullTransformer` e5rt decode on M3). | **HARDWARE-VERIFIED** |
+| 5 | M5 (`g17g`) NAX 16×16 `matmul2d` D-to-B register feed row-rotates lane 0 slot 4 from D(1,0) to B(8,0). | External report from `sbryngelson/AGXForge`; not yet measured directly on M5 hardware in Basalt. | **INFERRED** |
+

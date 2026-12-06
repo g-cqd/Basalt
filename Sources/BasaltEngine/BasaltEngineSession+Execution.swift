@@ -18,6 +18,7 @@ extension BasaltEngineSession {
 
     struct StreamState {
         var rawAccumulated = ""
+        var pendingUTF8: [UInt8] = []
         var emittedTokens: [Int] = []
         var hitStop = false
         var hitBudget = false
@@ -27,6 +28,10 @@ extension BasaltEngineSession {
         _ request: GenerationRequest,
         continuation: AsyncThrowingStream<StreamEvent, any Error>.Continuation
     ) async throws {
+        guard !isUnloaded else {
+            throw EngineError.unsupportedOperation(
+                backend: "engine", operation: "Session has been unloaded.")
+        }
         let prompt = buildPromptTokens(for: request)
         guard !prompt.isEmpty else {
             continuation.yield(
@@ -385,7 +390,8 @@ extension BasaltEngineSession {
         }
         let (keepGoing, piece) = processEmittedToken(
             token, tokenizer: tokenizer, stopStrings: ctx.request.stopStrings,
-            rawAccumulated: &state.rawAccumulated, emittedTokens: &state.emittedTokens)
+            rawAccumulated: &state.rawAccumulated, pendingUTF8: &state.pendingUTF8,
+            emittedTokens: &state.emittedTokens)
         if !piece.isEmpty, !ctx.hasTools {
             ctx.continuation.yield(
                 StreamEvent(
@@ -403,6 +409,19 @@ extension BasaltEngineSession {
     private func finishStream(
         ctx: StreamRunContext, cachedCount: Int, state: StreamState
     ) {
+        var finalRaw = state.rawAccumulated
+        if !state.pendingUTF8.isEmpty {
+            let tail = String(decoding: state.pendingUTF8, as: UTF8.self)
+            finalRaw += tail
+            if !ctx.hasTools, !tail.isEmpty {
+                ctx.continuation.yield(
+                    StreamEvent(
+                        piece: tail, isDone: false, promptTokens: ctx.prompt.count,
+                        cachedPromptTokens: cachedCount,
+                        completionTokens: state.emittedTokens.count,
+                        finishReason: nil, toolCalls: []))
+            }
+        }
         let parsedCalls = ctx.hasTools ? Self.extractToolCalls(from: state.rawAccumulated) : []
         let finalText = ctx.hasTools ? Self.stripToolCallTags(from: state.rawAccumulated) : ""
         if ctx.hasTools, !finalText.isEmpty {
@@ -426,118 +445,5 @@ extension BasaltEngineSession {
                 cachedPromptTokens: cachedCount, completionTokens: state.emittedTokens.count,
                 finishReason: finishReason, toolCalls: parsedCalls))
         ctx.continuation.finish()
-    }
-
-    // MARK: - Tool Calling Codec
-
-    static func renderToolPrompt(_ tools: [ToolDefinitionWire]) -> String {
-        var lines: [String] = [
-            "You have access to the following tools. To call a tool, emit:",
-            "<tool_call>{\"name\":\"<tool_name>\",\"arguments\":{...}}</tool_call>",
-            "Available tools:"
-        ]
-        for tool in tools {
-            let fn = tool.function
-            let desc = fn.description ?? ""
-            let params = fn.parameters?.jsonString() ?? "{}"
-            lines.append("- \(fn.name): \(desc) parameters=\(params)")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    static func extractToolCalls(from text: String) -> [ToolCallWire] {
-        var calls: [ToolCallWire] = []
-        var cursor = text.startIndex
-        let openTag = "<tool_call>"
-        let closeTag = "</tool_call>"
-        var index = 0
-        while let openRange = text.range(of: openTag, range: cursor ..< text.endIndex),
-            let closeRange = text.range(of: closeTag, range: openRange.upperBound ..< text.endIndex)
-        {
-            let body = text[openRange.upperBound ..< closeRange.lowerBound]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if let data = body.data(using: .utf8),
-                let parsed = try? JSONDecoder().decode(ParsedToolInvocation.self, from: data)
-            {
-                let argsJSON = parsed.arguments?.jsonString() ?? "{}"
-                calls.append(
-                    ToolCallWire(
-                        id: "call_\(index)_\(UUID().uuidString.prefix(8))",
-                        type: "function",
-                        function: ToolFunctionWire(name: parsed.name, arguments: argsJSON)))
-                index += 1
-            }
-            cursor = closeRange.upperBound
-        }
-        return calls
-    }
-
-    static func stripToolCallTags(from text: String) -> String {
-        var result = text
-        let openTag = "<tool_call>"
-        let closeTag = "</tool_call>"
-        while let openRange = result.range(of: openTag),
-            let closeRange = result.range(of: closeTag, range: openRange.upperBound ..< result.endIndex)
-        {
-            result.removeSubrange(openRange.lowerBound ..< closeRange.upperBound)
-        }
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private struct ParsedToolInvocation: Decodable {
-        let name: String
-        let arguments: RawJSONValue?
-    }
-
-    static func processEmittedToken(
-        _ token: Int,
-        tokenizer: GGUFTokenizer,
-        stopStrings: [String],
-        rawAccumulated: inout String,
-        emittedTokens: inout [Int]
-    ) -> (keepGoing: Bool, piece: String) {
-        let piece = tokenizer.decode([token], skipSpecial: true)
-        emittedTokens.append(token)
-        guard !piece.isEmpty else { return (true, "") }
-        let previousLen = rawAccumulated.count
-        rawAccumulated += piece
-        for stop in stopStrings where !stop.isEmpty {
-            if let range = rawAccumulated.range(of: stop) {
-                let prefix = String(rawAccumulated[..<range.lowerBound])
-                let delta = prefix.count > previousLen ? String(prefix.dropFirst(previousLen)) : ""
-                rawAccumulated = prefix
-                return (false, delta)
-            }
-        }
-        return (true, piece)
-    }
-
-    func buildGenerationOptions(for request: GenerationRequest) -> GenerationOptions {
-        let policy: SamplingPolicy =
-            request.temperature <= 0
-            ? .greedy
-            : .configured(
-                SamplingConfiguration(
-                    temperature: request.temperature, topK: request.topK, topP: request.topP,
-                    minP: request.minP, typicalP: request.typicalP, topNSigma: request.topNSigma))
-        let penalties = RepetitionPenalties(
-            repetition: request.repetitionPenalty,
-            frequency: request.frequencyPenalty,
-            presence: request.presencePenalty)
-        let dry =
-            request.dryMultiplier > 0
-            ? DRYPenalty(
-                multiplier: request.dryMultiplier, base: request.dryBase,
-                allowedLength: request.dryAllowedLength)
-            : .none
-        let bias = request.logitBias.isEmpty ? LogitBias.none : LogitBias(request.logitBias)
-        return GenerationOptions(
-            maximumTokens: request.maxTokens, policy: policy, penalties: penalties,
-            seed: request.seed, stopTokens: tokenizer.stopTokens, logitBias: bias, dry: dry)
-    }
-
-    func isGreedyUnmodified(_ options: GenerationOptions) -> Bool {
-        guard case .greedy = options.policy else { return false }
-        return !options.penalties.isActive && !options.logitBias.isActive && !options.dry.isActive
     }
 }

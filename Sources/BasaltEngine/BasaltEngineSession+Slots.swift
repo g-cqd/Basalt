@@ -29,6 +29,10 @@ extension BasaltEngineSession {
     ) async throws -> (slotIndex: Int, cache: any KeyValueCache, reusedPrefixCount: Int) {
         while true {
             try Task.checkCancellation()
+            guard !isUnloaded else {
+                throw EngineError.unsupportedOperation(
+                    backend: "engine", operation: "Session has been unloaded.")
+            }
             if let acquired = try tryAcquireSlotForPrefix(prompt) {
                 return acquired
             }
