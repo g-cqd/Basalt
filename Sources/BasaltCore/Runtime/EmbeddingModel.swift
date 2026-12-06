@@ -51,7 +51,8 @@ public struct EmbeddingModel: Sendable {
         dispatcher: BackendDispatcher,
         configuration: EmbeddingConfiguration = .encoderMean(),
         layerCount: Int? = nil,
-        scaling: RotaryScaling? = nil
+        scaling: RotaryScaling? = nil,
+        allowLayerVariation: Bool = false
     ) throws(EngineError) {
         let depth = layerCount ?? weights.architecture.layerCount
         guard depth > 0, depth <= weights.architecture.layerCount else {
@@ -63,7 +64,8 @@ public struct EmbeddingModel: Sendable {
             throw EngineError.invalidShape(dimensions: [outDim, width])
         }
 
-        let support = try ArchitectureSupport(of: weights, scaling: scaling)
+        let support = try ArchitectureSupport(
+            of: weights, scaling: scaling, allowLayerVariation: allowLayerVariation)
         var resolvedEmb: String?
         var resolvedNorm: String?
         for c in Self.encoderConventions where weights.contains(c.embedding) {
@@ -87,7 +89,7 @@ public struct EmbeddingModel: Sendable {
         }
 
         self.cacheRequirements = try DecoderCacheRequirements(
-            architecture: weights.architecture, depth: depth)
+            architecture: weights.architecture, depth: depth, support: support)
         self.architecture = weights.architecture
         self.support = support
         self.configuration = configuration
@@ -208,11 +210,26 @@ public struct EmbeddingModel: Sendable {
         try cacheRequirements.validate(cache, tokenCount: tokens.count)
         let recurrent = try cacheRequirements.hostRecurrentState(in: cache)
         var hidden = try gatherEmbeddings(tokens, scratch: scratch)
+        let perLayerInputs: [MutableTensor]? =
+            if let ple = support.perLayerEmbedding {
+                try PerLayerEmbeddings.compute(
+                    tokens: tokens, hidden: try hidden.view(named: "hidden"),
+                    config: ple, weights: weights, dispatcher: dispatcher)
+            } else {
+                nil
+            }
         do throws(EngineError) {
-            for layer in layers {
+            for (idx, layer) in layers.enumerated() {
+                let pleView: TensorView? =
+                    if let perLayerInputs, idx < perLayerInputs.count {
+                        try perLayerInputs[idx].view(named: "ple.\(idx)")
+                    } else {
+                        nil
+                    }
                 let next = try layer.forward(
                     hidden: try hidden.view(named: "hidden"), positions: positions, cache: cache,
-                    scratch: scratch, isBidirectional: configuration.isBidirectional)
+                    scratch: scratch, isBidirectional: configuration.isBidirectional,
+                    perLayerInput: pleView)
                 scratch?.give(hidden)
                 hidden = next
             }

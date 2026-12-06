@@ -8,12 +8,25 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
     ) throws(EngineError) {
         try validate(layer: layer, head: 0)
         try requireRecurrentStateIntact()
-        let width = shape.keyValueHeadCount * shape.headDimension
-        let expected = tokenCount * width
-        guard keys.elementCount == expected, values.elementCount == expected else {
+        let heads = shape.keyValueHeadCount
+        guard tokenCount > 0, keys.elementCount == values.elementCount,
+            keys.elementCount % (tokenCount * heads) == 0
+        else {
+            let expected = tokenCount * heads * shape.headDimension
             throw EngineError.shapeMismatch(
                 expected: [expected],
-                actual: [keys.elementCount == expected ? values.elementCount : keys.elementCount])
+                actual: [keys.elementCount == values.elementCount ? keys.elementCount : values.elementCount])
+        }
+        let layerDim = keys.elementCount / (tokenCount * heads)
+        guard layerDim > 0, layerDim <= shape.headDimension else {
+            throw EngineError.shapeMismatch(
+                expected: [tokenCount * heads * shape.headDimension],
+                actual: [keys.elementCount])
+        }
+        if kiviOffsets != nil, layerDim != shape.headDimension {
+            throw EngineError.shapeMismatch(
+                expected: [tokenCount * heads * shape.headDimension],
+                actual: [keys.elementCount])
         }
         let plan = try plan(layer: layer, tokenCount: tokenCount)
         let keyValues = try keys.materialisedFloat32()
@@ -25,15 +38,16 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
                     shape: shape, offsets: kiviOffsets, keys: planes.keys, values: planes.values),
                 span: KeyValueRingSpan(layer: layer, start: plan.slot, count: tokenCount))
         } else {
+            let span = KeyValueRingSpan(layer: layer, start: plan.slot, count: tokenCount)
             switch elementType {
                 case .float16:
                     scatter(
-                        keyValues, valueValues, as: Float16.self, layer: layer,
-                        tokenCount: tokenCount, startSlot: plan.slot)
+                        keyValues, valueValues, as: Float16.self, span: span,
+                        layerDimension: layerDim)
                 default:
                     scatter(
-                        keyValues, valueValues, as: Float.self, layer: layer,
-                        tokenCount: tokenCount, startSlot: plan.slot)
+                        keyValues, valueValues, as: Float.self, span: span,
+                        layerDimension: layerDim)
             }
         }
         commit(layer: layer, tokenCount: tokenCount)
@@ -120,12 +134,21 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
                 "key/value cache reads into f32, not \(destination.dataType.rawValue)")
         }
         let resident = length(ofLayer: layer)
-        let needed = resident * shape.headDimension
-        guard destination.elementCount >= needed else {
-            throw EngineError.shapeMismatch(
-                expected: [needed], actual: [destination.elementCount])
-        }
         guard resident > 0 else { return }
+        let destDim: Int
+        if destination.elementCount >= resident * shape.headDimension {
+            destDim = shape.headDimension
+        } else if destination.elementCount % resident == 0 {
+            let inferred = destination.elementCount / resident
+            guard inferred > 0, inferred <= shape.headDimension, kiviOffsets == nil else {
+                throw EngineError.shapeMismatch(
+                    expected: [resident * shape.headDimension], actual: [destination.elementCount])
+            }
+            destDim = inferred
+        } else {
+            throw EngineError.shapeMismatch(
+                expected: [resident * shape.headDimension], actual: [destination.elementCount])
+        }
         let window = KeyValueRingWindow(
             layer: layer, head: head, start: oldestSlot(ofLayer: layer, resident: resident),
             length: resident)
@@ -137,8 +160,14 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
                 window: window, into: &destination)
         } else {
             switch elementType {
-                case .float16: gather(plane, as: Float16.self, window: window, into: &destination)
-                default: gather(plane, as: Float.self, window: window, into: &destination)
+                case .float16:
+                    gather(
+                        plane, as: Float16.self, window: window, layerDimension: destDim,
+                        into: &destination)
+                default:
+                    gather(
+                        plane, as: Float.self, window: window, layerDimension: destDim,
+                        into: &destination)
             }
         }
     }
@@ -149,19 +178,18 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
 
     /// Both planes share one offset — the benefit of storing values position-major: one index expression, two stores.
     private func scatter<Element: BinaryFloatingPoint>(
-        _ keys: [Float], _ values: [Float], as: Element.Type, layer: Int, tokenCount: Int,
-        startSlot: Int
+        _ keys: [Float], _ values: [Float], as: Element.Type, span: KeyValueRingSpan,
+        layerDimension: Int
     ) {
         let heads = shape.keyValueHeadCount
-        let dimension = shape.headDimension
-        let width = heads * dimension
+        let width = heads * layerDimension
         unsafe withPlanes(as: Element.self) { keyStore, valueStore in
-            for token in 0 ..< tokenCount {
-                let slot = (startSlot + token) % shape.capacity
+            for token in 0 ..< span.count {
+                let slot = (span.start + token) % shape.capacity
                 for head in 0 ..< heads {
-                    let base = offset(layer: layer, head: head, slot: slot)
-                    let source = token * width + head * dimension
-                    for element in 0 ..< dimension {
+                    let base = offset(layer: span.layer, head: head, slot: slot)
+                    let source = token * width + head * layerDimension
+                    for element in 0 ..< layerDimension {
                         unsafe keyStore[base + element] = Element(keys[source + element])
                         unsafe valueStore[base + element] = Element(values[source + element])
                     }
@@ -172,10 +200,9 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
 
     private func gather<Element: BinaryFloatingPoint>(
         _ plane: KeyValuePlane, as: Element.Type, window: KeyValueRingWindow,
-        into destination: inout MutableTensor
+        layerDimension: Int, into destination: inout MutableTensor
     ) {
         let (layer, head, start, length) = (window.layer, window.head, window.start, window.length)
-        let dimension = shape.headDimension
         let capacity = shape.capacity
         unsafe withPlanes(as: Element.self) { keyStore, valueStore in
             let source = unsafe plane == .keys ? keyStore : valueStore
@@ -183,11 +210,11 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
                 for position in 0 ..< length {
                     let base = offset(
                         layer: layer, head: head, slot: (start + position) % capacity)
-                    for element in 0 ..< dimension {
+                    for element in 0 ..< layerDimension {
                         let value = Float(unsafe source[base + element])
                         switch plane {
                             // [position][element], as stored.
-                            case .keys: out[position * dimension + element] = value
+                            case .keys: out[position * layerDimension + element] = value
                             // [element][position], per the protocol.
                             case .values: out[element * length + position] = value
                         }

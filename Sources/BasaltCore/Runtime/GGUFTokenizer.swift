@@ -1,51 +1,100 @@
 import Foundation
 
-/// Lightweight, zero-dependency GGUF BPE/SentencePiece tokenizer built directly from `ModelMetadata`.
+/// Lightweight, zero-dependency BPE/SentencePiece tokenizer built from either embedded GGUF
+/// `ModelMetadata` or a Hugging Face / MLX sidecar `tokenizer.json`.
 ///
-/// Supports GPT-2 byte-level BPE (`tokenizer.ggml.model == "gpt2"`), SentencePiece (`▁` + `<0xNN>`),
-/// ChatML / Gemma / Llama chat formatting, and builds a `TokenAlphabet` for byte-level `JSONGrammar`
-/// constrained decoding without requiring `swift-transformers`.
+/// Supports GPT-2 byte-level BPE (`tokenizer.ggml.model == "gpt2"`), SentencePiece (`▁` + `<0xNN>`,
+/// respecting `tokenizer.ggml.add_space_prefix`), ChatML / Gemma 2-3 / Gemma 4 / Llama 3 chat
+/// formatting, and builds a `TokenAlphabet` for byte-level `JSONGrammar` constrained decoding
+/// without requiring `swift-transformers`.
 public struct GGUFTokenizer: Sendable {
     public let vocabularySize: Int
     public let bosToken: Int?
     public let eosToken: Int?
     public let stopTokens: Set<Int>
-    private let tokens: [String]
-    private let tokenToId: [String: Int]
-    private let mergeRanks: [String: Int]
-    private let isByteLevel: Bool
-    private let byteEncoder: [UInt8: Character]
-    private let byteDecoder: [Character: UInt8]
+    let tokens: [String]
+    let tokenToId: [String: Int]
+    let mergeRanks: [String: Int]
+    let isByteLevel: Bool
+    let addSpacePrefix: Bool
+    let addBOSToken: Bool
+    let byteEncoder: [UInt8: Character]
+    let byteDecoder: [Character: UInt8]
+
+    /// Creates a tokenizer from either an embedded GGUF vocabulary or an MLX/HuggingFace sidecar
+    /// `tokenizer.json` referenced by `weights`.
+    public init(weights: ModelWeights) throws(EngineError) {
+        switch weights.tokenizer {
+            case .embedded:
+                try self.init(metadata: weights.metadata)
+            case .sidecarFile(let path):
+                try self.init(
+                    huggingFaceTokenizerFile: URL(fileURLWithPath: path),
+                    metadata: weights.metadata)
+            case .absent:
+                try self.init(metadata: weights.metadata)
+        }
+    }
 
     public init(metadata: ModelMetadata) throws(EngineError) {
         guard let list = metadata["tokenizer.ggml.tokens"]?.stringArrayValue, !list.isEmpty else {
             throw EngineError.missingMetadata(key: "tokenizer.ggml.tokens")
         }
+        var ranks: [String: Int] = [:]
+        if let merges = metadata["tokenizer.ggml.merges"]?.stringArrayValue {
+            ranks.reserveCapacity(merges.count)
+            for (rank, line) in merges.enumerated() { ranks[line] = rank }
+        }
+        let modelKind = metadata["tokenizer.ggml.model"]?.stringValue ?? "gpt2"
+        let byteLevel = (modelKind == "gpt2")
+        let addSpace = metadata["tokenizer.ggml.add_space_prefix"]?.boolValue ?? !byteLevel
+        let addBOS = metadata["tokenizer.ggml.add_bos_token"]?.boolValue ?? !byteLevel
+        let bos = metadata["tokenizer.ggml.bos_token_id"]?.intValue
+        let eos = metadata["tokenizer.ggml.eos_token_id"]?.intValue
+        var extraStops: Set<Int> = []
+        if let eot = metadata["tokenizer.ggml.eot_token_id"]?.intValue { extraStops.insert(eot) }
+        self.init(
+            tokens: list,
+            mergeRanks: ranks,
+            isByteLevel: byteLevel,
+            addSpacePrefix: addSpace,
+            addBOSToken: addBOS,
+            bosToken: bos,
+            eosToken: eos,
+            extraStopTokens: extraStops)
+    }
+
+    init(
+        tokens list: [String],
+        mergeRanks: [String: Int],
+        isByteLevel: Bool,
+        addSpacePrefix: Bool,
+        addBOSToken: Bool,
+        bosToken: Int?,
+        eosToken: Int?,
+        extraStopTokens: Set<Int>
+    ) {
         self.tokens = list
         self.vocabularySize = list.count
         var map: [String: Int] = [:]
         map.reserveCapacity(list.count)
         for (i, t) in list.enumerated() where map[t] == nil { map[t] = i }
         self.tokenToId = map
+        self.mergeRanks = mergeRanks
+        self.isByteLevel = isByteLevel
+        self.addSpacePrefix = addSpacePrefix
+        self.addBOSToken = addBOSToken
+        self.bosToken = bosToken
+        self.eosToken = eosToken
 
-        var ranks: [String: Int] = [:]
-        if let merges = metadata["tokenizer.ggml.merges"]?.stringArrayValue {
-            ranks.reserveCapacity(merges.count)
-            for (rank, line) in merges.enumerated() { ranks[line] = rank }
-        }
-        self.mergeRanks = ranks
-        let modelKind = metadata["tokenizer.ggml.model"]?.stringValue ?? "gpt2"
-        self.isByteLevel = (modelKind == "gpt2")
-
-        self.bosToken = metadata["tokenizer.ggml.bos_token_id"]?.intValue
-        self.eosToken = metadata["tokenizer.ggml.eos_token_id"]?.intValue
-        var stops: Set<Int> = []
-        if let eos = self.eosToken { stops.insert(eos) }
-        if let eot = metadata["tokenizer.ggml.eot_token_id"]?.intValue { stops.insert(eot) }
-        for (i, t) in list.enumerated()
-        where t == "<|im_end|>" || t == "<|eot_id|>" || t == "<end_of_turn>"
-            || t == "<end_of_utterance>" || t == "<|endoftext|>"
-        {
+        var stops = extraStopTokens
+        if let eos = eosToken { stops.insert(eos) }
+        let knownTerminators: Set<String> = [
+            "<|im_end|>", "<|eot_id|>", "<|eom_id|>", "<|end_of_text|>", "<|end|>",
+            "<end_of_turn>", "<turn|>", "<end_of_utterance>", "<|endoftext|>",
+            "<EOT>", "<｜end▁of▁sentence｜>", "<eos>"
+        ]
+        for (i, t) in list.enumerated() where knownTerminators.contains(t) {
             stops.insert(i)
         }
         self.stopTokens = stops
@@ -66,7 +115,8 @@ public struct GGUFTokenizer: Sendable {
             let mapped = String(text.utf8.compactMap { byteEncoder[$0] })
             result.append(contentsOf: bpeEncode(mapped))
         } else {
-            let sp = "▁" + text.replacingOccurrences(of: " ", with: "▁")
+            let prefix = addSpacePrefix ? "▁" : ""
+            let sp = prefix + text.replacingOccurrences(of: " ", with: "▁")
             result.append(contentsOf: sentencePieceEncode(sp))
         }
         return result
@@ -81,7 +131,9 @@ public struct GGUFTokenizer: Sendable {
             bytes.append(contentsOf: rawBytes(of: id))
         }
         let decoded = String(decoding: bytes, as: UTF8.self)
-        if !isByteLevel, decoded.hasPrefix(" ") { return String(decoded.dropFirst()) }
+        if !isByteLevel, addSpacePrefix, decoded.hasPrefix(" ") {
+            return String(decoded.dropFirst())
+        }
         return decoded
     }
 
@@ -96,27 +148,6 @@ public struct GGUFTokenizer: Sendable {
             if !raw.isEmpty { spellings[id] = raw }
         }
         return try TokenAlphabet(spellings: spellings, vocabularySize: vocabularySize)
-    }
-
-    /// Formats role/content chat turns using ChatML (`<|im_start|>role\ncontent<|im_end|>`) when supported,
-    /// falling back to clean `role: content` framing.
-    public func formatChat(_ messages: [(role: String, content: String)]) -> [Int] {
-        if let imStart = tokenToId["<|im_start|>"], let imEnd = tokenToId["<|im_end|>"] {
-            var ids: [Int] = []
-            for m in messages {
-                ids.append(imStart)
-                ids.append(contentsOf: encode("\(m.role)\n\(m.content)"))
-                ids.append(imEnd)
-                ids.append(contentsOf: encode("\n"))
-            }
-            ids.append(imStart)
-            ids.append(contentsOf: encode("assistant\n"))
-            return ids
-        }
-        var joined = ""
-        for m in messages { joined += "\(m.role): \(m.content)\n" }
-        joined += "assistant:"
-        return encode(joined, addBOS: true)
     }
 
     private func rawBytes(of id: Int) -> [UInt8] {

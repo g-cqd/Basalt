@@ -58,9 +58,10 @@ private actor RuntimeActor {
     init(configuration: BasaltLanguageModel.Configuration) throws {
         self.configuration = configuration
         self.modelID = configuration.modelURL.deletingPathExtension().lastPathComponent
-        let weights = try GGUFFormat.load(at: configuration.modelURL)
+        let loader = ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
+        let weights = try loader.load(at: configuration.modelURL)
         self.architecture = weights.architecture
-        self.tokenizer = try GGUFTokenizer(metadata: weights.metadata)
+        self.tokenizer = try GGUFTokenizer(weights: weights)
 
         var backends: [any ComputeBackend] = []
         var metal: MetalBackend?
@@ -74,7 +75,8 @@ private actor RuntimeActor {
         backends.append(ReferenceBackend())
         self.dispatcher = BackendDispatcher(backends: backends)
         self.metalBackend = metal
-        self.model = try BasaltCore.LanguageModel(weights: weights, dispatcher: dispatcher)
+        self.model = try BasaltCore.LanguageModel(
+            weights: weights, dispatcher: dispatcher, allowLayerVariation: true)
     }
 
     func prewarm(transcript: Transcript) async throws {
@@ -368,11 +370,10 @@ extension RuntimeActor {
 
     fileprivate func makeShape() throws(EngineError) -> KeyValueCacheShape {
         try KeyValueCacheShape(
-            layerCount: model.layerCount,
-            keyValueHeadCount: architecture.keyValueHeadCount,
-            headDimension: architecture.headDimension,
+            architecture: architecture,
             capacity: configuration.contextCapacity,
-            budgetBytes: configuration.cacheBudgetBytes)
+            budgetBytes: configuration.cacheBudgetBytes,
+            support: model.support)
     }
 
     fileprivate func prepareCacheForPrefix(
@@ -400,7 +401,7 @@ extension RuntimeActor {
             return (cache, 0)
         }
         do {
-            for layer in 0 ..< model.layerCount {
+            for layer in 0 ..< cache.layerCount {
                 let resident = cache.length(ofLayer: layer)
                 guard resident >= common else {
                     cache.reset()

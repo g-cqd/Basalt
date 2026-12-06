@@ -171,7 +171,7 @@ extension TransformerLayer {
         }
         guard cache.shape.layerCount > cacheLayer,
             cache.shape.keyValueHeadCount == keyValueHeads,
-            cache.shape.headDimension == keyDim, keyDim == valDim
+            cache.shape.headDimension >= keyDim, keyDim == valDim
         else {
             throw EngineError.shapeMismatch(
                 expected: [architecture.attentionLayerCount(), keyValueHeads, keyDim],

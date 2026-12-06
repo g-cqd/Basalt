@@ -22,7 +22,7 @@ extension BasaltEngineSession {
         }
 
         // 2. Allocate/evict an LRU slot, then probe the cold-SSD prefix/boundary snapshot store.
-        let chosenIdx = selectSlotForAllocation()
+        let chosenIdx = try selectSlotForAllocation()
         let cache = slots[chosenIdx].cache
         slots[chosenIdx].lastUsed = slotTick
 
@@ -69,7 +69,7 @@ extension BasaltEngineSession {
 
     func makeCache() throws(EngineError) -> any KeyValueCache {
         let shape = try Self.makeShape(
-            architecture: architecture, layerCount: model.layerCount,
+            architecture: architecture, support: model.support,
             capacity: contextCapacity, precision: kvCachePrecision,
             budgetBytes: cacheBudgetBytes)
         if let metal { return try MetalKeyValueCache(shape: shape, on: metal) }
@@ -82,7 +82,7 @@ extension BasaltEngineSession {
             return existing
         }
         let shape = try Self.makeShape(
-            architecture: draft.architecture, layerCount: draft.layerCount,
+            architecture: draft.architecture, support: draft.support,
             capacity: contextCapacity, precision: .float16,
             budgetBytes: cacheBudgetBytes / 2)
         let created: any KeyValueCache =
@@ -97,21 +97,25 @@ extension BasaltEngineSession {
 
     static func makeShape(
         architecture: ArchitectureMetadata,
-        layerCount: Int,
+        support: ArchitectureSupport,
         capacity: Int,
         precision: KVCachePrecision,
         budgetBytes: Int
     ) throws(EngineError) -> KeyValueCacheShape {
+        let hasLayerVariation =
+            architecture.hybrid != nil
+            || support.kvOwnerLayerCount != architecture.layerCount
+            || architecture.layerAttention != nil
         let effectiveStorage: QuantisationScheme =
-            architecture.hybrid != nil ? .none(.float16) : precision.storage
+            hasLayerVariation && (precision == .kivi4 || precision == .kivi2)
+            ? .none(.float16) : precision.storage
         return try KeyValueCacheShape(
-            layerCount: layerCount,
-            keyValueHeadCount: architecture.keyValueHeadCount,
-            headDimension: architecture.headDimension,
+            architecture: architecture,
             capacity: capacity,
             storage: effectiveStorage,
             eviction: .refuse,
-            budgetBytes: budgetBytes)
+            budgetBytes: budgetBytes,
+            support: support)
     }
 
     // MARK: - Slot Pool Internals
@@ -134,7 +138,7 @@ extension BasaltEngineSession {
             slots.count >= slotCount || bestLen * 3 >= slotTotal || bestLen >= 16
         guard meaningfulMatch else { return nil }
         let cache = slots[idx].cache
-        if Self.truncateCache(cache, layerCount: model.layerCount, to: bestLen) {
+        if Self.truncateCache(cache, to: bestLen) {
             slots[idx].tokens = Array(slots[idx].tokens.prefix(bestLen))
             slots[idx].lastUsed = slotTick
             return (idx, cache, bestLen)
@@ -145,9 +149,14 @@ extension BasaltEngineSession {
         return (idx, cache, 0)
     }
 
-    private func selectSlotForAllocation() -> Int {
+    private func selectSlotForAllocation() throws(EngineError) -> Int {
         if let emptyIdx = slots.firstIndex(where: { $0.tokens.isEmpty }) {
             return emptyIdx
+        }
+        if slots.isEmpty {
+            let created = try makeCache()
+            slots.append(PrefixCacheSlot(cache: created, tokens: [], lastUsed: slotTick))
+            return 0
         }
         if slots.count < slotCount, let created = try? makeCache() {
             slots.append(PrefixCacheSlot(cache: created, tokens: [], lastUsed: slotTick))
@@ -189,10 +198,10 @@ extension BasaltEngineSession {
     }
 
     private static func truncateCache(
-        _ cache: any KeyValueCache, layerCount: Int, to length: Int
+        _ cache: any KeyValueCache, to length: Int
     ) -> Bool {
         do {
-            for layer in 0 ..< layerCount {
+            for layer in 0 ..< cache.layerCount {
                 let resident = cache.length(ofLayer: layer)
                 guard resident >= length else { return false }
                 if resident > length { try cache.truncate(toLength: length, layer: layer) }

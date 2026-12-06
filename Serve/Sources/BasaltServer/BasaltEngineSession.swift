@@ -122,7 +122,7 @@ public actor BasaltEngineSession {
         let loader = ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
         let weights = try loader.load(at: modelURL)
         self.architecture = weights.architecture
-        self.tokenizer = try GGUFTokenizer(metadata: weights.metadata)
+        self.tokenizer = try GGUFTokenizer(weights: weights)
 
         let discovered = try Self.discoverBackends(mode: acceleratorMode)
         let detectedMetal = discovered.metal
@@ -141,11 +141,12 @@ public actor BasaltEngineSession {
         self.embeddingModel = try EmbeddingModel(
             weights: weights, dispatcher: dispatcher,
             configuration: EmbeddingConfiguration(
-                isBidirectional: false, pooling: .lastToken, l2Normalise: true))
+                isBidirectional: false, pooling: .lastToken, l2Normalise: true),
+            allowLayerVariation: true)
 
         if let detectedMetal {
             let probeShape = try Self.makeShape(
-                architecture: weights.architecture, layerCount: lm.layerCount,
+                architecture: weights.architecture, support: lm.support,
                 capacity: contextCapacity, precision: kvCachePrecision,
                 budgetBytes: cacheBudgetBytes)
             let probeCache = try MetalKeyValueCache(shape: probeShape, on: detectedMetal)
@@ -157,10 +158,11 @@ public actor BasaltEngineSession {
 
         if let draftModelURL {
             let draftWeights = try loader.load(at: draftModelURL)
-            var dm = try LanguageModel(weights: draftWeights, dispatcher: dispatcher)
+            var dm = try LanguageModel(
+                weights: draftWeights, dispatcher: dispatcher, allowLayerVariation: true)
             if let detectedMetal {
                 let dShape = try Self.makeShape(
-                    architecture: draftWeights.architecture, layerCount: dm.layerCount,
+                    architecture: draftWeights.architecture, support: dm.support,
                     capacity: contextCapacity, precision: .float16,
                     budgetBytes: cacheBudgetBytes / 2)
                 let dCache = try MetalKeyValueCache(shape: dShape, on: detectedMetal)
