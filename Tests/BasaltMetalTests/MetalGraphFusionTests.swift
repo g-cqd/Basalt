@@ -87,13 +87,15 @@ struct MetalGraphFusionTests {
         #expect(fusion.objections(against: graph, readers: readers).isEmpty)
     }
 
-    /// At one position the same four nodes take the pairwise gate fold instead,
-    /// which keeps the two projections independent.
-    @Test("at one position the pairwise gate fold takes it")
+    /// At one position, with the SwiGLU fold off, the same four nodes take the
+    /// pairwise gate fold instead, which keeps the two projections independent.
+    @Test("at one position without the SwiGLU fold the pairwise gate fold takes it")
     func onePositionKeepsTheGateFold() throws {
         let graph = try feedForward(tokens: 1)
         let readers = MetalValueReaders(of: graph)
-        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        let fusion = MetalGraphFusion.$fusesSwiGLUProjection.withValue(false) {
+            MetalGraphFusion(of: graph, readers: readers)
+        }
         #expect(fusion.actions[0] == .emit)
         #expect(fusion.actions[1] == .emit)
         guard case .fused(let fold) = fusion.actions[2] else {

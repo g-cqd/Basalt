@@ -19,6 +19,9 @@ struct GEMVParams: Sendable {
 
     /// Never defaulted where used: 1e-5 and 1e-6 give visibly different logits.
     var epsilon: Float = 0
+
+    /// SwiGLU twins only: bytes from buffer 8's start to the up projection's weight element 0.
+    var upWeightOffset: UInt32 = 0
 }
 
 /// Parameters for `SkinnyGEMV.metal` (`gemv_multi_*`, `M = 1..8` single weight-read per batch).

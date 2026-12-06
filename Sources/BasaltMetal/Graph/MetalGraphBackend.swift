@@ -71,6 +71,7 @@ struct MetalPlanKnobs: Sendable {
     let replicatesNormalisation: Bool
     let foldsProjectionBias: Bool
     let fusesDecodeAttention: Bool
+    let fusesSwiGLUProjection: Bool
     let q4KBlockFoldPays: Bool
     let q6KBlockFoldPays: Bool
     let mlxFourBitRowsPerSimdgroup: Int
@@ -84,6 +85,7 @@ struct MetalPlanKnobs: Sendable {
             replicatesNormalisation: MetalGraphFusion.replicatesNormalisation,
             foldsProjectionBias: MetalGraphFusion.foldsProjectionBias,
             fusesDecodeAttention: MetalGraphFusion.fusesDecodeAttention,
+            fusesSwiGLUProjection: MetalGraphFusion.fusesSwiGLUProjection,
             q4KBlockFoldPays: MetalKernel.q4KBlockFoldPays,
             q6KBlockFoldPays: MetalKernel.q6KBlockFoldPays,
             mlxFourBitRowsPerSimdgroup: MetalKernel.mlxFourBitRowsPerSimdgroup,
@@ -95,22 +97,31 @@ struct MetalPlanKnobs: Sendable {
 
     /// Runs `body` with every knob bound as it was where `current` was read.
     func apply<Result>(_ body: () -> Result) -> Result {
+        applyFusion { applyKernels(body) }
+    }
+
+    /// The ``MetalGraphFusion`` half: which folds the plan takes.
+    private func applyFusion<Result>(_ body: () -> Result) -> Result {
         MetalGraphFusion.$replicatesNormalisation.withValue(replicatesNormalisation) {
             MetalGraphFusion.$foldsProjectionBias.withValue(foldsProjectionBias) {
                 MetalGraphFusion.$fusesDecodeAttention.withValue(fusesDecodeAttention) {
-                    MetalKernel.$q4KBlockFoldPays.withValue(q4KBlockFoldPays) {
-                        MetalKernel.$q6KBlockFoldPays.withValue(q6KBlockFoldPays) {
-                            MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(mlxFourBitRowsPerSimdgroup) {
-                                MetalKernel.$readsPackedWeights.withValue(readsPackedWeights) {
-                                    MetalKernel.$packedTileRows.withValue(packedTileRows) {
-                                        MetalKernel.$projectsTwoPositionsByGEMV.withValue(
-                                            projectsTwoPositionsByGEMV
-                                        ) {
-                                            MetalKernel.$savesStateAfterFirstToken.withValue(
-                                                savesStateAfterFirstToken, operation: body)
-                                        }
-                                    }
-                                }
+                    MetalGraphFusion.$fusesSwiGLUProjection.withValue(
+                        fusesSwiGLUProjection, operation: body)
+                }
+            }
+        }
+    }
+
+    /// The ``MetalKernel`` half: which kernel and geometry each launch takes.
+    private func applyKernels<Result>(_ body: () -> Result) -> Result {
+        MetalKernel.$q4KBlockFoldPays.withValue(q4KBlockFoldPays) {
+            MetalKernel.$q6KBlockFoldPays.withValue(q6KBlockFoldPays) {
+                MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(mlxFourBitRowsPerSimdgroup) {
+                    MetalKernel.$readsPackedWeights.withValue(readsPackedWeights) {
+                        MetalKernel.$packedTileRows.withValue(packedTileRows) {
+                            MetalKernel.$projectsTwoPositionsByGEMV.withValue(projectsTwoPositionsByGEMV) {
+                                MetalKernel.$savesStateAfterFirstToken.withValue(
+                                    savesStateAfterFirstToken, operation: body)
                             }
                         }
                     }

@@ -57,27 +57,47 @@ struct MetalCompileKnobTests {
         }
         #expect(apart != folded, "both arms compiled \(folded) launches")
     }
+
+    /// Two launches a block: the fixture's fp16 gate and up projections have a SwiGLU twin.
+    @Test
+    func `the SwiGLU fold, switched off by a task-local, is off in the compiled region`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let graph = try graph()
+        let folded = try await MetalGraphFusion.$fusesSwiGLUProjection.withValue(true) {
+            try await steps(backend, graph)
+        }
+        let apart = try await MetalGraphFusion.$fusesSwiGLUProjection.withValue(false) {
+            try await steps(backend, graph)
+        }
+        #expect(apart == folded + 2 * 2, "folded \(folded) launches, unfolded \(apart)")
+    }
 }
 
 extension MetalCompileKnobTests {
+    /// The knobs bound here, carried to a plain `Thread` by `MetalPlanKnobs` and read back there.
+    private func readBackOnAThread() async -> MetalPlanKnobs {
+        let knobs = MetalPlanKnobs.current
+        return await withCheckedContinuation { continuation in
+            Thread {
+                continuation.resume(returning: knobs.apply { MetalPlanKnobs.current })
+            }
+            .start()
+        }
+    }
+
     /// Every knob `MetalPlanKnobs` carries, read back on a plain `Thread` after `apply`, as the compile reads them.
     @Test
     func `every knob is re-established on another thread`() async throws {
         let read = await MetalGraphFusion.$foldsProjectionBias.withValue(false) {
             await MetalGraphFusion.$replicatesNormalisation.withValue(false) {
                 await MetalGraphFusion.$fusesDecodeAttention.withValue(false) {
-                    await MetalKernel.$q4KBlockFoldPays.withValue(true) {
-                        await MetalKernel.$q6KBlockFoldPays.withValue(false) {
-                            await MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(4) {
-                                await MetalKernel.$readsPackedWeights.withValue(true) {
-                                    await MetalKernel.$packedTileRows.withValue(128) {
-                                        let knobs = MetalPlanKnobs.current
-                                        return await withCheckedContinuation { continuation in
-                                            Thread {
-                                                continuation.resume(
-                                                    returning: knobs.apply { MetalPlanKnobs.current })
-                                            }
-                                            .start()
+                    await MetalGraphFusion.$fusesSwiGLUProjection.withValue(false) {
+                        await MetalKernel.$q4KBlockFoldPays.withValue(true) {
+                            await MetalKernel.$q6KBlockFoldPays.withValue(false) {
+                                await MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(4) {
+                                    await MetalKernel.$readsPackedWeights.withValue(true) {
+                                        await MetalKernel.$packedTileRows.withValue(128) {
+                                            await readBackOnAThread()
                                         }
                                     }
                                 }
@@ -90,6 +110,7 @@ extension MetalCompileKnobTests {
         #expect(!read.foldsProjectionBias)
         #expect(!read.replicatesNormalisation)
         #expect(!read.fusesDecodeAttention)
+        #expect(!read.fusesSwiGLUProjection)
         #expect(read.q4KBlockFoldPays)
         #expect(!read.q6KBlockFoldPays)
         #expect(read.mlxFourBitRowsPerSimdgroup == 4)

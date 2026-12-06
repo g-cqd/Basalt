@@ -13,6 +13,8 @@ extension MetalGraphBuilder {
         absorbing absorbed: [GraphNode] = []
     ) throws(EngineError) {
         switch node.operation {
+            case .matmul where fold == .swiGLUProjection:
+                try emitSwiGLUProjection(node, absorbing: absorbed)
             case .matmul:
                 let epilogue = try projectionEpilogue(fold, absorbed, of: node)
                 try emitMatmul(

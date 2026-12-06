@@ -22,6 +22,9 @@ struct MetalGraphFusion: Sendable {
             case normalisedBiasedProjection
             /// Single-dispatch decode attention: absorbs Q RoPE + K RoPE + KV append + online-softmax attention into one launch.
             case fusedDecodeAttention
+            /// y = silu(Wg·x) · (Wu·x) at one position, in one dual-row GEMV: host is the up projection, absorbing the gate
+            /// projection, its activation and the multiply — and the normalisation both read, replicated, when the twin folds it.
+            case swiGLUProjection
         }
 
         let kind: Kind
@@ -83,6 +86,10 @@ struct MetalGraphFusion: Sendable {
     /// into one `attention_fused_decode_{f16,f32}` launch (cutting 2 dispatches & 1 barrier per layer).
     @TaskLocal static var fusesDecodeAttention = true
 
+    /// When enabled, a decode step's gate and up projections and the `silu(g) · u` joining them are one SwiGLU GEMV
+    /// (cutting 2 dispatches & 1 barrier per layer) wherever the projection's packing has a SwiGLU twin.
+    @TaskLocal static var fusesSwiGLUProjection = true
+
     /// Skips validation — for tests exercising `objections(against:readers:)` on a plan it would reject. Production plans come from `init(of:readers:)`.
     init(actions: [Action]) { self.actions = actions }
 
@@ -127,6 +134,9 @@ struct MetalGraphFusion: Sendable {
             return fold
         }
         if let fold = residualNormFold(at: index, of: graph, spoken: spoken) { return fold }
+        if let fold = swiGLUProjectionFold(at: index, of: graph, readers: readers, spoken: spoken) {
+            return fold
+        }
         if let fold = gatedProjectionFold(at: index, of: graph, readers: readers, spoken: spoken) {
             return fold
         }

@@ -4,6 +4,7 @@
 using namespace metal;
 
 #include "QuantisedDecoders.h"
+#include "Activation.h"
 
 struct GEMVParams {
     uint columns;      // k — the reduction length
@@ -16,6 +17,7 @@ struct GEMVParams {
     uint hasResidual;  // whether buffer(6) is a row to add to the product
     uint hasGain;      // normalising twins only: whether buffer(7) is a gain row
     float epsilon;     // normalising twins only: inside the square root
+    uint upWeightOffset; // SwiGLU twins only: bytes from buffer(8)'s start to the up weights
 };
 
 inline float add_residual(float total, device const float *residual, uint row,
@@ -311,17 +313,52 @@ GEMV_KERNEL(gemv_iq4_XS, decodeIQ4_XS)
 /// `packed_char4` (alignment one) and bytes are legal at every offset a real checkpoint produces. An overhanging pair's second
 /// row is clamped to the last real row and its store discarded. Not bit-identical to the per-unit kernel (the accumulation order
 /// differs) but equal to fp32 rounding.
-#define GEMV_Q8_BLOCK_BODY                                                          \
+#define GEMV_BLOCK_ROWS4                                                            \
     const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 4;               \
     if (base >= p.rowCount) { return; }                                             \
     const uint spare = p.rowCount - 1 - base;                                       \
-    const ushort it = lane % 4, stream = lane / 4;                                  \
-    const uint blocks = p.unitsPerRow / 8;                                          \
     device const uchar *rows[4];                                                    \
     for (short r = 0; r < 4; ++r) {                                                 \
         rows[r] = weightBytes + p.weightOffset                                      \
             + (ulong)(base + min((uint)r, spare)) * p.rowStride;                    \
-    }                                                                               \
+    }
+
+#define GEMV_BLOCK_STORE4                                                           \
+    for (short r = 0; r < 4; ++r) {                                                 \
+        const float total = simd_sum(sumf[r]);                                      \
+        const uint row = base + (uint)r;                                            \
+        if (lane == 0 && row < p.rowCount) {                                        \
+            y[row] = add_residual(total, residual, row, p.hasResidual);             \
+        }                                                                           \
+    }
+
+/// A four-slot body as a SwiGLU twin: slots 0-1 are two gate rows, slots 2-3 the same two rows of the up weights (buffer 8 at
+/// `upWeightOffset`), so each slot runs exactly the arithmetic the plain kernel runs for one row and only the pointers and the
+/// store differ. Two output rows a simdgroup; an overhanging second row is clamped and its store discarded, as in the body.
+#define GEMV_SWIGLU_ROWS4                                                           \
+    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 2;               \
+    if (base >= p.rowCount) { return; }                                             \
+    const uint spare = p.rowCount - 1 - base;                                       \
+    device const uchar *rows[4];                                                    \
+    for (short r = 0; r < 2; ++r) {                                                 \
+        const ulong at = (ulong)(base + min((uint)r, spare)) * p.rowStride;         \
+        rows[r] = weightBytes + p.weightOffset + at;                                \
+        rows[r + 2] = upBytes + p.upWeightOffset + at;                              \
+    }
+
+#define GEMV_SWIGLU_STORE4                                                          \
+    for (short r = 0; r < 2; ++r) {                                                 \
+        const float gate = simd_sum(sumf[r]);                                       \
+        const float up = simd_sum(sumf[r + 2]);                                     \
+        const uint row = base + (uint)r;                                            \
+        if (lane == 0 && row < p.rowCount) { y[row] = silu_of(gate) * up; }         \
+    }
+
+#define GEMV_Q8_BLOCK_BODY GEMV_BLOCK_ROWS4 GEMV_Q8_BLOCK_ACCUMULATE GEMV_BLOCK_STORE4
+
+#define GEMV_Q8_BLOCK_ACCUMULATE                                                    \
+    const ushort it = lane % 4, stream = lane / 4;                                  \
+    const uint blocks = p.unitsPerRow / 8;                                          \
     float sumf[4] = {0.0f, 0.0f, 0.0f, 0.0f};                                       \
     for (uint ib = stream; ib < blocks; ib += 8) {                                  \
         const uint at = ib * 32 + 8 * it;                                           \
@@ -332,13 +369,6 @@ GEMV_KERNEL(gemv_iq4_XS, decodeIQ4_XS)
             const char4 a0 = char4(*(device const packed_char4 *)(b + 2 + 8 * it)); \
             const char4 a1 = char4(*(device const packed_char4 *)(b + 6 + 8 * it)); \
             sumf[r] += d * (dot(float4(a0), y0) + dot(float4(a1), y1));             \
-        }                                                                           \
-    }                                                                               \
-    for (short r = 0; r < 4; ++r) {                                                 \
-        const float total = simd_sum(sumf[r]);                                      \
-        const uint row = base + (uint)r;                                            \
-        if (lane == 0 && row < p.rowCount) {                                        \
-            y[row] = add_residual(total, residual, row, p.hasResidual);             \
         }                                                                           \
     }
 
@@ -356,6 +386,20 @@ kernel void gemv_q8_0_blk(
     uint simdgroup [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
     GEMV_Q8_BLOCK_BODY
+}
+
+kernel void gemv_q8_0_blk_swiglu(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const uchar *upBytes [[buffer(8)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    GEMV_SWIGLU_ROWS4
+    GEMV_Q8_BLOCK_ACCUMULATE
+    GEMV_SWIGLU_STORE4
 }
 
 /// Two positions use independent threadgroups running the same body as the one-position kernel. This deliberately
@@ -404,21 +448,35 @@ kernel void gemv_q8_0_blk_norm(
     GEMV_Q8_BLOCK_BODY
 }
 
+kernel void gemv_q8_0_blk_norm_swiglu(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *gain [[buffer(7)]],
+    device const uchar *upBytes [[buffer(8)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),
+        p.columns, p.epsilon);
+    GEMV_SWIGLU_ROWS4
+    GEMV_Q8_BLOCK_ACCUMULATE
+    GEMV_SWIGLU_STORE4
+}
+
 #undef LOAD_ACTIVATION
 
 /// Super-block `q4_0` GEMV: 4 rows per simdgroup (`32` rows per 8-simdgroup threadgroup), each lane reading
 /// one whole 18-byte `q4_0` block (32 weights = 16 nibble bytes + 2-byte fp16 scale) and sharing the 32
 /// activation floats + `sumY` across all 4 rows. Measured 88.4 GB/s vs 48.3 GB/s on M3 (1.83x; 95% DRAM roof).
-#define GEMV_Q40_BLOCK_BODY                                                         \
-    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 4;               \
-    if (base >= p.rowCount) { return; }                                             \
-    const uint spare = p.rowCount - 1 - base;                                       \
+#define GEMV_Q40_BLOCK_BODY GEMV_BLOCK_ROWS4 GEMV_Q40_BLOCK_ACCUMULATE GEMV_BLOCK_STORE4
+
+#define GEMV_Q40_BLOCK_ACCUMULATE                                                   \
     const uint blocks = p.columns / 32;                                             \
-    device const uchar *rows[4];                                                    \
-    for (short r = 0; r < 4; ++r) {                                                 \
-        rows[r] = weightBytes + p.weightOffset                                      \
-            + (ulong)(base + min((uint)r, spare)) * p.rowStride;                    \
-    }                                                                               \
     float sumf[4] = {0.0f, 0.0f, 0.0f, 0.0f};                                       \
     for (uint ib = lane; ib < blocks; ib += 32) {                                   \
         const uint at = ib * 32;                                                    \
@@ -437,13 +495,6 @@ kernel void gemv_q8_0_blk_norm(
                       + dot(float4(short4(q2 >> 4) - 8), yh2)                       \
                       + dot(float4(short4(q3 >> 4) - 8), yh3);                      \
             sumf[r] += d * acc;                                                     \
-        }                                                                           \
-    }                                                                               \
-    for (short r = 0; r < 4; ++r) {                                                 \
-        const float total = simd_sum(sumf[r]);                                      \
-        const uint row = base + (uint)r;                                            \
-        if (lane == 0 && row < p.rowCount) {                                        \
-            y[row] = add_residual(total, residual, row, p.hasResidual);             \
         }                                                                           \
     }
 
@@ -467,6 +518,20 @@ kernel void gemv_q4_0_blk(
     uint simdgroup [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
     GEMV_Q40_BLOCK_BODY
+}
+
+kernel void gemv_q4_0_blk_swiglu(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const uchar *upBytes [[buffer(8)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    GEMV_SWIGLU_ROWS4
+    GEMV_Q40_BLOCK_ACCUMULATE
+    GEMV_SWIGLU_STORE4
 }
 
 kernel void gemv2_q4_0_blk(
@@ -521,6 +586,26 @@ kernel void gemv_q4_0_blk_norm(
         rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),
         p.columns, p.epsilon);
     GEMV_Q40_BLOCK_BODY
+}
+
+kernel void gemv_q4_0_blk_norm_swiglu(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *gain [[buffer(7)]],
+    device const uchar *upBytes [[buffer(8)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),
+        p.columns, p.epsilon);
+    GEMV_SWIGLU_ROWS4
+    GEMV_Q40_BLOCK_ACCUMULATE
+    GEMV_SWIGLU_STORE4
 }
 
 #undef LOAD_Q40_ACTIVATION
@@ -766,18 +851,47 @@ GEMV_MLX_NORM_KERNEL(gemv_mlx4_r1_norm, decodeMLX4, 1)
 /// Not bit-identical to the kernel it replaces — the minimum hoist is an
 /// algebraic refactor and the accumulation order differs — but equal to fp32
 /// rounding: 8.0e-07 against the largest row at 512x1536.
-#define GEMV_Q4K_BLOCK_BODY                                                         \
+#define GEMV_Q4K_BLOCK_BODY GEMV_BLOCK_ROWS2 GEMV_Q4K_BLOCK_ACCUMULATE GEMV_BLOCK_STORE2
+
+#define GEMV_BLOCK_ROWS2                                                            \
     const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 2;               \
     if (base >= p.rowCount) { return; }                                             \
     const uint spare = p.rowCount - 1 - base;                                       \
-    const ushort stream = lane / 8;                                                 \
-    const ushort it = lane % 8, iq = it / 4, ir = it % 4;                           \
-    const uint blocks = p.unitsPerRow / 32;                                         \
     device const uchar *rows[2];                                                    \
     for (short r = 0; r < 2; ++r) {                                                 \
         rows[r] = weightBytes + p.weightOffset                                      \
             + (ulong)(base + min((uint)r, spare)) * p.rowStride;                    \
-    }                                                                               \
+    }
+
+#define GEMV_BLOCK_STORE2                                                           \
+    for (short r = 0; r < 2; ++r) {                                                 \
+        const float total = simd_sum(sumf[r]);                                      \
+        const uint row = base + (uint)r;                                            \
+        if (lane == 0 && row < p.rowCount) {                                        \
+            y[row] = add_residual(total, residual, row, p.hasResidual);             \
+        }                                                                           \
+    }
+
+/// The two-slot body as a SwiGLU twin: slot 0 is the gate row, slot 1 the same row of the up weights, one output row a
+/// simdgroup. Same contract as `GEMV_SWIGLU_ROWS4`.
+#define GEMV_SWIGLU_ROWS2                                                           \
+    const uint base = group * ROWS_PER_THREADGROUP + simdgroup;                     \
+    if (base >= p.rowCount) { return; }                                             \
+    device const uchar *rows[2];                                                    \
+    rows[0] = weightBytes + p.weightOffset + (ulong)base * p.rowStride;             \
+    rows[1] = upBytes + p.upWeightOffset + (ulong)base * p.rowStride;
+
+#define GEMV_SWIGLU_STORE2                                                          \
+    {                                                                               \
+        const float gate = simd_sum(sumf[0]);                                       \
+        const float up = simd_sum(sumf[1]);                                         \
+        if (lane == 0) { y[base] = silu_of(gate) * up; }                            \
+    }
+
+#define GEMV_Q4K_BLOCK_ACCUMULATE                                                   \
+    const ushort stream = lane / 8;                                                 \
+    const ushort it = lane % 8, iq = it / 4, ir = it % 4;                           \
+    const uint blocks = p.unitsPerRow / 32;                                         \
     float sumf[2] = {0.0f, 0.0f};                                                   \
     for (uint ib = stream; ib < blocks; ib += 4) {                                  \
         const uint at = ib * 256 + 64 * iq + 8 * ir;                                \
@@ -814,13 +928,6 @@ GEMV_MLX_NORM_KERNEL(gemv_mlx4_r1_norm, decodeMLX4, 1)
                 - dmin * (sumy0 * min0 + sumy1 * min1                               \
                           + sumy2 * min2 + sumy3 * min3);                           \
         }                                                                           \
-    }                                                                               \
-    for (short r = 0; r < 2; ++r) {                                                 \
-        const float total = simd_sum(sumf[r]);                                      \
-        const uint row = base + (uint)r;                                            \
-        if (lane == 0 && row < p.rowCount) {                                        \
-            y[row] = add_residual(total, residual, row, p.hasResidual);             \
-        }                                                                           \
     }
 
 /// The plain activation read: eight `float4`s straight from `x`.
@@ -844,6 +951,20 @@ kernel void gemv_q4_K_blk(
     uint simdgroup [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
     GEMV_Q4K_BLOCK_BODY
+}
+
+kernel void gemv_q4_K_blk_swiglu(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const uchar *upBytes [[buffer(8)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    GEMV_SWIGLU_ROWS2
+    GEMV_Q4K_BLOCK_ACCUMULATE
+    GEMV_SWIGLU_STORE2
 }
 
 #undef LOAD_ACTIVATION
@@ -887,6 +1008,26 @@ kernel void gemv_q4_K_blk_norm(
         rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),
         p.columns, p.epsilon);
     GEMV_Q4K_BLOCK_BODY
+}
+
+kernel void gemv_q4_K_blk_norm_swiglu(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *gain [[buffer(7)]],
+    device const uchar *upBytes [[buffer(8)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),
+        p.columns, p.epsilon);
+    GEMV_SWIGLU_ROWS2
+    GEMV_Q4K_BLOCK_ACCUMULATE
+    GEMV_SWIGLU_STORE2
 }
 
 #undef LOAD_ACTIVATION

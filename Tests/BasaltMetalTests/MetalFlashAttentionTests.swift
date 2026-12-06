@@ -287,7 +287,7 @@ struct MetalFlashAttentionTests {
     // MARK: - What it lowers to
 
     @Test
-    func `a prompt chunk attends in one launch and a decode step in two`() async throws {
+    func `a prompt chunk attends in two launches and a decode step in one`() async throws {
         guard let backend = MetalFixtures.backend() else { return }
         var fixture = GraphFixtures(
             width: 32, heads: 4, keyValueHeads: 2, headDimension: 8, feedForward: 12, layers: 3)
@@ -335,10 +335,16 @@ struct MetalFlashAttentionTests {
         // reaches the same two coefficients by differencing two depths, so a
         // lowering change that moved only one of them would fail there as well
         // as here.
+        //
+        // **Seven a decode block now.** The fused decode attention took both
+        // rotations and the append into the reduction (eleven to nine), and the
+        // SwiGLU fold made the gate and up projections and their product one
+        // launch (nine to seven). A chunk takes neither: its attention is the
+        // flash pair and its feed-forward the tiled gated projection.
         let decode = try await steps(atWidth: 1, head: "output.weight")
         let chunk = try await steps(atWidth: 24, head: nil)
-        #expect(decode == 3 * 11 + 1)
-        #expect(chunk == 3 * 12 + 1)
+        #expect(decode == 3 * 7 + 1, "a decode step compiled \(decode) launches")
+        #expect(chunk == 3 * 12 + 1, "a chunk compiled \(chunk) launches")
     }
 
     @Test

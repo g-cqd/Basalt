@@ -243,7 +243,7 @@ extension MetalGraphBuilder {
 
     /// The folded normalisation's gain. A normalisation with no gain binds the activation there instead, for the
     /// same reason as buffer 6, and it's at least as long as the row `rms_gain` might load from.
-    private mutating func gainBinding(
+    mutating func gainBinding(
         _ normalisation: GraphNode?, inner: Int, fallback: MetalGraphStep.Binding
     ) throws(EngineError) -> (binding: MetalGraphStep.Binding?, isRead: Bool, epsilon: Float) {
         guard let normalisation else { return (nil, false, 0) }

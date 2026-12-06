@@ -277,7 +277,12 @@ extension MetalGraphFusion {
             else { return [] }
             guard residualFold(at: consumer, of: graph, readers: readers, spoken: spoken) == nil
             else { return [] }
-            if let bias = biasAdd(after: consumer, of: graph, readers: readers, spoken: spoken) {
+            if let swiGLU = normalisedSwiGLUFold(
+                normalisation: index, consumer: consumer, consumers: consumers,
+                of: graph, readers: readers, spoken: spoken)
+            {
+                folds.append(swiGLU)
+            } else if let bias = biasAdd(after: consumer, of: graph, readers: readers, spoken: spoken) {
                 folds.append(
                     Fold(
                         kind: .normalisedBiasedProjection, host: consumer,
@@ -290,17 +295,19 @@ extension MetalGraphFusion {
                         dropped: [name], replicated: [index]))
             }
         }
-        return folds
+        // A gate a SwiGLU fold absorbs is computed by that fold's launch, so it hosts nothing of its own.
+        let swallowed = Set(folds.filter { $0.kind == .swiGLUProjection }.flatMap(\.absorbed))
+        return folds.filter { !swallowed.contains($0.host) }
     }
 
     /// Whether `node` is a linear projection against compiled-in weights.
-    private static func isProjection(_ node: GraphNode, of graph: ComputeGraph) -> Bool {
+    static func isProjection(_ node: GraphNode, of graph: ComputeGraph) -> Bool {
         node.operation == .matmul && node.inputs.count == 2
             && graph.constants[node.inputs[1]] != nil
     }
 
     /// Whether `node` writes exactly one position.
-    private static func isOnePosition(_ node: GraphNode) -> Bool {
+    static func isOnePosition(_ node: GraphNode) -> Bool {
         node.output.shape.elementCount == node.output.shape.leadingDimension
     }
 }

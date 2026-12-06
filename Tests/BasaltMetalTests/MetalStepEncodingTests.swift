@@ -135,6 +135,19 @@ struct MetalStepEncodingTests {
         {
             return ObjectIdentifier(specialised.float16)
         }
+        // Decode attention is specialised on its head dimension too, in each of its three spellings.
+        let pipelines = region.context.flashPipelines
+        let decode: MetalStepEncoding.Pipeline? =
+            switch kernel {
+                case .attentionFlashDecode(let headDimension):
+                    pipelines.flashDecodePair(headDimension: headDimension)
+                case .attentionFusedDecode(let headDimension):
+                    pipelines.fusedDecodePair(headDimension: headDimension)
+                case .attentionFusedDecodeSplit(let headDimension):
+                    pipelines.fusedDecodeSplitPair(headDimension: headDimension)
+                default: nil
+            }
+        if let decode { return ObjectIdentifier(decode.float16) }
         return ObjectIdentifier(
             region.context.pipeline(MetalStepEncoding.variants(of: kernel).float16))
     }

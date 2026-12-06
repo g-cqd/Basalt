@@ -5,10 +5,10 @@ extension MetalKernel {
     static let gemvGainBufferIndex = 7
 
     /// Gain is always bound (falling back to the activation buffer when unused) so the kernel can load it unconditionally — an unbound declared buffer fails Metal's validation layer.
+    /// A SwiGLU twin declares no residual; its up weights at index 8 take that place in the list.
     var placeholderBufferIndices: [Int] {
-        normalisesItsActivation
-            ? Self.gemvPlaceholderBufferIndices + [Self.gemvGainBufferIndex]
-            : Self.gemvPlaceholderBufferIndices
+        let beyond = isSwiGLU ? [Self.gemvUpWeightBufferIndex] : Self.gemvPlaceholderBufferIndices
+        return normalisesItsActivation ? beyond + [Self.gemvGainBufferIndex] : beyond
     }
 
     /// Twin lookup table — a wrong entry decodes correctly into the wrong output rather than failing.
@@ -73,7 +73,8 @@ extension MetalKernel {
     /// Must include staged forms too — omitting one leaves buffer 7 unbound, which Metal defines as undefined, not zero.
     private static let normalisingKernels: Set<MetalKernel> = Set(
         MetalKernel.allCases.compactMap(\.normalising)
-            + MetalKernel.allCases.compactMap(\.stagedNormalising))
+            + MetalKernel.allCases.compactMap(\.stagedNormalising)
+            + MetalKernel.allCases.compactMap(\.normalising).compactMap(\.swiGLU))
 
     /// Staged twin lookup table — a wrong entry decodes into the wrong output rather than failing.
     var stagedNormalising: MetalKernel? {

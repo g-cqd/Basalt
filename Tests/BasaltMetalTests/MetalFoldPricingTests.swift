@@ -107,6 +107,35 @@ struct MetalFoldPricingTests {
             .map { synthetic(from: steps[$0], reads: reads[$0], writes: writes[$0]) }
     }
 
+    /// Folds each elementwise step fed by exactly two GEMVs it alone reads into one launch reading what both read.
+    private static func foldSwiGLUPairs(_ steps: [MetalGraphStep]) -> [MetalGraphStep] {
+        var reads = steps.map(\.reads)
+        var dropped = Set<Int>()
+        for (index, step) in steps.enumerated() {
+            guard case .fixed(.elementwise) = step.kernel, step.reads.count == 2 else { continue }
+            let producers = step.reads.compactMap { slot in
+                steps[..<index].lastIndex { $0.writes.contains(slot) }
+            }
+            guard producers.count == 2,
+                producers.allSatisfy({ producer in
+                    guard case .fixed(let kernel) = steps[producer].kernel,
+                        kernel.rawValue.hasPrefix("gemv"),
+                        let slot = steps[producer].writes.first
+                    else { return false }
+                    return consumers(of: slot, producedAt: producer, in: steps) == [index]
+                })
+            else { continue }
+            dropped.formUnion(producers)
+            var merged: [MetalGraphStep.Source] = []
+            for slot in producers.flatMap({ steps[$0].reads }) where !merged.contains(slot) {
+                merged.append(slot)
+            }
+            reads[index] = merged
+        }
+        return steps.indices.filter { !dropped.contains($0) }
+            .map { synthetic(from: steps[$0], reads: reads[$0], writes: steps[$0].writes) }
+    }
+
     private func program(
         backend: MetalBackend, layers: Int, tokenCount: Int
     ) throws -> MetalGraphProgram {
@@ -169,6 +198,12 @@ struct MetalFoldPricingTests {
     ///   ``MetalGraphFusion/Fold/Kind/normalisedProjection``. Neither transform
     ///   survives here, because neither matches a step list that already
     ///   contains the fold: the launches they looked for are gone.
+    /// - The SwiGLU pair: the gate and up GEMVs and the elementwise product
+    ///   that reads both, as one launch. Priced at 211 in 151 against 271 in 181
+    ///   before ``MetalGraphFusion/Fold/Kind/swiGLUProjection`` existed, and
+    ///   measured at exactly that. Its transform survives here, run against the
+    ///   plan with the fold switched off, so the price and the measurement are
+    ///   compared on every run rather than once.
     @Test("what a decode step would cost under each remaining fold")
     func decodePricing() throws {
         guard let backend = MetalFixtures.backend() else { return }
@@ -179,10 +214,11 @@ struct MetalFoldPricingTests {
             let transform: ([MetalGraphStep]) -> [MetalGraphStep]
         }
         // Fused decode attention absorbs Q RoPE + K RoPE + KV append into attention_fused_decode
-        // (271 steps in 181 groups across 30 layers — down from 331/211).
+        // (271/181 across 30 layers, down from 331/211), and the SwiGLU fold the gate and up
+        // GEMVs with their elementwise product (211/151, down from 271/181).
         let fusedBaseline = try derive(backend: backend, tokenCount: 1) { $0 }
-        #expect(fusedBaseline.steps == 271)
-        #expect(fusedBaseline.groups == 181)
+        #expect(fusedBaseline.steps == MetalDispatchCensusTests.decodeSteps)
+        #expect(fusedBaseline.groups == MetalDispatchCensusTests.decodeGroups)
 
         let cases = [
             PricingCase(
@@ -192,14 +228,23 @@ struct MetalFoldPricingTests {
                 name: "+ query rotation into the reduction",
                 steps: 301, groups: 211, transform: { Self.foldRopes($0, into: ["attention"]) })
         ]
-        try MetalGraphFusion.$fusesDecodeAttention.withValue(false) {
-            for item in cases {
-                let derived = try derive(backend: backend, tokenCount: 1, item.transform)
-                print(
-                    "[pricing] decode  \(derived.steps) steps in \(derived.groups) groups  — \(item.name)"
-                )
-                #expect(derived.steps == item.steps, "launches under \(item.name)")
-                #expect(derived.groups == item.groups, "groups under \(item.name)")
+        // Graduated: priced from the plan without the fold, then measured with it.
+        let swiGLU = try MetalGraphFusion.$fusesSwiGLUProjection.withValue(false) {
+            try derive(backend: backend, tokenCount: 1) { Self.foldSwiGLUPairs($0) }
+        }
+        print("[pricing] decode  \(swiGLU.steps) steps in \(swiGLU.groups) groups  — SwiGLU pair")
+        #expect(swiGLU.steps == fusedBaseline.steps)
+        #expect(swiGLU.groups == fusedBaseline.groups)
+        try MetalGraphFusion.$fusesSwiGLUProjection.withValue(false) {
+            try MetalGraphFusion.$fusesDecodeAttention.withValue(false) {
+                for item in cases {
+                    let derived = try derive(backend: backend, tokenCount: 1, item.transform)
+                    print(
+                        "[pricing] decode  \(derived.steps) steps in \(derived.groups) groups  — \(item.name)"
+                    )
+                    #expect(derived.steps == item.steps, "launches under \(item.name)")
+                    #expect(derived.groups == item.groups, "groups under \(item.name)")
+                }
             }
         }
     }

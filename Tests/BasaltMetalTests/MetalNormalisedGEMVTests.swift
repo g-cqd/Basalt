@@ -333,8 +333,11 @@ struct MetalNormalisedGEMVTests {
     @Test func `every plain GEMV has a normalising twin and declares its gain`() throws {
         guard let backend = MetalFixtures.backend() else { return }
         var paired = 0
+        // SwiGLU twins are a family of their own, paired in `MetalSwiGLUProjectionTests`.
         for kernel in MetalKernel.allCases
-        where kernel.rawValue.hasPrefix("gemv_") && !kernel.normalisesItsActivation {
+        where kernel.rawValue.hasPrefix("gemv_") && !kernel.normalisesItsActivation
+            && !kernel.rawValue.hasSuffix("_swiglu")
+        {
             let twin = try #require(
                 kernel.normalising, "\(kernel.rawValue) has no normalising twin")
             #expect(twin.rawValue == kernel.rawValue + "_norm")

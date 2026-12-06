@@ -235,19 +235,21 @@ struct MetalDispatchCensusTests {
     /// argument has flipped, and this now pins the fact rather than its
     /// absence so the ICB post-mortem in ``MetalCompiledGraph`` is reread
     /// against a true premise.
-    @Test("the fused decode attention census stays below the ICB break-even")
+    @Test("the fused decode census stays below the ICB break-even")
     func indirectCommandBufferBreakEvenHasBeenCrossed() {
         // Fusing Q RoPE + K RoPE + KV append + online-softmax decode attention into one launch
         // cut 60 launches and 30 barriers per 30-layer step (331/211 -> 271/181 = 1.497),
         // pulling the region back below the ICB's 1.552 launches/group break-even because
-        // direct encoding now has even fewer launches to amortise.
+        // direct encoding now has even fewer launches to amortise. The SwiGLU fold took the
+        // same 60 launches and 30 barriers again (271/181 -> 211/151 = 1.397): each fold that
+        // removes two launches and one group lowers the ratio, so the ICB recedes further.
         let ratio = Double(Self.decodeSteps) / Double(Self.decodeGroups)
         let thousandths = Self.decodeSteps * 1000 / Self.decodeGroups
         print(
             "[census] decode  \(Self.decodeSteps)/\(Self.decodeGroups) = \(thousandths)/1000 "
                 + "launches a group, old break-even 1552/1000")
         #expect(ratio < Self.indirectBreakEvenRatio)
-        #expect(ratio > 1.4)
+        #expect(ratio > 1.3)
     }
 
     /// `launches / groups` at which an indirect command buffer stops losing,
@@ -263,7 +265,12 @@ struct MetalDispatchCensusTests {
     /// **422 before the normalisations were folded into their projections**,
     /// which removed 61 of them — two per block and the region's tail. Twelve
     /// per block and one for the head.
-    static let decodeSteps = 271
+    ///
+    /// **271 before the SwiGLU fold.** A block's gate and up GEMVs and the
+    /// elementwise `silu(g) · u` that read both are one dual-row GEMV now: seven
+    /// launches a block where there were nine, priced at exactly this figure by
+    /// ``MetalFoldPricingTests`` before the kernels existed.
+    static let decodeSteps = 211
     /// Groups those fall into — and therefore ``MetalCompiledGraph/barrierCount``
     /// plus one.
     ///
@@ -304,7 +311,11 @@ struct MetalDispatchCensusTests {
     /// work, which deleted the level itself. Note what that does to the ICB
     /// arithmetic above: 331 launches in 211 groups is a ratio of 1.569, past
     /// the 1.552 break-even for the first time.
-    static let decodeGroups = 181
+    ///
+    /// **151 since the SwiGLU fold, from 181.** The gate and up GEMVs were
+    /// co-dispatched and the elementwise that joined them was a group of its
+    /// own; one launch computing both rows and the product deletes that level.
+    static let decodeGroups = 151
     /// Launches a thirty-layer prompt chunk encodes.
     ///
     /// **One more than a decode step now, where it used to be sixty fewer.** The

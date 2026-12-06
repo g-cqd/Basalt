@@ -131,6 +131,19 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvQ5_KStaged = "gemv_q5_K_norm_staged"
     case gemvQ6_KStaged = "gemv_q6_K_norm_staged"
 
+    case gemvFloat32SwiGLU = "gemv_f32_swiglu"
+    case gemvFloat16SwiGLU = "gemv_f16_swiglu"
+    case gemvBFloat16SwiGLU = "gemv_bf16_swiglu"
+    case gemvQ8_0BlockSwiGLU = "gemv_q8_0_blk_swiglu"
+    case gemvQ4_0BlockSwiGLU = "gemv_q4_0_blk_swiglu"
+    case gemvQ4_KBlockSwiGLU = "gemv_q4_K_blk_swiglu"
+    case gemvFloat32NormalisingSwiGLU = "gemv_f32_norm_swiglu"
+    case gemvFloat16NormalisingSwiGLU = "gemv_f16_norm_swiglu"
+    case gemvBFloat16NormalisingSwiGLU = "gemv_bf16_norm_swiglu"
+    case gemvQ8_0BlockNormalisingSwiGLU = "gemv_q8_0_blk_norm_swiglu"
+    case gemvQ4_0BlockNormalisingSwiGLU = "gemv_q4_0_blk_norm_swiglu"
+    case gemvQ4_KBlockNormalisingSwiGLU = "gemv_q4_K_blk_norm_swiglu"
+
     case dequantiseQ4_0 = "dequantise_q4_0"
     case dequantiseQ4_1 = "dequantise_q4_1"
     case dequantiseQ5_0 = "dequantise_q5_0"
@@ -303,6 +316,10 @@ extension MetalKernel {
                 .gemvQ8_0Block, .gemvQ8_0BlockNormalising, .gemv2Q8_0:
                 4
             case .gemvQ4_KBlock, .gemvQ4_KBlockNormalising, .gemvQ5_KBlock, .gemvQ5_KBlockNormalising:
+                2
+            // Output rows: each is a gate row and an up row, so a four-slot body yields two.
+            case .gemvQ8_0BlockSwiGLU, .gemvQ8_0BlockNormalisingSwiGLU,
+                .gemvQ4_0BlockSwiGLU, .gemvQ4_0BlockNormalisingSwiGLU:
                 2
             default: 1
         }
