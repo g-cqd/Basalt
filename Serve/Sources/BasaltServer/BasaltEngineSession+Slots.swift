@@ -3,26 +3,65 @@ import BasaltMetal
 import Foundation
 
 extension BasaltEngineSession {
-    func ensureSpeculativePrefills(over cache: any KeyValueCache) async {
-        guard !preparedSpeculativeWidths, metal != nil else { return }
-        preparedSpeculativeWidths = true
-        let (prepared, _) = await model.preparingPrefill(widths: [2, 3, 4, 5, 6, 7, 8], over: cache)
+    func ensureCompiledPrefills(over cache: any KeyValueCache) async {
+        guard !preparedPrefillWidths, metal != nil else { return }
+        preparedPrefillWidths = true
+        let candidates = [4, 8, 16, 32, 64, 128, 256].filter { $0 <= contextCapacity }
+        guard !candidates.isEmpty else { return }
+        let (prepared, _) = await model.preparingPrefill(widths: candidates, over: cache)
         model = prepared
     }
 
-    func prepareSlotForPrefix(
+    func ensureSpeculativePrefills(over cache: any KeyValueCache) async {
+        guard !preparedSpeculativeWidths, metal != nil else { return }
+        preparedSpeculativeWidths = true
+        let candidates = [2, 3, 4, 5, 6, 7, 8].filter { $0 <= contextCapacity }
+        guard !candidates.isEmpty else { return }
+        let (prepared, _) = await model.preparingPrefill(widths: candidates, over: cache)
+        model = prepared
+    }
+
+    /// Exclusively leases a KV-cache slot for `prompt`, waiting asynchronously (cancellation-safe)
+    /// when all `slotCount` slots are currently leased by overlapping requests.
+    /// Callers MUST pair every successful return with `releaseSlot(slotIndex)` via `defer`.
+    func acquireSlotForPrefix(
         _ prompt: [Int]
-    ) throws(EngineError) -> (slotIndex: Int, cache: any KeyValueCache, reusedPrefixCount: Int) {
+    ) async throws -> (slotIndex: Int, cache: any KeyValueCache, reusedPrefixCount: Int) {
+        while true {
+            try Task.checkCancellation()
+            if let acquired = try tryAcquireSlotForPrefix(prompt) {
+                return acquired
+            }
+            try await waitForAvailableSlot()
+        }
+    }
+
+    func releaseSlot(_ slotIndex: Int) {
+        guard slotIndex >= 0, slotIndex < slots.count else { return }
+        slots[slotIndex].inUse = false
+        if !slotWaiters.isEmpty {
+            let next = slotWaiters.removeFirst()
+            next.continuation.resume()
+        }
+    }
+
+    private func tryAcquireSlotForPrefix(
+        _ prompt: [Int]
+    ) throws(EngineError) -> (slotIndex: Int, cache: any KeyValueCache, reusedPrefixCount: Int)? {
         slotTick &+= 1
-        // 1. Search warm RAM slots for a meaningful shared prompt prefix (attention-only models).
+        // 1. Search idle warm RAM slots for a meaningful shared prompt prefix (attention-only models).
         if model.architecture.hybrid == nil, prompt.count > 1,
             let hit = matchWarmRAMSlot(for: prompt)
         {
+            slots[hit.slotIndex].inUse = true
             return hit
         }
 
-        // 2. Allocate/evict an LRU slot, then probe the cold-SSD prefix/boundary snapshot store.
-        let chosenIdx = try selectSlotForAllocation()
+        // 2. Pick an idle/new/LRU slot; return nil if every slot is currently leased.
+        guard let chosenIdx = try selectIdleSlotForAllocation() else {
+            return nil
+        }
+        slots[chosenIdx].inUse = true
         let cache = slots[chosenIdx].cache
         slots[chosenIdx].lastUsed = slotTick
 
@@ -35,6 +74,33 @@ extension BasaltEngineSession {
         cache.reset()
         slots[chosenIdx].tokens.removeAll(keepingCapacity: true)
         return (chosenIdx, cache, 0)
+    }
+
+    private func waitForAvailableSlot() async throws {
+        nextSlotWaiterID &+= 1
+        let waiterID = nextSlotWaiterID
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if Task.isCancelled || hasIdleSlotCapacity {
+                    continuation.resume()
+                    return
+                }
+                slotWaiters.append(SlotWaiter(id: waiterID, continuation: continuation))
+            }
+        } onCancel: {
+            Task { await self.cancelSlotWaiter(id: waiterID) }
+        }
+        try Task.checkCancellation()
+    }
+
+    private func cancelSlotWaiter(id: UInt64) {
+        guard let idx = slotWaiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = slotWaiters.remove(at: idx)
+        waiter.continuation.resume()
+    }
+
+    private var hasIdleSlotCapacity: Bool {
+        slots.contains(where: { !$0.inUse }) || slots.count < slotCount
     }
 
     func recordResidentSequence(
@@ -125,7 +191,7 @@ extension BasaltEngineSession {
     ) -> (slotIndex: Int, cache: any KeyValueCache, reusedPrefixCount: Int)? {
         var bestIdx: Int?
         var bestLen = 0
-        for idx in slots.indices {
+        for idx in slots.indices where !slots[idx].inUse {
             let common = Self.commonPrefixLength(slots[idx].tokens, prompt)
             if common > bestLen {
                 bestLen = common
@@ -149,8 +215,8 @@ extension BasaltEngineSession {
         return (idx, cache, 0)
     }
 
-    private func selectSlotForAllocation() throws(EngineError) -> Int {
-        if let emptyIdx = slots.firstIndex(where: { $0.tokens.isEmpty }) {
+    private func selectIdleSlotForAllocation() throws(EngineError) -> Int? {
+        if let emptyIdx = slots.firstIndex(where: { !$0.inUse && $0.tokens.isEmpty }) {
             return emptyIdx
         }
         if slots.isEmpty {
@@ -158,11 +224,14 @@ extension BasaltEngineSession {
             slots.append(PrefixCacheSlot(cache: created, tokens: [], lastUsed: slotTick))
             return 0
         }
-        if slots.count < slotCount, let created = try? makeCache() {
-            slots.append(PrefixCacheSlot(cache: created, tokens: [], lastUsed: slotTick))
-            return slots.count - 1
+        if slots.count < slotCount {
+            if let created = try? makeCache() {
+                slots.append(PrefixCacheSlot(cache: created, tokens: [], lastUsed: slotTick))
+                return slots.count - 1
+            }
         }
-        return slots.indices.min(by: { slots[$0].lastUsed < slots[$1].lastUsed }) ?? 0
+        let idleIndices = slots.indices.filter { !slots[$0].inUse }
+        return idleIndices.min(by: { slots[$0].lastUsed < slots[$1].lastUsed })
     }
 
     private func restoreFromSSDIfAvailable(

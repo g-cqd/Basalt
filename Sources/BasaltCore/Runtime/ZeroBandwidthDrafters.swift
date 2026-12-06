@@ -559,7 +559,9 @@ extension ZeroBandwidthSpeculativeDecoder {
             }
             return
         }
-        for layer in 0 ..< target.layerCount {
+        // Bound by `cache.layerCount`: models with KV-sharing (Gemma 4) or hybrid layers hold
+        // fewer KV slots than `target.layerCount`.
+        for layer in 0 ..< Swift.min(target.layerCount, cache.layerCount) {
             let keep = Swift.min(desiredCovered, cache.length(ofLayer: layer))
             try cache.truncate(toLength: keep, layer: layer)
         }

@@ -30,6 +30,14 @@ extension LanguageModel {
         } else if let uniform, let prefill = compiledPrefills[tokens.count], prefill.accepts(uniform) {
             try cacheRequirements.validate(cache, tokenCount: tokens.count)
             normalised = try prefill.normalisedStates(tokens: tokens, positions: positions, cache: uniform)
+        } else if let uniform, tokens.count > 1,
+            let maxWidth = compiledPrefills.keys
+                .filter({ $0 > 1 && $0 <= tokens.count && compiledPrefills[$0]?.accepts(uniform) == true })
+                .max()
+        {
+            return try autoChunkedCompiledPrefillLogitsOfLastPosition(
+                tokens: tokens, positions: positions, cache: uniform,
+                maxWidth: maxWidth, scratch: scratch)
         } else {
             normalised = try normalisedStates(
                 tokens: tokens, positions: positions, cache: cache, scratch: scratch)
@@ -70,6 +78,46 @@ extension LanguageModel {
                 tokens: Array(tokens[offset ..< end]),
                 positions: Array(positions[offset ..< end]),
                 cache: cache, offload: offload, scratch: scratch)
+            if end == tokens.count {
+                lastNormalised = states
+            } else {
+                scratch?.give(states)
+            }
+            offset = end
+        }
+        guard let normalised = lastNormalised else {
+            throw EngineError.shapeMismatch(expected: [1], actual: [0])
+        }
+        return try projectLastRowLogits(normalised, cache: cache, scratch: scratch)
+    }
+
+    /// Greedily decomposes arbitrary prompt lengths across installed compiled Metal prefill widths
+    /// (e.g. 256 + 256 + 64 + 8 + 1) so prompts whose exact length wasn't precompiled still run on
+    /// compiled GPU graphs instead of falling back to eager per-op host dispatch.
+    private func autoChunkedCompiledPrefillLogitsOfLastPosition(
+        tokens: [Int], positions: [Int], cache: any KeyValueCache,
+        maxWidth: Int, scratch: ScratchArena?
+    ) throws(EngineError) -> [Float] {
+        try cacheRequirements.validate(cache, tokenCount: tokens.count)
+        let sortedWidths = compiledPrefills.keys
+            .filter { $0 > 1 && $0 <= maxWidth && compiledPrefills[$0]?.accepts(cache) == true }
+            .sorted(by: >)
+        var offset = 0
+        var lastNormalised: MutableTensor?
+        while offset < tokens.count {
+            let remaining = tokens.count - offset
+            guard let chunkWidth = sortedWidths.first(where: { $0 <= remaining }),
+                let prefill = compiledPrefills[chunkWidth]
+            else {
+                return try logitsOfLastPosition(
+                    tokens: Array(tokens[offset...]), positions: Array(positions[offset...]),
+                    cache: cache, scratch: scratch)
+            }
+            let end = offset + chunkWidth
+            let states = try prefill.normalisedStates(
+                tokens: Array(tokens[offset ..< end]),
+                positions: Array(positions[offset ..< end]),
+                cache: cache)
             if end == tokens.count {
                 lastNormalised = states
             } else {

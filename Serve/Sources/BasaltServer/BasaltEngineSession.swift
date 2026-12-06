@@ -38,12 +38,19 @@ public actor BasaltEngineSession {
     public nonisolated let dflashModelName: String?
     public nonisolated let visionModelName: String?
     public nonisolated let acceleratorMode: AcceleratorMode
+    public nonisolated let effectiveAcceleratorMode: String
     public nonisolated let slotCount: Int
 
     struct PrefixCacheSlot {
         let cache: any KeyValueCache
         var tokens: [Int] = []
         var lastUsed: UInt64 = 0
+        var inUse = false
+    }
+
+    struct SlotWaiter {
+        let id: UInt64
+        let continuation: CheckedContinuation<Void, Never>
     }
 
     var model: LanguageModel
@@ -56,13 +63,16 @@ public actor BasaltEngineSession {
     let metal: MetalBackend?
     let contextCapacity: Int
     let cacheBudgetBytes: Int
+    var preparedPrefillWidths = false
     var preparedSpeculativeWidths = false
     var cachedAlphabet: TokenAlphabet?
 
     /// Multi-slot LRU GPU/host KV prefix-cache pool (`--slots N`): retains up to `slotCount`
-    /// independent warm conversations/agent prefixes simultaneously so interleaved requests
-    /// skip re-prefilling without evicting each other!
+    /// independent warm conversations/agent prefixes simultaneously with exclusive per-request
+    /// leasing so overlapping requests never collide on a shared KV cache.
     var slots: [PrefixCacheSlot] = []
+    var slotWaiters: [SlotWaiter] = []
+    var nextSlotWaiterID: UInt64 = 0
     var slotTick: UInt64 = 0
     var reusableDraftCache: (any KeyValueCache)?
     /// Optional content-addressed cold-SSD KV & hybrid boundary snapshot store (`--ssd-cache <dir>`).
@@ -136,6 +146,8 @@ public actor BasaltEngineSession {
             on: &lm, weights: weights, contextCapacity: contextCapacity, mode: acceleratorMode,
             ane: discovered.ane, metal: detectedMetal)
         self.fullANE = aneConfig.fullANE
+        self.effectiveAcceleratorMode = Self.resolveEffectiveAccelerator(
+            aneNote: aneConfig.note, hasMetal: detectedMetal != nil)
         self.backendSummary =
             aneConfig.note.map { "\(discovered.summary) [\($0)]" } ?? discovered.summary
         self.embeddingModel = try EmbeddingModel(
@@ -200,7 +212,9 @@ public actor BasaltEngineSession {
     public func attachVisionEncoder(_ encoder: VisionEncoder) {
         self.visionEncoder = encoder
     }
+}
 
+extension BasaltEngineSession {
     public struct GenerationRequest: Sendable {
         public let messages: [(role: String, content: String)]
         public let rawPrompt: String?
@@ -282,6 +296,7 @@ public actor BasaltEngineSession {
         public let completionTokens: Int
         public let finishReason: String
         public let durationSeconds: Double
+        public let seed: UInt64
     }
 
     public struct StreamEvent: Sendable {
@@ -340,7 +355,7 @@ public actor BasaltEngineSession {
         return GenerationResult(
             text: pieces.joined(), toolCalls: toolCalls, promptTokens: promptTokens,
             cachedPromptTokens: cachedTokensCount, completionTokens: completionTokens,
-            finishReason: finishReason, durationSeconds: sec)
+            finishReason: finishReason, durationSeconds: sec, seed: request.seed)
     }
 
     /// Streams verified text pieces live token-by-token while maintaining GPU KV-cache prefix reuse.
@@ -394,7 +409,7 @@ extension BasaltEngineSession {
                 return GenerationResult(
                     text: text, toolCalls: [], promptTokens: spec.prompt.count,
                     cachedPromptTokens: 0, completionTokens: out.tokens.count,
-                    finishReason: reason, durationSeconds: sec)
+                    finishReason: reason, durationSeconds: sec, seed: spec.seed)
             }
     }
 
@@ -442,57 +457,5 @@ extension BasaltEngineSession {
             alphabet = built
         }
         return GrammarConstraint(grammar: try JSONGrammar(schema: schemaJSON), alphabet: alphabet)
-    }
-
-    func buildGenerationOptions(for request: GenerationRequest) -> GenerationOptions {
-        let policy: SamplingPolicy =
-            request.temperature <= 0
-            ? .greedy
-            : .configured(
-                SamplingConfiguration(
-                    temperature: request.temperature, topK: request.topK, topP: request.topP,
-                    minP: request.minP, typicalP: request.typicalP, topNSigma: request.topNSigma))
-        let penalties = RepetitionPenalties(
-            repetition: request.repetitionPenalty,
-            frequency: request.frequencyPenalty,
-            presence: request.presencePenalty)
-        let dry =
-            request.dryMultiplier > 0
-            ? DRYPenalty(
-                multiplier: request.dryMultiplier, base: request.dryBase,
-                allowedLength: request.dryAllowedLength)
-            : .none
-        let bias = request.logitBias.isEmpty ? LogitBias.none : LogitBias(request.logitBias)
-        return GenerationOptions(
-            maximumTokens: request.maxTokens, policy: policy, penalties: penalties,
-            seed: request.seed, stopTokens: tokenizer.stopTokens, logitBias: bias, dry: dry)
-    }
-
-    func isGreedyUnmodified(_ options: GenerationOptions) -> Bool {
-        guard case .greedy = options.policy else { return false }
-        return !options.penalties.isActive && !options.logitBias.isActive && !options.dry.isActive
-    }
-
-    static func processEmittedToken(
-        _ token: Int,
-        tokenizer: GGUFTokenizer,
-        stopStrings: [String],
-        rawAccumulated: inout String,
-        emittedTokens: inout [Int]
-    ) -> (keepGoing: Bool, piece: String) {
-        let piece = tokenizer.decode([token], skipSpecial: true)
-        emittedTokens.append(token)
-        guard !piece.isEmpty else { return (true, "") }
-        let previousLen = rawAccumulated.count
-        rawAccumulated += piece
-        for stop in stopStrings where !stop.isEmpty {
-            if let range = rawAccumulated.range(of: stop) {
-                let prefix = String(rawAccumulated[..<range.lowerBound])
-                let delta = prefix.count > previousLen ? String(prefix.dropFirst(previousLen)) : ""
-                rawAccumulated = prefix
-                return (false, delta)
-            }
-        }
-        return (true, piece)
     }
 }

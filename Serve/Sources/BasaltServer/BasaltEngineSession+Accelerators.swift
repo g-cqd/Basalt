@@ -157,3 +157,10 @@ extension BasaltEngineSession {
         }
     }
 }
+
+extension BasaltEngineSession {
+    static func resolveEffectiveAccelerator(aneNote: String?, hasMetal: Bool) -> String {
+        if let aneNote, !aneNote.contains("fallback") { return aneNote }
+        return hasMetal ? "metal" : "cpu"
+    }
+}

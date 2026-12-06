@@ -247,7 +247,8 @@ public struct SpeculativeDecoder: Sendable {
     ) throws(EngineError) {
         let evicted = cache.evictedCount(ofLayer: 0)
         let resident = Swift.max(absolute - evicted, 0)
-        for layer in 0 ..< layers where resident < cache.length(ofLayer: layer) {
+        let slotCount = Swift.min(layers, cache.layerCount)
+        for layer in 0 ..< slotCount where resident < cache.length(ofLayer: layer) {
             try cache.truncate(toLength: resident, layer: layer)
         }
     }

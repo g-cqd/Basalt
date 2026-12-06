@@ -83,6 +83,38 @@ struct BasaltServerMultiModelTests {
             #expect(vec.count == session.architecture.embeddingDimension)
         }
 
+        // Regression test for Issue #1 (F3 + F4 + F6): concurrent requests exceeding slotCount
+        // queue cleanly without corrupting shared KV caches, and omitted seeds randomize.
+        if FileManager.default.fileExists(atPath: gemmaPath) {
+            let session = try await BasaltEngineSession(
+                modelPath: gemmaPath, modelName: "gemma4-e2b", contextCapacity: 256, slotCount: 1)
+            #expect(session.effectiveAcceleratorMode == "metal" || session.effectiveAcceleratorMode == "cpu")
+            let seeds = [
+                BasaltHTTPRouter.resolveRequestSeed(nil),
+                BasaltHTTPRouter.resolveRequestSeed(nil),
+                BasaltHTTPRouter.resolveRequestSeed(nil)
+            ]
+            #expect(Set(seeds).count >= 2)
+            #expect(BasaltHTTPRouter.resolveRequestSeed(42) == 42)
+
+            let results = try await withThrowingTaskGroup(of: (Int, String).self) { group in
+                for i in 1 ... 3 {
+                    group.addTask {
+                        let out = try await session.generate(
+                            .init(
+                                messages: [("user", "Say the number \(i) only.")],
+                                maxTokens: 6, temperature: 0))
+                        return (i, out.text)
+                    }
+                }
+                var collected: [(Int, String)] = []
+                for try await pair in group { collected.append(pair) }
+                return collected
+            }
+            #expect(results.count == 3)
+            for (_, txt) in results { #expect(!txt.isEmpty) }
+        }
+
         let qwen35Path = "/tmp/basalt-models/Qwen3.5-4B-Q4_K_M.gguf"
         if FileManager.default.fileExists(atPath: qwen35Path) {
             let session = try await BasaltEngineSession(

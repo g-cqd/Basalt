@@ -1,28 +1,10 @@
 import AemiJSON
 import Foundation
-public import HTTPCore
+public import HTTPServer
 
-/// Typed JSON `BodyDecoder` / `BodyEncoder` adapters plugging `AemiJSON` directly into
-/// `AemiHTTP`'s `RequestBody.decode(using:for:)` and `ServerResponse.encoded(_:using:status:)`.
-public struct AemiJSONDecoder<Value: Decodable & Sendable>: BodyDecoder {
-    public init(_: Value.Type = Value.self) {}
-
-    public func decode(_ body: [UInt8], contentType: String?) throws -> Value {
-        let decoder = AemiJSON.JSONDecoder()
-        return try decoder.decode(Value.self, from: body)
-    }
-}
-
-public struct AemiJSONEncoder<Value: Encodable & Sendable>: BodyEncoder {
-    public var contentType: String { "application/json" }
-
-    public init(_: Value.Type = Value.self) {}
-
-    public func encode(_ value: Value) throws -> [UInt8] {
-        let encoder = AemiJSON.JSONEncoder()
-        return try encoder.encodeToBytes(value)
-    }
-}
+/// Aliases to `AemiHTTP`'s native zero-Foundation `AemiJSONBodyDecoder` / `AemiJSONBodyEncoder`.
+public typealias AemiJSONDecoder<Value: Decodable & Sendable> = AemiJSONBodyDecoder<Value>
+public typealias AemiJSONEncoder<Value: Encodable & Sendable> = AemiJSONBodyEncoder<Value>
 
 // MARK: - OpenAI Chat Completions (Text + Multimodal Vision)
 
@@ -349,8 +331,17 @@ public struct ChatCompletionResponse: Encodable, Sendable {
     public let object: String
     public let created: Int
     public let model: String
+    public let system_fingerprint: String?
     public let choices: [ChatCompletionChoice]
     public let usage: UsageStats
+
+    public init(
+        id: String, object: String, created: Int, model: String,
+        system_fingerprint: String? = nil, choices: [ChatCompletionChoice], usage: UsageStats
+    ) {
+        (self.id, self.object, self.created, self.model) = (id, object, created, model)
+        (self.system_fingerprint, self.choices, self.usage) = (system_fingerprint, choices, usage)
+    }
 }
 
 public struct ChatDelta: Encodable, Sendable {
@@ -370,8 +361,17 @@ public struct ChatStreamChunk: Encodable, Sendable {
     public let object: String
     public let created: Int
     public let model: String
+    public let system_fingerprint: String?
     public let choices: [ChatStreamChoice]
     public let usage: UsageStats?
+
+    public init(
+        id: String, object: String, created: Int, model: String,
+        system_fingerprint: String? = nil, choices: [ChatStreamChoice], usage: UsageStats?
+    ) {
+        (self.id, self.object, self.created, self.model) = (id, object, created, model)
+        (self.system_fingerprint, self.choices, self.usage) = (system_fingerprint, choices, usage)
+    }
 }
 
 // MARK: - OpenAI Legacy /v1/completions
@@ -541,6 +541,7 @@ public struct ModelCard: Encodable, Sendable {
     public let layers: Int
     public let embedding_dimension: Int
     public let vocabulary_size: Int
+    public let accelerator: String
     public let backends: String
 }
 
@@ -552,6 +553,7 @@ public struct ModelListResponse: Encodable, Sendable {
 public struct HealthResponse: Encodable, Sendable {
     public let status: String
     public let model: String
+    public let accelerator: String
     public let backend: String
 }
 

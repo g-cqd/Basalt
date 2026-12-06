@@ -16,7 +16,7 @@ extension BasaltHTTPRouter {
         let decoded: TextCompletionRequest
         do {
             decoded = try await body.decode(
-                using: AemiJSONDecoder(TextCompletionRequest.self), for: request)
+                using: AemiJSONBodyDecoder<TextCompletionRequest>(), for: request)
         } catch {
             return .problem(status: .badRequest, detail: "Invalid /v1/completions payload.")
         }
@@ -24,7 +24,7 @@ extension BasaltHTTPRouter {
         do {
             resolved = try await registry.session(for: decoded.model)
         } catch {
-            return .problem(status: .notFound, detail: String(describing: error))
+            return modelNotFoundProblem(for: decoded.model)
         }
         let session = resolved.session
         let profile = resolved.profile
@@ -39,7 +39,7 @@ extension BasaltHTTPRouter {
             presencePenalty: decoded.presence_penalty ?? 0,
             frequencyPenalty: decoded.frequency_penalty ?? 0,
             repetitionPenalty: decoded.repetition_penalty ?? 1,
-            seed: decoded.seed ?? 0,
+            seed: resolveRequestSeed(decoded.seed),
             stopStrings: decoded.stop?.strings ?? [],
             logitBias: parseLogitBias(decoded.logit_bias))
         let completionID = context.id.map { "cmpl-\($0)" } ?? "cmpl-basalt"
@@ -47,26 +47,31 @@ extension BasaltHTTPRouter {
         let modelID = decoded.model ?? session.modelName
 
         if decoded.stream == true {
-            return makeTextCompletionSSE(
-                session: session, request: genReq,
-                completionID: completionID, created: created, modelID: modelID)
+            return stampingSeed(
+                genReq.seed,
+                on: makeTextCompletionSSE(
+                    session: session, request: genReq,
+                    completionID: completionID, created: created, modelID: modelID))
         }
 
         do {
             let result = try await session.generate(genReq)
-            return encodeJSON(
-                TextCompletionResponse(
-                    id: completionID, object: "text_completion", created: created, model: modelID,
-                    choices: [
-                        .init(index: 0, text: result.text, finish_reason: result.finishReason)
-                    ],
-                    usage: UsageStats(
-                        prompt_tokens: result.promptTokens,
-                        completion_tokens: result.completionTokens,
-                        total_tokens: result.promptTokens + result.completionTokens,
-                        cached_prefix_tokens: result.cachedPromptTokens)))
+            return stampingSeed(
+                result.seed,
+                on: encodeJSON(
+                    TextCompletionResponse(
+                        id: completionID, object: "text_completion", created: created,
+                        model: modelID,
+                        choices: [
+                            .init(index: 0, text: result.text, finish_reason: result.finishReason)
+                        ],
+                        usage: UsageStats(
+                            prompt_tokens: result.promptTokens,
+                            completion_tokens: result.completionTokens,
+                            total_tokens: result.promptTokens + result.completionTokens,
+                            cached_prefix_tokens: result.cachedPromptTokens))))
         } catch {
-            return .problem(status: .internalServerError, detail: String(describing: error))
+            return inferenceProblem(for: error)
         }
     }
 
@@ -77,7 +82,7 @@ extension BasaltHTTPRouter {
         created: Int,
         modelID: String
     ) -> ServerResponse {
-        let chunkEncoder = AemiJSONEncoder(TextCompletionResponse.self)
+        let chunkEncoder = AemiJSONBodyEncoder<TextCompletionResponse>()
         return .serverSentEvents { writer in
             let keepAlive = startSSEKeepAlive(writer: writer)
             defer { keepAlive.cancel() }
@@ -123,7 +128,7 @@ extension BasaltHTTPRouter {
         let decoded: AnthropicMessagesRequest
         do {
             decoded = try await body.decode(
-                using: AemiJSONDecoder(AnthropicMessagesRequest.self), for: request)
+                using: AemiJSONBodyDecoder<AnthropicMessagesRequest>(), for: request)
         } catch {
             return .problem(status: .badRequest, detail: "Invalid /v1/messages payload.")
         }
@@ -131,7 +136,7 @@ extension BasaltHTTPRouter {
         do {
             resolved = try await registry.session(for: decoded.model)
         } catch {
-            return .problem(status: .notFound, detail: String(describing: error))
+            return modelNotFoundProblem(for: decoded.model)
         }
         let session = resolved.session
         let genReq = buildAnthropicRequest(decoded, profile: resolved.profile)
@@ -139,16 +144,19 @@ extension BasaltHTTPRouter {
         let modelID = decoded.model ?? session.modelName
 
         if decoded.stream == true {
-            return makeAnthropicSSE(
-                session: session, request: genReq, messageID: msgID, modelID: modelID)
+            return stampingSeed(
+                genReq.seed,
+                on: makeAnthropicSSE(
+                    session: session, request: genReq, messageID: msgID, modelID: modelID))
         }
 
         do {
             let result = try await session.generate(genReq)
-            return encodeJSON(
-                buildAnthropicResponse(result, id: msgID, modelID: modelID))
+            return stampingSeed(
+                result.seed,
+                on: encodeJSON(buildAnthropicResponse(result, id: msgID, modelID: modelID)))
         } catch {
-            return .problem(status: .internalServerError, detail: String(describing: error))
+            return inferenceProblem(for: error)
         }
     }
 
@@ -182,6 +190,7 @@ extension BasaltHTTPRouter {
             temperature: decoded.temperature ?? profile?.defaultTemperature ?? 0.0,
             topP: decoded.top_p,
             topK: decoded.top_k,
+            seed: resolveRequestSeed(nil),
             stopStrings: decoded.stop_sequences ?? [],
             tools: openAITools,
             imageSources: images)
@@ -284,16 +293,18 @@ extension BasaltHTTPRouter {
         .serverSentEvents { writer in
             let keepAlive = startSSEKeepAlive(writer: writer)
             defer { keepAlive.cancel() }
-            if let bytes = try? AemiJSONEncoder(AnthropicMessageStart.self)
+            if let bytes = try? AemiJSONBodyEncoder<AnthropicMessageStart>()
                 .encode(
                     AnthropicMessageStart(message: .init(id: messageID, model: modelID)))
             {
                 try? await writer.write(sseFrame(bytes, event: "message_start"))
             }
-            if let bytes = try? AemiJSONEncoder(AnthropicBlockStart.self).encode(AnthropicBlockStart()) {
+            if let bytes = try? AemiJSONBodyEncoder<AnthropicBlockStart>()
+                .encode(AnthropicBlockStart())
+            {
                 try? await writer.write(sseFrame(bytes, event: "content_block_start"))
             }
-            let deltaEnc = AemiJSONEncoder(AnthropicTextDelta.self)
+            let deltaEnc = AemiJSONBodyEncoder<AnthropicTextDelta>()
             var outputTokens = 0
             var stopReason = "end_turn"
             for try await event in session.streamGenerate(request) {
@@ -312,10 +323,12 @@ extension BasaltHTTPRouter {
                         : event.finishReason == "tool_calls" ? "tool_use" : "end_turn"
                 }
             }
-            if let bytes = try? AemiJSONEncoder(AnthropicBlockStop.self).encode(AnthropicBlockStop()) {
+            if let bytes = try? AemiJSONBodyEncoder<AnthropicBlockStop>()
+                .encode(AnthropicBlockStop())
+            {
                 try? await writer.write(sseFrame(bytes, event: "content_block_stop"))
             }
-            if let bytes = try? AemiJSONEncoder(AnthropicMessageDelta.self)
+            if let bytes = try? AemiJSONBodyEncoder<AnthropicMessageDelta>()
                 .encode(
                     AnthropicMessageDelta(
                         delta: .init(stop_reason: stopReason),
@@ -323,7 +336,9 @@ extension BasaltHTTPRouter {
             {
                 try? await writer.write(sseFrame(bytes, event: "message_delta"))
             }
-            if let bytes = try? AemiJSONEncoder(AnthropicMessageStop.self).encode(AnthropicMessageStop()) {
+            if let bytes = try? AemiJSONBodyEncoder<AnthropicMessageStop>()
+                .encode(AnthropicMessageStop())
+            {
                 try? await writer.write(sseFrame(bytes, event: "message_stop"))
             }
         }

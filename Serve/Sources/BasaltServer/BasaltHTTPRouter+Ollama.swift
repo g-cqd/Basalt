@@ -147,7 +147,7 @@ extension BasaltHTTPRouter {
         request: HTTPRequest, body: RequestBody, registry: BasaltModelRegistry
     ) async -> ServerResponse {
         let decoded = try? await body.decode(
-            using: AemiJSONDecoder(OllamaShowRequest.self), for: request)
+            using: AemiJSONBodyDecoder<OllamaShowRequest>(), for: request)
         do {
             let (session, _) = try await registry.session(for: decoded?.model ?? decoded?.name)
             let arch = session.architecture
@@ -165,7 +165,7 @@ extension BasaltHTTPRouter {
                         "basalt.backends": .string(session.backendSummary)
                     ]))
         } catch {
-            return .problem(status: .notFound, detail: String(describing: error))
+            return modelNotFoundProblem(for: decoded?.model)
         }
     }
 
@@ -175,7 +175,7 @@ extension BasaltHTTPRouter {
         let decoded: OllamaGenerateRequest
         do {
             decoded = try await body.decode(
-                using: AemiJSONDecoder(OllamaGenerateRequest.self), for: request)
+                using: AemiJSONBodyDecoder<OllamaGenerateRequest>(), for: request)
         } catch {
             return .problem(status: .badRequest, detail: "Invalid /api/generate payload.")
         }
@@ -191,13 +191,13 @@ extension BasaltHTTPRouter {
                 topK: opts?.top_k,
                 minP: opts?.min_p,
                 repetitionPenalty: opts?.repeat_penalty ?? 1.0,
-                seed: opts?.seed ?? 0,
+                seed: resolveRequestSeed(opts?.seed),
                 stopStrings: opts?.stop ?? [],
                 imageSources: decoded.images ?? [])
             let modelID = decoded.model ?? session.modelName
 
             if decoded.stream != false {
-                let enc = AemiJSONEncoder(OllamaGenerateResponse.self)
+                let enc = AemiJSONBodyEncoder<OllamaGenerateResponse>()
                 return .serverSentEvents { writer in
                     for try await event in session.streamGenerate(genReq) {
                         let chunk = OllamaGenerateResponse(
@@ -224,7 +224,7 @@ extension BasaltHTTPRouter {
                     prompt_eval_count: result.promptTokens,
                     eval_count: result.completionTokens))
         } catch {
-            return .problem(status: .internalServerError, detail: String(describing: error))
+            return inferenceProblem(for: error)
         }
     }
 
@@ -234,7 +234,7 @@ extension BasaltHTTPRouter {
         let decoded: OllamaChatRequest
         do {
             decoded = try await body.decode(
-                using: AemiJSONDecoder(OllamaChatRequest.self), for: request)
+                using: AemiJSONBodyDecoder<OllamaChatRequest>(), for: request)
         } catch {
             return .problem(status: .badRequest, detail: "Invalid /api/chat payload.")
         }
@@ -254,13 +254,13 @@ extension BasaltHTTPRouter {
                 topK: opts?.top_k,
                 minP: opts?.min_p,
                 repetitionPenalty: opts?.repeat_penalty ?? 1.0,
-                seed: opts?.seed ?? 0,
+                seed: resolveRequestSeed(opts?.seed),
                 stopStrings: opts?.stop ?? [],
                 imageSources: images)
             let modelID = decoded.model ?? session.modelName
 
             if decoded.stream != false {
-                let enc = AemiJSONEncoder(OllamaChatResponse.self)
+                let enc = AemiJSONBodyEncoder<OllamaChatResponse>()
                 return .serverSentEvents { writer in
                     for try await event in session.streamGenerate(genReq) {
                         let chunk = OllamaChatResponse(
@@ -288,7 +288,7 @@ extension BasaltHTTPRouter {
                     prompt_eval_count: result.promptTokens,
                     eval_count: result.completionTokens))
         } catch {
-            return .problem(status: .internalServerError, detail: String(describing: error))
+            return inferenceProblem(for: error)
         }
     }
 
@@ -298,7 +298,7 @@ extension BasaltHTTPRouter {
         let decoded: OllamaEmbedRequest
         do {
             decoded = try await body.decode(
-                using: AemiJSONDecoder(OllamaEmbedRequest.self), for: request)
+                using: AemiJSONBodyDecoder<OllamaEmbedRequest>(), for: request)
         } catch {
             return .problem(status: .badRequest, detail: "Invalid /api/embed payload.")
         }
@@ -312,7 +312,7 @@ extension BasaltHTTPRouter {
             return encodeJSON(
                 OllamaEmbedResponse(model: decoded.model ?? session.modelName, embeddings: vectors))
         } catch {
-            return .problem(status: .internalServerError, detail: String(describing: error))
+            return inferenceProblem(for: error)
         }
     }
 }

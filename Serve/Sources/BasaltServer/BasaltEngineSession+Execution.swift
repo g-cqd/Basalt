@@ -39,14 +39,24 @@ extension BasaltEngineSession {
 
         let constraint = try buildGrammarConstraint(schemaJSON: request.jsonSchema)
         let options = buildGenerationOptions(for: request)
-        let (slotIndex, cache, reusedPrefix) = try prepareSlotForPrefix(prompt)
+        let (slotIndex, cache, reusedPrefix) = try await acquireSlotForPrefix(prompt)
+        defer { releaseSlot(slotIndex) }
+        if prompt.count - reusedPrefix >= 4 {
+            await ensureCompiledPrefills(over: cache)
+        }
         let ctx = StreamRunContext(
             slotIndex: slotIndex, prompt: prompt, reusedPrefix: reusedPrefix, request: request,
             options: options, constraint: constraint, hasTools: !request.tools.isEmpty,
             continuation: continuation)
+        // Skip multi-token suffix verification when the model prunes KV-shared layers on multi-token
+        // prefill (Gemma 4): otherwise target.forward falls back to uncompiled host execution.
+        let hasKVSharedPruning =
+            model.support.kvOwnerLayerCount > 0
+            && model.support.kvOwnerLayerCount < model.layerCount
         let canZeroBandwidthSpec =
             request.speculate
             && isGreedyUnmodified(options)
+            && (!hasKVSharedPruning || constraint != nil)
             && (model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding))
             && draftModel == nil
 
@@ -76,6 +86,7 @@ extension BasaltEngineSession {
             reportedCached = reusedPrefix
             try await runZeroBandwidthSpeculation(ctx: ctx, cache: cache, state: &state)
         } else {
+            reportedCached = ctx.reusedPrefix
             try await runStandardStream(ctx: ctx, cache: cache, state: &state)
         }
 
@@ -301,21 +312,64 @@ extension BasaltEngineSession {
         cache: any KeyValueCache,
         state: inout StreamState
     ) async throws {
-        if ctx.reusedPrefix > 0 { cache.reset() }
-        let stream = try model.stream(
-            prompt: ctx.prompt, options: ctx.options, cache: cache,
-            constraint: ctx.constraint.map { $0 as any DecodingConstraint })
-        for try await token in stream {
-            if Task.isCancelled { break }
-            if !Self.consumeToken(
-                token, tokenizer: tokenizer, ctx: ctx, cachedCount: 0, state: &state)
-            {
-                break
+        if ctx.reusedPrefix == 0 {
+            let stream = try model.stream(
+                prompt: ctx.prompt, options: ctx.options, cache: cache,
+                constraint: ctx.constraint.map { $0 as any DecodingConstraint })
+            for try await token in stream {
+                if Task.isCancelled { break }
+                if !Self.consumeToken(
+                    token, tokenizer: tokenizer, ctx: ctx, cachedCount: 0, state: &state)
+                {
+                    break
+                }
             }
+        } else {
+            try await runPrefixReusingDecode(ctx: ctx, cache: cache, state: &state)
         }
         state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
         recordResidentSequence(
             slotIndex: ctx.slotIndex, prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
+    }
+
+    /// Runs compiled prefill on the uncached prompt suffix followed by compiled single-token decode
+    /// while preserving full sampling, penalties, DRY, and grammar constraints.
+    private func runPrefixReusingDecode(
+        ctx: StreamRunContext,
+        cache: any KeyValueCache,
+        state: inout StreamState
+    ) async throws {
+        var tokens = ctx.prompt
+        var covered = ctx.reusedPrefix
+        var generator = SeededGenerator(seed: ctx.options.seed)
+        var constraint = ctx.constraint
+        let arena = ScratchArena()
+
+        while state.emittedTokens.count < ctx.options.maximumTokens {
+            await Task.yield()
+            if Task.isCancelled { break }
+            let suffix = Array(tokens[covered...])
+            let positions = Array(covered ..< tokens.count)
+            var logits = try model.logitsOfLastPosition(
+                tokens: suffix, positions: positions, cache: cache, scratch: arena)
+            covered = tokens.count
+
+            ctx.options.logitBias.apply(to: &logits)
+            ctx.options.penalties.apply(to: &logits, history: tokens)
+            ctx.options.dry.apply(to: &logits, history: tokens)
+            ctx.options.logitBias.enforceBans(on: &logits)
+            if let active = constraint { try active.mask(&logits) }
+
+            let next = ctx.options.policy.token(from: logits, using: &generator)
+            tokens.append(next)
+            try constraint?.advance(to: next)
+            if !Self.consumeToken(
+                next, tokenizer: tokenizer, ctx: ctx, cachedCount: ctx.reusedPrefix, state: &state)
+                || constraint?.isComplete == true
+            {
+                break
+            }
+        }
     }
 
     private static func consumeToken(
@@ -433,5 +487,57 @@ extension BasaltEngineSession {
     private struct ParsedToolInvocation: Decodable {
         let name: String
         let arguments: RawJSONValue?
+    }
+
+    static func processEmittedToken(
+        _ token: Int,
+        tokenizer: GGUFTokenizer,
+        stopStrings: [String],
+        rawAccumulated: inout String,
+        emittedTokens: inout [Int]
+    ) -> (keepGoing: Bool, piece: String) {
+        let piece = tokenizer.decode([token], skipSpecial: true)
+        emittedTokens.append(token)
+        guard !piece.isEmpty else { return (true, "") }
+        let previousLen = rawAccumulated.count
+        rawAccumulated += piece
+        for stop in stopStrings where !stop.isEmpty {
+            if let range = rawAccumulated.range(of: stop) {
+                let prefix = String(rawAccumulated[..<range.lowerBound])
+                let delta = prefix.count > previousLen ? String(prefix.dropFirst(previousLen)) : ""
+                rawAccumulated = prefix
+                return (false, delta)
+            }
+        }
+        return (true, piece)
+    }
+
+    func buildGenerationOptions(for request: GenerationRequest) -> GenerationOptions {
+        let policy: SamplingPolicy =
+            request.temperature <= 0
+            ? .greedy
+            : .configured(
+                SamplingConfiguration(
+                    temperature: request.temperature, topK: request.topK, topP: request.topP,
+                    minP: request.minP, typicalP: request.typicalP, topNSigma: request.topNSigma))
+        let penalties = RepetitionPenalties(
+            repetition: request.repetitionPenalty,
+            frequency: request.frequencyPenalty,
+            presence: request.presencePenalty)
+        let dry =
+            request.dryMultiplier > 0
+            ? DRYPenalty(
+                multiplier: request.dryMultiplier, base: request.dryBase,
+                allowedLength: request.dryAllowedLength)
+            : .none
+        let bias = request.logitBias.isEmpty ? LogitBias.none : LogitBias(request.logitBias)
+        return GenerationOptions(
+            maximumTokens: request.maxTokens, policy: policy, penalties: penalties,
+            seed: request.seed, stopTokens: tokenizer.stopTokens, logitBias: bias, dry: dry)
+    }
+
+    func isGreedyUnmodified(_ options: GenerationOptions) -> Bool {
+        guard case .greedy = options.policy else { return false }
+        return !options.penalties.isActive && !options.logitBias.isActive && !options.dry.isActive
     }
 }

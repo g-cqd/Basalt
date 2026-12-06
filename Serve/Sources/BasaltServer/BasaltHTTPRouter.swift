@@ -33,7 +33,13 @@ public enum BasaltHTTPRouter {
                 RequestIDMiddleware(),
                 SecurityHeadersMiddleware(),
                 CORSMiddleware(),
-                BodyLimitMiddleware(maxBytes: maxBodyBytes)
+                BodyLimitMiddleware(maxBytes: maxBodyBytes),
+                LoadSheddingMiddleware(
+                    maxInflight: Swift.max(8, session.slotCount * 4),
+                    maxQueue: 64,
+                    targetSojourn: .seconds(30),
+                    interval: .seconds(60),
+                    retryAfterSeconds: 2)
             ],
             terminatingAt: router)
     }
@@ -50,7 +56,9 @@ public enum BasaltHTTPRouter {
             Route.get("/health") { _, _, _ in
                 encodeJSON(
                     HealthResponse(
-                        status: "ok", model: session.modelName, backend: session.backendSummary))
+                        status: "ok", model: session.modelName,
+                        accelerator: session.effectiveAcceleratorMode,
+                        backend: session.backendSummary))
             }
             Route.post("/tokenize") { request, body, _ in
                 await handleTokenize(request: request, body: body, session: session)
@@ -117,7 +125,9 @@ extension BasaltHTTPRouter {
                     id: session.modelName, object: "model", owned_by: "basalt",
                     architecture: arch.architecture, layers: arch.layerCount,
                     embedding_dimension: arch.embeddingDimension,
-                    vocabulary_size: arch.vocabularySize, backends: session.backendSummary)
+                    vocabulary_size: arch.vocabularySize,
+                    accelerator: session.effectiveAcceleratorMode,
+                    backends: session.backendSummary)
             ]
             : entries.map { entry in
                 let isPrimary = entry.id == session.modelName
@@ -127,6 +137,7 @@ extension BasaltHTTPRouter {
                     layers: isPrimary ? arch.layerCount : 0,
                     embedding_dimension: isPrimary ? arch.embeddingDimension : 0,
                     vocabulary_size: isPrimary ? arch.vocabularySize : 0,
+                    accelerator: isPrimary ? session.effectiveAcceleratorMode : "unloaded",
                     backends: session.backendSummary)
             }
         return encodeJSON(ModelListResponse(object: "list", data: cards))
@@ -140,7 +151,7 @@ extension BasaltHTTPRouter {
         let decoded: TokenizeRequest
         do {
             decoded = try await body.decode(
-                using: AemiJSONDecoder(TokenizeRequest.self), for: request)
+                using: AemiJSONBodyDecoder<TokenizeRequest>(), for: request)
         } catch {
             return .problem(status: .badRequest, detail: "Invalid /tokenize payload.")
         }
@@ -153,7 +164,7 @@ extension BasaltHTTPRouter {
         let decoded: DetokenizeRequest
         do {
             decoded = try await body.decode(
-                using: AemiJSONDecoder(DetokenizeRequest.self), for: request)
+                using: AemiJSONBodyDecoder<DetokenizeRequest>(), for: request)
         } catch {
             return .problem(status: .badRequest, detail: "Invalid /detokenize payload.")
         }
@@ -171,7 +182,7 @@ extension BasaltHTTPRouter {
         let decoded: ChatCompletionRequest
         do {
             decoded = try await body.decode(
-                using: AemiJSONDecoder(ChatCompletionRequest.self), for: request)
+                using: AemiJSONBodyDecoder<ChatCompletionRequest>(), for: request)
         } catch {
             return .problem(status: .badRequest, detail: "Invalid chat completions payload.")
         }
@@ -180,19 +191,22 @@ extension BasaltHTTPRouter {
         do {
             resolved = try await registry.session(for: decoded.model)
         } catch {
-            return .problem(status: .notFound, detail: String(describing: error))
+            return modelNotFoundProblem(for: decoded.model)
         }
         let session = resolved.session
         let genReq = buildChatRequest(decoded, profile: resolved.profile)
         let completionID = context.id.map { "chatcmpl-\($0)" } ?? "chatcmpl-basalt"
         let created = Int(Date().timeIntervalSince1970)
         let modelID = decoded.model ?? session.modelName
+        let fingerprint = "basalt-seed-\(genReq.seed)"
 
         if decoded.stream == true {
-            return makeChatSSE(
-                session: session, request: genReq, completionID: completionID,
-                created: created, modelID: modelID,
-                includeUsage: decoded.stream_options?.include_usage ?? false)
+            return stampingSeed(
+                genReq.seed,
+                on: makeChatSSE(
+                    session: session, request: genReq, completionID: completionID,
+                    created: created, modelID: modelID,
+                    includeUsage: decoded.stream_options?.include_usage ?? false))
         }
 
         do {
@@ -201,9 +215,10 @@ extension BasaltHTTPRouter {
                 role: "assistant",
                 content: result.text.isEmpty && !result.toolCalls.isEmpty ? nil : result.text,
                 tool_calls: result.toolCalls.isEmpty ? nil : result.toolCalls)
-            return encodeJSON(
+            let resp = encodeJSON(
                 ChatCompletionResponse(
                     id: completionID, object: "chat.completion", created: created, model: modelID,
+                    system_fingerprint: fingerprint,
                     choices: [
                         ChatCompletionChoice(
                             index: 0, message: message, finish_reason: result.finishReason)
@@ -213,8 +228,9 @@ extension BasaltHTTPRouter {
                         completion_tokens: result.completionTokens,
                         total_tokens: result.promptTokens + result.completionTokens,
                         cached_prefix_tokens: result.cachedPromptTokens)))
+            return stampingSeed(result.seed, on: resp)
         } catch {
-            return .problem(status: .internalServerError, detail: String(describing: error))
+            return inferenceProblem(for: error)
         }
     }
 
@@ -257,7 +273,7 @@ extension BasaltHTTPRouter {
             dryMultiplier: decoded.dry_multiplier ?? 0,
             dryBase: decoded.dry_base ?? 1.75,
             dryAllowedLength: decoded.dry_allowed_length ?? 2,
-            seed: decoded.seed ?? 0,
+            seed: resolveRequestSeed(decoded.seed),
             stopStrings: decoded.stop?.strings ?? [],
             logitBias: parseLogitBias(decoded.logit_bias),
             jsonSchema: resolveJSONSchema(from: decoded.response_format),
@@ -273,12 +289,14 @@ extension BasaltHTTPRouter {
         modelID: String,
         includeUsage: Bool
     ) -> ServerResponse {
-        let chunkEncoder = AemiJSONEncoder(ChatStreamChunk.self)
+        let fingerprint = "basalt-seed-\(request.seed)"
+        let chunkEncoder = AemiJSONBodyEncoder<ChatStreamChunk>()
         return .serverSentEvents { writer in
             let keepAlive = startSSEKeepAlive(writer: writer)
             defer { keepAlive.cancel() }
             let openChunk = ChatStreamChunk(
                 id: completionID, object: "chat.completion.chunk", created: created, model: modelID,
+                system_fingerprint: fingerprint,
                 choices: [
                     ChatStreamChoice(
                         index: 0,
@@ -294,7 +312,7 @@ extension BasaltHTTPRouter {
                 if !event.piece.isEmpty {
                     let chunk = ChatStreamChunk(
                         id: completionID, object: "chat.completion.chunk", created: created,
-                        model: modelID,
+                        model: modelID, system_fingerprint: fingerprint,
                         choices: [
                             ChatStreamChoice(
                                 index: 0,
@@ -317,7 +335,7 @@ extension BasaltHTTPRouter {
                         : nil
                     let doneChunk = ChatStreamChunk(
                         id: completionID, object: "chat.completion.chunk", created: created,
-                        model: modelID,
+                        model: modelID, system_fingerprint: fingerprint,
                         choices: [
                             ChatStreamChoice(
                                 index: 0,
@@ -332,7 +350,7 @@ extension BasaltHTTPRouter {
                     }
                 }
             }
-            try? await writer.write(Array("data: [DONE]\n\n".utf8))
+            try? await writer.write(SSEEvent(data: "[DONE]").serialized())
         }
     }
 
@@ -346,7 +364,7 @@ extension BasaltHTTPRouter {
         let decoded: EmbeddingRequest
         do {
             decoded = try await body.decode(
-                using: AemiJSONDecoder(EmbeddingRequest.self), for: request)
+                using: AemiJSONBodyDecoder<EmbeddingRequest>(), for: request)
         } catch {
             return .problem(status: .badRequest, detail: "Invalid embeddings payload.")
         }
@@ -354,7 +372,7 @@ extension BasaltHTTPRouter {
         do {
             resolved = try await registry.session(for: decoded.model)
         } catch {
-            return .problem(status: .notFound, detail: String(describing: error))
+            return modelNotFoundProblem(for: decoded.model)
         }
         let session = resolved.session
         do {
@@ -368,7 +386,7 @@ extension BasaltHTTPRouter {
                         prompt_tokens: promptTokens, completion_tokens: 0,
                         total_tokens: promptTokens)))
         } catch {
-            return .problem(status: .internalServerError, detail: String(describing: error))
+            return inferenceProblem(for: error)
         }
     }
 }
@@ -398,23 +416,79 @@ extension BasaltHTTPRouter {
         return result
     }
 
+    static func resolveRequestSeed(_ requested: UInt64?) -> UInt64 {
+        requested ?? UInt64.random(in: 1 ... UInt64.max)
+    }
+
+    static func stampingSeed(_ seed: UInt64, on response: ServerResponse) -> ServerResponse {
+        var updated = response
+        if let field = HTTPFieldName("x-basalt-seed") {
+            _ = updated.head.headerFields.setValue(String(seed), for: field)
+        }
+        return updated
+    }
+
+    static func modelNotFoundProblem(for model: String?) -> ServerResponse {
+        let label = model ?? "default"
+        return .problem(
+            status: .notFound,
+            detail: "Requested model '\(label)' could not be loaded.",
+            title: "Model Not Found")
+    }
+
+    static func inferenceProblem(for error: any Error) -> ServerResponse {
+        if let engineError = error as? EngineError {
+            switch engineError {
+                case .cacheCapacityExceeded(let requested, let capacity):
+                    return .problem(
+                        status: .badRequest,
+                        detail:
+                            "Prompt length (\(requested) tokens) exceeds the server's context capacity (\(capacity) tokens).",
+                        title: "Context Length Exceeded")
+                case .noTokenAllowed:
+                    return .problem(
+                        status: .unprocessableContent,
+                        detail: "Decoding constraints or logit bias left no valid token to sample.",
+                        title: "Unsatisfiable Constraint")
+                case .unsupportedOperation(_, let op):
+                    return .problem(
+                        status: .badRequest,
+                        detail: op,
+                        title: "Unsupported Operation")
+                default:
+                    FileHandle.standardError.write(
+                        Data("[basalt-server] inference error: \(engineError)\n".utf8))
+                    return .problem(
+                        status: .internalServerError,
+                        detail: "Inference failed due to an internal engine error.",
+                        title: "Inference Error")
+            }
+        }
+        if error is CancellationError {
+            return .problem(
+                status: .serviceUnavailable,
+                detail: "Request was cancelled before completion.",
+                title: "Request Cancelled")
+        }
+        FileHandle.standardError.write(
+            Data("[basalt-server] internal error: \(error)\n".utf8))
+        return .problem(
+            status: .internalServerError,
+            detail: "Inference failed due to an internal server error.",
+            title: "Internal Server Error")
+    }
+
     static func encodeJSON<Value: Encodable & Sendable>(
         _ value: Value, status: HTTPStatus = .ok
     ) -> ServerResponse {
         do {
-            return try .encoded(value, using: AemiJSONEncoder(Value.self), status: status)
+            return try .encoded(value, using: AemiJSONBodyEncoder<Value>(), status: status)
         } catch {
             return .problem(status: .internalServerError, detail: "Response encoding failed.")
         }
     }
 
     static func sseFrame(_ jsonBytes: [UInt8], event: String? = nil) -> [UInt8] {
-        var frame: [UInt8] = []
-        frame.reserveCapacity(jsonBytes.count + (event?.count ?? 0) + 20)
-        if let event { frame.append(contentsOf: "event: \(event)\n".utf8) }
-        frame.append(contentsOf: "data: ".utf8)
-        frame.append(contentsOf: jsonBytes)
-        frame.append(contentsOf: "\n\n".utf8)
-        return frame
+        SSEEvent(data: String(decoding: jsonBytes, as: UTF8.self), event: event).serialized()
     }
 }

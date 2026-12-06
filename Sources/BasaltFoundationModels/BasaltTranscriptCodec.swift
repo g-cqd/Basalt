@@ -15,33 +15,31 @@ enum BasaltTranscriptCodec {
         var systemParts: [String] = []
 
         for entry in transcript {
-            switch entry {
-                case .instructions(let instructions):
-                    let text = renderSegments(instructions.segments)
-                    if !text.isEmpty { systemParts.append(text) }
-                case .prompt(let prompt):
-                    let text = renderSegments(prompt.segments)
-                    messages.append(("user", text))
-                case .response(let response):
-                    let text = renderSegments(response.segments)
-                    messages.append(("assistant", text))
-                case .reasoning(let reasoning):
-                    let text = renderSegments(reasoning.segments)
-                    if !text.isEmpty { messages.append(("assistant", "<think>\(text)</think>")) }
-                case .toolCalls(let calls):
-                    let formatted =
-                        calls.map { call in
-                            "<tool_call>{\"name\":\"\(call.toolName)\",\"arguments\":\(call.arguments.jsonString)}</tool_call>"
-                        }
-                        .joined(separator: "\n")
-                    messages.append(("assistant", formatted))
-                case .toolOutput(let output):
-                    let text = renderSegments(output.segments)
-                    messages.append(("user", "<tool_response name=\"\(output.toolName)\">\(text)</tool_response>"))
-                case .data:
-                    break
-                @unknown default:
-                    break
+            // `if case` instead of exhaustive `switch`: avoids both missing-case warnings under
+            // `-warnings-as-errors` on SDKs that still declare `.data` and compile errors on Xcode 27.1+
+            // SDKs where `Transcript.Entry.data` was removed.
+            if case .instructions(let instructions) = entry {
+                let text = renderSegments(instructions.segments)
+                if !text.isEmpty { systemParts.append(text) }
+            } else if case .prompt(let prompt) = entry {
+                let text = renderSegments(prompt.segments)
+                messages.append(("user", text))
+            } else if case .response(let response) = entry {
+                let text = renderSegments(response.segments)
+                messages.append(("assistant", text))
+            } else if case .reasoning(let reasoning) = entry {
+                let text = renderSegments(reasoning.segments)
+                if !text.isEmpty { messages.append(("assistant", "<think>\(text)</think>")) }
+            } else if case .toolCalls(let calls) = entry {
+                let formatted =
+                    calls.map { call in
+                        "<tool_call>{\"name\":\"\(call.toolName)\",\"arguments\":\(call.arguments.jsonString)}</tool_call>"
+                    }
+                    .joined(separator: "\n")
+                messages.append(("assistant", formatted))
+            } else if case .toolOutput(let output) = entry {
+                let text = renderSegments(output.segments)
+                messages.append(("user", "<tool_response name=\"\(output.toolName)\">\(text)</tool_response>"))
             }
         }
 
@@ -67,15 +65,10 @@ enum BasaltTranscriptCodec {
     static func renderSegments(_ segments: [Transcript.Segment]) -> String {
         var parts: [String] = []
         for segment in segments {
-            switch segment {
-                case .text(let text):
-                    parts.append(text.content)
-                case .structure(let structured):
-                    parts.append(structured.content.jsonString)
-                case .attachment:
-                    break
-                @unknown default:
-                    break
+            if case .text(let text) = segment {
+                parts.append(text.content)
+            } else if case .structure(let structured) = segment {
+                parts.append(structured.content.jsonString)
             }
         }
         return parts.joined(separator: "\n")
