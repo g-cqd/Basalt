@@ -178,6 +178,10 @@ struct BasaltCLI {
             || opts.repetitionPenalty != 1.0
             || !opts.stopStrings.isEmpty
             || !opts.speculate
+            || opts.thinking != .automatic
+            || opts.thinkingBudget != nil
+            // A reasoning model streams its thinking only through the session.
+            || (try? ModelInfo.read(url: URL(fileURLWithPath: opts.modelPath)))?.reasoningFormat != nil
 
         if needsSessionRoute {
             let schema = try opts.schemaPath.map {
@@ -189,8 +193,9 @@ struct BasaltCLI {
             messages.append(("user", prompt))
             let req = BasaltEngineSession.GenerationRequest(
                 messages: messages,
-                maxTokens: opts.maxTokens,
-                temperature: opts.temperature,
+                maxTokens: opts.maxTokens ?? session.defaultMaxTokens(thinking: opts.thinking, fallback: 256),
+                temperature: opts.temperature
+                    ?? session.defaultTemperature(thinking: opts.thinking, fallback: 0.0),
                 topP: opts.topP,
                 topK: opts.topK,
                 minP: opts.minP,
@@ -199,11 +204,10 @@ struct BasaltCLI {
                 stopStrings: opts.stopStrings,
                 jsonSchema: schema,
                 imageSources: opts.imagePaths,
-                speculate: opts.speculate)
-            for try await event in session.streamGenerate(req) where !event.piece.isEmpty {
-                writeStdout(event.piece)
-            }
-            writeStdout("\n")
+                speculate: opts.speculate,
+                thinking: opts.thinking,
+                thinkingBudget: opts.thinkingBudget)
+            try await streamToTerminal(session: session, request: req, hideThinking: opts.hideThinking)
             return
         }
 
@@ -214,10 +218,11 @@ struct BasaltCLI {
             } else {
                 LanguageModelSession(model: fmModel)
             }
+        let temperature = opts.temperature ?? 0
         let fmOptions = FoundationModels.GenerationOptions(
-            samplingMode: opts.temperature <= 0 ? .greedy : nil,
-            temperature: opts.temperature > 0 ? Double(opts.temperature) : nil,
-            maximumResponseTokens: opts.maxTokens)
+            samplingMode: temperature <= 0 ? .greedy : nil,
+            temperature: temperature > 0 ? Double(temperature) : nil,
+            maximumResponseTokens: opts.maxTokens ?? 256)
         var printedCount = 0
         for try await snapshot in fmSession.streamResponse(to: prompt, options: fmOptions) {
             let content = snapshot.content
@@ -285,8 +290,12 @@ struct BasaltCLI {
                   --kv-cache <mode>      KV cache precision: f16 (default), f32, kivi4, kivi2
                   --ctx <int>            KV cache context capacity (default: 4096)
                   --slots <int>          LRU KV prefix-cache slot count (default: 4)
-              -n, --max-tokens <int>     Maximum generated tokens (default: 256)
-              -t, --temperature <float>  Sampling temperature (0 = greedy + lossless speculation)
+              -n, --max-tokens <int>     Maximum generated tokens (default: 256; 8192 when thinking)
+              -t, --temperature <float>  Sampling temperature (0 = greedy + lossless speculation;
+                                         default 0, or 0.6 when thinking)
+              --think / --no-think       Make a reasoning model think, or answer directly
+              --thinking-budget <int>    Most reasoning tokens before the model must answer
+              --hide-thinking            Print only the answer (reasoning goes to stderr otherwise)
                   --top-p <float>        Nucleus sampling threshold
                   --top-k <int>          Top-k sampling cutoff
                   --min-p <float>        Min-p sampling cutoff
@@ -302,11 +311,36 @@ struct BasaltCLI {
             """)
     }
 
-    private static func writeStdout(_ text: String) {
+    static func writeStdout(_ text: String) {
         if let data = text.data(using: .utf8) { FileHandle.standardOutput.write(data) }
     }
 
-    private static func writeStderr(_ text: String) {
+    static func writeStderr(_ text: String) {
         if let data = text.data(using: .utf8) { FileHandle.standardError.write(data) }
+    }
+}
+
+extension BasaltCLI {
+    /// The answer to stdout, the reasoning to stderr — dimmed on a terminal — so redirecting stdout keeps
+    /// only the answer.
+    static func streamToTerminal(
+        session: BasaltEngineSession, request: BasaltEngineSession.GenerationRequest, hideThinking: Bool
+    ) async throws {
+        let dim = isatty(STDERR_FILENO) != 0
+        var reasoning = false
+        for try await event in session.streamGenerate(request) {
+            if !event.reasoning.isEmpty, !hideThinking {
+                if !reasoning { writeStderr(dim ? "\u{1B}[2m" : "") }
+                reasoning = true
+                writeStderr(event.reasoning)
+            }
+            if !event.piece.isEmpty {
+                if reasoning { writeStderr(dim ? "\u{1B}[0m\n\n" : "\n\n") }
+                reasoning = false
+                writeStdout(event.piece)
+            }
+        }
+        if reasoning { writeStderr(dim ? "\u{1B}[0m\n" : "\n") }
+        writeStdout("\n")
     }
 }

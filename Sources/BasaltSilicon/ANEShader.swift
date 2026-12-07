@@ -242,13 +242,17 @@ public enum ANEDenseActivation: Int32, Sendable, Equatable {
         else {
             throw .sharedBufferUnavailable
         }
+        // A raw pointer is not Sendable; its address is, and the deallocator runs exactly once.
+        let surfaceAddress = UInt(bitPattern: retainedSurface)
         guard
             let mtlBuf = unsafe device.makeBuffer(
                 bytesNoCopy: base, length: allocSize, options: .storageModeShared,
                 deallocator: { [self] _, _ in
                     // Keeps both the kernel IOSurface use count and this ANEShader alive until
                     // Metal / IOGPUFamily finishes destroying its resource mapping.
-                    unsafe basalt_ane_surface_release_use(retainedSurface)
+                    if let surface = unsafe UnsafeMutableRawPointer(bitPattern: surfaceAddress) {
+                        unsafe basalt_ane_surface_release_use(surface)
+                    }
                     _ = self
                 })
         else {

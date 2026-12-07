@@ -22,8 +22,13 @@ struct CLIOptions {
     var slots = 4
     var maxLoadedModels = 2
     var kvCache: KVCachePrecision = .float16
-    var maxTokens = 256
-    var temperature: Float = 0.0
+    /// `nil`: 256, or the thinking default when the model thinks.
+    var maxTokens: Int?
+    /// `nil`: greedy, or the thinking default when the model thinks.
+    var temperature: Float?
+    var thinking: BasaltEngineSession.ThinkingMode = .automatic
+    var thinkingBudget: Int?
+    var hideThinking = false
     var topP: Float?
     var topK: Int?
     var minP: Float?
@@ -90,6 +95,9 @@ struct CLIOptions {
             case "--ane": anePure = true
             case "--ane-prefill": anePrefill = true
             case "--no-speculate": speculate = false
+            case "--think": thinking = .enabled
+            case "--no-think": thinking = .disabled
+            case "--hide-thinking": hideThinking = true
             case "--serve": serve = true
             case "--mcp": mcpStdio = true
             case "--info": showInfo = true
@@ -149,6 +157,7 @@ struct CLIOptions {
             case "--repeat-penalty": if let v = value.flatMap(Float.init) { repetitionPenalty = v }
             case "--seed": if let v = value.flatMap(UInt64.init) { seed = v }
             case "--stop": if let v = value { stopStrings.append(v) }
+            case "--thinking-budget": thinkingBudget = value.flatMap(Int.init)
             default: return false
         }
         return true

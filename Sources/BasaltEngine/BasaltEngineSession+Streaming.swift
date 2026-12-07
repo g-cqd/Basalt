@@ -119,7 +119,11 @@ extension BasaltEngineSession {
         return end
     }
 
-    func buildGenerationOptions(for request: GenerationRequest) -> GenerationOptions {
+    /// `room`: tokens the slot's cache can still take after the prompt. A completion longer than that
+    /// would overrun a cache that refuses to evict, so `maxTokens` is cut to it and ends as `length`.
+    func buildGenerationOptions(
+        for request: GenerationRequest, room: Int = .max
+    ) -> GenerationOptions {
         let resolved = samplingDefaults.resolve(
             topK: request.topK, topP: request.topP, minP: request.minP)
         let policy: SamplingPolicy =
@@ -144,7 +148,8 @@ extension BasaltEngineSession {
             : .none
         let bias = request.logitBias.isEmpty ? LogitBias.none : LogitBias(request.logitBias)
         return GenerationOptions(
-            maximumTokens: request.maxTokens, policy: policy, penalties: penalties,
+            maximumTokens: Swift.min(request.maxTokens, Swift.max(1, room)), policy: policy,
+            penalties: penalties,
             seed: request.seed, stopTokens: tokenizer.stopTokens, logitBias: bias, dry: dry)
     }
 

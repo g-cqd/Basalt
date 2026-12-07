@@ -22,7 +22,7 @@ Errors are returned as RFC 9457 Problem Details JSON via `AemiHTTP`. Streaming e
 | Method & Path | Streaming | Notes |
 | --- | :---: | --- |
 | `GET /v1/models` | — | Lists loaded and discovered models with architecture, layer count, embedding width, vocab size, and active backends. |
-| `POST /v1/chat/completions` | SSE (`stream: true`) | Supports `messages`, multimodal `content` parts (`type: "image_url"`), `response_format` JSON Schema (`json_schema`), `tools`, `logit_bias`, `stop`, `seed`, `top_p`, `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, and reports `usage.cached_prefix_tokens`. |
+| `POST /v1/chat/completions` | SSE (`stream: true`) | Supports `messages`, multimodal `content` parts (`type: "image_url"`), `response_format` JSON Schema (`json_schema`), `tools`, `logit_bias`, `stop`, `seed`, `top_p`, `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, the [thinking](#thinking-models) parameters, and reports `usage.cached_prefix_tokens`. |
 | `POST /v1/completions` | SSE (`stream: true`) | Legacy raw-prompt text completions with full sampling controls and `cached_prefix_tokens`. |
 | `POST /v1/embeddings` | — | Single string or array of strings → L2-normalised float vectors. |
 
@@ -30,7 +30,7 @@ Errors are returned as RFC 9457 Problem Details JSON via `AemiHTTP`. Streaming e
 
 | Method & Path | Streaming | Notes |
 | --- | :---: | --- |
-| `POST /v1/messages` | SSE (`stream: true`) | Accepts `system`, `messages` (including base64 `type: "image"` content blocks), `max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`; emits Anthropic SSE events (`message_start`, `content_block_start`, `content_block_delta`, `message_delta`, `message_stop`). |
+| `POST /v1/messages` | SSE (`stream: true`) | Accepts `system`, `messages` (including base64 `type: "image"` content blocks), `max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`, `thinking`; emits Anthropic SSE events (`message_start`, `content_block_start`, `content_block_delta`, `message_delta`, `message_stop`), with a `thinking` block before the `text` block when the model reasons. |
 
 ### Ollama-Compatible (`/api/*`)
 
@@ -38,8 +38,8 @@ Errors are returned as RFC 9457 Problem Details JSON via `AemiHTTP`. Streaming e
 | --- | :---: | --- |
 | `GET /api/tags` | — | Lists available models with file size and format details. |
 | `POST /api/show` | — | Returns model metadata and architecture info. |
-| `POST /api/generate` | NDJSON | Single-prompt completion; accepts `images` (base64/paths) and Ollama `options` (`num_predict`, `temperature`, `top_p`, `top_k`, `min_p`, `repeat_penalty`, `seed`, `stop`). |
-| `POST /api/chat` | NDJSON | Multi-turn chat; accepts per-message `images` and Ollama `options`. |
+| `POST /api/generate` | NDJSON | Single-prompt completion; accepts `images` (base64/paths), `think`, and Ollama `options` (`num_predict`, `temperature`, `top_p`, `top_k`, `min_p`, `repeat_penalty`, `seed`, `stop`). |
+| `POST /api/chat` | NDJSON | Multi-turn chat; accepts per-message `images`, `think`, and Ollama `options`; reasoning is returned in `message.thinking`. |
 | `POST /api/embed` | — | Single or batch dense embeddings. |
 
 ### Utility & Model Context Protocol (MCP)
@@ -65,11 +65,30 @@ When started with `--model-dir <dir>`, `BasaltModelRegistry` discovers every `.g
 
 Append a built-in profile suffix to any model ID in `"model": "<id>:<profile>"`:
 
-| Profile | Default temperature | Default max tokens | System prefix |
-| --- | ---: | ---: | --- |
-| `:fast` | `0.0` | `512` | *(none)* |
-| `:thinking` | `0.6` | `4096` | `"Think step by step carefully before answering."` |
-| `:concise` | `0.0` | `256` | `"Be concise and direct."` |
+| Profile | Default temperature | Default max tokens | System prefix | Thinking |
+| --- | ---: | ---: | --- | --- |
+| `:fast` | `0.0` | `512` | *(none)* | off |
+| `:thinking` | `0.6` | `4096` | `"Think step by step carefully before answering."` | on |
+| `:concise` | `0.0` | `256` | `"Be concise and direct."` | off |
+
+A profile's thinking setting applies to reasoning models only, and only when the request does not set one itself.
+
+## Thinking Models
+
+A model reasons when its chat template uses `<think>…</think>` — Qwen3, Qwen3.5, Ornith, the DeepSeek-R1 distills. Basalt reads the convention off the template at load: whether the generation prompt opens the block (Qwen3.5, Ornith, R1: the model's output never contains `<think>`) and whether `enable_thinking` switches it off (Qwen3, Qwen3.5, Ornith). With thinking on the prompt ends as the template ends it; with thinking off it ends after the empty block `<think>\n\n</think>\n\n` the model was trained to read as "answer directly". Past assistant turns are rendered as the template renders them, with any reasoning the client sends back.
+
+The reasoning is returned apart from the answer on every protocol; the answer never contains the tags.
+
+| Protocol | Request | Response |
+| --- | --- | --- |
+| OpenAI | `reasoning_effort` (`none` off; `minimal` 256, `low` 1024, `medium` 4096 reasoning tokens; `high` unbounded), `thinking_budget`, `enable_thinking` or `chat_template_kwargs.enable_thinking`. An explicit switch overrides the effort's, an explicit budget the effort's budget. | `message.reasoning_content` (stream: `delta.reasoning_content`, before the `content` deltas); `usage.completion_tokens_details.reasoning_tokens`. Assistant history may carry `reasoning_content`. |
+| Anthropic | `thinking: {"type": "enabled", "budget_tokens": N}` or `{"type": "disabled"}` | A `thinking` content block (empty `signature`) before the `text` block; streamed as `thinking_delta` at index 0, then the text block at index 1. History `thinking` blocks are read back. |
+| Ollama | `think: true` / `false` | `message.thinking` (`/api/chat`) or `thinking` (`/api/generate`). History `thinking` is read back. |
+
+- **Budget.** When the model has written the budgeted number of reasoning tokens, Basalt closes the block for it (`\n</think>\n\n`) and the model must answer. The budget counts within `max_tokens`, which still bounds the whole completion. Budgeted requests run the host-driven decode loop, since the close acts between tokens.
+- **Schemas.** With `response_format` or a JSON Schema, the reasoning is unconstrained and the grammar applies from the first answer token.
+- **Defaults.** When the request does not say, a reasoning model thinks, `max_tokens` defaults to 8192 and `temperature` to 0.6: greedy decoding loops while thinking, and a few hundred tokens end mid-thought. Every completion is cut to the room the context window leaves after the prompt, ending with `length`.
+- **Stop strings** match the answer only, never the reasoning.
 
 ## Examples
 

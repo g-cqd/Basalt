@@ -42,6 +42,8 @@ public struct OllamaGenerateRequest: Decodable, Sendable {
     public let images: [String]?
     public let stream: Bool?
     public let options: OllamaOptions?
+    /// Whether a thinking model thinks (Ollama 0.9+).
+    public let think: Bool?
 }
 
 public struct OllamaChatRequest: Decodable, Sendable {
@@ -49,6 +51,8 @@ public struct OllamaChatRequest: Decodable, Sendable {
     public let messages: [ChatMessage]
     public let stream: Bool?
     public let options: OllamaOptions?
+    /// Whether a thinking model thinks (Ollama 0.9+).
+    public let think: Bool?
 }
 
 public struct OllamaOptions: Decodable, Sendable {
@@ -65,15 +69,36 @@ public struct OllamaOptions: Decodable, Sendable {
 public struct OllamaGenerateResponse: Encodable, Sendable {
     public let model: String
     public let response: String
+    /// The reasoning a thinking model wrote, as Ollama reports it.
+    public let thinking: String?
     public let done: Bool
     public let done_reason: String?
     public let prompt_eval_count: Int?
     public let eval_count: Int?
+
+    public init(
+        model: String, response: String, thinking: String? = nil, done: Bool, done_reason: String?,
+        prompt_eval_count: Int?, eval_count: Int?
+    ) {
+        (self.model, self.response, self.thinking, self.done) = (model, response, thinking, done)
+        (self.done_reason, self.prompt_eval_count, self.eval_count) = (done_reason, prompt_eval_count, eval_count)
+    }
+}
+
+/// An Ollama chat reply's message: the answer, and the reasoning under Ollama's `thinking` key.
+public struct OllamaMessage: Encodable, Sendable {
+    public let role: String
+    public let content: String
+    public let thinking: String?
+
+    public init(role: String = "assistant", content: String, thinking: String? = nil) {
+        (self.role, self.content, self.thinking) = (role, content, thinking)
+    }
 }
 
 public struct OllamaChatResponse: Encodable, Sendable {
     public let model: String
-    public let message: ChatMessage
+    public let message: OllamaMessage
     public let done: Bool
     public let done_reason: String?
     public let prompt_eval_count: Int?
@@ -183,18 +208,23 @@ extension BasaltHTTPRouter {
         do {
             let (session, profile) = try await registry.session(for: decoded.model)
             let opts = decoded.options
+            let thinking = resolve(thinking(ollama: decoded.think), profile: profile)
             let genReq = BasaltEngineSession.GenerationRequest(
                 messages: decoded.system.map { [("system", $0), ("user", decoded.prompt)] } ?? [],
                 rawPrompt: decoded.system == nil ? decoded.prompt : nil,
-                maxTokens: opts?.num_predict ?? profile?.defaultMaxTokens ?? 256,
-                temperature: opts?.temperature ?? profile?.defaultTemperature ?? 0.0,
+                maxTokens: opts?.num_predict ?? profile?.defaultMaxTokens
+                    ?? session.defaultMaxTokens(thinking: thinking.mode, fallback: 256),
+                temperature: opts?.temperature ?? profile?.defaultTemperature
+                    ?? session.defaultTemperature(thinking: thinking.mode, fallback: 0.0),
                 topP: opts?.top_p,
                 topK: opts?.top_k,
                 minP: opts?.min_p,
                 repetitionPenalty: opts?.repeat_penalty ?? 1.0,
                 seed: resolveRequestSeed(opts?.seed),
                 stopStrings: opts?.stop ?? [],
-                imageSources: decoded.images ?? [])
+                imageSources: decoded.images ?? [],
+                thinking: thinking.mode,
+                thinkingBudget: thinking.budget)
             let modelID = decoded.model ?? session.modelName
 
             if decoded.stream != false {
@@ -204,6 +234,7 @@ extension BasaltHTTPRouter {
                         let chunk = OllamaGenerateResponse(
                             model: modelID,
                             response: event.piece,
+                            thinking: event.reasoning.isEmpty ? nil : event.reasoning,
                             done: event.isDone,
                             done_reason: event.isDone ? (event.finishReason ?? "stop") : nil,
                             prompt_eval_count: event.isDone ? event.promptTokens : nil,
@@ -220,7 +251,8 @@ extension BasaltHTTPRouter {
             let result = try await session.generate(genReq)
             return encodeJSON(
                 OllamaGenerateResponse(
-                    model: modelID, response: result.text, done: true,
+                    model: modelID, response: result.text,
+                    thinking: result.reasoning.isEmpty ? nil : result.reasoning, done: true,
                     done_reason: result.finishReason,
                     prompt_eval_count: result.promptTokens,
                     eval_count: result.completionTokens))
@@ -242,22 +274,31 @@ extension BasaltHTTPRouter {
         do {
             let (session, profile) = try await registry.session(for: decoded.model)
             let opts = decoded.options
-            var turns = decoded.messages.map { ($0.role, $0.content ?? "") }
+            let thinking = resolve(thinking(ollama: decoded.think), profile: profile)
+            var turns = decoded.messages.map { message in
+                let content = message.content ?? ""
+                guard message.role == "assistant" else { return (message.role, content) }
+                return (message.role, Self.content(content, reasoning: message.reasoning_content, in: session))
+            }
             let images = decoded.messages.flatMap(\.allImageSources)
             if let prefix = profile?.systemPrefix {
                 turns.insert(("system", prefix), at: 0)
             }
             let genReq = BasaltEngineSession.GenerationRequest(
                 messages: turns,
-                maxTokens: opts?.num_predict ?? profile?.defaultMaxTokens ?? 256,
-                temperature: opts?.temperature ?? profile?.defaultTemperature ?? 0.0,
+                maxTokens: opts?.num_predict ?? profile?.defaultMaxTokens
+                    ?? session.defaultMaxTokens(thinking: thinking.mode, fallback: 256),
+                temperature: opts?.temperature ?? profile?.defaultTemperature
+                    ?? session.defaultTemperature(thinking: thinking.mode, fallback: 0.0),
                 topP: opts?.top_p,
                 topK: opts?.top_k,
                 minP: opts?.min_p,
                 repetitionPenalty: opts?.repeat_penalty ?? 1.0,
                 seed: resolveRequestSeed(opts?.seed),
                 stopStrings: opts?.stop ?? [],
-                imageSources: images)
+                imageSources: images,
+                thinking: thinking.mode,
+                thinkingBudget: thinking.budget)
             let modelID = decoded.model ?? session.modelName
 
             if decoded.stream != false {
@@ -266,7 +307,8 @@ extension BasaltHTTPRouter {
                     for try await event in session.streamGenerate(genReq) {
                         let chunk = OllamaChatResponse(
                             model: modelID,
-                            message: ChatMessage(role: "assistant", content: event.piece),
+                            message: OllamaMessage(
+                                content: event.piece, thinking: event.reasoning.isEmpty ? nil : event.reasoning),
                             done: event.isDone,
                             done_reason: event.isDone ? (event.finishReason ?? "stop") : nil,
                             prompt_eval_count: event.isDone ? event.promptTokens : nil,
@@ -284,7 +326,8 @@ extension BasaltHTTPRouter {
             return encodeJSON(
                 OllamaChatResponse(
                     model: modelID,
-                    message: ChatMessage(role: "assistant", content: result.text),
+                    message: OllamaMessage(
+                        content: result.text, thinking: result.reasoning.isEmpty ? nil : result.reasoning),
                     done: true, done_reason: result.finishReason,
                     prompt_eval_count: result.promptTokens,
                     eval_count: result.completionTokens))

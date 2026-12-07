@@ -32,6 +32,8 @@ public actor BasaltEngineSession {
     public nonisolated let modelURL: URL
     public nonisolated let architecture: ArchitectureMetadata
     public nonisolated let tokenizer: GGUFTokenizer
+    /// How this model marks its reasoning, or `nil` when it does not reason.
+    public nonisolated let reasoningFormat: ReasoningFormat?
     public nonisolated let backendSummary: String
     public nonisolated let kvCachePrecision: KVCachePrecision
     public nonisolated let draftModelName: String?
@@ -154,6 +156,7 @@ public actor BasaltEngineSession {
 
         progress?(.loadingTokenizer)
         self.tokenizer = try GGUFTokenizer(weights: weights)
+        self.reasoningFormat = info.reasoningFormat
 
         progress?(.probingBackends)
         let discovered = try Self.discoverBackends(mode: acceleratorMode)
@@ -242,103 +245,6 @@ public actor BasaltEngineSession {
 }
 
 extension BasaltEngineSession {
-    public struct GenerationRequest: Sendable {
-        public let messages: [(role: String, content: String)]
-        public let rawPrompt: String?
-        public let maxTokens: Int
-        public let temperature: Float
-        public let topP: Float?
-        public let topK: Int?
-        public let minP: Float?
-        public let typicalP: Float?
-        public let topNSigma: Float?
-        public let presencePenalty: Float
-        public let frequencyPenalty: Float
-        public let repetitionPenalty: Float
-        public let dryMultiplier: Float
-        public let dryBase: Float
-        public let dryAllowedLength: Int
-        public let seed: UInt64
-        public let stopStrings: [String]
-        public let logitBias: [Int: Float]
-        public let jsonSchema: String?
-        public let tools: [ToolDefinitionWire]
-        public let imageSources: [String]
-        public let speculate: Bool
-        public let continueFinalMessage: Bool
-
-        public init(
-            messages: [(role: String, content: String)] = [],
-            rawPrompt: String? = nil,
-            maxTokens: Int = 256,
-            temperature: Float = 0.0,
-            topP: Float? = nil,
-            topK: Int? = nil,
-            minP: Float? = nil,
-            typicalP: Float? = nil,
-            topNSigma: Float? = nil,
-            presencePenalty: Float = 0,
-            frequencyPenalty: Float = 0,
-            repetitionPenalty: Float = 1,
-            dryMultiplier: Float = 0,
-            dryBase: Float = 1.75,
-            dryAllowedLength: Int = 2,
-            seed: UInt64 = 0,
-            stopStrings: [String] = [],
-            logitBias: [Int: Float] = [:],
-            jsonSchema: String? = nil,
-            tools: [ToolDefinitionWire] = [],
-            imageSources: [String] = [],
-            speculate: Bool = true,
-            continueFinalMessage: Bool = false
-        ) {
-            self.messages = messages
-            self.rawPrompt = rawPrompt
-            self.maxTokens = Swift.max(1, maxTokens)
-            self.temperature = temperature
-            self.topP = topP
-            self.topK = topK
-            self.minP = minP
-            self.typicalP = typicalP
-            self.topNSigma = topNSigma
-            self.presencePenalty = presencePenalty
-            self.frequencyPenalty = frequencyPenalty
-            self.repetitionPenalty = repetitionPenalty
-            self.dryMultiplier = dryMultiplier
-            self.dryBase = dryBase
-            self.dryAllowedLength = dryAllowedLength
-            self.seed = seed
-            self.stopStrings = stopStrings
-            self.logitBias = logitBias
-            self.jsonSchema = jsonSchema
-            self.tools = tools
-            self.imageSources = imageSources
-            self.speculate = speculate
-            self.continueFinalMessage = continueFinalMessage
-        }
-    }
-
-    public struct GenerationResult: Sendable {
-        public let text: String
-        public let toolCalls: [ToolCallWire]
-        public let promptTokens: Int
-        public let cachedPromptTokens: Int
-        public let completionTokens: Int
-        public let finishReason: String
-        public let durationSeconds: Double
-        public let seed: UInt64
-    }
-
-    public struct StreamEvent: Sendable {
-        public let piece: String
-        public let isDone: Bool
-        public let promptTokens: Int
-        public let cachedPromptTokens: Int
-        public let completionTokens: Int
-        public let finishReason: String?
-        public let toolCalls: [ToolCallWire]
-    }
-
     /// Tokenizes `text` into GGUF token IDs.
     public func tokenize(_ text: String) -> [Int] {
         tokenizer.encode(text)
@@ -364,6 +270,8 @@ extension BasaltEngineSession {
     public func generate(_ request: GenerationRequest) async throws -> GenerationResult {
         let t0 = ContinuousClock.now
         var pieces: [String] = []
+        var reasoning: [String] = []
+        var reasoningTokens = 0
         var promptTokens = 0
         var cachedTokensCount = 0
         var completionTokens = 0
@@ -372,7 +280,9 @@ extension BasaltEngineSession {
         let stream = streamGenerate(request)
         for try await event in stream {
             if !event.piece.isEmpty { pieces.append(event.piece) }
+            if !event.reasoning.isEmpty { reasoning.append(event.reasoning) }
             if event.isDone {
+                reasoningTokens = event.reasoningTokens
                 promptTokens = event.promptTokens
                 cachedTokensCount = event.cachedPromptTokens
                 completionTokens = event.completionTokens
@@ -383,7 +293,8 @@ extension BasaltEngineSession {
         let elapsed = ContinuousClock.now - t0
         let sec = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
         return GenerationResult(
-            text: pieces.joined(), toolCalls: toolCalls, promptTokens: promptTokens,
+            text: pieces.joined(), reasoning: reasoning.joined(), reasoningTokens: reasoningTokens,
+            toolCalls: toolCalls, promptTokens: promptTokens,
             cachedPromptTokens: cachedTokensCount, completionTokens: completionTokens,
             finishReason: finishReason, durationSeconds: sec, seed: request.seed)
     }
@@ -428,7 +339,7 @@ extension BasaltEngineSession {
         caches.reserveCapacity(requests.count)
         for (idx, req) in requests.enumerated() {
             let prompt = buildPromptTokens(for: req)
-            let opts = buildGenerationOptions(for: req)
+            let opts = buildGenerationOptions(for: req, room: contextCapacity - prompt.count)
             specs.append(
                 BatchedDecodeScheduler.SequenceSpec(
                     id: "req-\(idx)", prompt: prompt, maxTokens: opts.maximumTokens,
@@ -439,12 +350,14 @@ extension BasaltEngineSession {
         let outputs = try scheduler.runInterleaved(sequences: specs, caches: caches)
         let elapsed = ContinuousClock.now - t0
         let sec = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-        return zip(specs, outputs)
-            .map { spec, out in
-                let text = tokenizer.decode(out.tokens, skipSpecial: true)
+        return zip(requests, zip(specs, outputs))
+            .map { request, pair in
+                let (spec, out) = pair
+                let separated = separate(out.tokens, for: request)
                 let reason = out.finishedByStop ? "stop" : "length"
                 return GenerationResult(
-                    text: text, toolCalls: [], promptTokens: spec.prompt.count,
+                    text: separated.text, reasoning: separated.reasoning,
+                    reasoningTokens: separated.reasoningTokens, toolCalls: [], promptTokens: spec.prompt.count,
                     cachedPromptTokens: 0, completionTokens: out.tokens.count,
                     finishReason: reason, durationSeconds: sec, seed: spec.seed)
             }
@@ -480,7 +393,9 @@ extension BasaltEngineSession {
                 turns.insert((role: "system", content: appendix), at: 0)
             }
         }
-        return tokenizer.formatChat(turns, continueFinalMessage: request.continueFinalMessage)
+        return tokenizer.formatChat(
+            turns, continueFinalMessage: request.continueFinalMessage, reasoning: reasoningFormat,
+            thinking: request.thinking != .disabled)
     }
 
     func buildGrammarConstraint(schemaJSON: String?) throws -> GrammarConstraint<JSONGrammar>? {

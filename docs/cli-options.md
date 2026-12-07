@@ -57,8 +57,11 @@ Precedence when multiple accelerator flags are given: `--ane-hybrid` > `--ane` >
 | `-s`, `--system` | `<text>` | `nil` | System prompt / instructions. |
 | `--prompt` | `<text>` | `nil` | Single-shot user prompt. |
 | `--schema` | `<file.json>` | `nil` | Path to a JSON Schema file enforcing grammar-constrained decoding (+ canonical-BPE GaaD). |
-| `-n`, `--max-tokens` | `<int>` | `256` | Maximum tokens to generate. |
-| `-t`, `--temperature` | `<float>` | `0.0` | Sampling temperature (`0` = deterministic greedy). |
+| `-n`, `--max-tokens` | `<int>` | `256`; `8192` when thinking | Maximum tokens to generate, reasoning included. |
+| `-t`, `--temperature` | `<float>` | `0.0`; `0.6` when thinking | Sampling temperature (`0` = deterministic greedy). |
+| `--think` / `--no-think` | flag | template default (on) | Makes a reasoning model think, or answer directly. Ignored by models that do not reason. |
+| `--thinking-budget` | `<int>` | `nil` | Most reasoning tokens before the block is closed and the model must answer. |
+| `--hide-thinking` | flag | `false` | Prints only the answer. Otherwise the reasoning streams to stderr (dimmed on a terminal) and the answer to stdout. |
 | `--top-p` | `<float>` | `nil` | Nucleus sampling probability cutoff. |
 | `--top-k` | `<int>` | `nil` | Top-k token cutoff. |
 | `--min-p` | `<float>` | `nil` | Min-p relative probability cutoff. |

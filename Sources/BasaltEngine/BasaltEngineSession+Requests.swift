@@ -1,0 +1,141 @@
+import BasaltCore
+
+extension BasaltEngineSession {
+    /// Whether a reasoning model thinks before it answers. A model with no ``ReasoningFormat`` ignores it.
+    public enum ThinkingMode: String, Sendable, Equatable {
+        /// The template's own default: on, for every reasoning family here.
+        case automatic
+        case enabled
+        /// The empty block the template prefills to make the model answer directly.
+        case disabled
+    }
+
+    public struct GenerationRequest: Sendable {
+        public let messages: [(role: String, content: String)]
+        public let rawPrompt: String?
+        public let maxTokens: Int
+        public let temperature: Float
+        public let topP: Float?
+        public let topK: Int?
+        public let minP: Float?
+        public let typicalP: Float?
+        public let topNSigma: Float?
+        public let presencePenalty: Float
+        public let frequencyPenalty: Float
+        public let repetitionPenalty: Float
+        public let dryMultiplier: Float
+        public let dryBase: Float
+        public let dryAllowedLength: Int
+        public let seed: UInt64
+        public let stopStrings: [String]
+        public let logitBias: [Int: Float]
+        public let jsonSchema: String?
+        public let tools: [ToolDefinitionWire]
+        public let imageSources: [String]
+        public let speculate: Bool
+        public let continueFinalMessage: Bool
+        public let thinking: ThinkingMode
+        /// Most reasoning tokens before the block is closed for the model and it must answer; `nil` is no limit.
+        /// Counted within ``maxTokens``, which still bounds the whole completion.
+        public let thinkingBudget: Int?
+
+        public init(
+            messages: [(role: String, content: String)] = [],
+            rawPrompt: String? = nil,
+            maxTokens: Int = 256,
+            temperature: Float = 0.0,
+            topP: Float? = nil,
+            topK: Int? = nil,
+            minP: Float? = nil,
+            typicalP: Float? = nil,
+            topNSigma: Float? = nil,
+            presencePenalty: Float = 0,
+            frequencyPenalty: Float = 0,
+            repetitionPenalty: Float = 1,
+            dryMultiplier: Float = 0,
+            dryBase: Float = 1.75,
+            dryAllowedLength: Int = 2,
+            seed: UInt64 = 0,
+            stopStrings: [String] = [],
+            logitBias: [Int: Float] = [:],
+            jsonSchema: String? = nil,
+            tools: [ToolDefinitionWire] = [],
+            imageSources: [String] = [],
+            speculate: Bool = true,
+            continueFinalMessage: Bool = false,
+            thinking: ThinkingMode = .automatic,
+            thinkingBudget: Int? = nil
+        ) {
+            self.messages = messages
+            self.rawPrompt = rawPrompt
+            self.maxTokens = Swift.max(1, maxTokens)
+            self.temperature = temperature
+            self.topP = topP
+            self.topK = topK
+            self.minP = minP
+            self.typicalP = typicalP
+            self.topNSigma = topNSigma
+            self.presencePenalty = presencePenalty
+            self.frequencyPenalty = frequencyPenalty
+            self.repetitionPenalty = repetitionPenalty
+            self.dryMultiplier = dryMultiplier
+            self.dryBase = dryBase
+            self.dryAllowedLength = dryAllowedLength
+            self.seed = seed
+            self.stopStrings = stopStrings
+            self.logitBias = logitBias
+            self.jsonSchema = jsonSchema
+            self.tools = tools
+            self.imageSources = imageSources
+            self.speculate = speculate
+            self.continueFinalMessage = continueFinalMessage
+            self.thinking = thinking
+            self.thinkingBudget = thinkingBudget.map { Swift.max(0, $0) }
+        }
+    }
+
+    public struct GenerationResult: Sendable {
+        /// The answer, without the reasoning that preceded it.
+        public let text: String
+        public let reasoning: String
+        public let reasoningTokens: Int
+        public let toolCalls: [ToolCallWire]
+        public let promptTokens: Int
+        public let cachedPromptTokens: Int
+        public let completionTokens: Int
+        public let finishReason: String
+        public let durationSeconds: Double
+        public let seed: UInt64
+    }
+
+    public struct StreamEvent: Sendable {
+        /// Answer text released by this step.
+        public let piece: String
+        /// Reasoning text released by this step, never repeated in ``piece``.
+        public let reasoning: String
+        public let isDone: Bool
+        public let promptTokens: Int
+        public let cachedPromptTokens: Int
+        public let completionTokens: Int
+        /// Of ``completionTokens``, those spent reasoning.
+        public let reasoningTokens: Int
+        public let finishReason: String?
+        public let toolCalls: [ToolCallWire]
+
+        public init(
+            piece: String, reasoning: String = "", isDone: Bool, promptTokens: Int,
+            cachedPromptTokens: Int, completionTokens: Int, reasoningTokens: Int = 0,
+            finishReason: String?, toolCalls: [ToolCallWire]
+        ) {
+            self.piece = piece
+            self.reasoning = reasoning
+            self.isDone = isDone
+            self.promptTokens = promptTokens
+            self.cachedPromptTokens = cachedPromptTokens
+            self.completionTokens = completionTokens
+            self.reasoningTokens = reasoningTokens
+            self.finishReason = finishReason
+            self.toolCalls = toolCalls
+        }
+    }
+}

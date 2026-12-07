@@ -14,6 +14,10 @@ extension BasaltEngineSession {
         let constraint: GrammarConstraint<JSONGrammar>?
         let hasTools: Bool
         let continuation: AsyncThrowingStream<StreamEvent, any Error>.Continuation
+        /// What a spent thinking budget appends; empty for a model that does not reason.
+        var reasoningCloseTokens: [Int] = []
+        /// The reasoning block's opening tag, which a schema leaves allowed before the block opens.
+        var reasoningOpenToken: Int?
     }
 
     struct StreamState {
@@ -22,6 +26,12 @@ extension BasaltEngineSession {
         var emittedTokens: [Int] = []
         var hitStop = false
         var hitBudget = false
+        /// Present when the model reasons: separates the reasoning from the answer as text arrives.
+        var splitter: ReasoningSplitter?
+        /// The answer so far, without the reasoning; used in place of `rawAccumulated` when `splitter` is set.
+        var answerText = ""
+        var reasoningTokens = 0
+        var closedByBudget = false
     }
 
     func executeStream(
@@ -43,7 +53,8 @@ extension BasaltEngineSession {
         }
 
         let constraint = try buildGrammarConstraint(schemaJSON: request.jsonSchema)
-        let options = buildGenerationOptions(for: request)
+        let options = buildGenerationOptions(
+            for: request, room: Swift.max(1, contextCapacity - prompt.count))
         let (slotIndex, cache, reusedPrefix) = try await acquireSlotForPrefix(prompt)
         defer { releaseSlot(slotIndex) }
         if prompt.count - reusedPrefix >= 4 {
@@ -52,7 +63,8 @@ extension BasaltEngineSession {
         let ctx = StreamRunContext(
             slotIndex: slotIndex, prompt: prompt, reusedPrefix: reusedPrefix, request: request,
             options: options, constraint: constraint, hasTools: !request.tools.isEmpty,
-            continuation: continuation)
+            continuation: continuation, reasoningCloseTokens: reasoningCloseTokens,
+            reasoningOpenToken: reasoningFormat.flatMap { tokenizer.tokenID(for: $0.openTag) })
         // Skip multi-token suffix verification when the model prunes KV-shared layers on multi-token
         // prefill (Gemma 4): otherwise target.forward falls back to uncompiled host execution.
         let hasKVSharedPruning =
@@ -65,11 +77,17 @@ extension BasaltEngineSession {
             && (model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding))
             && draftModel == nil
 
-        var state = StreamState()
+        var state = StreamState(splitter: reasoningSplitter(for: request))
         var reportedCached = 0
 
         if !request.imageSources.isEmpty {
             try runMultimodalStream(ctx: ctx, cache: cache, state: &state)
+        } else if steersReasoning(request, constraint: constraint) {
+            reportedCached = reusedPrefix
+            try await runPrefixReusingDecode(ctx: ctx, cache: cache, state: &state)
+            state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
+            recordResidentSequence(
+                slotIndex: ctx.slotIndex, prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
         } else if let aneEngine = fullANE, constraint == nil,
             ctx.prompt.count <= aneEngine.pastCapacity
         {
@@ -353,6 +371,15 @@ extension BasaltEngineSession {
         while state.emittedTokens.count < ctx.options.maximumTokens {
             await Task.yield()
             if Task.isCancelled { break }
+            if let closing = Self.budgetClosure(ctx: ctx, state: state) {
+                state.closedByBudget = true
+                tokens += closing
+                let stopped = closing.contains { token in
+                    !Self.consumeToken(
+                        token, tokenizer: tokenizer, ctx: ctx, cachedCount: ctx.reusedPrefix, state: &state)
+                }
+                if stopped || state.emittedTokens.count >= ctx.options.maximumTokens { break }
+            }
             let suffix = Array(tokens[covered...])
             let positions = Array(covered ..< tokens.count)
             var logits = try model.logitsOfLastPosition(
@@ -363,11 +390,16 @@ extension BasaltEngineSession {
             ctx.options.penalties.apply(to: &logits, history: tokens)
             ctx.options.dry.apply(to: &logits, history: tokens)
             ctx.options.logitBias.enforceBans(on: &logits)
-            if let active = constraint { try active.mask(&logits) }
+            let gate = Self.constraintGate(state)
+            if let active = constraint {
+                try Self.mask(&logits, with: active, gate: gate, opening: ctx.reasoningOpenToken)
+            }
 
             let next = ctx.options.policy.token(from: logits, using: &generator)
             tokens.append(next)
-            try constraint?.advance(to: next)
+            if gate == .constrained || (gate == .constrainedExceptOpening && next != ctx.reasoningOpenToken) {
+                try constraint?.advance(to: next)
+            }
             if !Self.consumeToken(
                 next, tokenizer: tokenizer, ctx: ctx, cachedCount: ctx.reusedPrefix, state: &state)
                 || constraint?.isComplete == true
@@ -388,6 +420,10 @@ extension BasaltEngineSession {
             state.hitStop = true
             return false
         }
+        if state.splitter != nil {
+            return consumeReasoningToken(
+                token, tokenizer: tokenizer, ctx: ctx, cachedCount: cachedCount, state: &state)
+        }
         let (keepGoing, piece) = processEmittedToken(
             token, tokenizer: tokenizer, stopStrings: ctx.request.stopStrings,
             rawAccumulated: &state.rawAccumulated, pendingUTF8: &state.pendingUTF8,
@@ -407,8 +443,11 @@ extension BasaltEngineSession {
     }
 
     private func finishStream(
-        ctx: StreamRunContext, cachedCount: Int, state: StreamState
+        ctx: StreamRunContext, cachedCount: Int, state finished: StreamState
     ) {
+        var state = finished
+        Self.finishReasoning(ctx: ctx, cachedCount: cachedCount, state: &state)
+        let answer = state.splitter == nil ? state.rawAccumulated : state.answerText
         var finalRaw = state.rawAccumulated
         if !state.pendingUTF8.isEmpty {
             let tail = String(decoding: state.pendingUTF8, as: UTF8.self)
@@ -422,8 +461,8 @@ extension BasaltEngineSession {
                         finishReason: nil, toolCalls: []))
             }
         }
-        let parsedCalls = ctx.hasTools ? Self.extractToolCalls(from: state.rawAccumulated) : []
-        let finalText = ctx.hasTools ? Self.stripToolCallTags(from: state.rawAccumulated) : ""
+        let parsedCalls = ctx.hasTools ? Self.extractToolCalls(from: answer) : []
+        let finalText = ctx.hasTools ? Self.stripToolCallTags(from: answer) : ""
         if ctx.hasTools, !finalText.isEmpty {
             ctx.continuation.yield(
                 StreamEvent(
@@ -443,7 +482,7 @@ extension BasaltEngineSession {
             StreamEvent(
                 piece: "", isDone: true, promptTokens: ctx.prompt.count,
                 cachedPromptTokens: cachedCount, completionTokens: state.emittedTokens.count,
-                finishReason: finishReason, toolCalls: parsedCalls))
+                reasoningTokens: state.reasoningTokens, finishReason: finishReason, toolCalls: parsedCalls))
         ctx.continuation.finish()
     }
 }

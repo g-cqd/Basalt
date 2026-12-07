@@ -140,7 +140,7 @@ extension BasaltHTTPRouter {
             return modelNotFoundProblem(for: decoded.model)
         }
         let session = resolved.session
-        let genReq = buildAnthropicRequest(decoded, profile: resolved.profile)
+        let genReq = buildAnthropicRequest(decoded, session: session, profile: resolved.profile)
         let msgID = context.id.map { "msg_\($0)" } ?? "msg_basalt"
         let modelID = decoded.model ?? session.modelName
 
@@ -163,8 +163,10 @@ extension BasaltHTTPRouter {
 
     private static func buildAnthropicRequest(
         _ decoded: AnthropicMessagesRequest,
+        session: BasaltEngineSession,
         profile: BasaltModelRegistry.Profile? = nil
     ) -> BasaltEngineSession.GenerationRequest {
+        let thinking = resolve(thinking(of: decoded.thinking), profile: profile)
         var turns: [(String, String)] = []
         if let prefix = profile?.systemPrefix {
             turns.append(("system", prefix))
@@ -175,7 +177,9 @@ extension BasaltHTTPRouter {
         }
         var images: [String] = []
         for msg in decoded.messages {
-            turns.append((msg.role, msg.content.renderedText))
+            let text = msg.content.renderedText
+            let past = msg.role == "assistant" ? msg.content.renderedThinking : ""
+            turns.append((msg.role, content(text, reasoning: past, in: session)))
             images.append(contentsOf: msg.content.imageSources)
         }
         let openAITools: [ToolDefinitionWire] = (decoded.tools ?? [])
@@ -188,13 +192,16 @@ extension BasaltHTTPRouter {
         return BasaltEngineSession.GenerationRequest(
             messages: turns,
             maxTokens: decoded.max_tokens,
-            temperature: decoded.temperature ?? profile?.defaultTemperature ?? 0.0,
+            temperature: decoded.temperature ?? profile?.defaultTemperature
+                ?? session.defaultTemperature(thinking: thinking.mode, fallback: 0.0),
             topP: decoded.top_p,
             topK: decoded.top_k,
             seed: resolveRequestSeed(nil),
             stopStrings: decoded.stop_sequences ?? [],
             tools: openAITools,
-            imageSources: images)
+            imageSources: images,
+            thinking: thinking.mode,
+            thinkingBudget: thinking.budget)
     }
 
     private static func buildAnthropicResponse(
@@ -203,6 +210,9 @@ extension BasaltHTTPRouter {
         modelID: String
     ) -> AnthropicMessagesResponse {
         var blocks: [AnthropicContentBlockOut] = []
+        if !result.reasoning.isEmpty {
+            blocks.append(AnthropicContentBlockOut(type: "thinking", thinking: result.reasoning, signature: ""))
+        }
         if !result.text.isEmpty {
             blocks.append(
                 AnthropicContentBlockOut(
@@ -252,27 +262,86 @@ extension BasaltHTTPRouter {
 
     private struct AnthropicBlockStart: Encodable, Sendable {
         let type = "content_block_start"
-        let index = 0
-        let content_block = Stub()
-        struct Stub: Encodable, Sendable {
-            let type = "text"
-            let text = ""
+        let index: Int
+        let content_block: Block
+        /// A `text` block opens with empty text, a `thinking` block with empty reasoning and signature.
+        struct Block: Encodable, Sendable {
+            let type: String
+            let text: String?
+            let thinking: String?
+            let signature: String?
         }
     }
 
-    private struct AnthropicTextDelta: Encodable, Sendable {
+    private struct AnthropicBlockDelta: Encodable, Sendable {
         let type = "content_block_delta"
-        let index = 0
+        let index: Int
         let delta: Delta
+        /// `text_delta` carries `text`, `thinking_delta` carries `thinking`.
         struct Delta: Encodable, Sendable {
-            let type = "text_delta"
-            let text: String
+            let type: String
+            let text: String?
+            let thinking: String?
         }
     }
 
     private struct AnthropicBlockStop: Encodable, Sendable {
         let type = "content_block_stop"
-        let index = 0
+        let index: Int
+    }
+
+    /// The content blocks of one streamed message: each opened when its first delta arrives, the
+    /// previous one stopped first. Reasoning opens a `thinking` block; the answer a `text` block after it.
+    private struct AnthropicBlockWriter {
+        let writer: any ResponseBodyWriter
+        private(set) var index = -1
+        private(set) var open: String?
+
+        init(writer: any ResponseBodyWriter) { self.writer = writer }
+
+        mutating func write(_ text: String, as kind: String) async {
+            guard !text.isEmpty else { return }
+            await switchTo(kind)
+            let delta =
+                kind == "thinking"
+                ? AnthropicBlockDelta.Delta(type: "thinking_delta", text: nil, thinking: text)
+                : AnthropicBlockDelta.Delta(type: "text_delta", text: text, thinking: nil)
+            if let bytes = try? AemiJSONBodyEncoder<AnthropicBlockDelta>()
+                .encode(AnthropicBlockDelta(index: index, delta: delta))
+            {
+                try? await writer.write(sseFrame(bytes, event: "content_block_delta"))
+            }
+        }
+
+        /// Stops the open block; a message that produced nothing still carries one empty text block.
+        mutating func close() async {
+            if open == nil { await switchTo("text") }
+            await stop()
+        }
+
+        private mutating func switchTo(_ kind: String) async {
+            guard open != kind else { return }
+            await stop()
+            index += 1
+            open = kind
+            let block =
+                kind == "thinking"
+                ? AnthropicBlockStart.Block(type: kind, text: nil, thinking: "", signature: "")
+                : AnthropicBlockStart.Block(type: kind, text: "", thinking: nil, signature: nil)
+            if let bytes = try? AemiJSONBodyEncoder<AnthropicBlockStart>()
+                .encode(AnthropicBlockStart(index: index, content_block: block))
+            {
+                try? await writer.write(sseFrame(bytes, event: "content_block_start"))
+            }
+        }
+
+        private mutating func stop() async {
+            guard open != nil else { return }
+            open = nil
+            if let bytes = try? AemiJSONBodyEncoder<AnthropicBlockStop>().encode(AnthropicBlockStop(index: index)) {
+                try? await writer.write(sseFrame(bytes, event: "content_block_stop"))
+            }
+        }
     }
 
     private struct AnthropicMessageDelta: Encodable, Sendable {
@@ -300,22 +369,13 @@ extension BasaltHTTPRouter {
             {
                 try? await writer.write(sseFrame(bytes, event: "message_start"))
             }
-            if let bytes = try? AemiJSONBodyEncoder<AnthropicBlockStart>()
-                .encode(AnthropicBlockStart())
-            {
-                try? await writer.write(sseFrame(bytes, event: "content_block_start"))
-            }
-            let deltaEnc = AemiJSONBodyEncoder<AnthropicTextDelta>()
+            var blocks = AnthropicBlockWriter(writer: writer)
             var outputTokens = 0
             var stopReason = "end_turn"
             for try await event in session.streamGenerate(request) {
                 keepAlive.cancel()
-                if !event.piece.isEmpty,
-                    let bytes = try? deltaEnc.encode(
-                        AnthropicTextDelta(delta: .init(text: event.piece)))
-                {
-                    try? await writer.write(sseFrame(bytes, event: "content_block_delta"))
-                }
+                await blocks.write(event.reasoning, as: "thinking")
+                await blocks.write(event.piece, as: "text")
                 if event.isDone {
                     outputTokens = event.completionTokens
                     stopReason =
@@ -324,11 +384,7 @@ extension BasaltHTTPRouter {
                         : event.finishReason == "tool_calls" ? "tool_use" : "end_turn"
                 }
             }
-            if let bytes = try? AemiJSONBodyEncoder<AnthropicBlockStop>()
-                .encode(AnthropicBlockStop())
-            {
-                try? await writer.write(sseFrame(bytes, event: "content_block_stop"))
-            }
+            await blocks.close()
             if let bytes = try? AemiJSONBodyEncoder<AnthropicMessageDelta>()
                 .encode(
                     AnthropicMessageDelta(

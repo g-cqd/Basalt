@@ -12,17 +12,21 @@ public actor BasaltModelRegistry {
         public let defaultTemperature: Float?
         public let defaultMaxTokens: Int?
         public let systemPrefix: String?
+        /// Whether a reasoning model thinks, unless the request says; `nil` leaves it to the request.
+        public let thinking: BasaltEngineSession.ThinkingMode?
 
         public init(
             name: String,
             defaultTemperature: Float? = nil,
             defaultMaxTokens: Int? = nil,
-            systemPrefix: String? = nil
+            systemPrefix: String? = nil,
+            thinking: BasaltEngineSession.ThinkingMode? = nil
         ) {
             self.name = name
             self.defaultTemperature = defaultTemperature
             self.defaultMaxTokens = defaultMaxTokens
             self.systemPrefix = systemPrefix
+            self.thinking = thinking
         }
     }
 
@@ -54,13 +58,13 @@ public actor BasaltModelRegistry {
     private var loaded: [String: LoadedSlot] = [:]
 
     public static let builtInProfiles: [String: Profile] = [
-        "fast": Profile(name: "fast", defaultTemperature: 0.0, defaultMaxTokens: 512),
+        "fast": Profile(name: "fast", defaultTemperature: 0.0, defaultMaxTokens: 512, thinking: .disabled),
         "thinking": Profile(
             name: "thinking", defaultTemperature: 0.6, defaultMaxTokens: 4096,
-            systemPrefix: "Think step by step carefully before answering."),
+            systemPrefix: "Think step by step carefully before answering.", thinking: .enabled),
         "concise": Profile(
             name: "concise", defaultTemperature: 0.0, defaultMaxTokens: 256,
-            systemPrefix: "Be concise and direct.")
+            systemPrefix: "Be concise and direct.", thinking: .disabled)
     ]
 
     /// Creates a registry backed by an already-loaded primary session (single-model mode) or a directory.

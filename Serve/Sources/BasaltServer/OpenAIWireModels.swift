@@ -81,9 +81,14 @@ public struct ChatMessage: Codable, Sendable {
     public let name: String?
     public let tool_call_id: String?
     public let tool_calls: [ToolCallWire]?
+    /// The reasoning a thinking model wrote before `content` (the DeepSeek / vLLM / llama.cpp field).
+    /// Sent back in history, it is rendered where the model's template puts past reasoning.
+    public let reasoning_content: String?
 
     private enum CodingKeys: String, CodingKey {
-        case role, content, images, name, tool_call_id, tool_calls
+        case role, content, images, name, tool_call_id, tool_calls, reasoning_content
+        /// Ollama's name for `reasoning_content`, read from history.
+        case thinking
     }
 
     public init(
@@ -92,7 +97,8 @@ public struct ChatMessage: Codable, Sendable {
         images: [String]? = nil,
         name: String? = nil,
         tool_call_id: String? = nil,
-        tool_calls: [ToolCallWire]? = nil
+        tool_calls: [ToolCallWire]? = nil,
+        reasoning_content: String? = nil
     ) {
         self.role = role
         self.content = content
@@ -101,6 +107,7 @@ public struct ChatMessage: Codable, Sendable {
         self.name = name
         self.tool_call_id = tool_call_id
         self.tool_calls = tool_calls
+        self.reasoning_content = reasoning_content
     }
 
     public init(from decoder: any Decoder) throws {
@@ -110,6 +117,9 @@ public struct ChatMessage: Codable, Sendable {
         self.name = try c.decodeIfPresent(String.self, forKey: .name)
         self.tool_call_id = try c.decodeIfPresent(String.self, forKey: .tool_call_id)
         self.tool_calls = try c.decodeIfPresent([ToolCallWire].self, forKey: .tool_calls)
+        self.reasoning_content =
+            try c.decodeIfPresent(String.self, forKey: .reasoning_content)
+            ?? c.decodeIfPresent(String.self, forKey: .thinking)
         if let raw = try c.decodeIfPresent(ChatMessageContent.self, forKey: .content) {
             switch raw {
                 case .text(let s):
@@ -132,6 +142,7 @@ public struct ChatMessage: Codable, Sendable {
         try c.encodeIfPresent(name, forKey: .name)
         try c.encodeIfPresent(tool_call_id, forKey: .tool_call_id)
         try c.encodeIfPresent(tool_calls, forKey: .tool_calls)
+        try c.encodeIfPresent(reasoning_content, forKey: .reasoning_content)
     }
 
     public var allImageSources: [String] {
@@ -219,6 +230,24 @@ public struct ChatCompletionRequest: Decodable, Sendable {
     public let stream_options: StreamOptionsWire?
     public let continue_final_message: Bool?
     public let add_generation_prompt: Bool?
+    /// OpenAI's reasoning control: `none` switches thinking off; `minimal`, `low` and `medium` budget it;
+    /// `high` leaves it unbounded.
+    public let reasoning_effort: String?
+    /// Most reasoning tokens before the block is closed for the model (Qwen's `thinking_budget`).
+    public let thinking_budget: Int?
+    /// Top-level switch, as some clients send it.
+    public let enable_thinking: Bool?
+    /// vLLM / llama.cpp: variables for the chat template, of which `enable_thinking` is honoured.
+    public let chat_template_kwargs: ChatTemplateKwargsWire?
+}
+
+public struct ChatTemplateKwargsWire: Decodable, Sendable {
+    public let enable_thinking: Bool?
+}
+
+/// OpenAI's breakdown of `completion_tokens`.
+public struct CompletionTokensDetails: Encodable, Sendable {
+    public let reasoning_tokens: Int
 }
 
 public struct UsageStats: Encodable, Sendable {
@@ -226,15 +255,19 @@ public struct UsageStats: Encodable, Sendable {
     public let completion_tokens: Int
     public let total_tokens: Int
     public let cached_prefix_tokens: Int
+    /// Present only when the model reasoned.
+    public let completion_tokens_details: CompletionTokensDetails?
 
     public init(
         prompt_tokens: Int, completion_tokens: Int, total_tokens: Int,
-        cached_prefix_tokens: Int = 0
+        cached_prefix_tokens: Int = 0, reasoning_tokens: Int = 0
     ) {
         self.prompt_tokens = prompt_tokens
         self.completion_tokens = completion_tokens
         self.total_tokens = total_tokens
         self.cached_prefix_tokens = cached_prefix_tokens
+        self.completion_tokens_details =
+            reasoning_tokens > 0 ? CompletionTokensDetails(reasoning_tokens: reasoning_tokens) : nil
     }
 }
 
@@ -266,6 +299,14 @@ public struct ChatDelta: Encodable, Sendable {
     public let role: String?
     public let content: String?
     public let tool_calls: [ToolCallWire]?
+    public let reasoning_content: String?
+
+    public init(
+        role: String?, content: String?, tool_calls: [ToolCallWire]?, reasoning_content: String? = nil
+    ) {
+        (self.role, self.content, self.tool_calls) = (role, content, tool_calls)
+        self.reasoning_content = reasoning_content
+    }
 }
 
 public struct ChatStreamChoice: Encodable, Sendable {
@@ -344,6 +385,14 @@ public enum AnthropicContentInput: Decodable, Sendable {
         }
     }
 
+    /// The text of the turn's `thinking` blocks, as a client sends a past turn back.
+    public var renderedThinking: String {
+        switch self {
+            case .text: ""
+            case .blocks(let list): list.compactMap(\.thinking).joined(separator: "\n")
+        }
+    }
+
     public var imageSources: [String] {
         switch self {
             case .text: []
@@ -376,6 +425,8 @@ public struct AnthropicContentBlockInput: Decodable, Sendable {
     public let type: String
     public let text: String?
     public let source: AnthropicImageSourceInput?
+    /// A `thinking` block's reasoning.
+    public let thinking: String?
 
     public var imageSource: String? {
         guard type == "image", let src = source else { return nil }
@@ -405,6 +456,13 @@ public struct AnthropicMessagesRequest: Decodable, Sendable {
     public let stop_sequences: [String]?
     public let tools: [AnthropicToolWire]?
     public let stream: Bool?
+    /// Extended thinking: `{"type": "enabled", "budget_tokens": N}` or `{"type": "disabled"}`.
+    public let thinking: AnthropicThinkingWire?
+}
+
+public struct AnthropicThinkingWire: Decodable, Sendable {
+    public let type: String
+    public let budget_tokens: Int?
 }
 
 public struct AnthropicContentBlockOut: Encodable, Sendable {
@@ -413,6 +471,17 @@ public struct AnthropicContentBlockOut: Encodable, Sendable {
     public let id: String?
     public let name: String?
     public let input: RawJSONValue?
+    /// A `thinking` block's reasoning, and its signature: empty, since a local model signs nothing.
+    public let thinking: String?
+    public let signature: String?
+
+    public init(
+        type: String, text: String? = nil, id: String? = nil, name: String? = nil, input: RawJSONValue? = nil,
+        thinking: String? = nil, signature: String? = nil
+    ) {
+        (self.type, self.text, self.id, self.name, self.input) = (type, text, id, name, input)
+        (self.thinking, self.signature) = (thinking, signature)
+    }
 }
 
 public struct AnthropicUsageOut: Encodable, Sendable {

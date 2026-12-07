@@ -36,6 +36,8 @@ public struct ModelInfo: Sendable, Equatable {
     public let fileSizeBytes: Int64
     public let isHybrid: Bool
     public let recommendedSampling: SamplingDefaults
+    /// How the model marks its reasoning, or `nil` when it does not reason.
+    public let reasoningFormat: ReasoningFormat?
 
     /// Reads model metadata from a GGUF file or MLX directory header without compiling kernels or
     /// allocating GPU caches.
@@ -73,7 +75,17 @@ public struct ModelInfo: Sendable, Equatable {
             chatTemplateFamily: chatFamily,
             fileSizeBytes: fileSize,
             isHybrid: arch.hybrid != nil,
-            recommendedSampling: SamplingDefaults.recommended(forArchitecture: arch.architecture))
+            recommendedSampling: SamplingDefaults.recommended(forArchitecture: arch.architecture),
+            reasoningFormat: Self.reasoningFormat(of: weights))
+    }
+
+    /// The format the model's template describes, falling back to its vocabulary when it has none.
+    static func reasoningFormat(of weights: ModelWeights) -> ReasoningFormat? {
+        // Consulted only without a template, at most twice: a scan, not a set of the whole vocabulary.
+        let tokens = weights.metadata["tokenizer.ggml.tokens"]?.arrayValue ?? []
+        return ReasoningFormat.detect(
+            chatTemplate: weights.metadata["tokenizer.chat_template"]?.stringValue,
+            hasToken: { token in tokens.contains { $0.stringValue == token } })
     }
 
     /// Estimates unified-memory residency (weights + KV cache + runtime overhead) for loading this

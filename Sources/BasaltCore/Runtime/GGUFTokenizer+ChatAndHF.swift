@@ -63,23 +63,26 @@ extension GGUFTokenizer {
     ///     open without emitting an end-of-turn terminator or starting a fresh assistant/model turn
     ///     so generation continues that final message verbatim (vLLM / OpenAI
     ///     `continue_final_message: true` semantics).
+    ///   - tags: Added tokens to map to their vocabulary ids wherever they appear in message text
+    ///     (see ``encode(_:mappingAddedTokens:addBOS:)``); empty encodes the text as before.
     /// - Returns: Encoded prompt token IDs ready for prefill.
     public func formatChat(
         _ messages: [(role: String, content: String)],
-        continueFinalMessage: Bool = false
+        continueFinalMessage: Bool = false,
+        mappingAddedTokens tags: [String] = []
     ) -> [Int] {
         let keepOpen = continueFinalMessage && !messages.isEmpty
         if let turnStart = tokenToId["<|turn>"], let turnEnd = tokenToId["<turn|>"] {
             return formatGemma4Chat(
-                messages, turnStart: turnStart, turnEnd: turnEnd, keepFinalOpen: keepOpen)
+                messages, turnStart: turnStart, turnEnd: turnEnd, keepFinalOpen: keepOpen, tags: tags)
         }
         if let sot = tokenToId["<start_of_turn>"], let eot = tokenToId["<end_of_turn>"] {
             return formatGemma23Chat(
-                messages, startOfTurn: sot, endOfTurn: eot, keepFinalOpen: keepOpen)
+                messages, startOfTurn: sot, endOfTurn: eot, keepFinalOpen: keepOpen, tags: tags)
         }
         if let imStart = tokenToId["<|im_start|>"], let imEnd = tokenToId["<|im_end|>"] {
             return formatChatML(
-                messages, imStart: imStart, imEnd: imEnd, keepFinalOpen: keepOpen)
+                messages, imStart: imStart, imEnd: imEnd, keepFinalOpen: keepOpen, tags: tags)
         }
         if let startHdr = tokenToId["<|start_header_id|>"],
             let endHdr = tokenToId["<|end_header_id|>"],
@@ -87,7 +90,7 @@ extension GGUFTokenizer {
         {
             return formatLlama3Chat(
                 messages, startHeader: startHdr, endHeader: endHdr, eot: eot,
-                keepFinalOpen: keepOpen)
+                keepFinalOpen: keepOpen, tags: tags)
         }
         var joined = ""
         for (idx, m) in messages.enumerated() {
@@ -95,12 +98,12 @@ extension GGUFTokenizer {
             joined += isFinalOpen ? "\(m.role): \(m.content)" : "\(m.role): \(m.content)\n"
         }
         if !keepOpen { joined += "assistant:" }
-        return encode(joined, addBOS: addBOSToken || bosToken != nil)
+        return encode(joined, mappingAddedTokens: tags, addBOS: addBOSToken || bosToken != nil)
     }
 
     private func formatGemma4Chat(
         _ messages: [(role: String, content: String)], turnStart: Int, turnEnd: Int,
-        keepFinalOpen: Bool
+        keepFinalOpen: Bool, tags: [String]
     ) -> [Int] {
         var ids: [Int] = []
         if let bos = bosToken { ids.append(bos) }
@@ -108,7 +111,7 @@ extension GGUFTokenizer {
             let role = m.role == "assistant" ? "model" : m.role
             let isFinalOpen = keepFinalOpen && idx == messages.count - 1
             ids.append(turnStart)
-            ids.append(contentsOf: encode("\(role)\n\(m.content)"))
+            ids.append(contentsOf: encode("\(role)\n\(m.content)", mappingAddedTokens: tags))
             if !isFinalOpen {
                 ids.append(turnEnd)
                 ids.append(contentsOf: encode("\n"))
@@ -123,7 +126,7 @@ extension GGUFTokenizer {
 
     private func formatGemma23Chat(
         _ messages: [(role: String, content: String)], startOfTurn: Int, endOfTurn: Int,
-        keepFinalOpen: Bool
+        keepFinalOpen: Bool, tags: [String]
     ) -> [Int] {
         var ids: [Int] = []
         if let bos = bosToken { ids.append(bos) }
@@ -145,7 +148,7 @@ extension GGUFTokenizer {
             }
             let isFinalOpen = keepFinalOpen && idx == lastNonSystem
             ids.append(startOfTurn)
-            ids.append(contentsOf: encode("\(role)\n\(body)"))
+            ids.append(contentsOf: encode("\(role)\n\(body)", mappingAddedTokens: tags))
             if !isFinalOpen {
                 ids.append(endOfTurn)
                 ids.append(contentsOf: encode("\n"))
@@ -160,13 +163,13 @@ extension GGUFTokenizer {
 
     private func formatChatML(
         _ messages: [(role: String, content: String)], imStart: Int, imEnd: Int,
-        keepFinalOpen: Bool
+        keepFinalOpen: Bool, tags: [String]
     ) -> [Int] {
         var ids: [Int] = []
         for (idx, m) in messages.enumerated() {
             let isFinalOpen = keepFinalOpen && idx == messages.count - 1
             ids.append(imStart)
-            ids.append(contentsOf: encode("\(m.role)\n\(m.content)"))
+            ids.append(contentsOf: encode("\(m.role)\n\(m.content)", mappingAddedTokens: tags))
             if !isFinalOpen {
                 ids.append(imEnd)
                 ids.append(contentsOf: encode("\n"))
@@ -181,7 +184,7 @@ extension GGUFTokenizer {
 
     private func formatLlama3Chat(
         _ messages: [(role: String, content: String)],
-        startHeader: Int, endHeader: Int, eot: Int, keepFinalOpen: Bool
+        startHeader: Int, endHeader: Int, eot: Int, keepFinalOpen: Bool, tags: [String]
     ) -> [Int] {
         var ids: [Int] = []
         if let bos = bosToken { ids.append(bos) }
@@ -190,7 +193,7 @@ extension GGUFTokenizer {
             ids.append(startHeader)
             ids.append(contentsOf: encode(m.role))
             ids.append(endHeader)
-            ids.append(contentsOf: encode("\n\n\(m.content)"))
+            ids.append(contentsOf: encode("\n\n\(m.content)", mappingAddedTokens: tags))
             if !isFinalOpen { ids.append(eot) }
         }
         if !keepFinalOpen {

@@ -195,7 +195,7 @@ extension BasaltHTTPRouter {
             return modelNotFoundProblem(for: decoded.model)
         }
         let session = resolved.session
-        let genReq = buildChatRequest(decoded, profile: resolved.profile)
+        let genReq = buildChatRequest(decoded, session: session, profile: resolved.profile)
         let completionID = context.id.map { "chatcmpl-\($0)" } ?? "chatcmpl-basalt"
         let created = Int(Date().timeIntervalSince1970)
         let modelID = decoded.model ?? session.modelName
@@ -215,7 +215,8 @@ extension BasaltHTTPRouter {
             let message = ChatMessage(
                 role: "assistant",
                 content: result.text.isEmpty && !result.toolCalls.isEmpty ? nil : result.text,
-                tool_calls: result.toolCalls.isEmpty ? nil : result.toolCalls)
+                tool_calls: result.toolCalls.isEmpty ? nil : result.toolCalls,
+                reasoning_content: result.reasoning.isEmpty ? nil : result.reasoning)
             let resp = encodeJSON(
                 ChatCompletionResponse(
                     id: completionID, object: "chat.completion", created: created, model: modelID,
@@ -228,7 +229,8 @@ extension BasaltHTTPRouter {
                         prompt_tokens: result.promptTokens,
                         completion_tokens: result.completionTokens,
                         total_tokens: result.promptTokens + result.completionTokens,
-                        cached_prefix_tokens: result.cachedPromptTokens)))
+                        cached_prefix_tokens: result.cachedPromptTokens,
+                        reasoning_tokens: result.reasoningTokens)))
             return stampingSeed(result.seed, on: resp)
         } catch {
             return inferenceProblem(for: error)
@@ -237,10 +239,15 @@ extension BasaltHTTPRouter {
 
     private static func buildChatRequest(
         _ decoded: ChatCompletionRequest,
+        session: BasaltEngineSession,
         profile: BasaltModelRegistry.Profile? = nil
     ) -> BasaltEngineSession.GenerationRequest {
+        let thinking = resolve(thinking(of: decoded), profile: profile)
         var messages: [(String, String)] = decoded.messages.map { msg in
             var content = msg.content ?? ""
+            if msg.role == "assistant" {
+                content = Self.content(content, reasoning: msg.reasoning_content, in: session)
+            }
             if let calls = msg.tool_calls, !calls.isEmpty {
                 let rendered =
                     calls.map { call in
@@ -261,8 +268,9 @@ extension BasaltHTTPRouter {
         return BasaltEngineSession.GenerationRequest(
             messages: messages,
             maxTokens: decoded.max_completion_tokens ?? decoded.max_tokens
-                ?? profile?.defaultMaxTokens ?? 128,
-            temperature: decoded.temperature ?? profile?.defaultTemperature ?? 0.0,
+                ?? profile?.defaultMaxTokens ?? session.defaultMaxTokens(thinking: thinking.mode, fallback: 128),
+            temperature: decoded.temperature ?? profile?.defaultTemperature
+                ?? session.defaultTemperature(thinking: thinking.mode, fallback: 0.0),
             topP: decoded.top_p,
             topK: decoded.top_k,
             minP: decoded.min_p,
@@ -282,7 +290,9 @@ extension BasaltHTTPRouter {
             imageSources: imageSources,
             continueFinalMessage:
                 decoded.continue_final_message == true
-                || decoded.add_generation_prompt == false)
+                || decoded.add_generation_prompt == false,
+            thinking: thinking.mode,
+            thinkingBudget: thinking.budget)
     }
 
     private static func makeChatSSE(
@@ -313,16 +323,17 @@ extension BasaltHTTPRouter {
             }
             for try await event in session.streamGenerate(request) {
                 keepAlive.cancel()
-                if !event.piece.isEmpty {
+                // Reasoning first: one step can close the block and begin the answer.
+                let deltas = [
+                    event.reasoning.isEmpty
+                        ? nil : ChatDelta(role: nil, content: nil, tool_calls: nil, reasoning_content: event.reasoning),
+                    event.piece.isEmpty ? nil : ChatDelta(role: nil, content: event.piece, tool_calls: nil)
+                ]
+                for delta in deltas.compactMap(\.self) {
                     let chunk = ChatStreamChunk(
                         id: completionID, object: "chat.completion.chunk", created: created,
                         model: modelID, system_fingerprint: fingerprint,
-                        choices: [
-                            ChatStreamChoice(
-                                index: 0,
-                                delta: ChatDelta(role: nil, content: event.piece, tool_calls: nil),
-                                finish_reason: nil)
-                        ],
+                        choices: [ChatStreamChoice(index: 0, delta: delta, finish_reason: nil)],
                         usage: nil)
                     if let payload = try? chunkEncoder.encode(chunk) {
                         try? await writer.write(sseFrame(payload))
@@ -335,7 +346,8 @@ extension BasaltHTTPRouter {
                             prompt_tokens: event.promptTokens,
                             completion_tokens: event.completionTokens,
                             total_tokens: event.promptTokens + event.completionTokens,
-                            cached_prefix_tokens: event.cachedPromptTokens)
+                            cached_prefix_tokens: event.cachedPromptTokens,
+                            reasoning_tokens: event.reasoningTokens)
                         : nil
                     let doneChunk = ChatStreamChunk(
                         id: completionID, object: "chat.completion.chunk", created: created,
