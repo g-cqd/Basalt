@@ -44,6 +44,8 @@ public struct OllamaGenerateRequest: Decodable, Sendable {
     public let options: OllamaOptions?
     /// Whether a thinking model thinks (Ollama 0.9+).
     public let think: Bool?
+    /// Ollama's `raw`: the prompt is sent as written, with no template — and so no thinking control.
+    public let raw: Bool?
 }
 
 public struct OllamaChatRequest: Decodable, Sendable {
@@ -209,9 +211,14 @@ extension BasaltHTTPRouter {
             let (session, profile) = try await registry.session(for: decoded.model)
             let opts = decoded.options
             let thinking = resolve(thinking(ollama: decoded.think), profile: profile)
+            // Templated, as Ollama renders `/api/generate`, unless the client asks for `raw`.
+            let raw = decoded.raw == true
+            let turns =
+                (decoded.system.map { [BasaltEngineSession.Turn(role: "system", content: $0)] } ?? [])
+                + [BasaltEngineSession.Turn(role: "user", content: decoded.prompt)]
             let genReq = BasaltEngineSession.GenerationRequest(
-                messages: decoded.system.map { [("system", $0), ("user", decoded.prompt)] } ?? [],
-                rawPrompt: decoded.system == nil ? decoded.prompt : nil,
+                turns: raw ? [] : turns,
+                rawPrompt: raw ? decoded.prompt : nil,
                 maxTokens: opts?.num_predict ?? profile?.defaultMaxTokens
                     ?? session.defaultMaxTokens(thinking: thinking.mode, fallback: 256),
                 temperature: opts?.temperature ?? profile?.defaultTemperature
@@ -276,16 +283,15 @@ extension BasaltHTTPRouter {
             let opts = decoded.options
             let thinking = resolve(thinking(ollama: decoded.think), profile: profile)
             var turns = decoded.messages.map { message in
-                let content = message.content ?? ""
-                guard message.role == "assistant" else { return (message.role, content) }
-                return (message.role, Self.content(content, reasoning: message.reasoning_content, in: session))
+                BasaltEngineSession.Turn(
+                    role: message.role, content: message.content ?? "", reasoning: message.reasoning_content)
             }
             let images = decoded.messages.flatMap(\.allImageSources)
             if let prefix = profile?.systemPrefix {
-                turns.insert(("system", prefix), at: 0)
+                turns.insert(.init(role: "system", content: prefix), at: 0)
             }
             let genReq = BasaltEngineSession.GenerationRequest(
-                messages: turns,
+                turns: turns,
                 maxTokens: opts?.num_predict ?? profile?.defaultMaxTokens
                     ?? session.defaultMaxTokens(thinking: thinking.mode, fallback: 256),
                 temperature: opts?.temperature ?? profile?.defaultTemperature

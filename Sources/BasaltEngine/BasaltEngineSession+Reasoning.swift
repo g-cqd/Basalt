@@ -32,13 +32,14 @@ extension BasaltEngineSession {
         thinks(mode) ? Self.thinkingTemperature : fallback
     }
 
-    /// The splitter a request's output runs through, or `nil` for a model that does not reason.
+    /// The splitter a request's output runs through, or `nil` for a model that does not reason — and for a raw
+    /// prompt that set no thinking, whose output is returned as raw as its prompt went in.
     func reasoningSplitter(for request: GenerationRequest) -> ReasoningSplitter? {
         guard let format = reasoningFormat else { return nil }
         let inside: Bool
         if request.rawPrompt != nil {
-            // A raw prompt is the caller's text, not the template's: nothing was prefilled.
-            inside = false
+            guard setsThinking(request) else { return nil }
+            inside = format.opensInPrompt && thinks(request.thinking)
         } else if request.continueFinalMessage, let last = request.messages.last {
             // A continued message is inside the block when its last tag opened one.
             let open = last.content.range(of: format.openTag, options: .backwards)

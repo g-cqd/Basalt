@@ -29,11 +29,15 @@ extension BasaltHTTPRouter {
         }
         let session = resolved.session
         let profile = resolved.profile
-
+        // Only thinking the request sets: a profile does not turn a raw prompt into a templated one.
+        let thinking = thinking(of: decoded)
+        let explicit = thinking.mode != .automatic || thinking.budget != nil
         let genReq = BasaltEngineSession.GenerationRequest(
             rawPrompt: decoded.prompt,
-            maxTokens: decoded.max_tokens ?? profile?.defaultMaxTokens ?? 128,
-            temperature: decoded.temperature ?? profile?.defaultTemperature ?? 0.0,
+            maxTokens: decoded.max_tokens ?? profile?.defaultMaxTokens
+                ?? (explicit ? session.defaultMaxTokens(thinking: thinking.mode, fallback: 128) : 128),
+            temperature: decoded.temperature ?? profile?.defaultTemperature
+                ?? (explicit ? session.defaultTemperature(thinking: thinking.mode, fallback: 0.0) : 0.0),
             topP: decoded.top_p,
             topK: decoded.top_k,
             minP: decoded.min_p,
@@ -42,7 +46,9 @@ extension BasaltHTTPRouter {
             repetitionPenalty: decoded.repetition_penalty ?? 1,
             seed: resolveRequestSeed(decoded.seed),
             stopStrings: decoded.stop?.strings ?? [],
-            logitBias: parseLogitBias(decoded.logit_bias))
+            logitBias: parseLogitBias(decoded.logit_bias),
+            thinking: thinking.mode,
+            thinkingBudget: thinking.budget)
         let completionID = context.id.map { "cmpl-\($0)" } ?? "cmpl-basalt"
         let created = Int(Date().timeIntervalSince1970)
         let modelID = decoded.model ?? session.modelName
@@ -64,7 +70,9 @@ extension BasaltHTTPRouter {
                         id: completionID, object: "text_completion", created: created,
                         model: modelID,
                         choices: [
-                            .init(index: 0, text: result.text, finish_reason: result.finishReason)
+                            .init(
+                                index: 0, text: result.text, finish_reason: result.finishReason,
+                                reasoning_content: result.reasoning.isEmpty ? nil : result.reasoning)
                         ],
                         usage: UsageStats(
                             prompt_tokens: result.promptTokens,
@@ -89,12 +97,13 @@ extension BasaltHTTPRouter {
             defer { keepAlive.cancel() }
             for try await event in session.streamGenerate(request) {
                 keepAlive.cancel()
-                if !event.piece.isEmpty {
+                if !event.piece.isEmpty || !event.reasoning.isEmpty {
+                    let choice = TextCompletionChoice(
+                        index: 0, text: event.piece, finish_reason: nil,
+                        reasoning_content: event.reasoning.isEmpty ? nil : event.reasoning)
                     let chunk = TextCompletionResponse(
                         id: completionID, object: "text_completion", created: created,
-                        model: modelID,
-                        choices: [.init(index: 0, text: event.piece, finish_reason: nil)],
-                        usage: nil)
+                        model: modelID, choices: [choice], usage: nil)
                     if let payload = try? chunkEncoder.encode(chunk) {
                         try? await writer.write(sseFrame(payload))
                     }
@@ -167,19 +176,19 @@ extension BasaltHTTPRouter {
         profile: BasaltModelRegistry.Profile? = nil
     ) -> BasaltEngineSession.GenerationRequest {
         let thinking = resolve(thinking(of: decoded.thinking), profile: profile)
-        var turns: [(String, String)] = []
+        var turns: [BasaltEngineSession.Turn] = []
         if let prefix = profile?.systemPrefix {
-            turns.append(("system", prefix))
+            turns.append(.init(role: "system", content: prefix))
         }
         if let system = decoded.system {
             let text = system.renderedText
-            if !text.isEmpty { turns.append(("system", text)) }
+            if !text.isEmpty { turns.append(.init(role: "system", content: text)) }
         }
         var images: [String] = []
         for msg in decoded.messages {
-            let text = msg.content.renderedText
             let past = msg.role == "assistant" ? msg.content.renderedThinking : ""
-            turns.append((msg.role, content(text, reasoning: past, in: session)))
+            turns.append(
+                .init(role: msg.role, content: msg.content.renderedText, reasoning: past.isEmpty ? nil : past))
             images.append(contentsOf: msg.content.imageSources)
         }
         let openAITools: [ToolDefinitionWire] = (decoded.tools ?? [])
@@ -190,7 +199,7 @@ extension BasaltHTTPRouter {
                         name: tool.name, description: tool.description, parameters: tool.input_schema))
             }
         return BasaltEngineSession.GenerationRequest(
-            messages: turns,
+            turns: turns,
             maxTokens: decoded.max_tokens,
             temperature: decoded.temperature ?? profile?.defaultTemperature
                 ?? session.defaultTemperature(thinking: thinking.mode, fallback: 0.0),

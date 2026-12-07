@@ -5,6 +5,7 @@ public import BasaltCore
 import BasaltFormats
 import BasaltMetal
 import BasaltStructured
+import BasaltText
 public import Foundation
 
 /// KV-cache precision / quantization mode selectable by CLI (`--kv-cache`) or API callers.
@@ -34,6 +35,8 @@ public actor BasaltEngineSession {
     public nonisolated let tokenizer: GGUFTokenizer
     /// How this model marks its reasoning, or `nil` when it does not reason.
     public nonisolated let reasoningFormat: ReasoningFormat?
+    /// The model's own chat template where it renders, and the added tokens its prompts map whole.
+    nonisolated let promptFormat: ModelPromptFormat
     public nonisolated let backendSummary: String
     public nonisolated let kvCachePrecision: KVCachePrecision
     public nonisolated let draftModelName: String?
@@ -155,8 +158,11 @@ public actor BasaltEngineSession {
         self.architecture = weights.architecture
 
         progress?(.loadingTokenizer)
-        self.tokenizer = try GGUFTokenizer(weights: weights)
-        self.reasoningFormat = info.reasoningFormat
+        let tokenizer = try GGUFTokenizer(weights: weights)
+        self.tokenizer = tokenizer
+        let promptFormat = ModelPromptFormat(weights: weights, tokenizer: tokenizer)
+        self.promptFormat = promptFormat
+        self.reasoningFormat = promptFormat.reasoning
 
         progress?(.probingBackends)
         let discovered = try Self.discoverBackends(mode: acceleratorMode)
@@ -375,28 +381,6 @@ extension BasaltEngineSession {
 
 extension BasaltEngineSession {
     // MARK: - Internal Helpers (shared with BasaltEngineSession+Execution)
-
-    func buildPromptTokens(for request: GenerationRequest) -> [Int] {
-        if let raw = request.rawPrompt { return tokenizer.encode(raw) }
-        var turns = request.messages
-        var extraSystem: [String] = []
-        if !request.tools.isEmpty { extraSystem.append(Self.renderToolPrompt(request.tools)) }
-        if let schema = request.jsonSchema, !schema.isEmpty {
-            extraSystem.append(
-                "Respond ONLY with a single valid JSON document matching this JSON Schema:\n\(schema)")
-        }
-        if !extraSystem.isEmpty {
-            let appendix = extraSystem.joined(separator: "\n\n")
-            if let idx = turns.firstIndex(where: { $0.role == "system" }) {
-                turns[idx].content += "\n\n" + appendix
-            } else {
-                turns.insert((role: "system", content: appendix), at: 0)
-            }
-        }
-        return tokenizer.formatChat(
-            turns, continueFinalMessage: request.continueFinalMessage, reasoning: reasoningFormat,
-            thinking: request.thinking != .disabled)
-    }
 
     func buildGrammarConstraint(schemaJSON: String?) throws -> GrammarConstraint<JSONGrammar>? {
         guard let schemaJSON, !schemaJSON.isEmpty else { return nil }

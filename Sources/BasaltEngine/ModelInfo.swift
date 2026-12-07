@@ -1,5 +1,6 @@
 public import BasaltCore
 import BasaltFormats
+import BasaltText
 public import Foundation
 
 /// Lightweight model inspection metadata readable directly from a GGUF or MLX checkpoint header
@@ -83,7 +84,7 @@ public struct ModelInfo: Sendable, Equatable {
     static func reasoningFormat(of weights: ModelWeights) -> ReasoningFormat? {
         // Consulted only without a template, at most twice: a scan, not a set of the whole vocabulary.
         let tokens = weights.metadata["tokenizer.ggml.tokens"]?.arrayValue ?? []
-        return ReasoningFormat.detect(
+        return ModelPromptFormat.reasoningFormat(
             chatTemplate: weights.metadata["tokenizer.chat_template"]?.stringValue,
             hasToken: { token in tokens.contains { $0.stringValue == token } })
     }

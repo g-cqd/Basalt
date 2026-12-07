@@ -48,7 +48,7 @@ public struct TokenStreamDecoder: Sendable {
     public var isBuffering: Bool { !pending.isEmpty }
 
     /// Invalid trailing bytes (not merely unfinished) are reported complete rather than held, so corruption surfaces as one U+FFFD instead of stalling the stream forever.
-    static func completePrefixLength(of bytes: [UInt8]) -> Int {
+    public static func completePrefixLength(of bytes: [UInt8]) -> Int {
         let end = bytes.count
         let limit = Swift.max(0, end - 4)
         var index = end - 1

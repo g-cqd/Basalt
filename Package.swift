@@ -315,7 +315,7 @@ let package = Package(
             name: "BasaltEngine",
             dependencies: [
                 "BasaltCore", "BasaltFormats", "BasaltBackends", "BasaltMetal", "BasaltStructured",
-                "BasaltAMX", "BasaltAccelerate", "BasaltANE",
+                "BasaltAMX", "BasaltAccelerate", "BasaltANE", "BasaltText",
                 .product(name: "AemiJSON", package: "AemiJSON")
             ],
             swiftSettings: .strict),
@@ -326,7 +326,7 @@ let package = Package(
         .target(
             name: "BasaltFoundationModels",
             dependencies: [
-                "BasaltCore", "BasaltFormats", "BasaltBackends", "BasaltMetal", "BasaltStructured"
+                "BasaltCore", "BasaltFormats", "BasaltBackends", "BasaltMetal", "BasaltStructured", "BasaltText"
             ],
             swiftSettings: .strict),
         .target(

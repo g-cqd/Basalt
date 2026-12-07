@@ -23,7 +23,7 @@ Errors are returned as RFC 9457 Problem Details JSON via `AemiHTTP`. Streaming e
 | --- | :---: | --- |
 | `GET /v1/models` | — | Lists loaded and discovered models with architecture, layer count, embedding width, vocab size, and active backends. |
 | `POST /v1/chat/completions` | SSE (`stream: true`) | Supports `messages`, multimodal `content` parts (`type: "image_url"`), `response_format` JSON Schema (`json_schema`), `tools`, `logit_bias`, `stop`, `seed`, `top_p`, `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, the [thinking](#thinking-models) parameters, and reports `usage.cached_prefix_tokens`. |
-| `POST /v1/completions` | SSE (`stream: true`) | Legacy raw-prompt text completions with full sampling controls and `cached_prefix_tokens`. |
+| `POST /v1/completions` | SSE (`stream: true`) | Legacy raw-prompt text completions with full sampling controls and `cached_prefix_tokens`. The prompt and the text stay raw unless the request sets [thinking](#thinking-models) explicitly. |
 | `POST /v1/embeddings` | — | Single string or array of strings → L2-normalised float vectors. |
 
 ### Anthropic-Compatible (`/v1/messages`)
@@ -38,7 +38,7 @@ Errors are returned as RFC 9457 Problem Details JSON via `AemiHTTP`. Streaming e
 | --- | :---: | --- |
 | `GET /api/tags` | — | Lists available models with file size and format details. |
 | `POST /api/show` | — | Returns model metadata and architecture info. |
-| `POST /api/generate` | NDJSON | Single-prompt completion; accepts `images` (base64/paths), `think`, and Ollama `options` (`num_predict`, `temperature`, `top_p`, `top_k`, `min_p`, `repeat_penalty`, `seed`, `stop`). |
+| `POST /api/generate` | NDJSON | Single-prompt completion, rendered through the model's chat template unless `raw: true` (as Ollama does); accepts `images` (base64/paths), `think`, and Ollama `options` (`num_predict`, `temperature`, `top_p`, `top_k`, `min_p`, `repeat_penalty`, `seed`, `stop`). |
 | `POST /api/chat` | NDJSON | Multi-turn chat; accepts per-message `images`, `think`, and Ollama `options`; reasoning is returned in `message.thinking`. |
 | `POST /api/embed` | — | Single or batch dense embeddings. |
 
@@ -73,9 +73,15 @@ Append a built-in profile suffix to any model ID in `"model": "<id>:<profile>"`:
 
 A profile's thinking setting applies to reasoning models only, and only when the request does not set one itself.
 
+## Prompts: The Model's Own Chat Template
+
+Chat requests are rendered through the checkpoint's own Jinja chat template (`tokenizer.chat_template`), as `transformers`' `apply_chat_template` renders it, and encoded with every added token (GGUF token types *control* and *user-defined*: `<|im_start|>`, `<think>`, `<tool_call>`, …) mapped whole. So the model sees exactly the prompt it was trained on: its own tool section and tool-call syntax, past tool calls and responses in that syntax, past reasoning where the template puts it, and `enable_thinking` as the template's variable. At load the template must render a probe conversation; a checkpoint with no template, or one the Jinja engine refuses, is framed by Basalt's hand-written per-family formats instead, with Basalt's JSON tool instructions.
+
+Tool calls are read back in either syntax: JSON inside `<tool_call>` (Hermes-style, and Basalt's own instructions) or the Qwen3-Coder form `<tool_call><function=NAME><parameter=KEY>VALUE</parameter></function></tool_call>` that Qwen3.5, Qwen3-Coder and Ornith write. Values of the latter are raw text (code included) and are typed by the tool's JSON Schema: `integer`, `number`, `boolean`, `object` and `array` parameters become JSON values when they parse as one. Send a call back as `tool_calls` and its result as a `tool` message: the template renders both.
+
 ## Thinking Models
 
-A model reasons when its chat template uses `<think>…</think>` — Qwen3, Qwen3.5, Ornith, the DeepSeek-R1 distills. Basalt reads the convention off the template at load: whether the generation prompt opens the block (Qwen3.5, Ornith, R1: the model's output never contains `<think>`) and whether `enable_thinking` switches it off (Qwen3, Qwen3.5, Ornith). With thinking on the prompt ends as the template ends it; with thinking off it ends after the empty block `<think>\n\n</think>\n\n` the model was trained to read as "answer directly". Past assistant turns are rendered as the template renders them, with any reasoning the client sends back.
+A model reasons when its chat template uses `<think>…</think>` — Qwen3, Qwen3.5, Ornith, the DeepSeek-R1 distills. Basalt learns the convention by rendering the template at load, with thinking on and off: whether the generation prompt opens the block (Qwen3.5, Ornith, R1: the model's output never contains `<think>`) and whether `enable_thinking` switches it off (Qwen3, Qwen3.5, Ornith). With thinking on the prompt ends as the template ends it; with thinking off it ends after the empty block `<think>\n\n</think>\n\n` the model was trained to read as "answer directly". Past assistant turns are rendered as the template renders them, with any reasoning the client sends back.
 
 The reasoning is returned apart from the answer on every protocol; the answer never contains the tags.
 
@@ -89,6 +95,7 @@ The reasoning is returned apart from the answer on every protocol; the answer ne
 - **Schemas.** With `response_format` or a JSON Schema, the reasoning is unconstrained and the grammar applies from the first answer token.
 - **Defaults.** When the request does not say, a reasoning model thinks, `max_tokens` defaults to 8192 and `temperature` to 0.6: greedy decoding loops while thinking, and a few hundred tokens end mid-thought. Every completion is cut to the room the context window leaves after the prompt, ending with `length`.
 - **Stop strings** match the answer only, never the reasoning.
+- **Raw prompts** (`/v1/completions`, `/api/generate` with `raw: true`) are left as written and their output returned raw, unless the request sets thinking explicitly (`enable_thinking`, `reasoning_effort`, `thinking_budget`, or `think`). Then Basalt appends what the template appends after the assistant header for that mode — on the understanding that a raw prompt ends at that header — and returns the reasoning apart (`reasoning_content` on `/v1/completions`, `thinking` on Ollama).
 
 ## Examples
 

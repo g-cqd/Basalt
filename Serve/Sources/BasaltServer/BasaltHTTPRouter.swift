@@ -243,30 +243,19 @@ extension BasaltHTTPRouter {
         profile: BasaltModelRegistry.Profile? = nil
     ) -> BasaltEngineSession.GenerationRequest {
         let thinking = resolve(thinking(of: decoded), profile: profile)
-        var messages: [(String, String)] = decoded.messages.map { msg in
-            var content = msg.content ?? ""
-            if msg.role == "assistant" {
-                content = Self.content(content, reasoning: msg.reasoning_content, in: session)
-            }
-            if let calls = msg.tool_calls, !calls.isEmpty {
-                let rendered =
-                    calls.map { call in
-                        "<tool_call>{\"name\":\"\(call.function.name)\",\"arguments\":\(call.function.arguments)}</tool_call>"
-                    }
-                    .joined(separator: "\n")
-                content = content.isEmpty ? rendered : "\(content)\n\(rendered)"
-            }
-            if msg.role == "tool", let name = msg.name ?? msg.tool_call_id {
-                return ("user", "<tool_response name=\"\(name)\">\(content)</tool_response>")
-            }
-            return (msg.role, content)
+        // Structured, for the model's own template to render tool calls, responses and past reasoning in the
+        // syntax it was trained on; the engine flattens them itself where it frames the prompt by hand.
+        var turns = decoded.messages.map { msg in
+            BasaltEngineSession.Turn(
+                role: msg.role, content: msg.content ?? "", reasoning: msg.reasoning_content,
+                toolCalls: msg.tool_calls ?? [], toolCallID: msg.tool_call_id, name: msg.name)
         }
         if let prefix = profile?.systemPrefix {
-            messages.insert(("system", prefix), at: 0)
+            turns.insert(BasaltEngineSession.Turn(role: "system", content: prefix), at: 0)
         }
         let imageSources = decoded.messages.flatMap(\.allImageSources)
         return BasaltEngineSession.GenerationRequest(
-            messages: messages,
+            turns: turns,
             maxTokens: decoded.max_completion_tokens ?? decoded.max_tokens
                 ?? profile?.defaultMaxTokens ?? session.defaultMaxTokens(thinking: thinking.mode, fallback: 128),
             temperature: decoded.temperature ?? profile?.defaultTemperature

@@ -350,12 +350,20 @@ public struct TextCompletionRequest: Decodable, Sendable {
     public let stop: StopParameter?
     public let logit_bias: [String: Float]?
     public let stream: Bool?
+    /// Thinking control, as on chat completions. Set, the raw prompt gets what the template appends after the
+    /// assistant header for that mode, and the reasoning comes back in `reasoning_content`; unset, the prompt and
+    /// the text are left raw.
+    public let reasoning_effort: String?
+    public let thinking_budget: Int?
+    public let enable_thinking: Bool?
+    public let chat_template_kwargs: ChatTemplateKwargsWire?
 }
 
 public struct TextCompletionChoice: Encodable, Sendable {
     public let index: Int
     public let text: String
     public let finish_reason: String?
+    public var reasoning_content: String?
 }
 
 public struct TextCompletionResponse: Encodable, Sendable {

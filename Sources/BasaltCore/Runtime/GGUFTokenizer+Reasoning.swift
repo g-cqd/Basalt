@@ -1,33 +1,60 @@
 import Foundation
 
 extension GGUFTokenizer {
+    /// The vocabulary entry for `id`, as stored (byte-level vocabularies store bytes as their mapped characters).
+    public func tokenString(of id: Int) -> String? {
+        tokens.indices.contains(id) ? tokens[id] : nil
+    }
+
+    /// Whether encoding a prompt from scratch begins with the BOS token.
+    public var addsBOSToken: Bool { addBOSToken }
+
+    /// Entries spelled like control tokens, `<|…|>`: the added tokens of a vocabulary whose types were not recorded.
+    public var controlLikeTokens: [String] {
+        tokens.filter { $0.count > 4 && $0.hasPrefix("<|") && $0.hasSuffix("|>") }
+    }
+
     /// `text` encoded with every occurrence of `tags` mapped to its single vocabulary id.
     ///
     /// Plain ``encode(_:addBOS:)`` runs merges over the text, and an added token like `<think>` is not
     /// reachable by merges: it comes out as `<`, `think`, `>`, a sequence the model never saw where the tag
-    /// belongs. Tags the vocabulary does not carry stay text.
+    /// belongs. Tags the vocabulary does not carry stay text. Where tags overlap, the longest wins, as in
+    /// `tokenizers`' added-token matching.
+    ///
+    /// One pass over the bytes, looking up candidates only where a tag's first byte occurs, so mapping every
+    /// added token of a vocabulary over a long conversation costs about what encoding it does.
     public func encode(_ text: String, mappingAddedTokens tags: [String], addBOS: Bool = false) -> [Int] {
-        let known = tags.compactMap { tag in tokenToId[tag].map { (tag: tag, id: $0) } }
-        guard !known.isEmpty else { return encode(text, addBOS: addBOS) }
+        var byFirstByte: [UInt8: [(bytes: [UInt8], id: Int)]] = [:]
+        for tag in tags {
+            guard let id = tokenToId[tag], let first = tag.utf8.first else { continue }
+            byFirstByte[first, default: []].append((Array(tag.utf8), id))
+        }
+        guard !byFirstByte.isEmpty else { return encode(text, addBOS: addBOS) }
+        for key in byFirstByte.keys { byFirstByte[key]?.sort { $0.bytes.count > $1.bytes.count } }
         var ids: [Int] = []
         if addBOS, let bos = bosToken { ids.append(bos) }
-        var rest = Substring(text)
-        while !rest.isEmpty {
-            var earliest: (range: Range<Substring.Index>, id: Int)?
-            for candidate in known {
-                guard let range = rest.range(of: candidate.tag) else { continue }
-                if let found = earliest, found.range.lowerBound <= range.lowerBound { continue }
-                earliest = (range, candidate.id)
+        let bytes = Array(text.utf8)
+        var segmentStart = 0
+        var index = 0
+        while index < bytes.count {
+            let hit = byFirstByte[bytes[index]]?
+                .first { candidate in
+                    index + candidate.bytes.count <= bytes.count
+                        && bytes[index ..< index + candidate.bytes.count].elementsEqual(candidate.bytes)
+                }
+            guard let hit else {
+                index += 1
+                continue
             }
-            guard let hit = earliest else {
-                ids.append(contentsOf: encode(String(rest)))
-                break
-            }
-            if hit.range.lowerBound > rest.startIndex {
-                ids.append(contentsOf: encode(String(rest[..<hit.range.lowerBound])))
+            if segmentStart < index {
+                ids.append(contentsOf: encode(String(decoding: bytes[segmentStart ..< index], as: UTF8.self)))
             }
             ids.append(hit.id)
-            rest = rest[hit.range.upperBound...]
+            index += hit.bytes.count
+            segmentStart = index
+        }
+        if segmentStart < bytes.count {
+            ids.append(contentsOf: encode(String(decoding: bytes[segmentStart...], as: UTF8.self)))
         }
         return ids
     }

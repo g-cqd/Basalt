@@ -10,12 +10,23 @@ import BasaltEngine
 /// - Ollama: `think: true|false`.
 ///
 /// A model that does not reason ignores all of them.
+/// The OpenAI-style thinking fields, shared by chat and legacy completions.
+protocol OpenAIThinkingParameters {
+    var reasoning_effort: String? { get }
+    var thinking_budget: Int? { get }
+    var enable_thinking: Bool? { get }
+    var chat_template_kwargs: ChatTemplateKwargsWire? { get }
+}
+
+extension ChatCompletionRequest: OpenAIThinkingParameters {}
+extension TextCompletionRequest: OpenAIThinkingParameters {}
+
 extension BasaltHTTPRouter {
     typealias Thinking = (mode: BasaltEngineSession.ThinkingMode, budget: Int?)
 
     static let effortBudgets: [String: Int] = ["minimal": 256, "low": 1024, "medium": 4096]
 
-    static func thinking(of decoded: ChatCompletionRequest) -> Thinking {
+    static func thinking(of decoded: some OpenAIThinkingParameters) -> Thinking {
         var mode = BasaltEngineSession.ThinkingMode.automatic
         var budget: Int?
         if let effort = decoded.reasoning_effort?.lowercased() {
@@ -53,10 +64,5 @@ extension BasaltHTTPRouter {
             case false: (.disabled, nil)
             case nil: (.automatic, nil)
         }
-    }
-
-    /// An assistant turn's content with the reasoning a client sent back alongside it.
-    static func content(_ content: String, reasoning: String?, in session: BasaltEngineSession) -> String {
-        session.historyTurn(answer: content, reasoning: reasoning)
     }
 }

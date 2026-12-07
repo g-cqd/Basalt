@@ -32,6 +32,11 @@ struct BasaltServerThinkingTests {
         #expect(off.mode == .disabled)
         let top = BasaltHTTPRouter.thinking(of: try Self.chat(#","enable_thinking":true"#))
         #expect(top.mode == .enabled)
+        // Legacy completions read the same fields.
+        let completion = try JSONDecoder()
+            .decode(
+                TextCompletionRequest.self, from: Data(#"{"prompt":"p","reasoning_effort":"minimal"}"#.utf8))
+        #expect(BasaltHTTPRouter.thinking(of: completion) == (.enabled, 256))
     }
 
     @Test func `Anthropic and Ollama settings map to a mode and a budget`() throws {

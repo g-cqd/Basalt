@@ -12,8 +12,11 @@ import Foundation
 /// - **Whether thinking can be switched off.** Templates that read `enable_thinking` prefill an empty
 ///   block, `<think>\n\n</think>\n\n`, which the model was trained to read as "answer directly".
 ///
-/// Read from the template's text rather than rendered: the core links no Jinja engine, and both facts are
-/// string literals in the template's generation-prompt branch, not computed values.
+/// `BasaltText`'s `ModelPromptFormat` learns both by rendering the template — the exact text it appends
+/// after the assistant header with thinking on and off — and builds the format with
+/// ``init(openTag:closeTag:enabledPrompt:disabledPrompt:honoursDisabling:)``. ``detect(chatTemplate:hasToken:)``
+/// is the fallback for a template the Jinja engine cannot run: it reads the generation-prompt branch's
+/// string literals, which every family here spells out, but cannot follow a template that computes them.
 public struct ReasoningFormat: Sendable, Equatable {
     public let openTag: String
     public let closeTag: String
@@ -23,6 +26,9 @@ public struct ReasoningFormat: Sendable, Equatable {
     /// prefills an empty block — the convention every family here was trained on — but nothing in the
     /// template promises the model honours it.
     public let honoursDisabling: Bool
+    /// What follows the assistant header with thinking on and with it off.
+    public let enabledPrompt: String
+    public let disabledPrompt: String
 
     public init(
         openTag: String = "<think>", closeTag: String = "</think>", opensInPrompt: Bool,
@@ -32,6 +38,26 @@ public struct ReasoningFormat: Sendable, Equatable {
         self.closeTag = closeTag
         self.opensInPrompt = opensInPrompt
         self.honoursDisabling = honoursDisabling
+        enabledPrompt = opensInPrompt ? openTag + "\n" : ""
+        disabledPrompt = openTag + "\n\n" + closeTag + "\n\n"
+    }
+
+    /// The format a rendered template showed: `enabledPrompt` and `disabledPrompt` are what it appended
+    /// after the assistant header. Whether the prompt opens the block is read off `enabledPrompt`.
+    public init(
+        openTag: String = "<think>", closeTag: String = "</think>", enabledPrompt: String,
+        disabledPrompt: String, honoursDisabling: Bool
+    ) {
+        self.openTag = openTag
+        self.closeTag = closeTag
+        self.enabledPrompt = enabledPrompt
+        self.disabledPrompt = disabledPrompt
+        self.honoursDisabling = honoursDisabling
+        if let open = enabledPrompt.range(of: openTag, options: .backwards) {
+            opensInPrompt = !enabledPrompt[open.upperBound...].contains(closeTag)
+        } else {
+            opensInPrompt = false
+        }
     }
 
     /// The tags, for encoders that must map each to its single vocabulary id.
@@ -61,8 +87,7 @@ public struct ReasoningFormat: Sendable, Equatable {
     /// What follows the assistant header: the opened block, the empty block that switches thinking off,
     /// or nothing for a model that opens the block itself.
     public func generationPrompt(thinking: Bool) -> String {
-        guard thinking else { return openTag + "\n\n" + closeTag + "\n\n" }
-        return opensInPrompt ? openTag + "\n" : ""
+        thinking ? enabledPrompt : disabledPrompt
     }
 
     /// A past assistant turn as the template renders it.

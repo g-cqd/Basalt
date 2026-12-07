@@ -10,8 +10,36 @@ extension BasaltEngineSession {
         case disabled
     }
 
+    /// One conversation turn, with what a chat template renders beyond its text.
+    public struct Turn: Sendable {
+        public var role: String
+        public var content: String
+        /// The reasoning an assistant turn wrote before `content`, as a client sends it back.
+        public var reasoning: String?
+        /// The calls an assistant turn made.
+        public var toolCalls: [ToolCallWire]
+        /// On a `tool` turn: the call it answers, and the tool's name.
+        public var toolCallID: String?
+        public var name: String?
+
+        public init(
+            role: String, content: String, reasoning: String? = nil, toolCalls: [ToolCallWire] = [],
+            toolCallID: String? = nil, name: String? = nil
+        ) {
+            self.role = role
+            self.content = content
+            self.reasoning = reasoning
+            self.toolCalls = toolCalls
+            self.toolCallID = toolCallID
+            self.name = name
+        }
+    }
+
     public struct GenerationRequest: Sendable {
-        public let messages: [(role: String, content: String)]
+        /// The conversation. Given as `messages` (role and text) or as `turns` (with reasoning and tool calls).
+        public let turns: [Turn]
+        /// The conversation's roles and texts.
+        public var messages: [(role: String, content: String)] { turns.map { ($0.role, $0.content) } }
         public let rawPrompt: String?
         public let maxTokens: Int
         public let temperature: Float
@@ -41,6 +69,7 @@ extension BasaltEngineSession {
 
         public init(
             messages: [(role: String, content: String)] = [],
+            turns: [Turn] = [],
             rawPrompt: String? = nil,
             maxTokens: Int = 256,
             temperature: Float = 0.0,
@@ -66,7 +95,7 @@ extension BasaltEngineSession {
             thinking: ThinkingMode = .automatic,
             thinkingBudget: Int? = nil
         ) {
-            self.messages = messages
+            self.turns = turns.isEmpty ? messages.map { Turn(role: $0.role, content: $0.content) } : turns
             self.rawPrompt = rawPrompt
             self.maxTokens = Swift.max(1, maxTokens)
             self.temperature = temperature

@@ -25,17 +25,22 @@ public struct BasaltLanguageModel: FoundationModels.LanguageModel, Hashable, Sen
         public let contextCapacity: Int
         public let preferMetal: Bool
         public let cacheBudgetBytes: Int
+        /// Whether a reasoning model thinks (`enable_thinking`); `nil` keeps its template's default. Schema-guided
+        /// requests answer without thinking either way: their constraint applies from the first token.
+        public let thinking: Bool?
 
         public init(
             modelURL: URL,
             contextCapacity: Int = 4096,
             preferMetal: Bool = true,
-            cacheBudgetBytes: Int = 512 << 20
+            cacheBudgetBytes: Int = 512 << 20,
+            thinking: Bool? = nil
         ) {
             self.modelURL = modelURL
             self.contextCapacity = contextCapacity
             self.preferMetal = preferMetal
             self.cacheBudgetBytes = cacheBudgetBytes
+            self.thinking = thinking
         }
     }
 

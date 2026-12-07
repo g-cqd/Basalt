@@ -461,7 +461,7 @@ extension BasaltEngineSession {
                         finishReason: nil, toolCalls: []))
             }
         }
-        let parsedCalls = ctx.hasTools ? Self.extractToolCalls(from: answer) : []
+        let parsedCalls = ctx.hasTools ? Self.extractToolCalls(from: answer, tools: ctx.request.tools) : []
         let finalText = ctx.hasTools ? Self.stripToolCallTags(from: answer) : ""
         if ctx.hasTools, !finalText.isEmpty {
             ctx.continuation.yield(

@@ -19,48 +19,14 @@ extension BasaltEngineSession {
         return lines.joined(separator: "\n")
     }
 
-    public static func extractToolCalls(from text: String) -> [ToolCallWire] {
-        var calls: [ToolCallWire] = []
-        var cursor = text.startIndex
-        let openTag = "<tool_call>"
-        let closeTag = "</tool_call>"
-        var index = 0
-        while let openRange = text.range(of: openTag, range: cursor ..< text.endIndex),
-            let closeRange = text.range(of: closeTag, range: openRange.upperBound ..< text.endIndex)
-        {
-            let body = text[openRange.upperBound ..< closeRange.lowerBound]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if let data = body.data(using: .utf8),
-                let parsed = try? JSONDecoder().decode(ParsedToolInvocation.self, from: data)
-            {
-                let argsJSON = parsed.arguments?.jsonString() ?? "{}"
-                calls.append(
-                    ToolCallWire(
-                        id: "call_\(index)_\(UUID().uuidString.prefix(8))",
-                        type: "function",
-                        function: ToolFunctionWire(name: parsed.name, arguments: argsJSON)))
-                index += 1
-            }
-            cursor = closeRange.upperBound
-        }
-        return calls
+    /// The tool calls in `text`, JSON or Qwen3-Coder syntax, their arguments typed by `tools`' schemas.
+    public static func extractToolCalls(from text: String, tools: [ToolDefinitionWire] = []) -> [ToolCallWire] {
+        ToolCallCodec.calls(in: text, tools: tools)
     }
 
+    /// `text` without its tool-call blocks, an unclosed final one included.
     public static func stripToolCallTags(from text: String) -> String {
-        var result = text
-        let openTag = "<tool_call>"
-        let closeTag = "</tool_call>"
-        while let openRange = result.range(of: openTag),
-            let closeRange = result.range(of: closeTag, range: openRange.upperBound ..< result.endIndex)
-        {
-            result.removeSubrange(openRange.lowerBound ..< closeRange.upperBound)
-        }
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private struct ParsedToolInvocation: Decodable {
-        let name: String
-        let arguments: RawJSONValue?
+        ToolCallCodec.strip(text)
     }
 
     static func processEmittedToken(
