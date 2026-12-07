@@ -87,7 +87,8 @@ struct BasaltCLI {
                 slotCount: opts.slots,
                 ssdCacheDirectory: ssdURL,
                 acceleratorMode: opts.acceleratorMode,
-                samplingDefaults: serverSampling)
+                samplingDefaults: serverSampling,
+                lockWeights: opts.lockWeights)
         } else if let modelDirURL {
             registry = BasaltModelRegistry(
                 modelDirectory: modelDirURL,
@@ -97,7 +98,8 @@ struct BasaltCLI {
                 slotCount: opts.slots,
                 ssdCacheDirectory: ssdURL,
                 acceleratorMode: opts.acceleratorMode,
-                samplingDefaults: serverSampling)
+                samplingDefaults: serverSampling,
+                lockWeights: opts.lockWeights)
             session = try await registry.session(for: nil).session
         } else {
             throw NSError(
@@ -119,7 +121,7 @@ struct BasaltCLI {
         let visionDesc = session.visionModelName.map { ", mmproj=\($0)" } ?? ""
         let ssdDesc = opts.ssdCacheDir.map { ", ssd=\($0)" } ?? ""
         writeStderr(
-            "basalt listening on http://\(opts.host):\(opts.port) (model=\(session.modelName), kv=\(opts.kvCache.rawValue), slots=\(opts.slots)\(draftDesc)\(dflashDesc)\(visionDesc)\(ssdDesc), backends=\(session.backendSummary))\n"
+            "basalt listening on http://\(opts.host):\(opts.port) (model=\(session.modelName), kv=\(opts.kvCache.rawValue), slots=\(opts.slots)\(draftDesc)\(dflashDesc)\(visionDesc)\(ssdDesc)\(lockedDescription(session)), backends=\(session.backendSummary))\n"
         )
         try await server.run()
     }
@@ -180,6 +182,7 @@ struct BasaltCLI {
             || !opts.speculate
             || opts.thinking != .automatic
             || opts.thinkingBudget != nil
+            || opts.lockWeights
             // A reasoning model streams its thinking only through the session.
             || (try? ModelInfo.read(url: URL(fileURLWithPath: opts.modelPath)))?.reasoningFormat != nil
 
@@ -257,7 +260,8 @@ struct BasaltCLI {
             slotCount: opts.slots,
             ssdCacheDirectory: opts.ssdCacheDir.map { URL(fileURLWithPath: $0, isDirectory: true) },
             acceleratorMode: opts.acceleratorMode,
-            samplingDefaults: makeSamplingDefaults(opts))
+            samplingDefaults: makeSamplingDefaults(opts),
+            lockWeights: opts.lockWeights)
     }
 
     private static func printUsage() {
@@ -296,6 +300,8 @@ struct BasaltCLI {
               --think / --no-think       Make a reasoning model think, or answer directly
               --thinking-budget <int>    Most reasoning tokens before the model must answer
               --hide-thinking            Print only the answer (reasoning goes to stderr otherwise)
+              --mlock                    Lock the model's weights in memory so a busy machine cannot evict them
+                                         between tokens (counts against vm.user_wire_limit)
                   --top-p <float>        Nucleus sampling threshold
                   --top-k <int>          Top-k sampling cutoff
                   --min-p <float>        Min-p sampling cutoff
@@ -309,6 +315,14 @@ struct BasaltCLI {
               -p, --port <uint16>        Server bind port (default: 8080)
 
             """)
+    }
+
+    /// `, weights locked 6.64 GB` when the session locked its weights, else nothing.
+    static func lockedDescription(_ session: BasaltEngineSession) -> String {
+        guard session.lockedWeightBytes > 0 else { return "" }
+        let gigabytes = Double(session.lockedWeightBytes) / 1e9
+        let text = gigabytes.formatted(.number.precision(.fractionLength(2)).locale(Locale(identifier: "en_US_POSIX")))
+        return ", weights locked \(text) GB"
     }
 
     static func writeStdout(_ text: String) {

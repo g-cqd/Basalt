@@ -63,6 +63,8 @@ private actor RuntimeActor {
         self.modelID = configuration.modelURL.deletingPathExtension().lastPathComponent
         let loader = ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
         let weights = try loader.load(at: configuration.modelURL)
+        // Before any backend reads a weight, so the GPU wires the pages already locked rather than counting them twice.
+        if configuration.lockWeights { try weights.lockResident() }
         self.architecture = weights.architecture
         let tokenizer = try GGUFTokenizer(weights: weights)
         self.tokenizer = tokenizer

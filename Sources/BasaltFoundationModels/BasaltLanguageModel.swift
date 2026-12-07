@@ -28,19 +28,24 @@ public struct BasaltLanguageModel: FoundationModels.LanguageModel, Hashable, Sen
         /// Whether a reasoning model thinks (`enable_thinking`); `nil` keeps its template's default. Schema-guided
         /// requests answer without thinking either way: their constraint applies from the first token.
         public let thinking: Bool?
+        /// Lock the model file in memory (`mlock`) at load, so a busy machine cannot evict weights between tokens.
+        /// Counts against `vm.user_wire_limit`; loading fails with `EngineError.cannotLockMemory` if it does not fit.
+        public let lockWeights: Bool
 
         public init(
             modelURL: URL,
             contextCapacity: Int = 4096,
             preferMetal: Bool = true,
             cacheBudgetBytes: Int = 512 << 20,
-            thinking: Bool? = nil
+            thinking: Bool? = nil,
+            lockWeights: Bool = false
         ) {
             self.modelURL = modelURL
             self.contextCapacity = contextCapacity
             self.preferMetal = preferMetal
             self.cacheBudgetBytes = cacheBudgetBytes
             self.thinking = thinking
+            self.lockWeights = lockWeights
         }
     }
 

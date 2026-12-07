@@ -1,3 +1,4 @@
+import Darwin
 public import Foundation
 
 public enum EngineError: Error, LocalizedError, Sendable, Hashable {
@@ -49,6 +50,10 @@ public enum EngineError: Error, LocalizedError, Sendable, Hashable {
     /// Every token's logit is `-infinity` once the bias, the penalties and the constraint have been applied, so there is nothing to choose and a ban cannot hold. A sampler would otherwise answer with token 0.
     case noTokenAllowed
 
+    /// The kernel refused to wire a model file (`mlock`), usually because the machine's user wire limit cannot take
+    /// it on top of what is already wired. `wiredBytes` and `wireLimitBytes` are as read when it refused, if readable.
+    case cannotLockMemory(path: String, bytes: Int, errno: Int32, wiredBytes: Int?, wireLimitBytes: Int?)
+
     public var errorDescription: String? {
         switch self {
             case .misalignedTensor(let elements, let blockSize):
@@ -93,6 +98,26 @@ public enum EngineError: Error, LocalizedError, Sendable, Hashable {
                 "KV cache state became invalid after an error; reset before continuing."
             case .noTokenAllowed:
                 "Sampling constraints left no valid token to generate."
+            case .cannotLockMemory(let path, let bytes, let code, let wired, let limit):
+                Self.lockFailure(path: path, bytes: bytes, code: code, wired: wired, limit: limit)
         }
+    }
+
+    private static func lockFailure(path: String, bytes: Int, code: Int32, wired: Int?, limit: Int?) -> String {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        // A fixed locale: a diagnostic reads the same on every machine.
+        let gigabytes = { (value: Int) in
+            (Double(value) / 1e9)
+                .formatted(
+                    .number.precision(.fractionLength(2)).locale(Locale(identifier: "en_US_POSIX")))
+        }
+        let reason = unsafe String(cString: strerror(code))
+        var text = "Could not lock '\(name)' (\(gigabytes(bytes)) GB) in memory: \(reason)."
+        if let wired, let limit {
+            text +=
+                " \(gigabytes(wired)) GB is already wired against a limit of \(gigabytes(limit)) GB"
+                + " (vm.user_wire_limit); free memory or run without locking."
+        }
+        return text
     }
 }

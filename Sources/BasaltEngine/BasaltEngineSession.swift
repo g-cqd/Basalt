@@ -38,6 +38,8 @@ public actor BasaltEngineSession {
     /// The model's own chat template where it renders, and the added tokens its prompts map whole.
     nonisolated let promptFormat: ModelPromptFormat
     public nonisolated let backendSummary: String
+    /// Bytes of model file locked in memory (`lockWeights`), or 0.
+    public nonisolated let lockedWeightBytes: Int
     public nonisolated let kvCachePrecision: KVCachePrecision
     public nonisolated let draftModelName: String?
     public nonisolated let dflashModelName: String?
@@ -105,6 +107,7 @@ public actor BasaltEngineSession {
         acceleratorMode: AcceleratorMode = .metal,
         samplingDefaults: SamplingDefaults? = nil,
         precompilePrefill: Bool = false,
+        lockWeights: Bool = false,
         progress: (@Sendable (EngineLoadPhase) -> Void)? = nil
     ) async throws {
         try await self.init(
@@ -121,6 +124,7 @@ public actor BasaltEngineSession {
             acceleratorMode: acceleratorMode,
             samplingDefaults: samplingDefaults,
             precompilePrefill: precompilePrefill,
+            lockWeights: lockWeights,
             progress: progress)
     }
 
@@ -138,6 +142,7 @@ public actor BasaltEngineSession {
         acceleratorMode: AcceleratorMode = .metal,
         samplingDefaults: SamplingDefaults? = nil,
         precompilePrefill: Bool = false,
+        lockWeights: Bool = false,
         progress: (@Sendable (EngineLoadPhase) -> Void)? = nil
     ) async throws {
         self.modelURL = modelURL
@@ -152,6 +157,7 @@ public actor BasaltEngineSession {
         progress?(.mappingWeights)
         let loader = ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
         let weights = try loader.load(at: modelURL)
+        self.lockedWeightBytes = try Self.lockIfAsked(weights, lockWeights, progress: progress)
         let info = ModelInfo.from(weights: weights, url: modelURL)
         self.modelInfo = info
         self.samplingDefaults = samplingDefaults ?? info.recommendedSampling

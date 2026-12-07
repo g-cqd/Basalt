@@ -53,6 +53,8 @@ public actor BasaltModelRegistry {
     private let ssdCacheDirectory: URL?
     private let acceleratorMode: AcceleratorMode
     private let samplingDefaults: SamplingDefaults?
+    /// Whether models loaded on demand lock their weights in memory (`--mlock`).
+    private let lockWeights: Bool
     private var catalog: [String: (url: URL, byteSize: Int64)] = [:]
     private var pinnedIDs: Set<String>
     private var loaded: [String: LoadedSlot] = [:]
@@ -79,8 +81,10 @@ public actor BasaltModelRegistry {
         slotCount: Int = 4,
         ssdCacheDirectory: URL? = nil,
         acceleratorMode: AcceleratorMode = .metal,
-        samplingDefaults: SamplingDefaults? = nil
+        samplingDefaults: SamplingDefaults? = nil,
+        lockWeights: Bool = false
     ) {
+        self.lockWeights = lockWeights
         self.pinnedIDs = pinnedModels
         self.maxLoadedModels = Swift.max(1, maxLoadedModels)
         self.idleTTLSeconds = Swift.max(30, idleTTLSeconds)
@@ -168,7 +172,8 @@ public actor BasaltModelRegistry {
             slotCount: slotCount,
             ssdCacheDirectory: ssdCacheDirectory,
             acceleratorMode: acceleratorMode,
-            samplingDefaults: samplingDefaults)
+            samplingDefaults: samplingDefaults,
+            lockWeights: lockWeights)
         loaded[targetID] = LoadedSlot(
             session: session, lastUsed: Date(), isPinned: pinnedIDs.contains(targetID))
         return (session, profile)

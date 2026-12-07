@@ -29,6 +29,8 @@ struct CLIOptions {
     var thinking: BasaltEngineSession.ThinkingMode = .automatic
     var thinkingBudget: Int?
     var hideThinking = false
+    /// Lock the model file in memory (`mlock`) so a busy machine cannot evict weights between tokens.
+    var lockWeights = false
     var topP: Float?
     var topK: Int?
     var minP: Float?
@@ -98,6 +100,7 @@ struct CLIOptions {
             case "--think": thinking = .enabled
             case "--no-think": thinking = .disabled
             case "--hide-thinking": hideThinking = true
+            case "--mlock": lockWeights = true
             case "--serve": serve = true
             case "--mcp": mcpStdio = true
             case "--info": showInfo = true

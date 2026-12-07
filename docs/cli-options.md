@@ -62,6 +62,7 @@ Precedence when multiple accelerator flags are given: `--ane-hybrid` > `--ane` >
 | `--think` / `--no-think` | flag | template default (on) | Makes a reasoning model think, or answer directly. Ignored by models that do not reason. |
 | `--thinking-budget` | `<int>` | `nil` | Most reasoning tokens before the block is closed and the model must answer. |
 | `--hide-thinking` | flag | `false` | Prints only the answer. Otherwise the reasoning streams to stderr (dimmed on a terminal) and the answer to stdout. |
+| `--mlock` | flag | `false` | Reads the whole model file into memory at load and locks it there (`mlock`), so a busy machine cannot evict a weight. Costs no memory beyond what the GPU already wires for the weights it reads, but counts against `vm.user_wire_limit` (13.06 GB on a 16 GB M3): loading fails with the wired total and the limit if it does not fit. Applies to `--serve`, `--model-dir` models loaded on demand, and one-shot prompts. |
 | `--top-p` | `<float>` | `nil` | Nucleus sampling probability cutoff. |
 | `--top-k` | `<int>` | `nil` | Top-k token cutoff. |
 | `--min-p` | `<float>` | `nil` | Min-p relative probability cutoff. |

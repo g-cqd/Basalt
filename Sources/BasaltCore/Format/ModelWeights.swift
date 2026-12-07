@@ -38,6 +38,12 @@ public struct ModelWeights: Sendable {
     /// How many tensors the model has.
     public var tensorCount: Int { placements.count }
 
+    /// The distinct files the weights are mapped from: one for a GGUF, several for a sharded checkpoint.
+    public var mappedFiles: [MappedFile] {
+        var seen = Set<String>()
+        return tensorNames.compactMap { placements[$0]?.file }.filter { seen.insert($0.path).inserted }
+    }
+
     public func descriptor(of name: String) throws(EngineError) -> TensorDescriptor {
         guard let placement = placements[name] else {
             throw EngineError.missingTensor(name: name)
