@@ -34,7 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scrub import identity_terms, is_work_session, scrub  # noqa: E402
 from client import POLITE, Sampling, answered, generate_answers, wait_for_room  # noqa: E402
-from swiftse import BUILD, diagnostics, run_bounded, split_of  # noqa: E402
+from swiftse import BUILD, diagnostics, reap, run_bounded, split_of  # noqa: E402
 
 MAX_SOURCE_FILES = 3
 MAX_SOURCE_LINES = 150
@@ -143,6 +143,8 @@ def build_and_test(clone: Path, targets: list[str], build_timeout: int, test_tim
         test = run_bounded(command, clone, test_timeout)
     except subprocess.TimeoutExpired:
         return "timeout", "tests", time.time() - t0
+    finally:
+        reap(clone)
     output = test.stdout + test.stderr
     if test.returncode != 0:
         lines = [line for line in output.splitlines()

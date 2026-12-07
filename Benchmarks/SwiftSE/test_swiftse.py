@@ -92,6 +92,35 @@ class ContextTests(unittest.TestCase):
         self.assertNotIn("struct Local", context)
 
 
+class ReapTests(unittest.TestCase):
+    def test_a_helper_from_the_package_is_killed_and_others_are_not(self):
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        import time
+        from swiftse import reap
+        root = Path(os.path.realpath(tempfile.mkdtemp()))
+        mine, other = root / "pkg", root / "other"
+
+        def helper(package: Path) -> subprocess.Popen:
+            # The command line of a real helper: its name, then a path inside the package.
+            return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "swiftpm-testing-helper",
+                                     "--test-bundle-path", f"{package}/.build/Tests.xctest"])
+
+        stray, bystander = helper(mine), helper(other)
+        try:
+            time.sleep(0.3)
+            reap(mine)
+            time.sleep(0.3)
+            self.assertIsNotNone(stray.poll(), "the package's helper survived")
+            self.assertIsNone(bystander.poll(), "another package's helper was killed")
+        finally:
+            for process in (stray, bystander):
+                if process.poll() is None:
+                    process.kill()
+
+
 class DiagnosticsTests(unittest.TestCase):
     def test_coloured_errors_are_found_once_and_invocations_skipped(self):
         from swiftse import diagnostics

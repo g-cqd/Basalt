@@ -95,6 +95,12 @@ concurrency and passes a real package's tests? Built from the `aemi` package at 
   an eight-way Swift build once paged a 16 GB machine hard enough to stall an app's main thread for six minutes.
 - **A build that times out** is the machine's fault, not the answer's: it is recorded as `build_timeout`, left out of
   the score, and checked again on resume.
+- **Context** (`--context declarations`, the default): besides the file, the prompt carries the outlines of the types
+  the file names from elsewhere in its module (bodies elided, comments dropped, most-mentioned first, at most 12,000
+  characters; median about 250 tokens). Without them six of seventeen no-thinking compile errors on aemi were guessed
+  APIs of such types. `--context none` reproduces the file-only prompts.
+- **Thinking** (`--thinking off|on|auto`): Ornith averages tens of thousands of thinking tokens on coding problems, so
+  on a 16 GB Mac thinking runs are hours per task; `off` answers in about a minute.
 - **The task list** for `aemi` at `f02b6c6` is `Benchmarks/SwiftSE/data/aemi-f02b6c6-functions.jsonl`: 76 tasks over
   eight modules (44 dev, 32 confirm), every one checked to fail its module's tests with the body removed.
 - **Builds lift type-check time budgets.** Several family packages fail a build when one function takes more than

@@ -92,6 +92,13 @@ def diagnostics(output: str, limit: int = 8) -> str:
     return "\n".join(seen[:limit])
 
 
+def reap(package: Path) -> None:
+    """Kills any testing helper still running from `package`. `swift test` runs the tests in a
+    `swiftpm-testing-helper` that leaves its parent's session and outlives it: three helpers stuck in a model's infinite
+    loop kept running for over an hour, one at 109% CPU, after their tests had timed out."""
+    subprocess.run(["pkill", "-9", "-f", f"swiftpm-testing-helper.*{os.path.realpath(package)}/"], capture_output=True)
+
+
 def run_bounded(command: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProcess:
     """`subprocess.run` that kills the whole process group on timeout: `swift test` starts a testing helper that
     outlives a killed parent, and two hung helpers once stayed behind for an hour."""
@@ -124,6 +131,8 @@ def build_and_test(package: Path, module: str, build_timeout: int = 1800, test_t
                            test_timeout)
     except subprocess.TimeoutExpired:
         return "timeout", "tests timed out", built, time.time() - t1
+    finally:
+        reap(package)
     tested = time.time() - t1
     if test.returncode != 0:
         lines = [line for line in (test.stdout + test.stderr).splitlines()
