@@ -34,7 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scrub import identity_terms, is_work_session, scrub  # noqa: E402
 from client import POLITE, Sampling, answered, generate_answers, wait_for_room  # noqa: E402
-from swiftse import BUILD, run_bounded, split_of  # noqa: E402
+from swiftse import BUILD, diagnostics, run_bounded, split_of  # noqa: E402
 
 MAX_SOURCE_FILES = 3
 MAX_SOURCE_LINES = 150
@@ -137,10 +137,7 @@ def build_and_test(clone: Path, targets: list[str], build_timeout: int, test_tim
     except subprocess.TimeoutExpired:
         return "build_timeout", "build", time.time() - t0
     if build.returncode != 0:
-        # The diagnostics, not the compiler invocations that precede them.
-        errors = [line for line in (build.stdout + build.stderr).splitlines()
-                  if ": error:" in line and "Command line:" not in line]
-        return "compile_error", "\n".join(errors[:8]) or (build.stderr[-600:]), time.time() - t0
+        return "compile_error", diagnostics(build.stdout + build.stderr) or build.stderr[-600:], time.time() - t0
     command = [*POLITE, "swift", "test", "--skip-build"] + [arg for target in targets for arg in ("--filter", target)]
     try:
         test = run_bounded(command, clone, test_timeout)

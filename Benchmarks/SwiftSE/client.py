@@ -21,6 +21,8 @@ class Sampling:
     max_tokens: int = 6144
     #: `None` lets the model think as long as it wants within `max_tokens`: what measuring loops needs.
     thinking_budget: int | None = None
+    #: `enable_thinking`: `None` keeps the template's default (on for reasoning models).
+    thinking: bool | None = None
 
     @staticmethod
     def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -29,13 +31,16 @@ class Sampling:
         parser.add_argument("--top-k", type=int, default=20)
         parser.add_argument("--max-tokens", type=int, default=6144)
         parser.add_argument("--thinking-budget", type=int, default=None)
+        parser.add_argument("--thinking", choices=["auto", "on", "off"], default="auto",
+                            help="enable_thinking; off answers directly, at a fraction of the tokens")
         parser.add_argument("--samples", type=int, default=1, help="samples per task, seeds 0 ..< samples")
         parser.add_argument("--server", default="http://127.0.0.1:8765")
         parser.add_argument("--transcripts", default=None, help="directory for each sample's reasoning and answer")
 
     @staticmethod
     def from_arguments(args: argparse.Namespace) -> "Sampling":
-        return Sampling(args.temperature, args.top_p, args.top_k, args.max_tokens, args.thinking_budget)
+        thinking = {"auto": None, "on": True, "off": False}[args.thinking]
+        return Sampling(args.temperature, args.top_p, args.top_k, args.max_tokens, args.thinking_budget, thinking)
 
 
 def complete(server: str, text: str, sampling: Sampling, seed: int) -> dict:
@@ -44,6 +49,8 @@ def complete(server: str, text: str, sampling: Sampling, seed: int) -> dict:
             "max_tokens": sampling.max_tokens}
     if sampling.thinking_budget is not None:
         body["thinking_budget"] = sampling.thinking_budget
+    if sampling.thinking is not None:
+        body["enable_thinking"] = sampling.thinking
     request = urllib.request.Request(f"{server}/v1/chat/completions", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=7200) as response:
@@ -74,11 +81,17 @@ def summarise(reply: dict) -> tuple[str, dict]:
     message = choice["message"]
     usage = reply.get("usage", {})
     reasoning = message.get("reasoning_content") or ""
+    answer = message.get("content") or ""
     fields = {"finish": choice.get("finish_reason"), "prompt_tokens": usage.get("prompt_tokens"),
               "completion_tokens": usage.get("completion_tokens"),
               "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0),
               **loop_metrics(reasoning)}
-    return message.get("content") or "", fields
+    # Without thinking, the loops move into the answer: the model re-drafts the function until the token limit.
+    answer_metrics = loop_metrics(answer)
+    fields.update(answer_repeat_share=answer_metrics["repeat_share"],
+                  answer_max_line_repeats=answer_metrics["max_line_repeats"],
+                  answer_code_blocks=answer.count("```") // 2)
+    return answer, fields
 
 
 def save_transcript(directory: str | None, name: str, reply: dict) -> None:

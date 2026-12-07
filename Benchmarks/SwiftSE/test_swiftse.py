@@ -1,6 +1,7 @@
 """Unit tests for the SwiftSE scanner and harness pieces that need no package or model:
 python3 -m unittest discover -s Benchmarks/SwiftSE"""
 import unittest
+from pathlib import Path
 
 from swiftscan import code_mask, functions, replace_body
 from swiftse import Task, answer_body, prompt, split_of, MARKER
@@ -69,6 +70,37 @@ struct S {
         replaced = replace_body(self.SOURCE, generic, " return [] ")
         self.assertIn("where T.Element: Equatable { return [] }", replaced)
         self.assertEqual([f.name for f in functions(replaced)], ["generic", "nested", "inner"])
+
+
+class ContextTests(unittest.TestCase):
+    def test_types_from_other_files_are_outlined_and_own_types_are_not(self):
+        import tempfile
+        from context import ModuleIndex
+        root = Path(tempfile.mkdtemp())
+        (root / "Limits.swift").write_text(
+            "/// Doc.\npublic struct Limits {\n    public var maximum: Int\n"
+            "    func check(_ x: Int) -> Bool {\n        x < maximum\n    }\n}\n")
+        (root / "Unused.swift").write_text("struct Unused { var x = 1 }\n")
+        main = root / "Main.swift"
+        main.write_text("struct Local {}\nfunc f(_ l: Limits) -> Local { // Unused in a comment\n    Local()\n}\n")
+        context = ModuleIndex(root).context(main, main.read_text())
+        self.assertIn("public struct Limits {", context)
+        self.assertIn("func check(_ x: Int) -> Bool { … }", context)
+        self.assertNotIn("x < maximum", context)
+        self.assertNotIn("Doc.", context)
+        self.assertNotIn("Unused", context)
+        self.assertNotIn("struct Local", context)
+
+
+class DiagnosticsTests(unittest.TestCase):
+    def test_coloured_errors_are_found_once_and_invocations_skipped(self):
+        from swiftse import diagnostics
+        output = ("/p/Sources/M/A.swift:76:41: \x1b[1;31merror: \x1b[1;39mvalue of type 'L' has no member 't'\x1b[0;0m\n"
+                  "    |      `- \x1b[1;31merror: \x1b[1;39mvalue of type 'L' has no member 't'\x1b[0;0m\n"
+                  "/p/Sources/M/A.swift:76:41: error: value of type 'L' has no member 't'\n"
+                  "/usr/bin/swift-frontend -frontend -c /p/Sources/M/A.swift: error: x\n"
+                  "error: Build failed\n")
+        self.assertEqual(diagnostics(output), "/p/Sources/M/A.swift:76:41: error: value of type 'L' has no member 't'")
 
 
 class HarnessTests(unittest.TestCase):

@@ -30,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from client import POLITE, Sampling, answered, generate_answers, wait_for_room  # noqa: E402
+from context import ModuleIndex  # noqa: E402
 from swiftscan import Function, functions, replace_body  # noqa: E402
 
 MARKER = "/* SWIFTSE: implement this function */"
@@ -76,6 +77,21 @@ def locate(source: str, task: Task) -> Function:
 # MARK: - Building and testing
 
 
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def diagnostics(output: str, limit: int = 8) -> str:
+    """The compiler's error lines, colour codes removed (they hide the `: error:` the filter looks for), without the
+    echoed compiler invocations, each error once (the compiler prints it again under the source excerpt)."""
+    seen: list[str] = []
+    for line in ANSI.sub("", output).splitlines():
+        if ": error:" in line and "Command line" not in line and "swift-frontend" not in line:
+            text = line.strip()
+            if text not in seen:
+                seen.append(text)
+    return "\n".join(seen[:limit])
+
+
 def run_bounded(command: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProcess:
     """`subprocess.run` that kills the whole process group on timeout: `swift test` starts a testing helper that
     outlives a killed parent, and two hung helpers once stayed behind for an hour."""
@@ -101,8 +117,7 @@ def build_and_test(package: Path, module: str, build_timeout: int = 1800, test_t
         return "build_timeout", "build timed out", time.time() - t0, 0.0
     built = time.time() - t0
     if build.returncode != 0:
-        errors = [line for line in (build.stdout + build.stderr).splitlines() if ": error:" in line]
-        return "compile_error", "\n".join(errors[:8]), built, 0.0
+        return "compile_error", diagnostics(build.stdout + build.stderr), built, 0.0
     t1 = time.time()
     try:
         test = run_bounded([*POLITE, "swift", "test", "--skip-build", "--filter", f"{module}Tests"], package,
@@ -186,7 +201,7 @@ WHOLE_FILE_LINES = 900
 WINDOW_LINES = 220
 
 
-def prompt(task: Task, source: str, function: Function) -> str:
+def prompt(task: Task, source: str, function: Function, context: str = "") -> str:
     """The whole file with the body replaced by the marker; a file over ``WHOLE_FILE_LINES`` is cut to
     ``WINDOW_LINES`` either side of the function, imports kept."""
     masked = replace_body(source, function, f"\n        {MARKER}\n    ")
@@ -198,11 +213,14 @@ def prompt(task: Task, source: str, function: Function) -> str:
         imports = [line for line in lines if line.startswith("import ") or line.startswith("@testable import ")]
         start, end = max(0, at - WINDOW_LINES), min(len(lines), at + WINDOW_LINES)
         excerpt = ([*imports, "// …"] if start > 0 else []) + lines[start:end] + (["// …"] if end < len(lines) else [])
+    declared = (
+        "\n\nDeclarations this file uses from elsewhere in the module (function bodies left out):\n\n"
+        f"```swift\n{context}\n```" if context else "")
     return (
         f"This Swift 6 file is from the `{task.module}` module of a Swift package. The body of `func {task.name}` was "
         f"removed; it is marked `{MARKER}`. Write that function so it compiles under strict concurrency and the "
         "module's existing tests pass. Keep its signature exactly as declared.\n\n"
-        f"```swift\n{chr(10).join(excerpt)}\n```\n\n"
+        f"```swift\n{chr(10).join(excerpt)}\n```{declared}\n\n"
         f"Reply with the complete `func {task.name}` declaration in one ```swift code block."
     )
 
@@ -227,9 +245,15 @@ def generate(args: argparse.Namespace) -> None:
     """The model's answers, from the untouched sources, into `<out>.answers.jsonl`. Needs the server; builds nothing."""
     package = Path(args.package).resolve()
     jobs = []
+    indexes: dict[str, ModuleIndex] = {}
     for task in selected(args):
-        source = (package / task.file).read_text()
-        text = prompt(task, source, locate(source, task))
+        path = package / task.file
+        source = path.read_text()
+        context = ""
+        if args.context == "declarations":
+            index = indexes.setdefault(task.module, ModuleIndex(package / "Sources" / task.module))
+            context = index.context(path, source)
+        text = prompt(task, source, locate(source, task), context)
         for sample in range(args.samples):
             jobs.append(({"id": task.id, "sample": sample, "split": task.split, "module": task.module}, text))
     generate_answers(jobs, Path(args.out + ".answers.jsonl"), Sampling.from_arguments(args), args.server,
@@ -322,6 +346,8 @@ def main(argv: list[str] | None = None) -> None:
         r.add_argument("--split", choices=["dev", "confirm", "all"], default="dev")
         r.add_argument("--out", required=True, help="results; answers go to <out>.answers.jsonl")
         r.add_argument("--limit", type=int, default=0)
+        r.add_argument("--context", choices=["none", "declarations"], default="declarations",
+                       help="declarations: add the outlines of types the file uses from the rest of its module")
         Sampling.add_arguments(r)
     s = commands.add_parser("score")
     s.add_argument("results", nargs="+")
