@@ -7,7 +7,8 @@ runs the function's module tests. A task passes when they all pass. Tasks are ke
 body's removal (`fatalError` in its place fails them), so a pass means the tests saw a working body.
 
     swiftse.py extract --package DIR --modules AemiColor,AemiDiff --out tasks.jsonl
-    swiftse.py run --package DIR --tasks tasks.jsonl --split dev --out dev.jsonl [--server URL]
+    swiftse.py generate --package DIR --tasks tasks.jsonl --split dev --out dev.jsonl [--server URL]
+    swiftse.py check --package DIR --tasks tasks.jsonl --split dev --out dev.jsonl   # server stopped
     swiftse.py score dev.jsonl
 
 The package directory is modified while a task runs and restored after it; give it a scratch copy, never a clone you
@@ -20,14 +21,15 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
-import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from client import POLITE, Sampling, answered, generate_answers, wait_for_room  # noqa: E402
 from swiftscan import Function, functions, replace_body  # noqa: E402
 
 MARKER = "/* SWIFTSE: implement this function */"
@@ -35,7 +37,7 @@ MARKER = "/* SWIFTSE: implement this function */"
 #: Packages that fail a build when type-checking one function takes over 100 ms make a pass depend on how busy the
 #: machine is: an M3 under load took 122 ms on a function of Aemi's tests and failed a commit that builds when idle.
 #: Later frontend flags override the package's, so the budgets are lifted for every build the harness makes.
-BUILD = ["swift", "build", "--build-tests",
+BUILD = [*POLITE, "swift", "build", "--build-tests", "-j", "2",
          "-Xswiftc", "-Xfrontend", "-Xswiftc", "-warn-long-function-bodies=60000",
          "-Xswiftc", "-Xfrontend", "-Xswiftc", "-warn-long-expression-type-checking=60000"]
 REMOVED = '\n        fatalError("swiftse: body removed")\n    '
@@ -74,21 +76,37 @@ def locate(source: str, task: Task) -> Function:
 # MARK: - Building and testing
 
 
-def build_and_test(package: Path, module: str, build_timeout: int = 600, test_timeout: int = 180) -> tuple[str, str, float, float]:
-    """(outcome, detail, build seconds, test seconds); outcome is `pass`, `compile_error`, `test_fail` or `timeout`."""
+def run_bounded(command: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProcess:
+    """`subprocess.run` that kills the whole process group on timeout: `swift test` starts a testing helper that
+    outlives a killed parent, and two hung helpers once stayed behind for an hour."""
+    process = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               start_new_session=True)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def build_and_test(package: Path, module: str, build_timeout: int = 1800, test_timeout: int = 300) -> tuple[str, str, float, float]:
+    """(outcome, detail, build seconds, test seconds); outcome is `pass`, `compile_error`, `test_fail`,
+    `build_timeout` (the machine, not the answer: excluded from scores) or `timeout` (the tests hung)."""
+    wait_for_room(label=f"building {module}")
     t0 = time.time()
     try:
-        build = subprocess.run(BUILD, cwd=package, capture_output=True, text=True, timeout=build_timeout)
+        build = run_bounded(BUILD, package, build_timeout)
     except subprocess.TimeoutExpired:
-        return "timeout", "build timed out", time.time() - t0, 0.0
+        return "build_timeout", "build timed out", time.time() - t0, 0.0
     built = time.time() - t0
     if build.returncode != 0:
         errors = [line for line in (build.stdout + build.stderr).splitlines() if ": error:" in line]
         return "compile_error", "\n".join(errors[:8]), built, 0.0
     t1 = time.time()
     try:
-        test = subprocess.run(["swift", "test", "--skip-build", "--filter", f"{module}Tests"], cwd=package,
-                              capture_output=True, text=True, timeout=test_timeout)
+        test = run_bounded([*POLITE, "swift", "test", "--skip-build", "--filter", f"{module}Tests"], package,
+                           test_timeout)
     except subprocess.TimeoutExpired:
         return "timeout", "tests timed out", built, time.time() - t1
     tested = time.time() - t1
@@ -199,46 +217,49 @@ def answer_body(answer: str, name: str) -> str | None:
     return None
 
 
-def complete(server: str, text: str, max_tokens: int, thinking_budget: int | None) -> dict:
-    body = {"model": "swiftse", "temperature": 0, "max_tokens": max_tokens,
-            "messages": [{"role": "user", "content": text}]}
-    if thinking_budget is not None:
-        body["thinking_budget"] = thinking_budget
-    request = urllib.request.Request(f"{server}/v1/chat/completions", data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=3600) as response:
-        return json.load(response)
-
-
-def run(args: argparse.Namespace) -> None:
-    package = Path(args.package).resolve()
+def selected(args: argparse.Namespace) -> list[Task]:
     tasks = [Task(**json.loads(line)) for line in Path(args.tasks).read_text().splitlines() if line.strip()]
     tasks = [task for task in tasks if args.split == "all" or task.split == args.split]
-    if args.limit:
-        tasks = tasks[:args.limit]
-    done = set()
+    return tasks[:args.limit] if args.limit else tasks
+
+
+def generate(args: argparse.Namespace) -> None:
+    """The model's answers, from the untouched sources, into `<out>.answers.jsonl`. Needs the server; builds nothing."""
+    package = Path(args.package).resolve()
+    jobs = []
+    for task in selected(args):
+        source = (package / task.file).read_text()
+        text = prompt(task, source, locate(source, task))
+        for sample in range(args.samples):
+            jobs.append(({"id": task.id, "sample": sample, "split": task.split, "module": task.module}, text))
+    generate_answers(jobs, Path(args.out + ".answers.jsonl"), Sampling.from_arguments(args), args.server,
+                     args.transcripts)
+
+
+def check(args: argparse.Namespace) -> None:
+    """Splices, builds and tests every answer in `<out>.answers.jsonl` into `<out>`. Needs no server: stop it first,
+    so no build competes with a loaded model for memory."""
+    package = Path(args.package).resolve()
+    tasks = {task.id: task for task in selected(args)}
     out = Path(args.out)
-    if out.exists():  # resume
-        done = {json.loads(line)["id"] for line in out.read_text().splitlines() if line.strip()}
+    rows = []
+    if out.exists():  # resume: a build timeout was the machine's, so that answer is checked again
+        rows = [json.loads(line) for line in out.read_text().splitlines() if line.strip()]
+        rows = [row for row in rows if row["outcome"] != "build_timeout"]
+        out.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    done = {(row["id"], row["sample"]) for row in rows}
+    pending = [row for row in answered(Path(args.out + ".answers.jsonl"))
+               if row["id"] in tasks and (row["id"], row["sample"]) not in done]
     with out.open("a") as handle:
-        for index, task in enumerate(tasks):
-            if task.id in done:
-                continue
+        for index, row in enumerate(pending):
+            task = tasks[row["id"]]
             path = package / task.file
             source = path.read_text()
             function = locate(source, task)
-            t0 = time.time()
-            reply = complete(args.server, prompt(task, source, function), args.max_tokens, args.thinking_budget)
-            generated = time.time() - t0
-            message = reply["choices"][0]["message"]
-            usage = reply.get("usage", {})
-            body = answer_body(message.get("content") or "", task.name)
-            record = {"id": task.id, "split": task.split, "module": task.module, "generate_s": round(generated, 1),
-                      "completion_tokens": usage.get("completion_tokens"),
-                      "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0),
-                      "finish": reply["choices"][0].get("finish_reason")}
+            record = {key: value for key, value in row.items() if key != "answer"}
+            body = answer_body(row["answer"], task.name)
             if body is None:
-                record.update(outcome="no_answer", detail=(message.get("content") or "")[-400:])
+                record.update(outcome="no_answer", detail=row["answer"][-300:])
             else:
                 path.write_text(replace_body(source, function, body))
                 try:
@@ -248,8 +269,7 @@ def run(args: argparse.Namespace) -> None:
                 record.update(outcome=outcome, detail=detail, build_s=round(built, 1), test_s=round(tested, 1))
             handle.write(json.dumps(record) + "\n")
             handle.flush()
-            print(f"[run] {index + 1}/{len(tasks)} {task.id}: {record['outcome']} "
-                  f"({generated:.0f}s, {record['completion_tokens']} tokens)", flush=True)
+            print(f"[check] {index + 1}/{len(pending)} {task.id} s{row['sample']}: {record['outcome']}", flush=True)
     subprocess.run(BUILD, cwd=package, capture_output=True)
 
 
@@ -262,6 +282,16 @@ def score(args: argparse.Namespace) -> None:
     for record in records:
         by_split.setdefault(record["split"], []).append(record)
     for split, rows in sorted(by_split.items()):
+        truncated = sum(row.get("finish") == "length" for row in rows)
+        looping = sum(row.get("repeat_share", 0) >= 0.3 for row in rows)
+        print(f"{split}: {truncated}/{len(rows)} hit the token limit, {looping}/{len(rows)} repeat >= 30% of their "
+              "reasoning")
+        unscored = [row for row in rows if row["outcome"] == "build_timeout"]
+        if unscored:
+            print(f"  {len(unscored)} not scored: the build timed out (machine load), not the answer")
+        rows = [row for row in rows if row["outcome"] != "build_timeout"]
+        if not rows:
+            continue
         passed = sum(row["outcome"] == "pass" for row in rows)
         outcomes: dict[str, int] = {}
         for row in rows:
@@ -285,19 +315,18 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument("--per-module", type=int, default=12)
     e.add_argument("--min-lines", type=int, default=4)
     e.add_argument("--max-lines", type=int, default=40)
-    r = commands.add_parser("run")
-    r.add_argument("--package", required=True)
-    r.add_argument("--tasks", required=True)
-    r.add_argument("--split", choices=["dev", "confirm", "all"], default="dev")
-    r.add_argument("--out", required=True)
-    r.add_argument("--server", default="http://127.0.0.1:8765")
-    r.add_argument("--max-tokens", type=int, default=3072)
-    r.add_argument("--thinking-budget", type=int, default=1536)
-    r.add_argument("--limit", type=int, default=0)
+    for name in ("generate", "check"):
+        r = commands.add_parser(name)
+        r.add_argument("--package", required=True)
+        r.add_argument("--tasks", required=True)
+        r.add_argument("--split", choices=["dev", "confirm", "all"], default="dev")
+        r.add_argument("--out", required=True, help="results; answers go to <out>.answers.jsonl")
+        r.add_argument("--limit", type=int, default=0)
+        Sampling.add_arguments(r)
     s = commands.add_parser("score")
     s.add_argument("results", nargs="+")
     args = parser.parse_args(argv)
-    {"extract": extract, "run": run, "score": score}[args.command](args)
+    {"extract": extract, "generate": generate, "check": check, "score": score}[args.command](args)
 
 
 if __name__ == "__main__":

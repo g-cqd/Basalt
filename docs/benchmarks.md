@@ -84,8 +84,17 @@ concurrency and passes a real package's tests? Built from the `aemi` package at 
 - **Only functions the tests catch** become tasks: extraction replaces each candidate's body with `fatalError` and keeps
   it only if the module's tests then fail. A pass therefore means the tests ran a working body.
 - **Splits** are fixed by a hash of the task id: `dev` (about 60%) for iterating, `confirm` held out and scored once.
-- **Requests** go to a Basalt server's `/v1/chat/completions` at temperature 0 with a thinking budget (1,536 tokens by
-  default) inside 3,072 completion tokens.
+- **Requests** go to a Basalt server's `/v1/chat/completions` with the model card's coding settings (temperature 0.6,
+  top-p 0.95, top-k 20), no thinking budget and 6,144 completion tokens, one seed per sample: reasoning models loop at
+  low temperature, and an unbounded budget is what shows whether they do. Every answer records its finish reason,
+  token counts and how repetitive its reasoning was (share of repeated 80-character windows, most-repeated line).
+- **Two phases** (`generate`, then `check`), so the model and the builds never hold memory at the same time:
+  `phases.sh` starts the server at utility QoS with one slot, generates every answer into `<out>.answers.jsonl`,
+  stops the server (freeing ~7 GB), then builds and tests each answer at background QoS with two compile jobs. Both
+  phases resume, and both wait while the kernel reports less than 30% of memory available. A 9B model decoding next to
+  an eight-way Swift build once paged a 16 GB machine hard enough to stall an app's main thread for six minutes.
+- **A build that times out** is the machine's fault, not the answer's: it is recorded as `build_timeout`, left out of
+  the score, and checked again on resume.
 - **The task list** for `aemi` at `f02b6c6` is `Benchmarks/SwiftSE/data/aemi-f02b6c6-functions.jsonl`: 76 tasks over
   eight modules (44 dev, 32 confirm), every one checked to fail its module's tests with the body removed.
 - **Builds lift type-check time budgets.** Several family packages fail a build when one function takes more than
@@ -99,8 +108,8 @@ git -C path/to/aemi archive <commit> | tar -x -C /tmp/aemi-bench
 python3 Benchmarks/SwiftSE/swiftse.py extract --package /tmp/aemi-bench \
     --modules AemiColor,AemiDiff,AemiLexers,AemiText,AemiUnicode,AemiInterner,AemiMetrics,AemiKernel \
     --per-module 10 --out tasks.jsonl
-basalt --model model.gguf --serve --port 8765 --ctx 16384 &
-python3 Benchmarks/SwiftSE/swiftse.py run --package /tmp/aemi-bench --tasks tasks.jsonl --split dev --out dev.jsonl
+Benchmarks/SwiftSE/phases.sh model.gguf swiftse.py --package /tmp/aemi-bench \
+    --tasks Benchmarks/SwiftSE/data/aemi-f02b6c6-functions.jsonl --split dev --out dev.jsonl
 python3 Benchmarks/SwiftSE/swiftse.py score dev.jsonl
 python3 -m unittest discover -s Benchmarks/SwiftSE   # the harness's own tests
 ```
@@ -126,7 +135,8 @@ whose tests fail at the parent (a test failure or a compile error) and pass at t
 python3 Benchmarks/SwiftSE/swiftse_commits.py candidates --root ~/Developer/family --per-repo 4 --out cands.jsonl
 python3 Benchmarks/SwiftSE/swiftse_commits.py validate --cands cands.jsonl --work /tmp/swiftse-commits --out tasks.jsonl
 python3 Benchmarks/SwiftSE/swiftse_commits.py link --tasks tasks.jsonl
-python3 Benchmarks/SwiftSE/swiftse_commits.py run --tasks tasks.jsonl --work /tmp/swiftse-commits --split dev --out dev.jsonl
+Benchmarks/SwiftSE/phases.sh model.gguf swiftse_commits.py --tasks tasks.jsonl --work /tmp/swiftse-commits \
+    --split dev --out dev.jsonl
 python3 Benchmarks/SwiftSE/swiftse_commits.py score dev.jsonl
 ```
 

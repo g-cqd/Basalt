@@ -11,7 +11,8 @@ become tasks, so a pass means the edits did what the commit did, as far as its t
     swiftse_commits.py candidates --root ~/Developer/family --repos Aemi,AemiJSON --per-repo 6 --out cands.jsonl
     swiftse_commits.py validate --cands cands.jsonl --work /tmp/swiftse-commits --out tasks.jsonl
     swiftse_commits.py link --tasks tasks.jsonl --sessions ~/.local/state/ask/sessions
-    swiftse_commits.py run --tasks tasks.jsonl --work /tmp/swiftse-commits --split dev --out dev.jsonl
+    swiftse_commits.py generate --tasks tasks.jsonl --work /tmp/swiftse-commits --split dev --out dev.jsonl
+    swiftse_commits.py check --tasks tasks.jsonl --work /tmp/swiftse-commits --split dev --out dev.jsonl
     swiftse_commits.py score dev.jsonl
 
 Scratch clones under --work are checked out and rewritten freely; the source repositories are only read. Tasks and
@@ -28,12 +29,12 @@ import re
 import subprocess
 import sys
 import time
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scrub import identity_terms, is_work_session, scrub  # noqa: E402
-from swiftse import BUILD, split_of  # noqa: E402
+from client import POLITE, Sampling, answered, generate_answers, wait_for_room  # noqa: E402
+from swiftse import BUILD, run_bounded, split_of  # noqa: E402
 
 MAX_SOURCE_FILES = 3
 MAX_SOURCE_LINES = 150
@@ -128,20 +129,21 @@ def test_targets(tests: list[str]) -> list[str]:
 
 
 def build_and_test(clone: Path, targets: list[str], build_timeout: int, test_timeout: int) -> tuple[str, str, float]:
-    """(outcome, detail, seconds): `pass`, `compile_error`, `test_fail` or `timeout`."""
+    """(outcome, detail, seconds): `pass`, `compile_error`, `test_fail`, `build_timeout` or `timeout`."""
+    wait_for_room(label=f"building {clone.name}")
     t0 = time.time()
     try:
-        build = subprocess.run(BUILD, cwd=clone, capture_output=True, text=True, timeout=build_timeout)
+        build = run_bounded(BUILD, clone, build_timeout)
     except subprocess.TimeoutExpired:
-        return "timeout", "build", time.time() - t0
+        return "build_timeout", "build", time.time() - t0
     if build.returncode != 0:
         # The diagnostics, not the compiler invocations that precede them.
         errors = [line for line in (build.stdout + build.stderr).splitlines()
                   if ": error:" in line and "Command line:" not in line]
         return "compile_error", "\n".join(errors[:8]) or (build.stderr[-600:]), time.time() - t0
-    command = ["swift", "test", "--skip-build"] + [arg for target in targets for arg in ("--filter", target)]
+    command = [*POLITE, "swift", "test", "--skip-build"] + [arg for target in targets for arg in ("--filter", target)]
     try:
-        test = subprocess.run(command, cwd=clone, capture_output=True, text=True, timeout=test_timeout)
+        test = run_bounded(command, clone, test_timeout)
     except subprocess.TimeoutExpired:
         return "timeout", "tests", time.time() - t0
     output = test.stdout + test.stderr
@@ -247,14 +249,15 @@ EDIT = re.compile(r"^(?P<path>[^\n`]+\.swift)\s*\n<<<<<<< SEARCH\n(?P<search>.*?
 
 
 def prompt(task: dict, clone: Path, statement: str) -> str:
+    """Read from git at the parent, not from the working tree: prompts are built while other tasks are being checked."""
     parts = [
         "You are changing a Swift 6 package (strict concurrency). Make the change below so the package builds and "
         f"the tests shown pass.\n\n## Request\n\n{statement}\n\n## Source files, as they are now\n"
     ]
     for path in task["sources"]:
-        file = clone / path
-        if file.exists():
-            parts.append(f"\n{path}\n```swift\n{file.read_text()}\n```\n")
+        if exists(clone, task["parent"], path):
+            text = git(clone, "show", f"{task['parent']}:{path}")
+            parts.append(f"\n{path}\n```swift\n{text}\n```\n")
         else:
             parts.append(f"\n{path} does not exist yet; create it if the change needs it.\n")
     tests_diff = git(clone, "diff", task["parent"], task["commit"], "--", *task["tests"])
@@ -297,45 +300,44 @@ def apply_edits(clone: Path, answer: str, allowed: set[str]) -> tuple[int, str |
     return applied, None if applied else "no SEARCH/REPLACE block"
 
 
-def complete(server: str, text: str, max_tokens: int, thinking_budget: int | None) -> dict:
-    body = {"model": "swiftse", "temperature": 0, "max_tokens": max_tokens,
-            "messages": [{"role": "user", "content": text}]}
-    if thinking_budget is not None:
-        body["thinking_budget"] = thinking_budget
-    request = urllib.request.Request(f"{server}/v1/chat/completions", data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=7200) as response:
-        return json.load(response)
-
-
-def run(args: argparse.Namespace) -> None:
-    root, work = Path(args.root).expanduser(), Path(args.work)
+def selected(args: argparse.Namespace) -> list[dict]:
     tasks = [json.loads(line) for line in Path(args.tasks).read_text().splitlines() if line.strip()]
     tasks = [task for task in tasks if args.split == "all" or task["split"] == args.split]
-    if args.limit:
-        tasks = tasks[:args.limit]
+    return tasks[:args.limit] if args.limit else tasks
+
+
+def generate(args: argparse.Namespace) -> None:
+    """The model's edits into `<out>.answers.jsonl`; prompts are read from git, so no checkout or build happens."""
+    root, work = Path(args.root).expanduser(), Path(args.work)
+    jobs = []
+    for task in selected(args):
+        statement = (task.get("session_prompt") if args.statement == "session" else None) or task["message"]
+        text = prompt(task, scratch(work, root, task["repo"]), statement)
+        for sample in range(args.samples):
+            jobs.append(({"id": task["id"], "sample": sample, "repo": task["repo"], "split": task["split"],
+                          "statement": args.statement}, text))
+    generate_answers(jobs, Path(args.out + ".answers.jsonl"), Sampling.from_arguments(args), args.server,
+                     args.transcripts)
+
+
+def check(args: argparse.Namespace) -> None:
+    """Applies, builds and tests every answer in `<out>.answers.jsonl`; run with the server stopped."""
+    root, work = Path(args.root).expanduser(), Path(args.work)
+    tasks = {task["id"]: task for task in selected(args)}
     out = Path(args.out)
-    done = {json.loads(line)["id"] for line in out.read_text().splitlines() if line.strip()} if out.exists() else set()
+    rows = [json.loads(line) for line in out.read_text().splitlines() if line.strip()] if out.exists() else []
+    rows = [row for row in rows if row["outcome"] != "build_timeout"]
+    out.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    done = {(row["id"], row["sample"]) for row in rows}
+    pending = [row for row in answered(Path(args.out + ".answers.jsonl"))
+               if row["id"] in tasks and (row["id"], row["sample"]) not in done]
     with out.open("a") as handle:
-        for index, task in enumerate(tasks):
-            if task["id"] in done:
-                continue
-            statement = task.get("session_prompt") if args.statement == "session" else None
-            statement = statement or task["message"]
+        for index, row in enumerate(pending):
+            task = tasks[row["id"]]
             clone = scratch(work, root, task["repo"])
-            checkout(clone, task["parent"])
-            text = prompt(task, clone, statement)
-            t0 = time.time()
-            reply = complete(args.server, text, args.max_tokens, args.thinking_budget)
-            generated = time.time() - t0
-            answer = reply["choices"][0]["message"].get("content") or ""
-            usage = reply.get("usage", {})
             checkout(clone, task["parent"], tests_from=task["commit"], tests=task["tests"])
-            applied, error = apply_edits(clone, answer, set(task["sources"]))
-            record = {"id": task["id"], "repo": task["repo"], "split": task["split"], "statement": args.statement,
-                      "generate_s": round(generated, 1), "prompt_tokens": usage.get("prompt_tokens"),
-                      "completion_tokens": usage.get("completion_tokens"), "edits": applied,
-                      "finish": reply["choices"][0].get("finish_reason")}
+            applied, error = apply_edits(clone, row["answer"], set(task["sources"]))
+            record = {**{key: value for key, value in row.items() if key != "answer"}, "edits": applied}
             if error:
                 record.update(outcome="bad_edit", detail=error)
             else:
@@ -343,8 +345,7 @@ def run(args: argparse.Namespace) -> None:
                 record.update(outcome=outcome, detail=detail, check_s=round(seconds, 1))
             handle.write(json.dumps(record) + "\n")
             handle.flush()
-            print(f"[run] {index + 1}/{len(tasks)} {task['id']}: {record['outcome']} ({generated:.0f}s, "
-                  f"{record['prompt_tokens']} prompt + {record['completion_tokens']} tokens)", flush=True)
+            print(f"[check] {index + 1}/{len(pending)} {task['id']} s{row['sample']}: {record['outcome']}", flush=True)
 
 
 def score(args: argparse.Namespace) -> None:
@@ -371,28 +372,28 @@ def main(argv: list[str] | None = None) -> None:
     v.add_argument("--cands", required=True)
     v.add_argument("--work", required=True)
     v.add_argument("--out", required=True)
-    v.add_argument("--build-timeout", type=int, default=900)
+    v.add_argument("--build-timeout", type=int, default=1800)
     v.add_argument("--test-timeout", type=int, default=300)
     k = commands.add_parser("link")
     k.add_argument("--tasks", required=True)
     k.add_argument("--sessions", default="~/.local/state/ask/sessions")
-    r = commands.add_parser("run")
-    r.add_argument("--root", default="~/Developer/family")
-    r.add_argument("--tasks", required=True)
-    r.add_argument("--work", required=True)
-    r.add_argument("--split", choices=["dev", "confirm", "all"], default="dev")
-    r.add_argument("--statement", choices=["message", "session"], default="message")
-    r.add_argument("--out", required=True)
-    r.add_argument("--server", default="http://127.0.0.1:8765")
-    r.add_argument("--max-tokens", type=int, default=4096)
-    r.add_argument("--thinking-budget", type=int, default=2048)
-    r.add_argument("--limit", type=int, default=0)
-    r.add_argument("--build-timeout", type=int, default=900)
-    r.add_argument("--test-timeout", type=int, default=300)
+    for name in ("generate", "check"):
+        r = commands.add_parser(name)
+        r.add_argument("--root", default="~/Developer/family")
+        r.add_argument("--tasks", required=True)
+        r.add_argument("--work", required=True)
+        r.add_argument("--split", choices=["dev", "confirm", "all"], default="dev")
+        r.add_argument("--statement", choices=["message", "session"], default="message")
+        r.add_argument("--out", required=True, help="results; answers go to <out>.answers.jsonl")
+        r.add_argument("--limit", type=int, default=0)
+        r.add_argument("--build-timeout", type=int, default=1800)
+        r.add_argument("--test-timeout", type=int, default=300)
+        Sampling.add_arguments(r)
     s = commands.add_parser("score")
     s.add_argument("results", nargs="+")
     args = parser.parse_args(argv)
-    {"candidates": candidates, "validate": validate, "link": link, "run": run, "score": score}[args.command](args)
+    {"candidates": candidates, "validate": validate, "link": link, "generate": generate, "check": check,
+     "score": score}[args.command](args)
 
 
 if __name__ == "__main__":
