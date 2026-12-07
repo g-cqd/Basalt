@@ -77,8 +77,8 @@ BASALT_MEASURE=1 swift test -c release --enable-testable-imports --filter MetalD
 A model-quality benchmark, not a speed one: can the model under test write Swift that compiles under Swift 6 strict
 concurrency and passes a real package's tests? Built from the `aemi` package at a pinned commit.
 
-- **A task** is one function of a package module with its body removed. The model sees the file (±220 lines around the
-  function) with the body replaced by a marker, and replies with the function; the harness splices in only the body it
+- **A task** is one function of a package module with its body removed. The model sees the whole file (cut to ±220
+  lines around the function only past 900 lines) with the body replaced by a marker, and replies with the function; the harness splices in only the body it
   wrote (the signature and modifiers stay the original's), rebuilds, and runs that module's test target. A task passes
   when the tests exit 0; a crash, a failure, a compile error or a timeout fails it.
 - **Only functions the tests catch** become tasks: extraction replaces each candidate's body with `fatalError` and keeps
@@ -86,6 +86,12 @@ concurrency and passes a real package's tests? Built from the `aemi` package at 
 - **Splits** are fixed by a hash of the task id: `dev` (about 60%) for iterating, `confirm` held out and scored once.
 - **Requests** go to a Basalt server's `/v1/chat/completions` at temperature 0 with a thinking budget (1,536 tokens by
   default) inside 3,072 completion tokens.
+- **The task list** for `aemi` at `f02b6c6` is `Benchmarks/SwiftSE/data/aemi-f02b6c6-functions.jsonl`: 76 tasks over
+  eight modules (44 dev, 32 confirm), every one checked to fail its module's tests with the body removed.
+- **Builds lift type-check time budgets.** Several family packages fail a build when one function takes more than
+  100 ms to type-check; on a loaded M3 a test function took 122 ms and a commit that builds when idle failed. The
+  harness passes `-warn-long-function-bodies=60000` and `-warn-long-expression-type-checking=60000`, which override the
+  package's, so a pass never depends on how busy the machine is.
 
 ```bash
 # A scratch copy of the package: the harness rewrites files while a task runs.
@@ -97,6 +103,31 @@ basalt --model model.gguf --serve --port 8765 --ctx 16384 &
 python3 Benchmarks/SwiftSE/swiftse.py run --package /tmp/aemi-bench --tasks tasks.jsonl --split dev --out dev.jsonl
 python3 Benchmarks/SwiftSE/swiftse.py score dev.jsonl
 python3 -m unittest discover -s Benchmarks/SwiftSE   # the harness's own tests
+```
+
+### SwiftSE-Commits: Real Changes From the Family's History (`swiftse_commits.py`)
+
+A task is a commit that changed one to three Swift source files (at most 150 lines, nothing but Swift under
+`Sources/` and `Tests/`) together with tests. The model sees the request, the complete source files the commit
+touched as they were before it, and the commit's test changes, and replies with SEARCH/REPLACE edits; the harness
+applies them at the parent with the commit's tests checked out, builds, and runs the touched test targets. Only commits
+whose tests fail at the parent (a test failure or a compile error) and pass at the commit become tasks.
+
+- **The request** is the commit message, or (`--statement session`) the prompt that led to the commit in an ask
+  session, found by the commit's subject line in the session's tool calls.
+- **Identifying data is stripped** (`scrub.py`) from every message and prompt before it is stored: the user name and
+  home paths, both development identities' names, accounts and email addresses, the terms the personal identity
+  forbids, host names, email and IP addresses, UUIDs and anything shaped like a credential. The terms are read at run
+  time from the `dev-identity` configuration, so the code names none of them. Work sessions are not read.
+- **Scratch clones** live one per directory under `--work`, so a package that prefers a sibling checkout (Loom) never
+  finds another task's clone; the source repositories are only read.
+
+```bash
+python3 Benchmarks/SwiftSE/swiftse_commits.py candidates --root ~/Developer/family --per-repo 4 --out cands.jsonl
+python3 Benchmarks/SwiftSE/swiftse_commits.py validate --cands cands.jsonl --work /tmp/swiftse-commits --out tasks.jsonl
+python3 Benchmarks/SwiftSE/swiftse_commits.py link --tasks tasks.jsonl
+python3 Benchmarks/SwiftSE/swiftse_commits.py run --tasks tasks.jsonl --work /tmp/swiftse-commits --split dev --out dev.jsonl
+python3 Benchmarks/SwiftSE/swiftse_commits.py score dev.jsonl
 ```
 
 ## Quality Gate & Verification (`Scripts/quality.sh`)

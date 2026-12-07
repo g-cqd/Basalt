@@ -31,6 +31,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from swiftscan import Function, functions, replace_body  # noqa: E402
 
 MARKER = "/* SWIFTSE: implement this function */"
+
+#: Packages that fail a build when type-checking one function takes over 100 ms make a pass depend on how busy the
+#: machine is: an M3 under load took 122 ms on a function of Aemi's tests and failed a commit that builds when idle.
+#: Later frontend flags override the package's, so the budgets are lifted for every build the harness makes.
+BUILD = ["swift", "build", "--build-tests",
+         "-Xswiftc", "-Xfrontend", "-Xswiftc", "-warn-long-function-bodies=60000",
+         "-Xswiftc", "-Xfrontend", "-Xswiftc", "-warn-long-expression-type-checking=60000"]
 REMOVED = '\n        fatalError("swiftse: body removed")\n    '
 
 
@@ -71,8 +78,7 @@ def build_and_test(package: Path, module: str, build_timeout: int = 600, test_ti
     """(outcome, detail, build seconds, test seconds); outcome is `pass`, `compile_error`, `test_fail` or `timeout`."""
     t0 = time.time()
     try:
-        build = subprocess.run(["swift", "build", "--build-tests"], cwd=package, capture_output=True, text=True,
-                               timeout=build_timeout)
+        build = subprocess.run(BUILD, cwd=package, capture_output=True, text=True, timeout=build_timeout)
     except subprocess.TimeoutExpired:
         return "timeout", "build timed out", time.time() - t0, 0.0
     built = time.time() - t0
@@ -157,14 +163,23 @@ def extract(args: argparse.Namespace) -> None:
 # MARK: - Running
 
 
-def prompt(task: Task, source: str, function: Function, window: int = 220) -> str:
-    """The file with the body replaced by the marker, cut to `window` lines either side of the function."""
+#: Files up to this many lines go into the prompt whole; longer ones (generated tables) are cut to a window.
+WHOLE_FILE_LINES = 900
+WINDOW_LINES = 220
+
+
+def prompt(task: Task, source: str, function: Function) -> str:
+    """The whole file with the body replaced by the marker; a file over ``WHOLE_FILE_LINES`` is cut to
+    ``WINDOW_LINES`` either side of the function, imports kept."""
     masked = replace_body(source, function, f"\n        {MARKER}\n    ")
     lines = masked.splitlines()
-    at = masked[:function.decl_start].count("\n")
-    imports = [line for line in lines if line.startswith("import ") or line.startswith("@testable import ")]
-    start, end = max(0, at - window), min(len(lines), at + window)
-    excerpt = ([*imports, "// …"] if start > 0 else []) + lines[start:end] + (["// …"] if end < len(lines) else [])
+    if len(lines) <= WHOLE_FILE_LINES:
+        excerpt = lines
+    else:
+        at = masked[:function.decl_start].count("\n")
+        imports = [line for line in lines if line.startswith("import ") or line.startswith("@testable import ")]
+        start, end = max(0, at - WINDOW_LINES), min(len(lines), at + WINDOW_LINES)
+        excerpt = ([*imports, "// …"] if start > 0 else []) + lines[start:end] + (["// …"] if end < len(lines) else [])
     return (
         f"This Swift 6 file is from the `{task.module}` module of a Swift package. The body of `func {task.name}` was "
         f"removed; it is marked `{MARKER}`. Write that function so it compiles under strict concurrency and the "
@@ -235,7 +250,7 @@ def run(args: argparse.Namespace) -> None:
             handle.flush()
             print(f"[run] {index + 1}/{len(tasks)} {task.id}: {record['outcome']} "
                   f"({generated:.0f}s, {record['completion_tokens']} tokens)", flush=True)
-    subprocess.run(["swift", "build", "--build-tests"], cwd=package, capture_output=True)
+    subprocess.run(BUILD, cwd=package, capture_output=True)
 
 
 # MARK: - Scoring

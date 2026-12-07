@@ -93,6 +93,23 @@ class HarnessTests(unittest.TestCase):
         text = prompt(task, source, function)
         self.assertIn("func f(_ x: Int) -> Int {\n        " + MARKER, text)
         self.assertNotIn("x + 1", text)
+        self.assertIn("struct S {", text)  # the whole file
+        self.assertNotIn("// …", text)
+
+    def test_a_long_file_is_cut_to_a_window_with_its_imports(self):
+        import swiftse
+        before = "\n".join(f"let b{i} = {i}" for i in range(swiftse.WHOLE_FILE_LINES))
+        after = "\n".join(f"let a{i} = {i}" for i in range(swiftse.WHOLE_FILE_LINES))
+        source = f"import Foundation\n{before}\nfunc f() -> Int {{\n    1\n}}\n{after}\n"
+        function = functions(source)[0]
+        task = Task(id="M/L.swift::f#0", module="M", file="Sources/M/L.swift", name="f", occurrence=0,
+                    body_lines=1, body_sha="", split="dev")
+        text = prompt(task, source, function)
+        self.assertIn("import Foundation\n// …", text)
+        self.assertIn(MARKER, text)
+        self.assertNotIn("let b0 = 0", text)  # far before the function
+        self.assertNotIn(f"let a{swiftse.WHOLE_FILE_LINES - 1} =", text)  # far after it
+        self.assertIn(f"let b{swiftse.WHOLE_FILE_LINES - 1} =", text)  # right before it
 
 
 if __name__ == "__main__":
