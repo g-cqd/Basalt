@@ -72,6 +72,33 @@ cd Benchmarks && swift package benchmark
 BASALT_MEASURE=1 swift test -c release --enable-testable-imports --filter MetalDecodeAttributionTests
 ```
 
+## SwiftSE: Writing Swift Against a Package's Own Tests (`Benchmarks/SwiftSE`)
+
+A model-quality benchmark, not a speed one: can the model under test write Swift that compiles under Swift 6 strict
+concurrency and passes a real package's tests? Built from the `aemi` package at a pinned commit.
+
+- **A task** is one function of a package module with its body removed. The model sees the file (±220 lines around the
+  function) with the body replaced by a marker, and replies with the function; the harness splices in only the body it
+  wrote (the signature and modifiers stay the original's), rebuilds, and runs that module's test target. A task passes
+  when the tests exit 0; a crash, a failure, a compile error or a timeout fails it.
+- **Only functions the tests catch** become tasks: extraction replaces each candidate's body with `fatalError` and keeps
+  it only if the module's tests then fail. A pass therefore means the tests ran a working body.
+- **Splits** are fixed by a hash of the task id: `dev` (about 60%) for iterating, `confirm` held out and scored once.
+- **Requests** go to a Basalt server's `/v1/chat/completions` at temperature 0 with a thinking budget (1,536 tokens by
+  default) inside 3,072 completion tokens.
+
+```bash
+# A scratch copy of the package: the harness rewrites files while a task runs.
+git -C path/to/aemi archive <commit> | tar -x -C /tmp/aemi-bench
+python3 Benchmarks/SwiftSE/swiftse.py extract --package /tmp/aemi-bench \
+    --modules AemiColor,AemiDiff,AemiLexers,AemiText,AemiUnicode,AemiInterner,AemiMetrics,AemiKernel \
+    --per-module 10 --out tasks.jsonl
+basalt --model model.gguf --serve --port 8765 --ctx 16384 &
+python3 Benchmarks/SwiftSE/swiftse.py run --package /tmp/aemi-bench --tasks tasks.jsonl --split dev --out dev.jsonl
+python3 Benchmarks/SwiftSE/swiftse.py score dev.jsonl
+python3 -m unittest discover -s Benchmarks/SwiftSE   # the harness's own tests
+```
+
 ## Quality Gate & Verification (`Scripts/quality.sh`)
 
 `Scripts/quality.sh --check` is the single canonical gate enforced locally and in CI:

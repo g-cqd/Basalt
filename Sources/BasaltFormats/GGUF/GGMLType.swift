@@ -57,7 +57,7 @@ public enum GGMLType: Sendable, Hashable {
     }
 
     /// Sizes (not decoders) for types this build can measure but not read — without them a file with one exotic tensor could not even have its later tensor offsets verified.
-    private static let knownSizes: [UInt32: (String, Int, Int)] = [
+    static let knownSizes: [UInt32: (String, Int, Int)] = [
         9: ("ggml_type 9 (Q8_1)", 32, 36),
         10: ("ggml_type 10 (Q2_K)", 256, 84),
         15: ("ggml_type 15 (Q8_K)", 256, 292),

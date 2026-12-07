@@ -1,0 +1,99 @@
+"""Unit tests for the SwiftSE scanner and harness pieces that need no package or model:
+python3 -m unittest discover -s Benchmarks/SwiftSE"""
+import unittest
+
+from swiftscan import code_mask, functions, replace_body
+from swiftse import Task, answer_body, prompt, split_of, MARKER
+
+
+def masked(source: str) -> str:
+    return "".join(c if code else "·" for c, code in zip(source, code_mask(source)))
+
+
+class CodeMaskTests(unittest.TestCase):
+    def test_comments_and_strings_are_not_code(self):
+        source = 'let a = "{" // }\n/* { /* } */ } */ let b = 1'
+        self.assertEqual(masked(source).count("{"), 0)
+        self.assertIn("let b = 1", masked(source))
+
+    def test_interpolations_are_code_and_nest(self):
+        source = 'let s = "x\\(f("}", { 1 }))y"'
+        self.assertEqual(masked(source).count("{"), 1)  # the closure's brace, inside the interpolation
+        self.assertEqual(masked(source).count("}"), 1)
+
+    def test_multiline_and_raw_strings(self):
+        source = 'let a = """\n{ " \\(x) }\n"""\nlet b = #"\\(not) { "# + c'
+        text = masked(source)
+        self.assertEqual(text.count("{"), 0)
+        self.assertIn("x", text)  # the interpolation in the multi-line string is code
+        self.assertNotIn("not", text)  # `\(` is not an interpolation in a raw string
+        self.assertIn("+ c", text)
+
+
+class FunctionScanTests(unittest.TestCase):
+    SOURCE = '''
+protocol P {
+    func requirement() -> Int
+    func other(_ x: Int)
+}
+
+struct S {
+    /// Doc with a brace { in it.
+    @inlinable
+    public static func generic<T: Sequence>(_ items: T) -> [T.Element]
+        where T.Element: Equatable {
+        let label = "}"
+        return items.filter { $0 == $0 }
+    }
+
+    func nested() -> Int {
+        func inner() -> Int { 1 }
+        return inner()
+    }
+}
+'''
+
+    def test_finds_bodies_and_skips_requirements(self):
+        found = functions(self.SOURCE)
+        self.assertEqual([f.name for f in found], ["generic", "nested", "inner"])
+        generic = found[0]
+        self.assertTrue(generic.signature(self.SOURCE).startswith("func generic<T: Sequence>"))
+        self.assertIn("where T.Element: Equatable", generic.signature(self.SOURCE))
+        self.assertIn('let label = "}"', generic.body(self.SOURCE))
+        self.assertTrue(generic.body(self.SOURCE).rstrip().endswith("}"))  # the closure's brace, not the body's
+        self.assertEqual(found[0].depth, 1)
+        self.assertEqual(found[2].depth, 2)
+
+    def test_replace_body_keeps_the_signature(self):
+        generic = functions(self.SOURCE)[0]
+        replaced = replace_body(self.SOURCE, generic, " return [] ")
+        self.assertIn("where T.Element: Equatable { return [] }", replaced)
+        self.assertEqual([f.name for f in functions(replaced)], ["generic", "nested", "inner"])
+
+
+class HarnessTests(unittest.TestCase):
+    def test_split_is_stable_and_roughly_proportional(self):
+        ids = [f"M/f{i}.swift::g#0" for i in range(1000)]
+        self.assertEqual([split_of(i) for i in ids], [split_of(i) for i in ids])
+        confirm = sum(split_of(i) == "confirm" for i in ids)
+        self.assertTrue(330 < confirm < 470, confirm)
+
+    def test_answer_body_takes_the_named_function_from_the_last_block(self):
+        answer = ("Thinking aloud.\n```swift\nfunc f() -> Int { 0 }\n```\nFixed:\n"
+                  "```swift\npublic func f() -> Int {\n    let s = \"}\"\n    return 2\n}\n```")
+        self.assertEqual(answer_body(answer, "f").strip(), 'let s = "}"\n    return 2')
+        self.assertIsNone(answer_body("```swift\nfunc g() {}\n```", "f"))
+        self.assertEqual(answer_body("func f() { 3 }", "f").strip(), "3")  # no fence at all
+
+    def test_prompt_marks_the_body_and_keeps_the_signature(self):
+        source = "import Foundation\n\nstruct S {\n    func f(_ x: Int) -> Int {\n        x + 1\n    }\n}\n"
+        function = functions(source)[0]
+        task = Task(id="M/S.swift::f#0", module="M", file="Sources/M/S.swift", name="f", occurrence=0,
+                    body_lines=1, body_sha="", split="dev")
+        text = prompt(task, source, function)
+        self.assertIn("func f(_ x: Int) -> Int {\n        " + MARKER, text)
+        self.assertNotIn("x + 1", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

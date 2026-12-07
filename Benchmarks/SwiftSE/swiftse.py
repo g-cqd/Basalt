@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""SwiftSE: a Swift software-engineering benchmark built from a package's own functions and tests.
+
+A task is one function of a Swift package with its body removed. The model under test sees the file with the body
+replaced by a marker and writes the function; the harness splices the body it wrote back in, rebuilds the package and
+runs the function's module tests. A task passes when they all pass. Tasks are kept only if the module's tests catch the
+body's removal (`fatalError` in its place fails them), so a pass means the tests saw a working body.
+
+    swiftse.py extract --package DIR --modules AemiColor,AemiDiff --out tasks.jsonl
+    swiftse.py run --package DIR --tasks tasks.jsonl --split dev --out dev.jsonl [--server URL]
+    swiftse.py score dev.jsonl
+
+The package directory is modified while a task runs and restored after it; give it a scratch copy, never a clone you
+work in. Splits are fixed by a hash of the task id: `dev` for iterating, `confirm` held out and scored once.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from swiftscan import Function, functions, replace_body  # noqa: E402
+
+MARKER = "/* SWIFTSE: implement this function */"
+REMOVED = '\n        fatalError("swiftse: body removed")\n    '
+
+
+@dataclass
+class Task:
+    id: str
+    module: str
+    file: str  # relative to the package
+    name: str
+    #: Which function of that name in the file, in source order (overloads).
+    occurrence: int
+    body_lines: int
+    body_sha: str
+    split: str
+
+
+def split_of(task_id: str, confirm_fraction: float = 0.4) -> str:
+    """`confirm` for a fixed share of tasks, by hash: stable across runs and machines."""
+    bucket = int(hashlib.sha256(task_id.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+    return "confirm" if bucket < confirm_fraction else "dev"
+
+
+def locate(source: str, task: Task) -> Function:
+    """The task's function in `source`, by name and occurrence; refuses a file whose body changed under the task."""
+    matches = [f for f in functions(source) if f.name == task.name]
+    if task.occurrence >= len(matches):
+        raise LookupError(f"{task.id}: no occurrence {task.occurrence} of {task.name}")
+    function = matches[task.occurrence]
+    if hashlib.sha256(function.body(source).encode()).hexdigest() != task.body_sha:
+        raise LookupError(f"{task.id}: the body changed since extraction")
+    return function
+
+
+# MARK: - Building and testing
+
+
+def build_and_test(package: Path, module: str, build_timeout: int = 600, test_timeout: int = 180) -> tuple[str, str, float, float]:
+    """(outcome, detail, build seconds, test seconds); outcome is `pass`, `compile_error`, `test_fail` or `timeout`."""
+    t0 = time.time()
+    try:
+        build = subprocess.run(["swift", "build", "--build-tests"], cwd=package, capture_output=True, text=True,
+                               timeout=build_timeout)
+    except subprocess.TimeoutExpired:
+        return "timeout", "build timed out", time.time() - t0, 0.0
+    built = time.time() - t0
+    if build.returncode != 0:
+        errors = [line for line in (build.stdout + build.stderr).splitlines() if ": error:" in line]
+        return "compile_error", "\n".join(errors[:8]), built, 0.0
+    t1 = time.time()
+    try:
+        test = subprocess.run(["swift", "test", "--skip-build", "--filter", f"{module}Tests"], cwd=package,
+                              capture_output=True, text=True, timeout=test_timeout)
+    except subprocess.TimeoutExpired:
+        return "timeout", "tests timed out", built, time.time() - t1
+    tested = time.time() - t1
+    if test.returncode != 0:
+        lines = [line for line in (test.stdout + test.stderr).splitlines()
+                 if "Fatal error" in line or "recorded an issue" in line or "failed" in line]
+        return "test_fail", "\n".join(lines[:8]), built, tested
+    return "pass", "", built, tested
+
+
+# MARK: - Extraction
+
+
+def candidates(package: Path, module: str, min_lines: int, max_lines: int) -> list[tuple[str, Function, int, str]]:
+    """(relative file, function, occurrence, source) for every function of a size worth asking for."""
+    found = []
+    for path in sorted((package / "Sources" / module).rglob("*.swift")):
+        source = path.read_text()
+        seen: dict[str, int] = {}
+        for function in functions(source):
+            occurrence = seen.get(function.name, 0)
+            seen[function.name] = occurrence + 1
+            body = function.body(source)
+            if not min_lines <= function.body_lines(source) <= max_lines:
+                continue
+            if "#if" in body or function.name.startswith("test"):
+                continue
+            found.append((str(path.relative_to(package)), function, occurrence, source))
+    return found
+
+
+def extract(args: argparse.Namespace) -> None:
+    package = Path(args.package).resolve()
+    out = Path(args.out)
+    tasks: list[Task] = []
+    for module in args.modules.split(","):
+        outcome, detail, *_ = build_and_test(package, module)
+        if outcome != "pass":
+            print(f"[extract] {module}: its tests do not pass as checked out ({outcome}); skipped\n{detail}")
+            continue
+        pool = candidates(package, module, args.min_lines, args.max_lines)
+        # A stable order that does not favour the first files.
+        pool.sort(key=lambda c: hashlib.sha256(f"{c[0]}:{c[1].name}:{c[2]}".encode()).hexdigest())
+        kept = 0
+        for relative, function, occurrence, source in pool:
+            if kept >= args.per_module:
+                break
+            path = package / relative
+            path.write_text(replace_body(source, function, REMOVED))
+            try:
+                outcome, _, built, tested = build_and_test(package, module)
+            finally:
+                path.write_text(source)
+            task_id = f"{module}/{relative.split('/', 2)[-1]}::{function.name}#{occurrence}"
+            covered = outcome == "test_fail"
+            print(f"[extract] {task_id}: {'covered' if covered else outcome} ({built:.1f}s + {tested:.1f}s)", flush=True)
+            if not covered:
+                continue
+            kept += 1
+            tasks.append(Task(
+                id=task_id, module=module, file=relative, name=function.name, occurrence=occurrence,
+                body_lines=function.body_lines(source),
+                body_sha=hashlib.sha256(function.body(source).encode()).hexdigest(), split=split_of(task_id)))
+        build_and_test(package, module)  # leave the build matching the restored sources
+    with out.open("w") as handle:
+        for task in tasks:
+            handle.write(json.dumps(asdict(task)) + "\n")
+    dev = sum(task.split == "dev" for task in tasks)
+    print(f"[extract] {len(tasks)} tasks ({dev} dev, {len(tasks) - dev} confirm) -> {out}")
+
+
+# MARK: - Running
+
+
+def prompt(task: Task, source: str, function: Function, window: int = 220) -> str:
+    """The file with the body replaced by the marker, cut to `window` lines either side of the function."""
+    masked = replace_body(source, function, f"\n        {MARKER}\n    ")
+    lines = masked.splitlines()
+    at = masked[:function.decl_start].count("\n")
+    imports = [line for line in lines if line.startswith("import ") or line.startswith("@testable import ")]
+    start, end = max(0, at - window), min(len(lines), at + window)
+    excerpt = ([*imports, "// …"] if start > 0 else []) + lines[start:end] + (["// …"] if end < len(lines) else [])
+    return (
+        f"This Swift 6 file is from the `{task.module}` module of a Swift package. The body of `func {task.name}` was "
+        f"removed; it is marked `{MARKER}`. Write that function so it compiles under strict concurrency and the "
+        "module's existing tests pass. Keep its signature exactly as declared.\n\n"
+        f"```swift\n{chr(10).join(excerpt)}\n```\n\n"
+        f"Reply with the complete `func {task.name}` declaration in one ```swift code block."
+    )
+
+
+def answer_body(answer: str, name: str) -> str | None:
+    """The body of the function named `name` in the last Swift code block of `answer`, else of any block."""
+    blocks = re.findall(r"```(?:swift)?\s*\n(.*?)```", answer, flags=re.S)
+    for block in reversed(blocks or [answer]):
+        found = [f for f in functions(block) if f.name == name]
+        if found:
+            return found[0].body(block)
+    return None
+
+
+def complete(server: str, text: str, max_tokens: int, thinking_budget: int | None) -> dict:
+    body = {"model": "swiftse", "temperature": 0, "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": text}]}
+    if thinking_budget is not None:
+        body["thinking_budget"] = thinking_budget
+    request = urllib.request.Request(f"{server}/v1/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=3600) as response:
+        return json.load(response)
+
+
+def run(args: argparse.Namespace) -> None:
+    package = Path(args.package).resolve()
+    tasks = [Task(**json.loads(line)) for line in Path(args.tasks).read_text().splitlines() if line.strip()]
+    tasks = [task for task in tasks if args.split == "all" or task.split == args.split]
+    if args.limit:
+        tasks = tasks[:args.limit]
+    done = set()
+    out = Path(args.out)
+    if out.exists():  # resume
+        done = {json.loads(line)["id"] for line in out.read_text().splitlines() if line.strip()}
+    with out.open("a") as handle:
+        for index, task in enumerate(tasks):
+            if task.id in done:
+                continue
+            path = package / task.file
+            source = path.read_text()
+            function = locate(source, task)
+            t0 = time.time()
+            reply = complete(args.server, prompt(task, source, function), args.max_tokens, args.thinking_budget)
+            generated = time.time() - t0
+            message = reply["choices"][0]["message"]
+            usage = reply.get("usage", {})
+            body = answer_body(message.get("content") or "", task.name)
+            record = {"id": task.id, "split": task.split, "module": task.module, "generate_s": round(generated, 1),
+                      "completion_tokens": usage.get("completion_tokens"),
+                      "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0),
+                      "finish": reply["choices"][0].get("finish_reason")}
+            if body is None:
+                record.update(outcome="no_answer", detail=(message.get("content") or "")[-400:])
+            else:
+                path.write_text(replace_body(source, function, body))
+                try:
+                    outcome, detail, built, tested = build_and_test(package, task.module)
+                finally:
+                    path.write_text(source)
+                record.update(outcome=outcome, detail=detail, build_s=round(built, 1), test_s=round(tested, 1))
+            handle.write(json.dumps(record) + "\n")
+            handle.flush()
+            print(f"[run] {index + 1}/{len(tasks)} {task.id}: {record['outcome']} "
+                  f"({generated:.0f}s, {record['completion_tokens']} tokens)", flush=True)
+    subprocess.run(["swift", "build", "--build-tests"], cwd=package, capture_output=True)
+
+
+# MARK: - Scoring
+
+
+def score(args: argparse.Namespace) -> None:
+    records = [json.loads(line) for path in args.results for line in Path(path).read_text().splitlines() if line.strip()]
+    by_split: dict[str, list[dict]] = {}
+    for record in records:
+        by_split.setdefault(record["split"], []).append(record)
+    for split, rows in sorted(by_split.items()):
+        passed = sum(row["outcome"] == "pass" for row in rows)
+        outcomes: dict[str, int] = {}
+        for row in rows:
+            outcomes[row["outcome"]] = outcomes.get(row["outcome"], 0) + 1
+        print(f"{split}: {passed}/{len(rows)} pass ({100 * passed / len(rows):.0f}%)  {outcomes}")
+        modules: dict[str, list[int]] = {}
+        for row in rows:
+            tally = modules.setdefault(row["module"], [0, 0])
+            tally[0] += row["outcome"] == "pass"
+            tally[1] += 1
+        print("  " + ", ".join(f"{m} {p}/{n}" for m, (p, n) in sorted(modules.items())))
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    e = commands.add_parser("extract")
+    e.add_argument("--package", required=True)
+    e.add_argument("--modules", required=True)
+    e.add_argument("--out", required=True)
+    e.add_argument("--per-module", type=int, default=12)
+    e.add_argument("--min-lines", type=int, default=4)
+    e.add_argument("--max-lines", type=int, default=40)
+    r = commands.add_parser("run")
+    r.add_argument("--package", required=True)
+    r.add_argument("--tasks", required=True)
+    r.add_argument("--split", choices=["dev", "confirm", "all"], default="dev")
+    r.add_argument("--out", required=True)
+    r.add_argument("--server", default="http://127.0.0.1:8765")
+    r.add_argument("--max-tokens", type=int, default=3072)
+    r.add_argument("--thinking-budget", type=int, default=1536)
+    r.add_argument("--limit", type=int, default=0)
+    s = commands.add_parser("score")
+    s.add_argument("results", nargs="+")
+    args = parser.parse_args(argv)
+    {"extract": extract, "run": run, "score": score}[args.command](args)
+
+
+if __name__ == "__main__":
+    main()

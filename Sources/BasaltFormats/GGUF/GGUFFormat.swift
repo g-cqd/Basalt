@@ -23,8 +23,31 @@ public enum GGUFFormat: ModelFormat {
 
     public static func load(at url: URL) throws(EngineError) -> ModelWeights {
         let file = try MappedFile(contentsOf: url)
-        var reader = file.reader()
+        let layout = try layout(of: file, path: url.path)
+        return ModelWeights(
+            format: formatIdentifier,
+            sourcePath: url.path,
+            architecture: try GGUFArchitecture.metadata(from: layout.metadata),
+            tokenizer: tokenizerReference(in: layout.metadata),
+            metadata: layout.metadata,
+            placements: layout.descriptors.map {
+                TensorPlacement(descriptor: $0, file: file, baseOffset: layout.dataOffset)
+            })
+    }
 
+    /// Where a GGUF file's parts are: what the reader and ``GGUFWriter`` both walk.
+    struct Layout {
+        let metadata: ModelMetadata
+        let descriptors: [TensorDescriptor]
+        let alignment: Int
+        /// Byte offset of the first tensor descriptor, just past the metadata.
+        let tensorTableOffset: Int
+        let dataOffset: Int
+    }
+
+    static func layout(of file: MappedFile, path: String) throws(EngineError) -> Layout {
+        let url = URL(fileURLWithPath: path)
+        var reader = file.reader()
         guard try reader.readInteger(UInt32.self) == magic else {
             throw EngineError.unrecognisedFormat(path: url.path)
         }
@@ -52,6 +75,7 @@ public enum GGUFFormat: ModelFormat {
             }
             metadata[key] = try GGUFValueType.readValue(type: type, from: &reader)
         }
+        let tensorTableOffset = reader.offset
 
         var descriptors: [TensorDescriptor] = []
         descriptors.reserveCapacity(Int(tensorCount))
@@ -77,15 +101,9 @@ public enum GGUFFormat: ModelFormat {
             }
         }
 
-        return ModelWeights(
-            format: formatIdentifier,
-            sourcePath: url.path,
-            architecture: try GGUFArchitecture.metadata(from: metadata),
-            tokenizer: tokenizerReference(in: metadata),
-            metadata: metadata,
-            placements: descriptors.map {
-                TensorPlacement(descriptor: $0, file: file, baseOffset: dataOffset)
-            })
+        return Layout(
+            metadata: metadata, descriptors: descriptors, alignment: alignment,
+            tensorTableOffset: tensorTableOffset, dataOffset: dataOffset)
     }
 
     /// One tensor descriptor: name, rank, extents innermost-first, type tag, offset into the data section.
