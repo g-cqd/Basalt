@@ -16,7 +16,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 MODEL="${MODEL:-/tmp/basalt-models/SmolLM2-135M-Instruct-Q4_0.gguf}"
 REPS="${REPS:-5}"
 TOKENS="${TOKENS:-64}"
-LLAMA=/tmp/llamacpp/build/bin/llama-completion
+LLAMA="${LLAMA:-/tmp/llamacpp/build/bin/llama-completion}"
 
 for i in $(seq 1 "$REPS"); do
     "$ROOT/Benchmarks/.build/release/BasaltRun" --model "$MODEL" --prompt-file "$HERE/prompt-long.txt" \

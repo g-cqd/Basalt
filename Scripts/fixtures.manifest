@@ -18,3 +18,6 @@ extra	TinyLlama-1.1B-Chat-v1.0.Q2_K.gguf	TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF	
 extra	tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf	TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF	668788096	9fecc3b3cd76bba89d504f29b616eedf7da85b96540e490ca5824d3f7d2776a0	tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf
 extra	Qwen2.5-1.5B-Instruct-Q4_K_M.gguf	bartowski/Qwen2.5-1.5B-Instruct-GGUF	986048768	1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370	Qwen2.5-1.5B-Instruct-Q4_K_M.gguf
 extra	OLMo-2-0425-1B-Instruct-Q4_K_M.gguf	allenai/OLMo-2-0425-1B-Instruct-GGUF	935515296	abd8187934a438fbf7cfff0a1de5b9d2793ce913f158794df1951dcba6c93cc6	OLMo-2-0425-1B-Instruct-Q4_K_M.gguf
+# The hybrid suites' 0.8B needs the draft head (blk.24.nextn.*) and the separate linear-attention projections:
+# unsloth's export drops the head, ggml-org's fuses the projections (not loaded yet), bartowski's has both.
+extra	Qwen3.5-0.8B-Q8_0.gguf	bartowski/Qwen_Qwen3.5-0.8B-GGUF	835325024	7182e2362766bb9569209bbc24cf1a4cdfbb8ab161babdb2080c84fa62c08c2f	Qwen_Qwen3.5-0.8B-Q8_0.gguf

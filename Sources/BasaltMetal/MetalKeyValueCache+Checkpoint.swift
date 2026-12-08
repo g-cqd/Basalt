@@ -18,23 +18,49 @@ struct RecurrentCheckpoint: @unchecked Sendable {
     var saved: Saved?
 }
 
+/// Which of the cache's two checkpoints: the one speculation saves and restores (and verify regions write), or the
+/// prefix checkpoint a stream saves at a prompt boundary for a later request that shares the prompt up to it.
+enum CheckpointKind: Sendable {
+    case speculative, prefix
+}
+
 extension MetalKeyValueCache {
     /// Copies the device state aside on the CPU: shared storage, and nothing is in flight on this cache between submissions.
-    public func saveCheckpoint() throws(EngineError) {
+    public func saveCheckpoint() throws(EngineError) { try save(.speculative) }
+
+    /// Saves the prefix checkpoint: a second copy of the whole sequence state that no speculative step or verify region
+    /// writes, so it still marks the prompt boundary a stream saved it at when the next request arrives.
+    public func savePrefixCheckpoint() throws(EngineError) { try save(.prefix) }
+
+    public func restoreCheckpoint() throws(EngineError) { try restore(.speculative) }
+
+    /// Returns the sequence to the prefix checkpoint, under the same conditions as `restoreCheckpoint()`.
+    public func restorePrefixCheckpoint() throws(EngineError) { try restore(.prefix) }
+
+    public var prefixCheckpointPosition: Int? { prefixCheckpoint.withLock { $0.saved?.consumed } }
+
+    func withCheckpoint<R>(_ kind: CheckpointKind, _ body: (inout RecurrentCheckpoint) -> R) -> R {
+        switch kind {
+            case .speculative: recurrentCheckpoint.withLock { body(&$0) }
+            case .prefix: prefixCheckpoint.withLock { body(&$0) }
+        }
+    }
+
+    private func save(_ kind: CheckpointKind) throws(EngineError) {
         try requireRecurrentStateIntact()
         let layers = 0 ..< shape.layerCount
         let lengths = layers.map { length(ofLayer: $0) }
         let evicted = layers.map { evictedCount(ofLayer: $0) }
         guard let planes = recurrentPlanes, let store = recurrentStore else {
-            recurrentCheckpoint.withLock {
+            withCheckpoint(kind) {
                 $0.saved = RecurrentCheckpoint.Saved(consumed: 0, lengths: lengths, evicted: evicted)
             }
             return
         }
         // Brings the device copy current (an upload, if the host path wrote last); the copy below reads it.
         try claimRecurrentStateForDevice()
-        let (convolution, delta) = try checkpointBuffers()
-        recurrentCheckpoint.withLock { checkpoint in
+        let (convolution, delta) = try checkpointBuffers(kind)
+        withCheckpoint(kind) { checkpoint in
             unsafe memcpy(convolution.contents(), planes.convolution.contents(), planes.convolution.length)
             unsafe memcpy(delta.contents(), planes.delta.contents(), planes.delta.length)
             checkpoint.saved = RecurrentCheckpoint.Saved(
@@ -43,12 +69,14 @@ extension MetalKeyValueCache {
     }
 
     /// The checkpoint's two planes, allocated on first use.
-    func checkpointBuffers() throws(EngineError) -> (convolution: any MTLBuffer, delta: any MTLBuffer) {
+    func checkpointBuffers(
+        _ kind: CheckpointKind = .speculative
+    ) throws(EngineError) -> (convolution: any MTLBuffer, delta: any MTLBuffer) {
         guard let planes = recurrentPlanes else {
             throw EngineError.unsupportedArchitecture(
                 feature: "a recurrent checkpoint", detail: "this cache holds no recurrent state")
         }
-        let buffers = recurrentCheckpoint.withLock { planes.copies(into: &$0.convolution, &$0.delta) }
+        let buffers = withCheckpoint(kind) { planes.copies(into: &$0.convolution, &$0.delta) }
         guard let buffers else {
             throw EngineError.allocationTooLarge(
                 requested: planes.convolution.length + planes.delta.length,
@@ -84,9 +112,9 @@ extension MetalKeyValueCache {
 
     public var statePosition: Int { recurrentStore?.consumedTokenCount ?? 0 }
 
-    public func restoreCheckpoint() throws(EngineError) {
+    private func restore(_ kind: CheckpointKind) throws(EngineError) {
         try requireRecurrentStateIntact()
-        let held = recurrentCheckpoint.withLock { checkpoint in
+        let held = withCheckpoint(kind) { checkpoint in
             checkpoint.saved.map { ($0, checkpoint.convolution, checkpoint.delta) }
         }
         guard let (saved, convolution, delta) = held else {

@@ -8,7 +8,9 @@ Basalt pairs high-utilization Metal/ANE compute with memory-hierarchy and algori
 
 `BasaltEngineSession` maintains `N` independent GPU-resident `MetalKeyValueCache` slots (default `4`), each tracking its cached token sequence:
 - On every incoming request, Basalt finds the slot with the **longest matching token prefix**.
-- If the prefix matches `P` tokens, the slot truncates to `P` and prefills **only the new suffix**, reporting `usage.cached_prefix_tokens` in API responses.
+- If the prefix matches `P` tokens, the slot truncates to `P` and prefills **only the new suffix**, reporting `usage.cached_prefix_tokens` in API responses. At least the prompt's last token is always prefilled again: the next token's logits come from it.
+- **Hybrid models (Qwen 3.5, Ornith):** a recurrent state cannot be truncated, so each stream saves a *prefix checkpoint* (an exact copy of the recurrent state, beside the keys and values) at the prompt's boundary: before the generation prompt for a chat when the template drops it from the history, at the prompt's end when the template keeps it (Qwen 3.5 with thinking off), one token before the end for a raw prompt. A later request that shares the prompt up to there restores the checkpoint and prefills only the rest. Ornith-1.5-9B Q4_K_M, an 837-token chat: the second and third turns reached their first token in 1.9-2.0 s instead of 10.6-11.9 s, with the same answers.
+- A reused prefix resumes the same token stream a fresh prompt runs (`LanguageModel.stream(..., resumingAt:)`), so it decodes through the compiled chained path too.
 - Multiple concurrent chats or coding-agent sub-tasks stay hot in parallel without thrashing each other.
 
 ### Tier 2 — Cold-SSD Prefix & Hybrid Boundary Snapshots (`--ssd-cache <dir>`)

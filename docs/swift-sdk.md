@@ -193,7 +193,7 @@ Basalt is strictly **fail-closed**:
 | --- | --- |
 | **Untrusted checkpoints** | Overflowing extents, truncated data sections, misaligned quant blocks, mismatched MLX shard planes, or unknown model features throw typed `EngineError` values before allocating memory. |
 | **Refuse rather than approximate** | Unsupported architectural terms throw `EngineError.unsupportedFeature(...)` naming the exact term rather than producing plausible wrong tokens. |
-| **Explicit cache lifecycle** | Starting a new generation on a non-empty cache throws `EngineError.cacheNotEmpty`. Call `cache.reset()` (or explicitly truncate for prefix reuse). |
+| **Explicit cache lifecycle** | Starting a new generation on a non-empty cache throws `EngineError.cacheNotEmpty`. Call `cache.reset()`, or pass `resumingAt:` to `LanguageModel.stream` to continue from a cache that holds exactly that prompt prefix (truncated, or restored with `restorePrefixCheckpoint()` on a hybrid cache). |
 | **Failure quarantine** | Any mid-forward failure (dense or hybrid) marks `cache.isIntact == false` and rejects further forwards with `EngineError.cacheStateInvalid` until `cache.reset()`. |
 | **No shared-cache concurrency** | A `KeyValueCache` is owned by one sequence at a time; use `BasaltEngineSession`'s slot pool or `BatchedDecodeScheduler` for concurrent requests. |
 | **Runtime capability probing** | Optional accelerators (`MetalBackend`, `ANEGraphBackend`, `AMXBackend`, `AccelerateBackend`, `MPSMatrixBackend`, `MPSGraphBackend`, `SMEBackend`) return `.available(...)` or `.unavailable(reason:)` rather than crashing. |

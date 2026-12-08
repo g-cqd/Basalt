@@ -12,6 +12,7 @@ public struct TokenStream: AsyncSequence, Sendable {
     private let options: GenerationOptions
     private let constraint: (any DecodingConstraint)?
     private let arena: ScratchArena
+    private let start: StreamStart
 
     /// Why the generation ended, once it has.
     public let outcome: GenerationOutcome
@@ -22,7 +23,8 @@ public struct TokenStream: AsyncSequence, Sendable {
         prompt: [Int],
         options: GenerationOptions,
         constraint: (any DecodingConstraint)?,
-        arena: ScratchArena
+        arena: ScratchArena,
+        start: StreamStart = StreamStart()
     ) {
         self.model = model
         self.cache = cache
@@ -30,13 +32,14 @@ public struct TokenStream: AsyncSequence, Sendable {
         self.options = options
         self.constraint = constraint
         self.arena = arena
+        self.start = start
         self.outcome = GenerationOutcome()
     }
 
     public func makeAsyncIterator() -> Iterator {
         Iterator(
             model: model, cache: cache, tokens: prompt, options: options,
-            constraint: constraint, arena: arena, outcome: outcome)
+            constraint: constraint, arena: arena, outcome: outcome, start: start)
     }
 
     /// Drives one generation to its end.
@@ -49,6 +52,7 @@ public struct TokenStream: AsyncSequence, Sendable {
         private let options: GenerationOptions
         private let arena: ScratchArena
         private let outcome: GenerationOutcome
+        private let start: StreamStart
 
         /// Prompt plus everything emitted — the penalty window and the stop-sequence check both read it.
         private var tokens: [Int]
@@ -74,7 +78,7 @@ public struct TokenStream: AsyncSequence, Sendable {
         init(
             model: LanguageModel, cache: any DecoderCache, tokens: [Int],
             options: GenerationOptions, constraint: (any DecodingConstraint)?,
-            arena: ScratchArena, outcome: GenerationOutcome
+            arena: ScratchArena, outcome: GenerationOutcome, start: StreamStart
         ) {
             self.model = model
             self.cache = cache
@@ -83,6 +87,8 @@ public struct TokenStream: AsyncSequence, Sendable {
             self.constraint = constraint
             self.arena = arena
             self.outcome = outcome
+            self.start = start
+            self.covered = start.resumingAt
             self.generator = SeededGenerator(seed: options.seed)
         }
 
@@ -112,11 +118,12 @@ public struct TokenStream: AsyncSequence, Sendable {
             var logits: [Float] = []
             while covered < tokens.count {
                 if Task.isCancelled { return try cancel() }
-                let end = Swift.min(covered + options.prefillChunk, tokens.count)
+                let end = start.chunkEnd(from: covered, chunk: options.prefillChunk, count: tokens.count)
                 logits = try model.logitsOfLastPosition(
                     tokens: Array(tokens[covered ..< end]),
                     positions: Array(covered ..< end), cache: cache, scratch: arena)
                 covered = end
+                if covered == start.checkpointAt { try start.saveCheckpoint(of: cache) }
                 if covered < tokens.count { await Task.yield() }
             }
             guard !logits.isEmpty else { return conclude(.budgetReached) }
@@ -143,7 +150,8 @@ public struct TokenStream: AsyncSequence, Sendable {
         }
 
         private func validateStart() throws(EngineError) {
-            if covered == 0 { try cache.requireEmptyForGeneration() }
+            guard covered == start.resumingAt, tokens.count == start.promptCount else { return }
+            try start.validate(cache, layers: model.architecture.attentionLayerCount(upTo: model.layerCount))
         }
 
         /// Everything done to a row of logits before the policy sees it, in order: the bias, the repetition penalties, DRY, then the bias's bans once more (a penalty below one revives a banned logit, so a ban is a mask applied last, not arithmetic on infinity), and last the constraint's mask, so that nothing after it can lift a forbidden token back above negative infinity. Throws `noTokenAllowed` if that leaves nothing to choose: a policy always returns something, and with every logit banned that is token 0, which a ban or a mask has just removed.
@@ -287,12 +295,12 @@ public struct TokenStream: AsyncSequence, Sendable {
             try rewinding.rewindRecurrentStateToBatchStart()
             // `covered` is already where the kept steps end; rewind only the model's active KV slots.
             // Extra allocated slots were never appended by the submission and have no batch to undo.
-            let start = covered - kept
+            let first = covered - kept
             try cache.truncate(
-                toPosition: start, layerCount: model.architecture.attentionLayerCount(upTo: model.layerCount))
+                toPosition: first, layerCount: model.architecture.attentionLayerCount(upTo: model.layerCount))
             for offset in 0 ..< kept {
                 _ = try decoder.logits(
-                    token: tokens[start + offset], position: start + offset, cache: rewinding)
+                    token: tokens[first + offset], position: first + offset, cache: rewinding)
             }
         }
 

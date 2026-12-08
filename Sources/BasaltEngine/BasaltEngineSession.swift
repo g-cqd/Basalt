@@ -92,6 +92,8 @@ public actor BasaltEngineSession {
     let ssdStore: SSDPrefixCacheStore?
     /// Known prompt boundary lengths saved to `ssdStore` for this model (enables fast `loadLongestBoundary`).
     var savedSSDBoundaries: Set<Int> = []
+    /// `unsharedChatSuffix(for:)`'s measurements, by thinking mode; -1 where the two renderings shared nothing.
+    var unsharedSuffixByThinking: [String: Int] = [:]
 
     public init(
         modelPath: String,

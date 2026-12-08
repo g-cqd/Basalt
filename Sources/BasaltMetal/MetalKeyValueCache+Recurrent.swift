@@ -184,6 +184,7 @@ extension MetalKeyValueCache {
         // A fresh sequence has no batch to return to; the copy held would put the last sequence's state back.
         invalidateBatchStart()
         recurrentCheckpoint.withLock { $0.saved = nil }
+        prefixCheckpoint.withLock { $0.saved = nil }
     }
 
     private func copyDeviceStateToHost() { copyState(toDevice: false) }
@@ -301,11 +302,13 @@ extension MetalKeyValueCache {
         }
     }
 
-    /// Bytes of device memory the recurrent state and the copy a chained submission takes of it occupy.
+    /// Bytes of device memory the recurrent state, the copy a chained submission takes of it and the two checkpoints
+    /// occupy.
     var recurrentResidentByteCount: Int {
         let live = (recurrentPlanes?.convolution.length ?? 0) + (recurrentPlanes?.delta.length ?? 0)
         let held = recurrentSnapshot.withLock { ($0.convolution?.length ?? 0) + ($0.delta?.length ?? 0) }
         let checkpoint = recurrentCheckpoint.withLock { ($0.convolution?.length ?? 0) + ($0.delta?.length ?? 0) }
-        return live + held + checkpoint
+        let prefix = prefixCheckpoint.withLock { ($0.convolution?.length ?? 0) + ($0.delta?.length ?? 0) }
+        return live + held + checkpoint + prefix
     }
 }

@@ -49,6 +49,21 @@ extension DecoderCache {
         }
     }
 
+    /// Checks that the cache holds exactly the first `count` positions of one sequence, where a stream may resume: each
+    /// of the first `layers` attention slots that long with nothing evicted, and the recurrent state, if any, at
+    /// `count`. Slots past `layers` belong to no layer the model appends to and are not read.
+    public func requirePrefix(_ count: Int, layers: Int) throws(EngineError) {
+        try requireIntact()
+        if let recurrent = recurrentState, recurrent.consumedTokenCount != count {
+            throw EngineError.shapeMismatch(expected: [count], actual: [recurrent.consumedTokenCount])
+        }
+        for layer in 0 ..< Swift.min(layers, layerCount) {
+            guard length(ofLayer: layer) == count, evictedCount(ofLayer: layer) == 0 else {
+                throw EngineError.shapeMismatch(expected: [count], actual: [length(ofLayer: layer)])
+            }
+        }
+    }
+
     /// Checks every requested slot before any earlier block or recurrence can mutate.
     func requireCapacity(for tokenCount: Int, layerCount: Int) throws(EngineError) {
         guard tokenCount >= 0, layerCount >= 0, layerCount <= self.layerCount else {

@@ -18,6 +18,8 @@ extension BasaltEngineSession {
         var reasoningCloseTokens: [Int] = []
         /// The reasoning block's opening tag, which a schema leaves allowed before the block opens.
         var reasoningOpenToken: Int?
+        /// The prompt position where the stream saves the cache's prefix checkpoint (hybrid models).
+        var checkpointAt: Int?
     }
 
     struct StreamState {
@@ -64,7 +66,8 @@ extension BasaltEngineSession {
             slotIndex: slotIndex, prompt: prompt, reusedPrefix: reusedPrefix, request: request,
             options: options, constraint: constraint, hasTools: !request.tools.isEmpty,
             continuation: continuation, reasoningCloseTokens: reasoningCloseTokens,
-            reasoningOpenToken: reasoningFormat.flatMap { tokenizer.tokenID(for: $0.openTag) })
+            reasoningOpenToken: reasoningFormat.flatMap { tokenizer.tokenID(for: $0.openTag) },
+            checkpointAt: prefixCheckpointPosition(for: request, prompt: prompt))
         // Skip multi-token suffix verification when the model prunes KV-shared layers on multi-token
         // prefill (Gemma 4): otherwise target.forward falls back to uncompiled host execution.
         let hasKVSharedPruning =
@@ -335,20 +338,18 @@ extension BasaltEngineSession {
         cache: any KeyValueCache,
         state: inout StreamState
     ) async throws {
-        if ctx.reusedPrefix == 0 {
-            let stream = try model.stream(
-                prompt: ctx.prompt, options: ctx.options, cache: cache,
-                constraint: ctx.constraint.map { $0 as any DecodingConstraint })
-            for try await token in stream {
-                if Task.isCancelled { break }
-                if !Self.consumeToken(
-                    token, tokenizer: tokenizer, ctx: ctx, cachedCount: 0, state: &state)
-                {
-                    break
-                }
+        // A reused prefix resumes the same stream a fresh prompt runs: the chained decode, and one prefill loop.
+        let stream = try model.stream(
+            prompt: ctx.prompt, options: ctx.options, cache: cache,
+            constraint: ctx.constraint.map { $0 as any DecodingConstraint },
+            resumingAt: ctx.reusedPrefix, checkpointAt: ctx.checkpointAt)
+        for try await token in stream {
+            if Task.isCancelled { break }
+            if !Self.consumeToken(
+                token, tokenizer: tokenizer, ctx: ctx, cachedCount: ctx.reusedPrefix, state: &state)
+            {
+                break
             }
-        } else {
-            try await runPrefixReusingDecode(ctx: ctx, cache: cache, state: &state)
         }
         state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
         recordResidentSequence(

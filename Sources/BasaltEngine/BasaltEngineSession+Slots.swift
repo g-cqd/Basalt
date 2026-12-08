@@ -53,9 +53,11 @@ extension BasaltEngineSession {
         _ prompt: [Int]
     ) throws(EngineError) -> (slotIndex: Int, cache: any KeyValueCache, reusedPrefixCount: Int)? {
         slotTick &+= 1
-        // 1. Search idle warm RAM slots for a meaningful shared prompt prefix (attention-only models).
-        if model.architecture.hybrid == nil, prompt.count > 1,
-            let hit = matchWarmRAMSlot(for: prompt)
+        // 1. Search idle warm RAM slots for a shared prompt prefix: truncation for attention-only models, the prefix
+        //    checkpoint for hybrid ones.
+        if prompt.count > 1,
+            let hit = model.architecture.hybrid == nil
+                ? matchWarmRAMSlot(for: prompt) : matchCheckpointedSlot(for: prompt)
         {
             slots[hit.slotIndex].inUse = true
             return hit
@@ -127,7 +129,9 @@ extension BasaltEngineSession {
                 }
             }
         }
-        guard model.architecture.hybrid == nil, model.layerCount > 0 else {
+        // Hybrid models keep the sequence too: their reuse restores the prefix checkpoint, and matching it needs the
+        // tokens it was taken after.
+        guard model.layerCount > 0 else {
             slots[slotIndex].tokens.removeAll(keepingCapacity: true)
             return
         }
@@ -202,13 +206,18 @@ extension BasaltEngineSession {
                 bestIdx = idx
             }
         }
+        // At least one prompt token is left to prefill: the next token's logits come from it.
+        bestLen = Swift.min(bestLen, prompt.count - 1)
         guard let idx = bestIdx, bestLen > 0 else { return nil }
         let slotTotal = Swift.max(slots[idx].tokens.count, 1)
         let meaningfulMatch =
             slots.count >= slotCount || bestLen * 3 >= slotTotal || bestLen >= 16
         guard meaningfulMatch else { return nil }
         let cache = slots[idx].cache
-        if Self.truncateCache(cache, to: bestLen) {
+        let layers = model.architecture.attentionLayerCount(upTo: model.layerCount)
+        // A stream resumes only from a cache holding exactly the prefix in every slot it reads; a model whose layers
+        // share keys and values leaves some empty, and starts afresh instead.
+        if Self.truncateCache(cache, to: bestLen), (try? cache.requirePrefix(bestLen, layers: layers)) != nil {
             slots[idx].tokens = Array(slots[idx].tokens.prefix(bestLen))
             slots[idx].lastUsed = slotTick
             return (idx, cache, bestLen)

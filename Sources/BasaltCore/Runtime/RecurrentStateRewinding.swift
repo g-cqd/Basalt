@@ -30,4 +30,13 @@ public protocol RecurrentStateRewinding: KeyValueCache {
 
     /// Tokens the recurrent state has consumed, read without bringing the host copy current.
     var statePosition: Int { get }
+    /// Takes a second checkpoint of the whole sequence state, independent of the one above: speculative steps and the
+    /// verify regions that write a checkpoint after their first token never touch it. A stream saves it at a prompt
+    /// boundary so that a later request sharing the prompt up to there restores it instead of prefilling again. A reset
+    /// ends it.
+    func savePrefixCheckpoint() throws(EngineError)
+    /// Returns the sequence to the prefix checkpoint, under the conditions `restoreCheckpoint()` sets.
+    func restorePrefixCheckpoint() throws(EngineError)
+    /// Tokens consumed where the prefix checkpoint was taken, or `nil` when none is held.
+    var prefixCheckpointPosition: Int? { get }
 }
