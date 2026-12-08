@@ -66,6 +66,10 @@ extension BasaltEngineSession {
         /// Most reasoning tokens before the block is closed for the model and it must answer; `nil` is no limit.
         /// Counted within ``maxTokens``, which still bounds the whole completion.
         public let thinkingBudget: Int?
+        /// `nil`: no log-probabilities. Otherwise each generated token's, with this many likeliest alternatives
+        /// (`StreamEvent.logprobs`, `GenerationResult.logprobs`). Decoding then runs one step a submission, without
+        /// speculation.
+        public let logprobs: Int?
 
         public init(
             messages: [(role: String, content: String)] = [],
@@ -93,7 +97,8 @@ extension BasaltEngineSession {
             speculate: Bool = true,
             continueFinalMessage: Bool = false,
             thinking: ThinkingMode = .automatic,
-            thinkingBudget: Int? = nil
+            thinkingBudget: Int? = nil,
+            logprobs: Int? = nil
         ) {
             self.turns = turns.isEmpty ? messages.map { Turn(role: $0.role, content: $0.content) } : turns
             self.rawPrompt = rawPrompt
@@ -120,6 +125,7 @@ extension BasaltEngineSession {
             self.continueFinalMessage = continueFinalMessage
             self.thinking = thinking
             self.thinkingBudget = thinkingBudget.map { Swift.max(0, $0) }
+            self.logprobs = logprobs.map { Swift.max(0, $0) }
         }
     }
 
@@ -135,6 +141,8 @@ extension BasaltEngineSession {
         public let finishReason: String
         public let durationSeconds: Double
         public let seed: UInt64
+        /// Each generated token's log-probability, when the request asked (`GenerationRequest.logprobs`).
+        public var logprobs: [TokenLogprobEntry] = []
     }
 
     public struct StreamEvent: Sendable {
@@ -150,12 +158,16 @@ extension BasaltEngineSession {
         public let reasoningTokens: Int
         public let finishReason: String?
         public let toolCalls: [ToolCallWire]
+        /// Log-probabilities of tokens generated since the last event, when the request asked. They come in events of
+        /// their own (empty `piece`), since text pieces do not map one to one onto tokens.
+        public let logprobs: [TokenLogprobEntry]
 
         public init(
             piece: String, reasoning: String = "", isDone: Bool, promptTokens: Int,
             cachedPromptTokens: Int, completionTokens: Int, reasoningTokens: Int = 0,
-            finishReason: String?, toolCalls: [ToolCallWire]
+            finishReason: String?, toolCalls: [ToolCallWire], logprobs: [TokenLogprobEntry] = []
         ) {
+            self.logprobs = logprobs
             self.piece = piece
             self.reasoning = reasoning
             self.isDone = isDone

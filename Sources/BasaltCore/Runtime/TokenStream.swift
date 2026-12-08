@@ -72,6 +72,9 @@ public struct TokenStream: AsyncSequence, Sendable {
         /// Original submission width, including any suffix the stop check removed from the delivery buffer.
         private var batchSteps = 0
 
+        /// The log-probability of the token the last `next()` returned, when `GenerationOptions.logprobs` asks for it.
+        public private(set) var lastLogprob: TokenLogprob?
+
         /// How many tokens *this* call's submission produced (0 if it returned one an earlier submission already computed) — batching breaks "one `next()` = one decode step", so a caller wanting a per-token time divides its own measurement by this.
         public private(set) var batchTokens = 0
 
@@ -108,6 +111,7 @@ public struct TokenStream: AsyncSequence, Sendable {
             await Task.yield()
             if Task.isCancelled { return try cancel() }
             batchTokens = 0
+            lastLogprob = nil
             // Construction and iteration may be separated by other cache use; check again before the first write.
             try validateStart()
             if let token = try dequeue() { return token }
@@ -127,10 +131,12 @@ public struct TokenStream: AsyncSequence, Sendable {
                 if covered < tokens.count { await Task.yield() }
             }
             guard !logits.isEmpty else { return conclude(.budgetReached) }
+            let raw = options.logprobs == nil ? [] : logits
 
             try adjust(&logits)
 
             let token = options.policy.token(from: logits, using: &generator)
+            lastLogprob = options.logprobs.map { TokenLogprob.of(token, in: raw, top: $0) }
             tokens.append(token)
             emitted += 1
             batchTokens = 1
@@ -192,7 +198,7 @@ public struct TokenStream: AsyncSequence, Sendable {
 
         /// Every guard condition here exists so the device's on-chip argmax is provably the host's answer (greedy, no penalties, a fixed-or-no constraint) — a chained step picks its token before the host ever sees the row, so any future post-processing added to `next()` must also gate this path or chained decode silently diverges.
         private mutating func runBatch() throws(EngineError) -> Bool {
-            guard options.decodeBatch > 1, covered >= 1, covered == tokens.count - 1,
+            guard options.decodeBatch > 1, options.logprobs == nil, covered >= 1, covered == tokens.count - 1,
                 options.policy == .greedy, !options.penalties.isActive, !options.logitBias.isActive,
                 !options.dry.isActive,
                 let uniform = cache as? any KeyValueCache,

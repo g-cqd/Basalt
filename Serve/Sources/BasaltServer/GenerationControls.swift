@@ -25,6 +25,8 @@ struct GenerationControls: Sendable, Equatable {
     /// The JSON Schema the answer must match, as JSON text.
     var jsonSchema: String?
     var tools: [ToolDefinitionWire] = []
+    /// `nil`: none. Otherwise each token's log-probability with this many likeliest alternatives.
+    var logprobs: Int?
 }
 
 /// A request's prompt: turns the model's template renders, or raw text it receives as written.
@@ -94,6 +96,7 @@ extension BasaltHTTPRouter {
             imageSources: images,
             continueFinalMessage: continueFinalMessage,
             thinking: thinking.mode,
-            thinkingBudget: thinking.budget)
+            thinkingBudget: thinking.budget,
+            logprobs: controls.logprobs)
     }
 }

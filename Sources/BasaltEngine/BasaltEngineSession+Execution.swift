@@ -74,7 +74,7 @@ extension BasaltEngineSession {
             model.support.kvOwnerLayerCount > 0
             && model.support.kvOwnerLayerCount < model.layerCount
         let canZeroBandwidthSpec =
-            request.speculate
+            request.speculate && request.logprobs == nil
             && isGreedyUnmodified(options)
             && (!hasKVSharedPruning || constraint != nil)
             && (model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding))
@@ -91,19 +91,19 @@ extension BasaltEngineSession {
             state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
             recordResidentSequence(
                 slotIndex: ctx.slotIndex, prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
-        } else if let aneEngine = fullANE, constraint == nil,
+        } else if let aneEngine = fullANE, constraint == nil, request.logprobs == nil,
             ctx.prompt.count <= aneEngine.pastCapacity
         {
             reportedCached = 0
             try runFullANEStream(aneEngine: aneEngine, ctx: ctx, cache: cache, state: &state)
-        } else if var drafter = dflashDrafter, request.speculate, constraint == nil,
+        } else if var drafter = dflashDrafter, request.speculate, request.logprobs == nil, constraint == nil,
             isGreedyUnmodified(options),
             model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding)
         {
             reportedCached = reusedPrefix
             try await runDFlashSpeculation(
                 drafter: &drafter, ctx: ctx, cache: cache, state: &state)
-        } else if let draft = draftModel, request.speculate, constraint == nil,
+        } else if let draft = draftModel, request.speculate, request.logprobs == nil, constraint == nil,
             model.architecture.hybrid == nil, !options.penalties.isActive,
             !options.logitBias.isActive, !options.dry.isActive
         {
@@ -343,13 +343,13 @@ extension BasaltEngineSession {
             prompt: ctx.prompt, options: ctx.options, cache: cache,
             constraint: ctx.constraint.map { $0 as any DecodingConstraint },
             resumingAt: ctx.reusedPrefix, checkpointAt: ctx.checkpointAt)
-        for try await token in stream {
+        var tokens = stream.makeAsyncIterator()
+        while let token = try await tokens.next() {
             if Task.isCancelled { break }
-            if !Self.consumeToken(
+            let keepGoing = Self.consumeToken(
                 token, tokenizer: tokenizer, ctx: ctx, cachedCount: ctx.reusedPrefix, state: &state)
-            {
-                break
-            }
+            report(tokens.lastLogprob, ctx: ctx, state: state)
+            if !keepGoing { break }
         }
         state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
         recordResidentSequence(
@@ -386,6 +386,7 @@ extension BasaltEngineSession {
             var logits = try model.logitsOfLastPosition(
                 tokens: suffix, positions: positions, cache: cache, scratch: arena)
             covered = tokens.count
+            let raw = ctx.options.logprobs == nil ? [] : logits
 
             ctx.options.logitBias.apply(to: &logits)
             ctx.options.penalties.apply(to: &logits, history: tokens)
@@ -397,16 +398,15 @@ extension BasaltEngineSession {
             }
 
             let next = ctx.options.policy.token(from: logits, using: &generator)
+            let logprob = ctx.options.logprobs.map { TokenLogprob.of(next, in: raw, top: $0) }
             tokens.append(next)
             if gate == .constrained || (gate == .constrainedExceptOpening && next != ctx.reasoningOpenToken) {
                 try constraint?.advance(to: next)
             }
-            if !Self.consumeToken(
+            let keepGoing = Self.consumeToken(
                 next, tokenizer: tokenizer, ctx: ctx, cachedCount: ctx.reusedPrefix, state: &state)
-                || constraint?.isComplete == true
-            {
-                break
-            }
+            report(logprob, ctx: ctx, state: state)
+            if !keepGoing || constraint?.isComplete == true { break }
         }
     }
 
@@ -485,5 +485,16 @@ extension BasaltEngineSession {
                 cachedPromptTokens: cachedCount, completionTokens: state.emittedTokens.count,
                 reasoningTokens: state.reasoningTokens, finishReason: finishReason, toolCalls: parsedCalls))
         ctx.continuation.finish()
+    }
+
+    /// Sends a generated token's log-probability in an event of its own; the stop token, which the answer never
+    /// shows, is not reported.
+    private func report(_ logprob: TokenLogprob?, ctx: StreamRunContext, state: StreamState) {
+        guard let logprob, !tokenizer.stopTokens.contains(logprob.token) else { return }
+        ctx.continuation.yield(
+            StreamEvent(
+                piece: "", isDone: false, promptTokens: ctx.prompt.count, cachedPromptTokens: ctx.reusedPrefix,
+                completionTokens: state.emittedTokens.count, finishReason: nil, toolCalls: [],
+                logprobs: [TokenLogprobEntry(logprob, tokenizer: tokenizer)]))
     }
 }

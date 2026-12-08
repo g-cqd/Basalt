@@ -22,6 +22,11 @@ thing on each and defaults are chosen in one place: the request's value, else th
 (a [thinking](#thinking-models) model raises them), else `max_tokens` 256 and greedy sampling. The OpenAI chat names
 below are the reference; Anthropic and MCP accept the controls their own API has no field for under the same names.
 
+Log-probabilities are the model's own (log-softmax of its logits, before any bias, penalty, temperature or schema mask),
+for each answer token (the stop token excluded) with the requested number of likeliest alternatives, each with its
+`bytes`. A request that asks for them decodes one step a submission, without speculation; streamed, they arrive in
+chunks of their own with empty content. Not yet on image prompts.
+
 | Control | `/v1/chat/completions` | `/v1/completions` | `/v1/messages` | `/api/generate`, `/api/chat` | MCP `basalt_generate` |
 | --- | --- | --- | --- | --- | --- |
 | length, temperature, `top_p`, `top_k` | `max_tokens` / `max_completion_tokens` | `max_tokens` | `max_tokens` | `options.num_predict` (≤ 0: default) | `max_tokens` |
@@ -32,6 +37,7 @@ below are the reference; Anthropic and MCP accept the controls their own API has
 | JSON Schema output | `response_format` | `response_format` | `output_format` (`json_schema`) | `format` (`"json"` or a schema) | `json_schema` (text) |
 | tools | `tools`, `tool_calls` | — | `tools`, `tool_use` / `tool_result` blocks | `tools`, `message.tool_calls` (`/api/chat`) | — |
 | thinking | [OpenAI parameters](#thinking-models) | same, explicit only | `thinking` | `think` | `thinking` (`auto`/`on`/`off`) |
+| log-probabilities | `logprobs`, `top_logprobs` (≤ 20) → `choice.logprobs.content` | `logprobs` (≤ 20) → `tokens`, `token_logprobs`, `top_logprobs`, `text_offset` | — | — | — |
 
 ### OpenAI-Compatible (`/v1/*`)
 

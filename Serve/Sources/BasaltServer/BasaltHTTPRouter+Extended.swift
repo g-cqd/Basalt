@@ -56,7 +56,8 @@ extension BasaltHTTPRouter {
                         choices: [
                             .init(
                                 index: 0, text: result.text, finish_reason: result.finishReason,
-                                reasoning_content: result.reasoning.isEmpty ? nil : result.reasoning)
+                                reasoning_content: result.reasoning.isEmpty ? nil : result.reasoning,
+                                logprobs: genReq.logprobs == nil ? nil : TextLogprobs(result.logprobs))
                         ],
                         usage: UsageStats(
                             prompt_tokens: result.promptTokens,
@@ -79,8 +80,20 @@ extension BasaltHTTPRouter {
         return .serverSentEvents { writer in
             let keepAlive = startSSEKeepAlive(writer: writer)
             defer { keepAlive.cancel() }
+            var offset = 0
             for try await event in session.streamGenerate(request) {
                 keepAlive.cancel()
+                if !event.logprobs.isEmpty {
+                    var choice = TextCompletionChoice(index: 0, text: "", finish_reason: nil)
+                    choice.logprobs = TextLogprobs(event.logprobs, startingAt: offset)
+                    offset += event.logprobs.reduce(0) { $0 + $1.text.count }
+                    let chunk = TextCompletionResponse(
+                        id: completionID, object: "text_completion", created: created,
+                        model: modelID, choices: [choice], usage: nil)
+                    if let payload = try? chunkEncoder.encode(chunk) {
+                        try? await writer.write(sseFrame(payload))
+                    }
+                }
                 if !event.piece.isEmpty || !event.reasoning.isEmpty {
                     let choice = TextCompletionChoice(
                         index: 0, text: event.piece, finish_reason: nil,

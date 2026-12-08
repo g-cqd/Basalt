@@ -83,6 +83,18 @@ struct GenerationControlsTests {
         #expect(controls.jsonSchema == #"{"type":"object","additionalProperties":true}"#)
     }
 
+    @Test func `log-probabilities: chat's switch and count, legacy completions' count, at most 20`() throws {
+        let chat = try Self.decode(
+            ChatCompletionRequest.self,
+            #"{"messages":[{"role":"user","content":"hi"}],"logprobs":true,"top_logprobs":5}"#)
+        #expect(GenerationControls(chat).logprobs == 5)
+        let off = try Self.decode(
+            ChatCompletionRequest.self, #"{"messages":[{"role":"user","content":"hi"}],"top_logprobs":5}"#)
+        #expect(GenerationControls(off).logprobs == nil)
+        let legacy = try Self.decode(TextCompletionRequest.self, #"{"prompt":"hi","logprobs":50}"#)
+        #expect(GenerationControls(legacy).logprobs == 20)
+    }
+
     @Test func `Ollama returns a tool call's arguments as an object`() throws {
         let message = OllamaMessage(
             content: "",

@@ -24,6 +24,9 @@ public struct GenerationOptions: Sendable {
 
     /// `decodeBatch == 1` is exactly the old code path. Above 1, chaining only engages when nothing could change the answer: greedy policy, neutral penalties, no bias and no DRY, an invariant-or-no constraint, and no softcap.
     public var decodeBatch: Int
+    /// `nil`: no log-probabilities. Otherwise the stream records each token's (`TokenStream.Iterator.lastLogprob`) with
+    /// this many likeliest alternatives, and decodes one step a submission: a chained batch never brings its logits back.
+    public var logprobs: Int?
 
     public init(
         maximumTokens: Int,

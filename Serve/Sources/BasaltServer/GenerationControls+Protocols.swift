@@ -13,7 +13,8 @@ extension GenerationControls {
             dryAllowedLength: request.dry_allowed_length, seed: request.seed, stop: request.stop?.strings ?? [],
             logitBias: request.logit_bias,
             jsonSchema: BasaltHTTPRouter.resolveJSONSchema(from: request.response_format),
-            tools: request.tools ?? [])
+            tools: request.tools ?? [],
+            logprobs: request.logprobs == true ? Swift.min(20, Swift.max(0, request.top_logprobs ?? 0)) : nil)
     }
 
     init(_ request: TextCompletionRequest) {
@@ -24,7 +25,8 @@ extension GenerationControls {
             repetitionPenalty: request.repetition_penalty, dryMultiplier: request.dry_multiplier,
             dryBase: request.dry_base, dryAllowedLength: request.dry_allowed_length, seed: request.seed,
             stop: request.stop?.strings ?? [], logitBias: request.logit_bias,
-            jsonSchema: BasaltHTTPRouter.resolveJSONSchema(from: request.response_format))
+            jsonSchema: BasaltHTTPRouter.resolveJSONSchema(from: request.response_format),
+            logprobs: request.logprobs.map { Swift.min(20, Swift.max(0, $0)) })
     }
 
     init(_ request: AnthropicMessagesRequest) {

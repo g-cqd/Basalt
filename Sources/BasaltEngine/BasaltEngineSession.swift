@@ -291,8 +291,10 @@ extension BasaltEngineSession {
         var completionTokens = 0
         var finishReason = "stop"
         var toolCalls: [ToolCallWire] = []
+        var logprobs: [TokenLogprobEntry] = []
         let stream = streamGenerate(request)
         for try await event in stream {
+            logprobs.append(contentsOf: event.logprobs)
             if !event.piece.isEmpty { pieces.append(event.piece) }
             if !event.reasoning.isEmpty { reasoning.append(event.reasoning) }
             if event.isDone {
@@ -310,7 +312,7 @@ extension BasaltEngineSession {
             text: pieces.joined(), reasoning: reasoning.joined(), reasoningTokens: reasoningTokens,
             toolCalls: toolCalls, promptTokens: promptTokens,
             cachedPromptTokens: cachedTokensCount, completionTokens: completionTokens,
-            finishReason: finishReason, durationSeconds: sec, seed: request.seed)
+            finishReason: finishReason, durationSeconds: sec, seed: request.seed, logprobs: logprobs)
     }
 
     /// Streams verified text pieces live token-by-token while maintaining GPU KV-cache prefix reuse.

@@ -226,7 +226,8 @@ extension BasaltHTTPRouter {
                     system_fingerprint: fingerprint,
                     choices: [
                         ChatCompletionChoice(
-                            index: 0, message: message, finish_reason: result.finishReason)
+                            index: 0, message: message, finish_reason: result.finishReason,
+                            logprobs: genReq.logprobs == nil ? nil : ChatLogprobs(result.logprobs))
                     ],
                     usage: UsageStats(
                         prompt_tokens: result.promptTokens,
@@ -287,6 +288,20 @@ extension BasaltHTTPRouter {
             }
             for try await event in session.streamGenerate(request) {
                 keepAlive.cancel()
+                if !event.logprobs.isEmpty {
+                    let chunk = ChatStreamChunk(
+                        id: completionID, object: "chat.completion.chunk", created: created,
+                        model: modelID, system_fingerprint: fingerprint,
+                        choices: [
+                            ChatStreamChoice(
+                                index: 0, delta: ChatDelta(role: nil, content: "", tool_calls: nil),
+                                finish_reason: nil, logprobs: ChatLogprobs(event.logprobs))
+                        ],
+                        usage: nil)
+                    if let payload = try? chunkEncoder.encode(chunk) {
+                        try? await writer.write(sseFrame(payload))
+                    }
+                }
                 // Reasoning first: one step can close the block and begin the answer.
                 let deltas = [
                     event.reasoning.isEmpty

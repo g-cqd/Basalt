@@ -113,10 +113,12 @@ extension BasaltEngineSession {
                 allowedLength: request.dryAllowedLength)
             : .none
         let bias = request.logitBias.isEmpty ? LogitBias.none : LogitBias(request.logitBias)
-        return GenerationOptions(
+        var options = GenerationOptions(
             maximumTokens: Swift.min(request.maxTokens, Swift.max(1, room)), policy: policy,
             penalties: penalties,
             seed: request.seed, stopTokens: tokenizer.stopTokens, logitBias: bias, dry: dry)
+        options.logprobs = request.logprobs
+        return options
     }
 
     func isGreedyUnmodified(_ options: GenerationOptions) -> Bool {

@@ -215,6 +215,9 @@ public struct ChatCompletionRequest: Decodable, Sendable {
     public let min_p: Float?
     public let typical_p: Float?
     public let top_n_sigma: Float?
+    /// Each answer token's log-probability, and with `top_logprobs` (0-20) the likeliest alternatives'.
+    public let logprobs: Bool?
+    public let top_logprobs: Int?
     public let presence_penalty: Float?
     public let frequency_penalty: Float?
     public let repetition_penalty: Float?
@@ -275,6 +278,57 @@ public struct ChatCompletionChoice: Encodable, Sendable {
     public let index: Int
     public let message: ChatMessage
     public let finish_reason: String
+    public var logprobs: ChatLogprobs?
+}
+
+/// OpenAI chat's `logprobs`: one entry a generated token.
+public struct ChatLogprobs: Encodable, Sendable {
+    public struct Token: Encodable, Sendable {
+        public let token: String
+        public let logprob: Float
+        public let bytes: [UInt8]
+        public let top_logprobs: [Alternative]
+    }
+
+    public struct Alternative: Encodable, Sendable {
+        public let token: String
+        public let logprob: Float
+        public let bytes: [UInt8]
+    }
+
+    public let content: [Token]
+
+    init(_ entries: [TokenLogprobEntry]) {
+        content = entries.map { entry in
+            Token(
+                token: entry.text, logprob: entry.logprob, bytes: entry.bytes,
+                top_logprobs: entry.top.map { Alternative(token: $0.text, logprob: $0.logprob, bytes: $0.bytes) })
+        }
+    }
+}
+
+/// Legacy completions' `logprobs`: parallel arrays, the alternatives as text-to-log-probability maps, and each token's
+/// character offset within the completion.
+public struct TextLogprobs: Encodable, Sendable {
+    public let tokens: [String]
+    public let token_logprobs: [Float]
+    public let top_logprobs: [[String: Float]]
+    public let text_offset: [Int]
+
+    init(_ entries: [TokenLogprobEntry], startingAt start: Int = 0) {
+        tokens = entries.map(\.text)
+        token_logprobs = entries.map(\.logprob)
+        top_logprobs = entries.map { entry in
+            Dictionary(entry.top.map { ($0.text, $0.logprob) }, uniquingKeysWith: { first, _ in first })
+        }
+        var offsets: [Int] = []
+        var offset = start
+        for entry in entries {
+            offsets.append(offset)
+            offset += entry.text.count
+        }
+        text_offset = offsets
+    }
 }
 
 public struct ChatCompletionResponse: Encodable, Sendable {
@@ -313,6 +367,7 @@ public struct ChatStreamChoice: Encodable, Sendable {
     public let index: Int
     public let delta: ChatDelta
     public let finish_reason: String?
+    public var logprobs: ChatLogprobs?
 }
 
 public struct ChatStreamChunk: Encodable, Sendable {
@@ -348,6 +403,8 @@ public struct TextCompletionRequest: Decodable, Sendable {
     public let repetition_penalty: Float?
     public let typical_p: Float?
     public let top_n_sigma: Float?
+    /// Each token's log-probability with this many likeliest alternatives (legacy completions' integer form).
+    public let logprobs: Int?
     public let dry_multiplier: Float?
     public let dry_base: Float?
     public let dry_allowed_length: Int?
@@ -371,6 +428,7 @@ public struct TextCompletionChoice: Encodable, Sendable {
     public let text: String
     public let finish_reason: String?
     public var reasoning_content: String?
+    public var logprobs: TextLogprobs?
 }
 
 public struct TextCompletionResponse: Encodable, Sendable {

@@ -68,4 +68,22 @@ struct PrefixReuseTests {
         #expect(second.cachedPromptTokens == second.promptTokens - 1)
         #expect(second.text == first.text)
     }
+
+    @Test func `log-probabilities: one a token, each the top choice under greedy decoding, spelling the answer`()
+        async throws
+    {
+        guard FileManager.default.fileExists(atPath: Self.dense) else { return }
+        let session = try await Self.session(Self.dense)
+        let request = ChatGenerationRequest(
+            messages: [(role: "user", content: "Name three colours.")], maxTokens: 12, temperature: 0, logprobs: 3)
+        let result = try await session.generate(request)
+        #expect(result.logprobs.count == result.completionTokens)
+        #expect(result.logprobs.allSatisfy { $0.top.count == 3 && $0.logprob <= 0 })
+        #expect(result.logprobs.allSatisfy { abs($0.logprob - $0.top[0].logprob) < 1e-4 && $0.text == $0.top[0].text })
+        #expect(result.logprobs.map(\.text).joined() == result.text)
+        let plain = try await session.generate(
+            ChatGenerationRequest(
+                messages: [(role: "user", content: "Name three colours.")], maxTokens: 12, temperature: 0))
+        #expect(plain.logprobs.isEmpty && plain.text == result.text)
+    }
 }
