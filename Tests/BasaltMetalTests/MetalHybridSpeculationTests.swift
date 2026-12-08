@@ -45,7 +45,9 @@ struct MetalHybridSpeculationTests {
             guard case .fixed(let kernel) = step.kernel else { return nil }
             return kernel.rawValue
         }
-        #expect(kernels.contains { $0.hasPrefix("gemv2_") } && !kernels.contains { $0.hasPrefix("gemm_") })
+        // Every quantised projection reads its weights once for both positions; an F32 one (bartowski's export keeps
+        // the 1024 x 16 `ssm_beta` and `ssm_alpha` in F32) may stay a GEMM, it is too small to matter.
+        #expect(kernels.contains { $0.hasPrefix("gemv2_") } && !kernels.contains { $0.hasPrefix("gemm_q") })
 
         func greedy(stop: Int?) async throws -> [Int] {
             let plainCache = try MetalKeyValueCache(shape: shape, on: backend)
@@ -100,8 +102,11 @@ struct MetalHybridSpeculationTests {
         #expect(outcome.tokens == plain, "\(name): speculation changed the greedy text")
         #expect(outcome.accepted > 0, "\(name): the head had nothing accepted")
         let rejected = outcome.proposed - outcome.accepted
+        // A verify pass of up to `skinnyMultiMaxBatch` tokens saves the state after its first token whether or not
+        // `savesStateAfterFirstToken` asks (the graph builder turns it on for them), so the two-token pass always does.
+        let saves = verifySaves || 2 <= MetalKernel.skinnyMultiMaxBatch
         #expect(
-            outcome.restoredWithoutReplay == (verifySaves ? rejected : 0),
+            outcome.restoredWithoutReplay == (saves ? rejected : 0),
             "\(outcome.restoredWithoutReplay) of \(rejected) rejections restored without a replay")
         if let region {
             // One head call per proposal, and one more per accepted guess to fill the position it skipped.
