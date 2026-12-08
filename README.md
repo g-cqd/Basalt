@@ -173,7 +173,7 @@ See [`docs/swift-sdk.md`](docs/swift-sdk.md) for the complete library guide, `Me
 | --- | --- | :---: | :---: | :---: | --- |
 | Llama 3 / TinyLlama / SmolLM2 / Mistral | GGUF, MLX | Yes | Yes | Yes | RoPE, GQA, YaRN, `fp16`/K-quants/`IQ4_*`/`MLX4/8` |
 | Qwen 2.5 / Qwen 3 (dense) | GGUF, MLX | Yes | Yes | Yes | QK-norm, attention bias, JSON Schema (`$defs`/`anyOf`/`oneOf`) |
-| Qwen 3.5 dense hybrid (0.8B–9B) | GGUF | Yes | Yes | — | Gated DeltaNet + full attention, FP32 state + `RHT8` SSD snapshots |
+| Qwen 3.5 dense hybrid (0.8B–9B) | GGUF | Yes | Yes | — | Gated DeltaNet + full attention, FP32 state + `RHT8` SSD snapshots; the linear-attention projections apart or fused (`attn_qkv_gate`, `ssm_beta_alpha`, llama.cpp's current converter) |
 | Qwen 3.5 / 3.8 MoE (`qwen35moe`, `qwen3_5_moe_text`) | GGUF, MLX | Yes | Yes | — | Compiled GPU `moe_route_topk` + `gather_mm_*` + `moe_combine` + shared expert |
 | Gemma 2 / Gemma 3 (uniform) | GGUF, MLX | Yes | Yes | — | Softcap, GeGLU, pre/post norm |
 | Gemma 4 (E2B/E4B/12B/31B/26B-A4B) | GGUF, MLX | Yes | Yes | — | Per-layer SWA/global, PLE, KV-shared pruning, tied K/V, compiled MoE (`per_expert_scale`) |

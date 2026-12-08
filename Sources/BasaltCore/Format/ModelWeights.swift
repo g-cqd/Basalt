@@ -30,6 +30,7 @@ public struct ModelWeights: Sendable {
         self.architecture = architecture
         self.tokenizer = tokenizer
         self.metadata = metadata
+        let placements = placements + Self.splittingFusedProjections(placements)
         self.tensorNames = placements.map(\.descriptor.name)
         self.placements = Dictionary(
             placements.map { ($0.descriptor.name, $0) }, uniquingKeysWith: { first, _ in first })
