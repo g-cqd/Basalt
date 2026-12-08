@@ -261,6 +261,9 @@ struct BasaltCLI {
             ssdCacheDirectory: opts.ssdCacheDir.map { URL(fileURLWithPath: $0, isDirectory: true) },
             acceleratorMode: opts.acceleratorMode,
             samplingDefaults: makeSamplingDefaults(opts),
+            // A server compiles its prefill widths before it listens, not inside its first request's time to first
+            // token (about 3 s on a 9B on an M3).
+            precompilePrefill: opts.serve || opts.mcpStdio,
             lockWeights: opts.lockWeights)
     }
 
