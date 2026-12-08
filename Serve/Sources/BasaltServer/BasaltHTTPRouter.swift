@@ -90,6 +90,9 @@ public enum BasaltHTTPRouter {
                     await handleEmbeddings(
                         request: request, body: body, registry: effectiveRegistry)
                 }
+                Route.post("/score") { request, body, _ in
+                    await handleScore(request: request, body: body, registry: effectiveRegistry)
+                }
             }
             RouteGroup("/api") {
                 Route.get("/tags") { _, _, _ in await handleOllamaTags(registry: effectiveRegistry) }

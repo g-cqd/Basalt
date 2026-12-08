@@ -9,6 +9,7 @@ body's removal (`fatalError` in its place fails them), so a pass means the tests
     swiftse.py extract --package DIR --modules AemiColor,AemiDiff --out tasks.jsonl
     swiftse.py generate --package DIR --tasks tasks.jsonl --split dev --out dev.jsonl [--server URL]
     swiftse.py check --package DIR --tasks tasks.jsonl --split dev --out dev.jsonl   # server stopped
+    swiftse.py likelihood --package DIR --tasks tasks.jsonl --split dev --thinking off --out ll.jsonl
     swiftse.py score dev.jsonl
 
 The package directory is modified while a task runs and restored after it; give it a scratch copy, never a clone you
@@ -25,6 +26,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -306,6 +308,74 @@ def check(args: argparse.Namespace) -> None:
     subprocess.run(BUILD, cwd=package, capture_output=True)
 
 
+# MARK: - Likelihood of the reference
+
+
+def reference_reply(source: str, function: Function) -> tuple[str, int, int]:
+    """The original function as the reply the prompt asks for, and the character range of its body in that reply."""
+    declaration = source[function.decl_start:function.body_close + 1]
+    reply = f"```swift\n{declaration}\n```"
+    start = len("```swift\n") + (function.body_open + 1 - function.decl_start)
+    return reply, start, start + (function.body_close - function.body_open - 1)
+
+
+def score_reply(server: str, text: str, reply: str, thinking: bool | None) -> dict:
+    body = {"model": "swiftse", "messages": [{"role": "user", "content": text}], "continuation": reply}
+    if thinking is not None:
+        body["enable_thinking"] = thinking
+    request = urllib.request.Request(f"{server}/v1/score", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=7200) as response:
+        return json.load(response)
+
+
+def body_tokens(pieces: list[str], start: int, end: int) -> list[int]:
+    """Indices of the tokens that begin inside the body's character range (pieces' lengths give the offsets), the one
+    that carries the closing brace included."""
+    indices, offset = [], 0
+    for index, piece in enumerate(pieces):
+        if start <= offset < end:
+            indices.append(index)
+        offset += len(piece)
+    return indices
+
+
+def likelihood(args: argparse.Namespace) -> None:
+    """Teacher-forced score of every task's original body: deterministic, one pass per task, no build. Rows go to
+    `--out`; resumable."""
+    package = Path(args.package).resolve()
+    out = Path(args.out)
+    done = {row["id"] for row in answered(out)} if out.exists() else set()
+    indexes: dict[str, ModuleIndex] = {}
+    sampling = Sampling.from_arguments(args)
+    tasks = [task for task in selected(args) if task.id not in done]
+    with out.open("a") as handle:
+        for index, task in enumerate(tasks):
+            path = package / task.file
+            source = path.read_text()
+            function = locate(source, task)
+            context = ""
+            if args.context == "declarations":
+                module = indexes.setdefault(task.module, ModuleIndex(package / "Sources" / task.module))
+                context = module.context(path, source)
+            reply, start, end = reference_reply(source, function)
+            wait_for_room(label=f"scoring {task.id}")
+            started = time.time()
+            scored = score_reply(args.server, prompt(task, source, function, context), reply, sampling.thinking)
+            inside = body_tokens(scored["tokens"], start, end)
+            logprobs = [scored["token_logprobs"][i] for i in inside]
+            row = {"id": task.id, "split": task.split, "module": task.module,
+                   "prompt_tokens": scored["prompt_tokens"], "reply_tokens": len(scored["tokens"]),
+                   "body_tokens": len(inside), "body_logprob_sum": round(sum(logprobs), 4),
+                   "body_logprob_mean": round(sum(logprobs) / max(1, len(logprobs)), 5),
+                   "body_top_share": round(sum(scored["greedy"][i] for i in inside) / max(1, len(inside)), 4),
+                   "reply_logprob_mean": round(scored["mean_logprob"], 5), "seconds": round(time.time() - started, 1)}
+            handle.write(json.dumps(row) + "\n")
+            handle.flush()
+            print(f"[likelihood] {index + 1}/{len(tasks)} {task.id}: body mean {row['body_logprob_mean']} over "
+                  f"{row['body_tokens']} tokens, top {row['body_top_share']} ({row['seconds']}s)", flush=True)
+
+
 # MARK: - Scoring
 
 
@@ -348,7 +418,7 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument("--per-module", type=int, default=12)
     e.add_argument("--min-lines", type=int, default=4)
     e.add_argument("--max-lines", type=int, default=40)
-    for name in ("generate", "check"):
+    for name in ("generate", "check", "likelihood"):
         r = commands.add_parser(name)
         r.add_argument("--package", required=True)
         r.add_argument("--tasks", required=True)
@@ -361,7 +431,8 @@ def main(argv: list[str] | None = None) -> None:
     s = commands.add_parser("score")
     s.add_argument("results", nargs="+")
     args = parser.parse_args(argv)
-    {"extract": extract, "generate": generate, "check": check, "score": score}[args.command](args)
+    {"extract": extract, "generate": generate, "check": check, "likelihood": likelihood,
+     "score": score}[args.command](args)
 
 
 if __name__ == "__main__":

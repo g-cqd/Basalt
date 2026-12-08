@@ -121,6 +121,22 @@ class ReapTests(unittest.TestCase):
                     process.kill()
 
 
+class LikelihoodTests(unittest.TestCase):
+    def test_the_reply_is_the_original_function_and_the_body_range_is_exact(self):
+        from swiftse import body_tokens, reference_reply
+        source = "struct S {\n    func f(_ x: Int) -> Int {\n        x + 1\n    }\n}\n"
+        function = functions(source)[0]
+        reply, start, end = reference_reply(source, function)
+        self.assertTrue(reply.startswith("```swift\nfunc f(_ x: Int) -> Int {"))
+        self.assertTrue(reply.endswith("}\n```"))
+        self.assertEqual(reply[start:end], "\n        x + 1\n    ")
+        pieces = ["```", "swift", "\n", "func", " f", "(_ x: Int) -> Int {", "\n        x", " + 1", "\n    }", "\n```"]
+        self.assertEqual("".join(pieces), reply)
+        # A token that starts in the body and runs into the closing brace counts: knowing where the body ends is part of
+        # writing it.
+        self.assertEqual([pieces[i] for i in body_tokens(pieces, start, end)], ["\n        x", " + 1", "\n    }"])
+
+
 class DiagnosticsTests(unittest.TestCase):
     def test_coloured_errors_are_found_once_and_invocations_skipped(self):
         from swiftse import diagnostics

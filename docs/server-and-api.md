@@ -24,6 +24,7 @@ Errors are returned as RFC 9457 Problem Details JSON via `AemiHTTP`. Streaming e
 | `GET /v1/models` | — | Lists loaded and discovered models with architecture, layer count, embedding width, vocab size, and active backends. |
 | `POST /v1/chat/completions` | SSE (`stream: true`) | Supports `messages`, multimodal `content` parts (`type: "image_url"`), `response_format` JSON Schema (`json_schema`), `tools`, `logit_bias`, `stop`, `seed`, `top_p`, `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, the [thinking](#thinking-models) parameters, and reports `usage.cached_prefix_tokens`. |
 | `POST /v1/completions` | SSE (`stream: true`) | Legacy raw-prompt text completions with full sampling controls and `cached_prefix_tokens`. The prompt and the text stay raw unless the request sets [thinking](#thinking-models) explicitly. |
+| `POST /v1/score` | JSON | Basalt extension: how likely the model finds `continuation` as the reply to `messages` (rendered with the chat template and its generation prompt; `enable_thinking` or `chat_template_kwargs.enable_thinking` choose it) or after a raw `prompt`. Nothing is generated. Returns every continuation token with its natural-log probability (`token_logprobs`), whether it was the model's top choice (`greedy`), and their sum and mean. The continuation is read in compiled prefill batches (teacher forcing), deterministic across runs. |
 | `POST /v1/embeddings` | — | Single string or array of strings → L2-normalised float vectors. |
 
 ### Anthropic-Compatible (`/v1/messages`)
