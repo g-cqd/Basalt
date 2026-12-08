@@ -9,6 +9,19 @@ public struct ToolFunctionWire: Codable, Sendable, Equatable {
         self.name = name
         self.arguments = arguments
     }
+
+    private enum CodingKeys: String, CodingKey { case name, arguments }
+
+    /// `arguments` as OpenAI sends it, JSON text, or as Ollama does, the JSON value itself, kept as its text.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        if let text = try? container.decode(String.self, forKey: .arguments) {
+            arguments = text
+        } else {
+            arguments = try container.decodeIfPresent(RawJSONValue.self, forKey: .arguments)?.jsonString() ?? "{}"
+        }
+    }
 }
 
 /// Wire-compatible tool call emitted by the engine when tools are attached to a request.
@@ -21,6 +34,17 @@ public struct ToolCallWire: Codable, Sendable, Equatable {
         self.id = id
         self.type = type
         self.function = function
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, type, function }
+
+    /// A call as a client sends a past turn back: OpenAI with an `id` and a `type`, Ollama with neither (empty and
+    /// `function` here).
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        type = try container.decodeIfPresent(String.self, forKey: .type) ?? "function"
+        function = try container.decode(ToolFunctionWire.self, forKey: .function)
     }
 }
 

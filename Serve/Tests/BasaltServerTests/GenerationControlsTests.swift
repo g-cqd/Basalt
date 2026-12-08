@@ -92,6 +92,23 @@ struct GenerationControlsTests {
         #expect(call.function.arguments == .object(["q": .string("x")]))
     }
 
+    @Test func `an Ollama history with a tool call decodes, its arguments kept as JSON text`() throws {
+        let request = try Self.decode(
+            OllamaChatRequest.self,
+            #"{"messages":[{"role":"user","content":"Weather?"},{"role":"assistant","content":"","#
+                + #""tool_calls":[{"function":{"name":"get_weather","arguments":{"city":"Lyon"}}}]},"#
+                + #"{"role":"tool","content":"Sunny"}]}"#)
+        let call = try #require(request.messages[1].tool_calls?.first)
+        #expect(call.function.name == "get_weather" && call.type == "function" && call.id.isEmpty)
+        #expect(call.function.arguments == #"{"city":"Lyon"}"#)
+        let openAI = try Self.decode(
+            ChatCompletionRequest.self,
+            #"{"messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","#
+                + #""function":{"name":"f","arguments":"{\"a\":1}"}}]}]}"#)
+        #expect(openAI.messages[0].tool_calls?.first?.function.arguments == #"{"a":1}"#)
+        #expect(openAI.messages[0].tool_calls?.first?.id == "c1")
+    }
+
     @Test func `Anthropic tool use and tool results become tool calls and tool turns`() throws {
         let request = try Self.decode(
             AnthropicMessagesRequest.self,
