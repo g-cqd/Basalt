@@ -6,7 +6,8 @@ import Foundation
 
 /// Model Context Protocol (`AemiMCP`) server exposing Basalt inference as native MCP tools:
 /// - `basalt_model_info`: architecture, layers, heads, vocabulary size, active compute backends
-/// - `basalt_generate`: local LLM text generation with optional system prompt, max_tokens & temperature
+/// - `basalt_generate`: local LLM text generation with an optional system prompt and the generation controls the HTTP
+///   endpoints take, under the OpenAI chat names (sampling, penalties, seed, stops, a JSON Schema, thinking)
 /// - `basalt_embed`: local L2-normalised dense embedding vector
 public enum BasaltMCPServerFactory {
     private struct ModelInfoPayload: Encodable, Sendable {
@@ -18,6 +19,56 @@ public enum BasaltMCPServerFactory {
         let backends: String
     }
 
+    /// `basalt_generate`'s arguments.
+    static var generateSchema: JSONValue {
+        MCPSchema.object(
+            properties: [
+                "prompt": MCPSchema.string("User prompt text."),
+                "system": MCPSchema.string("Optional system prompt."),
+                "max_tokens": MCPSchema.integer("Maximum tokens to generate.", minimum: 1),
+                "temperature": MCPSchema.number("Sampling temperature (0 for greedy)."),
+                "top_p": MCPSchema.number("Nucleus sampling mass."),
+                "top_k": MCPSchema.integer("Sample among the k likeliest tokens.", minimum: 1),
+                "min_p": MCPSchema.number("Drop tokens below this share of the likeliest's probability."),
+                "presence_penalty": MCPSchema.number("Penalty for any token already present."),
+                "frequency_penalty": MCPSchema.number("Penalty growing with a token's count."),
+                "repetition_penalty": MCPSchema.number("Multiplicative repetition penalty (1 is none)."),
+                "seed": MCPSchema.integer("Random seed, for a reproducible sample.", minimum: 0),
+                "stop": MCPSchema.array(items: MCPSchema.string(), "Strings that end the generation."),
+                "json_schema": MCPSchema.string("A JSON Schema, as JSON text, the answer must match."),
+                "thinking": MCPSchema.string("Whether a reasoning model thinks first.", enum: ["auto", "on", "off"])
+            ], required: ["prompt"])
+    }
+
+    /// The engine request for a `basalt_generate` call, through the same defaults as the HTTP endpoints.
+    static func generationRequest(
+        _ args: MCPToolArguments, session: BasaltEngineSession
+    ) throws -> BasaltEngineSession.GenerationRequest {
+        var turns: [BasaltEngineSession.Turn] = []
+        if let system = try args.string("system"), !system.isEmpty {
+            turns.append(.init(role: "system", content: system))
+        }
+        turns.append(.init(role: "user", content: try args.requiredString("prompt")))
+        let controls = GenerationControls(
+            maxTokens: try args.integer("max_tokens", in: 1 ... Int.max),
+            temperature: try args.double("temperature").map(Float.init),
+            topP: try args.double("top_p").map(Float.init), topK: try args.integer("top_k", in: 1 ... Int.max),
+            minP: try args.double("min_p").map(Float.init),
+            presencePenalty: try args.double("presence_penalty").map(Float.init),
+            frequencyPenalty: try args.double("frequency_penalty").map(Float.init),
+            repetitionPenalty: try args.double("repetition_penalty").map(Float.init),
+            seed: try args.integer("seed", in: 0 ... Int.max).map(UInt64.init), stop: try args.strings("stop"),
+            jsonSchema: try args.string("json_schema"))
+        let thinking: BasaltHTTPRouter.Thinking =
+            switch try args.string("thinking") {
+                case "on": (.enabled, nil)
+                case "off": (.disabled, nil)
+                default: (.automatic, nil)
+            }
+        return BasaltHTTPRouter.makeGenerationRequest(
+            .turns(turns), controls: controls, thinking: thinking, session: session, profile: nil)
+    }
+
     public static func makeServer(session: BasaltEngineSession) -> MCPServer {
         let tools: [MCPTool] = [
             MCPTool(
@@ -27,14 +78,7 @@ public enum BasaltMCPServerFactory {
             MCPTool(
                 name: "basalt_generate",
                 description: "Generates a completion from the loaded local Apple Silicon LLM.",
-                schema: MCPSchema.object(
-                    properties: [
-                        "prompt": MCPSchema.string("User prompt text."),
-                        "system": MCPSchema.string("Optional system prompt."),
-                        "max_tokens": MCPSchema.integer("Maximum tokens to generate.", minimum: 1, maximum: 2048),
-                        "temperature": MCPSchema.number("Sampling temperature (0 for greedy).")
-                    ],
-                    required: ["prompt"])),
+                schema: generateSchema),
             MCPTool(
                 name: "basalt_embed",
                 description: "Computes a normalised dense embedding vector for the input text.",
@@ -62,16 +106,7 @@ public enum BasaltMCPServerFactory {
                     return .text(String(decoding: bytes, as: UTF8.self))
                 case "basalt_generate":
                     do {
-                        let prompt = try args.requiredString("prompt")
-                        let system = try args.string("system")
-                        let maxTokens = try args.integer("max_tokens", in: 1 ... 2048) ?? 64
-                        let temp = Float(try args.double("temperature") ?? 0.0)
-                        var messages: [(String, String)] = []
-                        if let system, !system.isEmpty { messages.append(("system", system)) }
-                        messages.append(("user", prompt))
-                        let req = BasaltEngineSession.GenerationRequest(
-                            messages: messages, maxTokens: maxTokens, temperature: temp)
-                        let result = try await session.generate(req)
+                        let result = try await session.generate(try generationRequest(args, session: session))
                         return .text(result.text)
                     } catch {
                         return .error("basalt_generate failed: \(error)")

@@ -245,46 +245,18 @@ extension BasaltHTTPRouter {
         session: BasaltEngineSession,
         profile: BasaltModelRegistry.Profile? = nil
     ) -> BasaltEngineSession.GenerationRequest {
-        let thinking = resolve(thinking(of: decoded), profile: profile)
         // Structured, for the model's own template to render tool calls, responses and past reasoning in the
         // syntax it was trained on; the engine flattens them itself where it frames the prompt by hand.
-        var turns = decoded.messages.map { msg in
+        let turns = decoded.messages.map { msg in
             BasaltEngineSession.Turn(
                 role: msg.role, content: msg.content ?? "", reasoning: msg.reasoning_content,
                 toolCalls: msg.tool_calls ?? [], toolCallID: msg.tool_call_id, name: msg.name)
         }
-        if let prefix = profile?.systemPrefix {
-            turns.insert(BasaltEngineSession.Turn(role: "system", content: prefix), at: 0)
-        }
-        let imageSources = decoded.messages.flatMap(\.allImageSources)
-        return BasaltEngineSession.GenerationRequest(
-            turns: turns,
-            maxTokens: decoded.max_completion_tokens ?? decoded.max_tokens
-                ?? profile?.defaultMaxTokens ?? session.defaultMaxTokens(thinking: thinking.mode, fallback: 128),
-            temperature: decoded.temperature ?? profile?.defaultTemperature
-                ?? session.defaultTemperature(thinking: thinking.mode, fallback: 0.0),
-            topP: decoded.top_p,
-            topK: decoded.top_k,
-            minP: decoded.min_p,
-            typicalP: decoded.typical_p,
-            topNSigma: decoded.top_n_sigma,
-            presencePenalty: decoded.presence_penalty ?? 0,
-            frequencyPenalty: decoded.frequency_penalty ?? 0,
-            repetitionPenalty: decoded.repetition_penalty ?? 1,
-            dryMultiplier: decoded.dry_multiplier ?? 0,
-            dryBase: decoded.dry_base ?? 1.75,
-            dryAllowedLength: decoded.dry_allowed_length ?? 2,
-            seed: resolveRequestSeed(decoded.seed),
-            stopStrings: decoded.stop?.strings ?? [],
-            logitBias: parseLogitBias(decoded.logit_bias),
-            jsonSchema: resolveJSONSchema(from: decoded.response_format),
-            tools: decoded.tools ?? [],
-            imageSources: imageSources,
-            continueFinalMessage:
-                decoded.continue_final_message == true
-                || decoded.add_generation_prompt == false,
-            thinking: thinking.mode,
-            thinkingBudget: thinking.budget)
+        return makeGenerationRequest(
+            .turns(turns), images: decoded.messages.flatMap(\.allImageSources), controls: GenerationControls(decoded),
+            thinking: thinking(of: decoded),
+            continueFinalMessage: decoded.continue_final_message == true || decoded.add_generation_prompt == false,
+            session: session, profile: profile)
     }
 
     private static func makeChatSSE(

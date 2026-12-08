@@ -46,6 +46,8 @@ public struct OllamaGenerateRequest: Decodable, Sendable {
     public let think: Bool?
     /// Ollama's `raw`: the prompt is sent as written, with no template — and so no thinking control.
     public let raw: Bool?
+    /// `"json"`, or a JSON Schema object the answer must match.
+    public let format: RawJSONValue?
 }
 
 public struct OllamaChatRequest: Decodable, Sendable {
@@ -55,6 +57,9 @@ public struct OllamaChatRequest: Decodable, Sendable {
     public let options: OllamaOptions?
     /// Whether a thinking model thinks (Ollama 0.9+).
     public let think: Bool?
+    /// `"json"`, or a JSON Schema object the answer must match.
+    public let format: RawJSONValue?
+    public let tools: [ToolDefinitionWire]?
 }
 
 public struct OllamaOptions: Decodable, Sendable {
@@ -63,7 +68,10 @@ public struct OllamaOptions: Decodable, Sendable {
     public let top_p: Float?
     public let top_k: Int?
     public let min_p: Float?
+    public let typical_p: Float?
     public let repeat_penalty: Float?
+    public let presence_penalty: Float?
+    public let frequency_penalty: Float?
     public let seed: UInt64?
     public let stop: [String]?
 }
@@ -92,9 +100,30 @@ public struct OllamaMessage: Encodable, Sendable {
     public let role: String
     public let content: String
     public let thinking: String?
+    /// The calls the model made, Ollama's way: `arguments` an object, not a string.
+    public let tool_calls: [OllamaToolCall]?
 
-    public init(role: String = "assistant", content: String, thinking: String? = nil) {
+    public init(
+        role: String = "assistant", content: String, thinking: String? = nil, toolCalls: [ToolCallWire] = []
+    ) {
         (self.role, self.content, self.thinking) = (role, content, thinking)
+        self.tool_calls = toolCalls.isEmpty ? nil : toolCalls.map(OllamaToolCall.init)
+    }
+}
+
+public struct OllamaToolCall: Encodable, Sendable {
+    public struct Function: Encodable, Sendable {
+        public let name: String
+        public let arguments: RawJSONValue
+    }
+
+    public let function: Function
+
+    init(_ call: ToolCallWire) {
+        let arguments =
+            (try? Foundation.JSONDecoder().decode(RawJSONValue.self, from: Data(call.function.arguments.utf8)))
+            ?? .object([:])
+        function = Function(name: call.function.name, arguments: arguments)
     }
 }
 
@@ -209,29 +238,14 @@ extension BasaltHTTPRouter {
         }
         do {
             let (session, profile) = try await registry.session(for: decoded.model)
-            let opts = decoded.options
-            let thinking = resolve(thinking(ollama: decoded.think), profile: profile)
             // Templated, as Ollama renders `/api/generate`, unless the client asks for `raw`.
-            let raw = decoded.raw == true
             let turns =
                 (decoded.system.map { [BasaltEngineSession.Turn(role: "system", content: $0)] } ?? [])
                 + [BasaltEngineSession.Turn(role: "user", content: decoded.prompt)]
-            let genReq = BasaltEngineSession.GenerationRequest(
-                turns: raw ? [] : turns,
-                rawPrompt: raw ? decoded.prompt : nil,
-                maxTokens: opts?.num_predict ?? profile?.defaultMaxTokens
-                    ?? session.defaultMaxTokens(thinking: thinking.mode, fallback: 256),
-                temperature: opts?.temperature ?? profile?.defaultTemperature
-                    ?? session.defaultTemperature(thinking: thinking.mode, fallback: 0.0),
-                topP: opts?.top_p,
-                topK: opts?.top_k,
-                minP: opts?.min_p,
-                repetitionPenalty: opts?.repeat_penalty ?? 1.0,
-                seed: resolveRequestSeed(opts?.seed),
-                stopStrings: opts?.stop ?? [],
-                imageSources: decoded.images ?? [],
-                thinking: thinking.mode,
-                thinkingBudget: thinking.budget)
+            let genReq = makeGenerationRequest(
+                decoded.raw == true ? .raw(decoded.prompt) : .turns(turns), images: decoded.images ?? [],
+                controls: GenerationControls(ollama: decoded.options, format: decoded.format),
+                thinking: thinking(ollama: decoded.think), session: session, profile: profile)
             let modelID = decoded.model ?? session.modelName
 
             if decoded.stream != false {
@@ -280,31 +294,15 @@ extension BasaltHTTPRouter {
         }
         do {
             let (session, profile) = try await registry.session(for: decoded.model)
-            let opts = decoded.options
-            let thinking = resolve(thinking(ollama: decoded.think), profile: profile)
-            var turns = decoded.messages.map { message in
+            let turns = decoded.messages.map { message in
                 BasaltEngineSession.Turn(
-                    role: message.role, content: message.content ?? "", reasoning: message.reasoning_content)
+                    role: message.role, content: message.content ?? "", reasoning: message.reasoning_content,
+                    toolCalls: message.tool_calls ?? [], toolCallID: message.tool_call_id, name: message.name)
             }
-            let images = decoded.messages.flatMap(\.allImageSources)
-            if let prefix = profile?.systemPrefix {
-                turns.insert(.init(role: "system", content: prefix), at: 0)
-            }
-            let genReq = BasaltEngineSession.GenerationRequest(
-                turns: turns,
-                maxTokens: opts?.num_predict ?? profile?.defaultMaxTokens
-                    ?? session.defaultMaxTokens(thinking: thinking.mode, fallback: 256),
-                temperature: opts?.temperature ?? profile?.defaultTemperature
-                    ?? session.defaultTemperature(thinking: thinking.mode, fallback: 0.0),
-                topP: opts?.top_p,
-                topK: opts?.top_k,
-                minP: opts?.min_p,
-                repetitionPenalty: opts?.repeat_penalty ?? 1.0,
-                seed: resolveRequestSeed(opts?.seed),
-                stopStrings: opts?.stop ?? [],
-                imageSources: images,
-                thinking: thinking.mode,
-                thinkingBudget: thinking.budget)
+            let genReq = makeGenerationRequest(
+                .turns(turns), images: decoded.messages.flatMap(\.allImageSources),
+                controls: GenerationControls(ollama: decoded.options, format: decoded.format, tools: decoded.tools),
+                thinking: thinking(ollama: decoded.think), session: session, profile: profile)
             let modelID = decoded.model ?? session.modelName
 
             if decoded.stream != false {
@@ -314,7 +312,8 @@ extension BasaltHTTPRouter {
                         let chunk = OllamaChatResponse(
                             model: modelID,
                             message: OllamaMessage(
-                                content: event.piece, thinking: event.reasoning.isEmpty ? nil : event.reasoning),
+                                content: event.piece, thinking: event.reasoning.isEmpty ? nil : event.reasoning,
+                                toolCalls: event.toolCalls),
                             done: event.isDone,
                             done_reason: event.isDone ? (event.finishReason ?? "stop") : nil,
                             prompt_eval_count: event.isDone ? event.promptTokens : nil,
@@ -333,7 +332,8 @@ extension BasaltHTTPRouter {
                 OllamaChatResponse(
                     model: modelID,
                     message: OllamaMessage(
-                        content: result.text, thinking: result.reasoning.isEmpty ? nil : result.reasoning),
+                        content: result.text, thinking: result.reasoning.isEmpty ? nil : result.reasoning,
+                        toolCalls: result.toolCalls),
                     done: true, done_reason: result.finishReason,
                     prompt_eval_count: result.promptTokens,
                     eval_count: result.completionTokens))

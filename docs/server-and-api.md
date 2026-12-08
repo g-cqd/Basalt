@@ -17,6 +17,22 @@ Errors are returned as RFC 9457 Problem Details JSON via `AemiHTTP`. Streaming e
 
 ## Endpoint Map
 
+Every generating endpoint reaches the engine through one mapping (`GenerationControls`), so a control means the same
+thing on each and defaults are chosen in one place: the request's value, else the model profile's, else the session's
+(a [thinking](#thinking-models) model raises them), else `max_tokens` 256 and greedy sampling. The OpenAI chat names
+below are the reference; Anthropic and MCP accept the controls their own API has no field for under the same names.
+
+| Control | `/v1/chat/completions` | `/v1/completions` | `/v1/messages` | `/api/generate`, `/api/chat` | MCP `basalt_generate` |
+| --- | --- | --- | --- | --- | --- |
+| length, temperature, `top_p`, `top_k` | `max_tokens` / `max_completion_tokens` | `max_tokens` | `max_tokens` | `options.num_predict` (≤ 0: default) | `max_tokens` |
+| `min_p`, `seed`, `stop` | ✓ | ✓ | ✓ (`stop_sequences`) | `options` | ✓ |
+| `presence_penalty`, `frequency_penalty`, `repetition_penalty` | ✓ | ✓ | ✓ | `options` (`repeat_penalty`) | ✓ |
+| `typical_p` | ✓ | ✓ | ✓ | `options` | — |
+| `top_n_sigma`, DRY (`dry_multiplier`, `dry_base`, `dry_allowed_length`), `logit_bias` | ✓ | ✓ | ✓ | — | — |
+| JSON Schema output | `response_format` | `response_format` | `output_format` (`json_schema`) | `format` (`"json"` or a schema) | `json_schema` (text) |
+| tools | `tools`, `tool_calls` | — | `tools`, `tool_use` / `tool_result` blocks | `tools`, `message.tool_calls` (`/api/chat`) | — |
+| thinking | [OpenAI parameters](#thinking-models) | same, explicit only | `thinking` | `think` | `thinking` (`auto`/`on`/`off`) |
+
 ### OpenAI-Compatible (`/v1/*`)
 
 | Method & Path | Streaming | Notes |
@@ -31,7 +47,7 @@ Errors are returned as RFC 9457 Problem Details JSON via `AemiHTTP`. Streaming e
 
 | Method & Path | Streaming | Notes |
 | --- | :---: | --- |
-| `POST /v1/messages` | SSE (`stream: true`) | Accepts `system`, `messages` (including base64 `type: "image"` content blocks), `max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`, `thinking`; emits Anthropic SSE events (`message_start`, `content_block_start`, `content_block_delta`, `message_delta`, `message_stop`), with a `thinking` block before the `text` block when the model reasons. |
+| `POST /v1/messages` | SSE (`stream: true`) | Accepts `system`, `messages` (including base64 `type: "image"` content blocks, and `tool_use` / `tool_result` blocks sent back, which reach the model's template as its tool calls and tool turns), `max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`, `tools`, `output_format`, `thinking`, and the controls in the table above; returns `tool_use` blocks; emits Anthropic SSE events (`message_start`, `content_block_start`, `content_block_delta`, `message_delta`, `message_stop`), with a `thinking` block before the `text` block when the model reasons. |
 
 ### Ollama-Compatible (`/api/*`)
 
@@ -39,8 +55,8 @@ Errors are returned as RFC 9457 Problem Details JSON via `AemiHTTP`. Streaming e
 | --- | :---: | --- |
 | `GET /api/tags` | — | Lists available models with file size and format details. |
 | `POST /api/show` | — | Returns model metadata and architecture info. |
-| `POST /api/generate` | NDJSON | Single-prompt completion, rendered through the model's chat template unless `raw: true` (as Ollama does); accepts `images` (base64/paths), `think`, and Ollama `options` (`num_predict`, `temperature`, `top_p`, `top_k`, `min_p`, `repeat_penalty`, `seed`, `stop`). |
-| `POST /api/chat` | NDJSON | Multi-turn chat; accepts per-message `images`, `think`, and Ollama `options`; reasoning is returned in `message.thinking`. |
+| `POST /api/generate` | NDJSON | Single-prompt completion, rendered through the model's chat template unless `raw: true` (as Ollama does); accepts `images` (base64/paths), `think`, `format`, and Ollama `options` (`num_predict`, `temperature`, `top_p`, `top_k`, `min_p`, `typical_p`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`). |
+| `POST /api/chat` | NDJSON | Multi-turn chat; accepts per-message `images`, `think`, `format`, `tools` and Ollama `options`; reasoning is returned in `message.thinking`, calls in `message.tool_calls` (`arguments` an object). |
 | `POST /api/embed` | — | Single or batch dense embeddings. |
 
 ### Utility & Model Context Protocol (MCP)
@@ -57,7 +73,7 @@ Errors are returned as RFC 9457 Problem Details JSON via `AemiHTTP`. Streaming e
 | Tool | Required arguments | Optional arguments | Returns |
 | --- | --- | --- | --- |
 | `basalt_model_info` | — | — | JSON metadata (`model`, `architecture`, `layers`, `embedding_dimension`, `vocabulary_size`, `backends`). |
-| `basalt_generate` | `prompt` | `system`, `max_tokens` (1–2048, default 64), `temperature` | Generated text completion. |
+| `basalt_generate` | `prompt` | `system`, `max_tokens` (default 256), `temperature`, `top_p`, `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, `seed`, `stop`, `json_schema`, `thinking` | Generated text completion. |
 | `basalt_embed` | `input` | — | JSON array of L2-normalised floats. |
 
 ## Multi-Model Registry & Built-in Profiles

@@ -30,25 +30,9 @@ extension BasaltHTTPRouter {
         let session = resolved.session
         let profile = resolved.profile
         // Only thinking the request sets: a profile does not turn a raw prompt into a templated one.
-        let thinking = thinking(of: decoded)
-        let explicit = thinking.mode != .automatic || thinking.budget != nil
-        let genReq = BasaltEngineSession.GenerationRequest(
-            rawPrompt: decoded.prompt,
-            maxTokens: decoded.max_tokens ?? profile?.defaultMaxTokens
-                ?? (explicit ? session.defaultMaxTokens(thinking: thinking.mode, fallback: 128) : 128),
-            temperature: decoded.temperature ?? profile?.defaultTemperature
-                ?? (explicit ? session.defaultTemperature(thinking: thinking.mode, fallback: 0.0) : 0.0),
-            topP: decoded.top_p,
-            topK: decoded.top_k,
-            minP: decoded.min_p,
-            presencePenalty: decoded.presence_penalty ?? 0,
-            frequencyPenalty: decoded.frequency_penalty ?? 0,
-            repetitionPenalty: decoded.repetition_penalty ?? 1,
-            seed: resolveRequestSeed(decoded.seed),
-            stopStrings: decoded.stop?.strings ?? [],
-            logitBias: parseLogitBias(decoded.logit_bias),
-            thinking: thinking.mode,
-            thinkingBudget: thinking.budget)
+        let genReq = makeGenerationRequest(
+            .raw(decoded.prompt), controls: GenerationControls(decoded), thinking: thinking(of: decoded),
+            session: session, profile: profile)
         let completionID = context.id.map { "cmpl-\($0)" } ?? "cmpl-basalt"
         let created = Int(Date().timeIntervalSince1970)
         let modelID = decoded.model ?? session.modelName
@@ -175,42 +159,25 @@ extension BasaltHTTPRouter {
         session: BasaltEngineSession,
         profile: BasaltModelRegistry.Profile? = nil
     ) -> BasaltEngineSession.GenerationRequest {
-        let thinking = resolve(thinking(of: decoded.thinking), profile: profile)
         var turns: [BasaltEngineSession.Turn] = []
-        if let prefix = profile?.systemPrefix {
-            turns.append(.init(role: "system", content: prefix))
-        }
         if let system = decoded.system {
             let text = system.renderedText
             if !text.isEmpty { turns.append(.init(role: "system", content: text)) }
         }
         var images: [String] = []
         for msg in decoded.messages {
-            let past = msg.role == "assistant" ? msg.content.renderedThinking : ""
-            turns.append(
-                .init(role: msg.role, content: msg.content.renderedText, reasoning: past.isEmpty ? nil : past))
+            turns.append(contentsOf: anthropicTurns(msg))
             images.append(contentsOf: msg.content.imageSources)
         }
-        let openAITools: [ToolDefinitionWire] = (decoded.tools ?? [])
-            .map { tool in
-                ToolDefinitionWire(
-                    type: "function",
-                    function: ToolDefinitionWire.FunctionSpec(
-                        name: tool.name, description: tool.description, parameters: tool.input_schema))
-            }
-        return BasaltEngineSession.GenerationRequest(
-            turns: turns,
-            maxTokens: decoded.max_tokens,
-            temperature: decoded.temperature ?? profile?.defaultTemperature
-                ?? session.defaultTemperature(thinking: thinking.mode, fallback: 0.0),
-            topP: decoded.top_p,
-            topK: decoded.top_k,
-            seed: resolveRequestSeed(nil),
-            stopStrings: decoded.stop_sequences ?? [],
-            tools: openAITools,
-            imageSources: images,
-            thinking: thinking.mode,
-            thinkingBudget: thinking.budget)
+        // A `tool_result` names only the call it answers; the template may want the tool's name too.
+        let names = Dictionary(
+            turns.flatMap(\.toolCalls).map { ($0.id, $0.function.name) }, uniquingKeysWith: { first, _ in first })
+        for index in turns.indices where turns[index].role == "tool" && turns[index].name == nil {
+            turns[index].name = turns[index].toolCallID.flatMap { names[$0] }
+        }
+        return makeGenerationRequest(
+            .turns(turns), images: images, controls: GenerationControls(decoded),
+            thinking: thinking(of: decoded.thinking), session: session, profile: profile)
     }
 
     private static func buildAnthropicResponse(
@@ -408,5 +375,30 @@ extension BasaltHTTPRouter {
                 try? await writer.write(sseFrame(bytes, event: "message_stop"))
             }
         }
+    }
+}
+
+extension BasaltHTTPRouter {
+    /// One Anthropic message as the engine's turns: an assistant's `tool_use` blocks become its tool calls; a user's
+    /// `tool_result` blocks become `tool` turns answering those calls, ahead of any text the message also carries.
+    static func anthropicTurns(_ message: AnthropicMessageWire) -> [BasaltEngineSession.Turn] {
+        guard case .blocks(let blocks) = message.content else {
+            return [.init(role: message.role, content: message.content.renderedText)]
+        }
+        if message.role == "assistant" {
+            let reasoning = message.content.renderedThinking
+            return [
+                .init(
+                    role: "assistant", content: message.content.renderedText,
+                    reasoning: reasoning.isEmpty ? nil : reasoning, toolCalls: blocks.compactMap(\.toolCall))
+            ]
+        }
+        var turns: [BasaltEngineSession.Turn] = blocks.filter { $0.type == "tool_result" }
+            .map { block in
+                .init(role: "tool", content: block.content?.renderedText ?? "", toolCallID: block.tool_use_id)
+            }
+        let text = message.content.renderedText
+        if !text.isEmpty || turns.isEmpty { turns.append(.init(role: message.role, content: text)) }
+        return turns
     }
 }
