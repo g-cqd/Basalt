@@ -381,11 +381,21 @@ extension BasaltEngineSession {
                 }
                 if stopped || state.emittedTokens.count >= ctx.options.maximumTokens { break }
             }
+            if let mark = ctx.checkpointAt, covered < mark, mark < tokens.count {
+                _ = try model.logitsOfLastPosition(
+                    tokens: Array(tokens[covered ..< mark]), positions: Array(covered ..< mark),
+                    cache: cache, scratch: arena)
+                covered = mark
+                try (cache as? any RecurrentStateRewinding)?.savePrefixCheckpoint()
+            }
             let suffix = Array(tokens[covered...])
             let positions = Array(covered ..< tokens.count)
             var logits = try model.logitsOfLastPosition(
                 tokens: suffix, positions: positions, cache: cache, scratch: arena)
             covered = tokens.count
+            if covered == ctx.checkpointAt {
+                try (cache as? any RecurrentStateRewinding)?.savePrefixCheckpoint()
+            }
             let raw = ctx.options.logprobs == nil ? [] : logits
 
             ctx.options.logitBias.apply(to: &logits)

@@ -54,8 +54,10 @@ extension DecoderCache {
     /// `count`. Slots past `layers` belong to no layer the model appends to and are not read.
     public func requirePrefix(_ count: Int, layers: Int) throws(EngineError) {
         try requireIntact()
-        if let recurrent = recurrentState, recurrent.consumedTokenCount != count {
-            throw EngineError.shapeMismatch(expected: [count], actual: [recurrent.consumedTokenCount])
+        // Read `statePosition` via `recurrentPositionForTruncation()` rather than `recurrentState`: touching the host
+        // store on a Metal cache copies the device state back to host and forces a re-upload on the next step.
+        if let consumed = recurrentPositionForTruncation(), consumed != count {
+            throw EngineError.shapeMismatch(expected: [count], actual: [consumed])
         }
         for layer in 0 ..< Swift.min(layers, layerCount) {
             guard length(ofLayer: layer) == count, evictedCount(ofLayer: layer) == 0 else {
