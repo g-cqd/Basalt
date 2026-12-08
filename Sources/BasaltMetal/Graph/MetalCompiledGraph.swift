@@ -22,14 +22,6 @@ public final class MetalCompiledGraph: CompiledGraph {
     let program: MetalGraphProgram
     let context: MetalContext
 
-    private struct ResidencyBox: @unchecked Sendable {
-        let set: any MTLResidencySet
-    }
-
-    /// Metal 3.2/4 explicit residency set pinning all constant & activation buffers on the command queue
-    /// once at region compile time, avoiding per-command-buffer kernel residency scanning.
-    private let residencySet: ResidencyBox?
-
     let submissions = Mutex(Accounting())
 
     let chained = Mutex<MetalDecodeChain?>(nil)
@@ -78,26 +70,12 @@ public final class MetalCompiledGraph: CompiledGraph {
         self.backend = MetalBackend.backendIdentifier
         self.coveredNodes = coveredNodes
         self.dispatchOverheadSeconds = dispatchOverheadSeconds
-        let desc = MTLResidencySetDescriptor()
-        desc.label = "basalt.region.residency"
-        desc.initialCapacity = program.buffers.count + 1
-        if let set = try? context.device.makeResidencySet(descriptor: desc) {
-            for box in program.buffers { set.addAllocation(box.buffer) }
-            set.addAllocation(program.constants.buffer)
-            set.commit()
-            set.requestResidency()
-            context.queue.addResidencySet(set)
-            self.residencySet = ResidencyBox(set: set)
-        } else {
-            self.residencySet = nil
-        }
-    }
-
-    deinit {
-        if let residencySet {
-            context.queue.removeResidencySet(residencySet.set)
-            residencySet.set.endResidency()
-        }
+        // No residency set. Every buffer a step uses is bound with `setBuffer`, which makes it resident for that
+        // submission; a set added to the queue is wired for every command buffer instead. Each compiled region (the
+        // decode graph and one prefill region per chunk width) held one over the same mapped weights, so the driver
+        // counted a 5.8 GB model once per region: Ornith-9B asked to wire 35-40 GB against a 12.7 GB limit, the driver
+        // refused ~330 times a minute, and a scoring request stalled with the GPU idle. Without the sets: no refusals,
+        // identical logits, decode speed within the run-to-run noise (2026-12-08, diary 2026-12-08-01).
     }
 
     public func accepts(_ cache: any KeyValueCache) -> Bool {
