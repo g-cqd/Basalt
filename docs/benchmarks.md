@@ -146,6 +146,29 @@ Benchmarks/SwiftSE/phases.sh model.gguf swiftse_commits.py --tasks tasks.jsonl -
 python3 Benchmarks/SwiftSE/swiftse_commits.py score dev.jsonl
 ```
 
+### Likelihood: Teacher-Forced Scores of the Original Code (`swiftse.py likelihood`, `corpus.py`, `compare.py`)
+
+Sampled pass rates are too noisy to see a small change to a model: one sample a task left about ±10 points between two
+prompt variants on 44 tasks. `swiftse.py likelihood` instead asks the server's `POST /v1/score` how likely the model
+finds each task's original function body as the reply, in one deterministic pass; `compare.py` pairs two runs task by
+task with a bootstrap interval. Rewriting a tensor as F16 without changing it moves no task by more than 3e-4, so
+changes of 1e-3 and up are the model's, not the measurement's.
+
+- **Styles** (`--style`): `file` is the generation prompt (whole file, module declarations); `window` the same request
+  with `--window` lines either side of the function and no declarations; `completion` the code before the body as a raw
+  prompt, no chat template, the body as its continuation.
+- **The family corpus** (`data/family-corpus.jsonl`): 204 functions, six per package over 34 family packages (Aemi,
+  Basalt itself and packages with uncommitted sources left out), 129 dev and 75 confirm. `corpus.py snapshot` archives
+  each package's `HEAD` into a directory named by its commit; `--package` then names that root. Never built or tested.
+
+```bash
+python3 Benchmarks/SwiftSE/corpus.py snapshot --root ~/Developer/family --repos AemiCSV,AemiJSON --into CORPUS
+python3 Benchmarks/SwiftSE/corpus.py extract --into CORPUS --per-repo 6 --out corpus.jsonl
+Benchmarks/SwiftSE/withserver.sh model.gguf python3 Benchmarks/SwiftSE/swiftse.py likelihood --package CORPUS \
+    --tasks corpus.jsonl --split dev --style completion --thinking off --out base.jsonl
+python3 Benchmarks/SwiftSE/compare.py base.jsonl edited.jsonl
+```
+
 ## Quality Gate & Verification (`Scripts/quality.sh`)
 
 `Scripts/quality.sh --check` is the single canonical gate enforced locally and in CI:

@@ -57,6 +57,9 @@ class Task:
     body_lines: int
     body_sha: str
     split: str
+    #: For corpus tasks (`corpus.py`): the snapshot directory under the root `--package` names; empty for a task of
+    #: the package `--package` names itself.
+    package: str = ""
 
 
 def split_of(task_id: str, confirm_fraction: float = 0.4) -> str:
@@ -212,17 +215,18 @@ WHOLE_FILE_LINES = 900
 WINDOW_LINES = 220
 
 
-def prompt(task: Task, source: str, function: Function, context: str = "") -> str:
-    """The whole file with the body replaced by the marker; a file over ``WHOLE_FILE_LINES`` is cut to
-    ``WINDOW_LINES`` either side of the function, imports kept."""
+def prompt(task: Task, source: str, function: Function, context: str = "", whole: int = WHOLE_FILE_LINES,
+           window: int = WINDOW_LINES) -> str:
+    """The whole file with the body replaced by the marker; a file over `whole` lines is cut to `window` lines either
+    side of the function, imports kept."""
     masked = replace_body(source, function, f"\n        {MARKER}\n    ")
     lines = masked.splitlines()
-    if len(lines) <= WHOLE_FILE_LINES:
+    if len(lines) <= whole:
         excerpt = lines
     else:
         at = masked[:function.decl_start].count("\n")
         imports = [line for line in lines if line.startswith("import ") or line.startswith("@testable import ")]
-        start, end = max(0, at - WINDOW_LINES), min(len(lines), at + WINDOW_LINES)
+        start, end = max(0, at - window), min(len(lines), at + window)
         excerpt = ([*imports, "// …"] if start > 0 else []) + lines[start:end] + (["// …"] if end < len(lines) else [])
     declared = (
         "\n\nDeclarations this file uses from elsewhere in the module (function bodies left out):\n\n"
@@ -319,8 +323,26 @@ def reference_reply(source: str, function: Function) -> tuple[str, int, int]:
     return reply, start, start + (function.body_close - function.body_open - 1)
 
 
-def score_reply(server: str, text: str, reply: str, thinking: bool | None) -> dict:
+#: Lines before the function a `completion` prompt keeps (plus the file's imports).
+COMPLETION_LINES = 120
+
+
+def completion_prompt(source: str, function: Function, lines: int = COMPLETION_LINES) -> tuple[str, str, int, int]:
+    """The `completion` style: the code before the body, up to its opening brace, as a raw prompt (no chat template),
+    and the body with its closing brace as the continuation; returns (prompt, continuation, body start, body end)."""
+    before = source[:function.body_open + 1]
+    kept = before.splitlines(keepends=True)
+    if len(kept) > lines:
+        imports = [line for line in kept if line.startswith("import ") or line.startswith("@testable import ")]
+        kept = [*imports, "// …\n", *kept[-lines:]]
+    continuation = source[function.body_open + 1:function.body_close + 1]
+    return "".join(kept), continuation, 0, function.body_close - function.body_open - 1
+
+
+def score_reply(server: str, text: str, reply: str, thinking: bool | None, raw: bool = False) -> dict:
     body = {"model": "swiftse", "messages": [{"role": "user", "content": text}], "continuation": reply}
+    if raw:
+        body = {"model": "swiftse", "prompt": text, "continuation": reply}
     if thinking is not None:
         body["enable_thinking"] = thinking
     request = urllib.request.Request(f"{server}/v1/score", data=json.dumps(body).encode(),
@@ -351,20 +373,27 @@ def likelihood(args: argparse.Namespace) -> None:
     tasks = [task for task in selected(args) if task.id not in done]
     with out.open("a") as handle:
         for index, task in enumerate(tasks):
-            path = package / task.file
+            root = package / task.package if task.package else package
+            path = root / task.file
             source = path.read_text()
             function = locate(source, task)
             context = ""
-            if args.context == "declarations":
-                module = indexes.setdefault(task.module, ModuleIndex(package / "Sources" / task.module))
+            if args.context == "declarations" and args.style == "file":
+                module = indexes.setdefault(f"{task.package}/{task.module}",
+                                            ModuleIndex(root / "Sources" / task.module))
                 context = module.context(path, source)
-            reply, start, end = reference_reply(source, function)
+            if args.style == "completion":
+                text, reply, start, end = completion_prompt(source, function)
+            else:
+                reply, start, end = reference_reply(source, function)
+                text = (prompt(task, source, function, context) if args.style == "file"
+                        else prompt(task, source, function, whole=0, window=args.window))
             wait_for_room(label=f"scoring {task.id}")
             started = time.time()
-            scored = score_reply(args.server, prompt(task, source, function, context), reply, sampling.thinking)
+            scored = score_reply(args.server, text, reply, sampling.thinking, raw=args.style == "completion")
             inside = body_tokens(scored["tokens"], start, end)
             logprobs = [scored["token_logprobs"][i] for i in inside]
-            row = {"id": task.id, "split": task.split, "module": task.module,
+            row = {"id": task.id, "split": task.split, "module": task.module, "style": args.style,
                    "prompt_tokens": scored["prompt_tokens"], "reply_tokens": len(scored["tokens"]),
                    "body_tokens": len(inside), "body_logprob_sum": round(sum(logprobs), 4),
                    "body_logprob_mean": round(sum(logprobs) / max(1, len(logprobs)), 5),
@@ -428,6 +457,12 @@ def main(argv: list[str] | None = None) -> None:
         r.add_argument("--context", choices=["none", "declarations"], default="declarations",
                        help="declarations: add the outlines of types the file uses from the rest of its module")
         Sampling.add_arguments(r)
+        if name == "likelihood":
+            r.add_argument("--style", choices=["file", "window", "completion"], default="file",
+                           help="file: the generation prompt; window: the same asking prompt with only --window lines "
+                                "either side of the function, no declarations; completion: the code before the body as "
+                                "a raw prompt, the body as its continuation, no chat template")
+            r.add_argument("--window", type=int, default=120)
     s = commands.add_parser("score")
     s.add_argument("results", nargs="+")
     args = parser.parse_args(argv)
