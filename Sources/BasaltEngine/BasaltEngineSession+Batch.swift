@@ -28,7 +28,7 @@ extension BasaltEngineSession {
             return []
         }
         let canBatch = requests.allSatisfy { req in
-            req.imageSources.isEmpty && req.jsonSchema == nil && req.regexPattern == nil
+            req.imageSources.isEmpty && req.jsonSchema == nil && req.regexPattern == nil && req.gbnfGrammar == nil
                 && !steersReasoning(req, constraint: nil)
         }
         guard canBatch else {

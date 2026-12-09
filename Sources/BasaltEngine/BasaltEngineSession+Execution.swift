@@ -63,7 +63,8 @@ extension BasaltEngineSession {
             return
         }
 
-        let constraint = try buildGrammarConstraint(schemaJSON: request.jsonSchema, regexPattern: request.regexPattern)
+        let constraint = try buildGrammarConstraint(
+            schemaJSON: request.jsonSchema, regexPattern: request.regexPattern, gbnfGrammar: request.gbnfGrammar)
         let options = buildGenerationOptions(
             for: request, room: Swift.max(1, contextCapacity - prompt.count))
         let (slotIndex, cache, reusedPrefix) = try await acquireSlotForPrefix(prompt)

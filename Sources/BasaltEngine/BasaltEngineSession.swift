@@ -380,11 +380,12 @@ extension BasaltEngineSession {
     // MARK: - Internal Helpers (shared with BasaltEngineSession+Execution)
 
     func buildGrammarConstraint(
-        schemaJSON: String?, regexPattern: String? = nil
+        schemaJSON: String?, regexPattern: String? = nil, gbnfGrammar: String? = nil
     ) throws -> (any DecodingConstraint)? {
         let hasSchema = schemaJSON.map { !$0.isEmpty } ?? false
         let hasRegex = regexPattern.map { !$0.isEmpty } ?? false
-        guard hasSchema || hasRegex else { return nil }
+        let hasGBNF = gbnfGrammar.map { !$0.isEmpty } ?? false
+        guard hasSchema || hasRegex || hasGBNF else { return nil }
         let alphabet: TokenAlphabet
         if let cached = cachedAlphabet {
             alphabet = cached
@@ -398,6 +399,9 @@ extension BasaltEngineSession {
         }
         if let regexPattern, !regexPattern.isEmpty {
             return GrammarConstraint(grammar: try RegexGrammar(pattern: regexPattern), alphabet: alphabet)
+        }
+        if let gbnfGrammar, !gbnfGrammar.isEmpty {
+            return GrammarConstraint(grammar: try GBNFGrammar(source: gbnfGrammar), alphabet: alphabet)
         }
         return nil
     }

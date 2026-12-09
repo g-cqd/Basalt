@@ -26,6 +26,8 @@ struct GenerationControls: Sendable, Equatable {
     var jsonSchema: String?
     /// Optional regex pattern enforced byte-for-byte via `RegexGrammar`.
     var regexPattern: String?
+    /// Optional llama.cpp GBNF recursive grammar (`root ::= ...`).
+    var gbnfGrammar: String?
     var tools: [ToolDefinitionWire] = []
     var toolChoice: BasaltEngineSession.ToolChoice = .auto
     /// `nil`: none. Otherwise each token's log-probability with this many likeliest alternatives.
@@ -112,6 +114,7 @@ extension BasaltHTTPRouter {
             logitBias: parseLogitBias(controls.logitBias),
             jsonSchema: controls.jsonSchema,
             regexPattern: controls.regexPattern,
+            gbnfGrammar: controls.gbnfGrammar,
             tools: controls.tools,
             toolChoice: controls.toolChoice,
             imageSources: images,

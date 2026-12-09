@@ -76,6 +76,8 @@ extension BasaltEngineSession {
         public let jsonSchema: String?
         /// Optional regex pattern string enforced at the byte level via `RegexGrammar` (linear-time RE# derivatives).
         public let regexPattern: String?
+        /// Optional llama.cpp GBNF recursive grammar (`root ::= ...`) enforced via `GBNFGrammar`.
+        public let gbnfGrammar: String?
         public let tools: [ToolDefinitionWire]
         public let toolChoice: ToolChoice
         public let imageSources: [String]
@@ -114,6 +116,7 @@ extension BasaltEngineSession {
             logitBias: [Int: Float] = [:],
             jsonSchema: String? = nil,
             regexPattern: String? = nil,
+            gbnfGrammar: String? = nil,
             tools: [ToolDefinitionWire] = [],
             toolChoice: ToolChoice = .auto,
             imageSources: [String] = [],
@@ -145,6 +148,7 @@ extension BasaltEngineSession {
             self.logitBias = logitBias
             self.jsonSchema = jsonSchema
             self.regexPattern = regexPattern
+            self.gbnfGrammar = gbnfGrammar
             self.tools = tools
             self.toolChoice = toolChoice
             self.imageSources = imageSources

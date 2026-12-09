@@ -17,6 +17,7 @@ extension BasaltEngineSession {
         let hasConstraint =
             (request.jsonSchema.map { !$0.isEmpty } ?? false)
             || (request.regexPattern.map { !$0.isEmpty } ?? false)
+            || (request.gbnfGrammar.map { !$0.isEmpty } ?? false)
         let steers =
             hasConstraint && reasoningFormat != nil
             && (request.thinking == .enabled || request.thinking == .automatic)
@@ -50,7 +51,7 @@ extension BasaltEngineSession {
         }
         if prompt.count - reused >= 4 { await ensureCompiledPrefills(over: cache) }
         let constraint = try buildGrammarConstraint(
-            schemaJSON: request.jsonSchema, regexPattern: request.regexPattern)
+            schemaJSON: request.jsonSchema, regexPattern: request.regexPattern, gbnfGrammar: request.gbnfGrammar)
         let checkpoint = slotIndex != nil ? prefixCheckpointPosition(for: request, prompt: prompt) : nil
         let item = LiveStreamItem(
             request: request, prompt: prompt, options: options, slotIndex: slotIndex,

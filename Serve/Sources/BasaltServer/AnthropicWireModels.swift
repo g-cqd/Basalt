@@ -123,6 +123,7 @@ public struct AnthropicMessagesRequest: Decodable, Sendable {
     public let logprobs: Bool?
     public let top_logprobs: Int?
     public let guided_regex: String?
+    public let grammar: String?
 }
 
 public struct AnthropicOutputFormatWire: Decodable, Sendable {

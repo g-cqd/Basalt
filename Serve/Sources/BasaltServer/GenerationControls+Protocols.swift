@@ -18,6 +18,7 @@ extension GenerationControls {
             logitBias: request.logit_bias,
             jsonSchema: BasaltHTTPRouter.resolveJSONSchema(from: request.response_format),
             regexPattern: request.guided_regex,
+            gbnfGrammar: request.grammar,
             tools: request.tools ?? [],
             toolChoice: request.tool_choice?.engineChoice ?? .auto,
             logprobs: Self.clampedLogprobs(enabled: request.logprobs, top: request.top_logprobs))
@@ -33,6 +34,7 @@ extension GenerationControls {
             stop: request.stop?.strings ?? [], logitBias: request.logit_bias,
             jsonSchema: BasaltHTTPRouter.resolveJSONSchema(from: request.response_format),
             regexPattern: request.guided_regex,
+            gbnfGrammar: request.grammar,
             logprobs: request.logprobs.map { Swift.min(20, Swift.max(0, $0)) })
     }
 
@@ -52,7 +54,7 @@ extension GenerationControls {
             repetitionPenalty: request.repetition_penalty, dryMultiplier: request.dry_multiplier,
             dryBase: request.dry_base, dryAllowedLength: request.dry_allowed_length, seed: request.seed,
             stop: request.stop_sequences ?? [], logitBias: request.logit_bias, jsonSchema: schema,
-            regexPattern: request.guided_regex, tools: tools,
+            regexPattern: request.guided_regex, gbnfGrammar: request.grammar, tools: tools,
             toolChoice: request.tool_choice?.engineChoice ?? .auto,
             logprobs: Self.clampedLogprobs(enabled: request.logprobs, top: request.top_logprobs))
     }
