@@ -10,6 +10,7 @@ struct CLIOptions {
     var draftModelPath: String?
     var dflashModelPath: String?
     var mmprojPath: String?
+    var loraSpecs: [String] = []
     var imagePaths: [String] = []
     var aneHybrid = false
     var anePure = false
@@ -133,6 +134,7 @@ struct CLIOptions {
             case "--draft-model": draftModelPath = value
             case "--dflash-model": dflashModelPath = value
             case "--mmproj": mmprojPath = value
+            case "--lora": if let v = value, !v.isEmpty { loraSpecs.append(v) }
             case "--image": if let v = value { imagePaths.append(v) }
             case "--ane-split":
                 if let v = value.flatMap(Double.init) {
@@ -203,7 +205,8 @@ struct CLIOptions {
     /// Whether `--prompt` uses controls outside `FoundationModels.GenerationOptions` and must route via
     /// `BasaltEngineSession`.
     var requiresEngineSession: Bool {
-        schemaPath != nil || regexPattern != nil || draftModelPath != nil || dflashModelPath != nil || mmprojPath != nil
+        schemaPath != nil || regexPattern != nil || !loraSpecs.isEmpty || draftModelPath != nil
+            || dflashModelPath != nil || mmprojPath != nil
             || !imagePaths.isEmpty || acceleratorMode != .metal || kvCache != .float16 || topP != nil || topK != nil
             || minP != nil || typicalP != nil || topNSigma != nil || presencePenalty != 0.0 || frequencyPenalty != 0.0
             || repetitionPenalty != 1.0 || dryMultiplier != 0.0 || logprobs != nil || seed != 0

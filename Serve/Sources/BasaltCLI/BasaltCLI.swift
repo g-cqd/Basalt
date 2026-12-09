@@ -2,6 +2,7 @@ import AemiJSON
 import AemiMCP
 import BasaltCore
 import BasaltEngine
+import BasaltFormats
 import BasaltFoundationModels
 import BasaltServer
 import Foundation
@@ -275,7 +276,8 @@ struct BasaltCLI {
             acceleratorMode: opts.acceleratorMode,
             samplingDefaults: makeSamplingDefaults(opts),
             precompilePrefill: precompilePrefill,
-            lockWeights: opts.lockWeights)
+            lockWeights: opts.lockWeights,
+            loraAdapters: opts.loraSpecs.map(GGUFLoRAAdapter.parseSpec))
     }
 
     /// `, weights locked 6.64 GB` when the session locked its weights, else nothing.

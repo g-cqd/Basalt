@@ -17,6 +17,9 @@ public struct ModelWeights: Sendable {
     /// Private so the only way to reach a tensor is through the bounds-checked accessor.
     private let placements: [String: TensorPlacement]
 
+    /// In-memory tensor overlays (e.g., merged LoRA adapters); untouched tensors stay zero-copy file-mapped.
+    private let overrides: [String: TensorView]
+
     public init(
         format: String,
         sourcePath: String,
@@ -34,6 +37,37 @@ public struct ModelWeights: Sendable {
         self.tensorNames = placements.map(\.descriptor.name)
         self.placements = Dictionary(
             placements.map { ($0.descriptor.name, $0) }, uniquingKeysWith: { first, _ in first })
+        self.overrides = [:]
+    }
+
+    private init(
+        format: String, sourcePath: String, architecture: ArchitectureMetadata,
+        tokenizer: TokenizerReference, metadata: ModelMetadata, tensorNames: [String],
+        placements: [String: TensorPlacement], overrides: [String: TensorView]
+    ) {
+        self.format = format
+        self.sourcePath = sourcePath
+        self.architecture = architecture
+        self.tokenizer = tokenizer
+        self.metadata = metadata
+        self.tensorNames = tensorNames
+        self.placements = placements
+        self.overrides = overrides
+    }
+
+    /// Returns a copy whose named tensors resolve from `replacements`, keeping all other tensors file-mapped.
+    public func replacingTensors(_ replacements: [String: TensorView]) -> ModelWeights {
+        guard !replacements.isEmpty else { return self }
+        var merged = overrides
+        for (name, view) in replacements { merged[name] = view }
+        var names = tensorNames
+        for name in replacements.keys where placements[name] == nil && overrides[name] == nil {
+            names.append(name)
+        }
+        return ModelWeights(
+            format: format, sourcePath: sourcePath, architecture: architecture,
+            tokenizer: tokenizer, metadata: metadata, tensorNames: names,
+            placements: placements, overrides: merged)
     }
 
     /// How many tensors the model has.
@@ -46,16 +80,18 @@ public struct ModelWeights: Sendable {
     }
 
     public func descriptor(of name: String) throws(EngineError) -> TensorDescriptor {
+        if let overlay = overrides[name] { return overlay.descriptor }
         guard let placement = placements[name] else {
             throw EngineError.missingTensor(name: name)
         }
         return placement.descriptor
     }
 
-    public func contains(_ name: String) -> Bool { placements[name] != nil }
+    public func contains(_ name: String) -> Bool { overrides[name] != nil || placements[name] != nil }
 
     /// File-backed pages can be evicted and re-faulted under memory pressure, unlike anonymous memory — the difference between a large model being slow and being impossible on a 16 GiB machine.
     public func view(of name: String) throws(EngineError) -> TensorView {
+        if let overlay = overrides[name] { return overlay }
         guard let placement = placements[name] else {
             throw EngineError.missingTensor(name: name)
         }

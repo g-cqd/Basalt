@@ -22,6 +22,7 @@ extension BasaltCLI {
                   --draft-model <path>   Optional smaller draft GGUF for cross-model speculative decoding
                   --dflash-model <path>  Optional DFlash 2 block-parallel speculative draft model
                   --mmproj <path.gguf>   Optional CLIP/SigLIP multimodal vision projector GGUF
+                  --lora <path[:scale]>  GGUF LoRA adapter merged on load (repeatable; default scale 1.0)
                   --image <path|uri>     Attach an image to --prompt (repeatable, requires --mmproj)
                   --ane-hybrid           Killer Combo: Full fused ANE prefill -> Compiled Metal decode
                   --ane                  Pure ANE end-to-end prefill & decode (0% GPU usage)

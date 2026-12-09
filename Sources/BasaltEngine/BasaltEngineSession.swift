@@ -117,6 +117,7 @@ public actor BasaltEngineSession {
         samplingDefaults: SamplingDefaults? = nil,
         precompilePrefill: Bool = false,
         lockWeights: Bool = false,
+        loraAdapters: [(url: URL, scale: Float)] = [],
         progress: (@Sendable (EngineLoadPhase) -> Void)? = nil
     ) async throws {
         try await self.init(
@@ -134,6 +135,7 @@ public actor BasaltEngineSession {
             samplingDefaults: samplingDefaults,
             precompilePrefill: precompilePrefill,
             lockWeights: lockWeights,
+            loraAdapters: loraAdapters,
             progress: progress)
     }
 
@@ -152,6 +154,7 @@ public actor BasaltEngineSession {
         samplingDefaults: SamplingDefaults? = nil,
         precompilePrefill: Bool = false,
         lockWeights: Bool = false,
+        loraAdapters: [(url: URL, scale: Float)] = [],
         progress: (@Sendable (EngineLoadPhase) -> Void)? = nil
     ) async throws {
         self.modelURL = modelURL
@@ -165,7 +168,7 @@ public actor BasaltEngineSession {
 
         progress?(.mappingWeights)
         let loader = ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
-        let weights = try loader.load(at: modelURL)
+        let weights = try Self.loadWeights(using: loader, at: modelURL, loraAdapters: loraAdapters)
         self.lockedWeightBytes = try Self.lockIfAsked(weights, lockWeights, progress: progress)
         let info = ModelInfo.from(weights: weights, url: modelURL)
         self.modelInfo = info
@@ -244,6 +247,16 @@ public actor BasaltEngineSession {
 
     /// Releases GPU KV caches, auxiliary draft/vision encoders, ANE pipelines, and cached grammar
     /// state so an embedding app can immediately reclaim unified memory before dropping the session.
+    private static func loadWeights(
+        using loader: ModelLoader, at modelURL: URL, loraAdapters: [(url: URL, scale: Float)]
+    ) throws -> ModelWeights {
+        var weights = try loader.load(at: modelURL)
+        for adapter in loraAdapters {
+            weights = try GGUFLoRAAdapter.load(at: adapter.url).apply(to: weights, scale: adapter.scale)
+        }
+        return weights
+    }
+
     public func unload() {
         isUnloaded = true
         memoryPressureMonitor = nil
