@@ -60,6 +60,18 @@ public struct MappedFile: Sendable {
         }
     }
 
+    /// Advises the VM subsystem (`MADV_DONTNEED`) that clean mapped pages in `[offset ..< offset + count]` can be
+    /// reclaimed without paging (e.g., after reading cold MoE weight slabs).
+    public func releasePages(offset: Int, count: Int) {
+        guard offset >= 0, count > 0, offset < byteCount else { return }
+        let clamped = Swift.min(count, byteCount - offset)
+        unsafe bytes.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            let ptr = unsafe UnsafeMutableRawPointer(mutating: base.advanced(by: offset))
+            _ = unsafe madvise(ptr, clamped, MADV_DONTNEED)
+        }
+    }
+
     /// Opens a direct `AemiIO.RawFileMap` over `path` for zero-Foundation `madvise`-backed reads.
     public func openRawMap() throws(EngineError) -> RawFileMap {
         let fd = unsafe open(path, O_RDONLY | O_CLOEXEC)

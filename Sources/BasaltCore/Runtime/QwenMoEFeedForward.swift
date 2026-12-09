@@ -65,6 +65,37 @@ public enum QwenMoEFeedForward {
 
     /// Evaluates one MoE feed-forward block for `input` (`[hidden, tokens]`, fp32) through `dispatcher`.
     /// Only the `topK` selected experts per token (plus `sharedExpert` if present) are dispatched.
+    /// Weight descriptors for one MoE layer whose experts stream on demand from a `TieredExpertBank`.
+    public struct TieredLayerWeights: Sendable {
+        public let layerIndex: Int
+        public let router: TensorView
+        public let expertCount: Int
+        public let expertBank: TieredExpertBank
+        public let sharedExpert: SharedExpertWeights?
+        public let perExpertScale: [Float]?
+
+        public init(
+            layerIndex: Int, router: TensorView, expertCount: Int, expertBank: TieredExpertBank,
+            sharedExpert: SharedExpertWeights? = nil, perExpertScale: [Float]? = nil
+        ) {
+            self.layerIndex = layerIndex
+            self.router = router
+            self.expertCount = expertCount
+            self.expertBank = expertBank
+            self.sharedExpert = sharedExpert
+            self.perExpertScale = perExpertScale
+        }
+    }
+
+    private struct ForwardConfig {
+        let router: TensorView
+        let expertCount: Int
+        let sharedExpert: SharedExpertWeights?
+        let perExpertScale: [Float]?
+        let topK: Int
+        let activation: ActivationFunction
+    }
+
     public static func forward(
         input: TensorView,
         weights: LayerWeights,
@@ -72,7 +103,41 @@ public enum QwenMoEFeedForward {
         activation: ActivationFunction = .silu,
         dispatcher: BackendDispatcher
     ) throws(EngineError) -> MutableTensor {
-        let expertCount = weights.experts.count
+        let config = ForwardConfig(
+            router: weights.router, expertCount: weights.experts.count,
+            sharedExpert: weights.sharedExpert, perExpertScale: weights.perExpertScale,
+            topK: topK, activation: activation)
+        return try forwardImpl(input: input, config: config, dispatcher: dispatcher) { weights.experts[$0] }
+    }
+
+    /// Evaluates one MoE feed-forward block backed by a `TieredExpertBank` (`F_NOCACHE` direct-I/O + LRU hot bank),
+    /// loading only the `topK` active experts per token on demand.
+    public static func forward(
+        input: TensorView,
+        weights: TieredLayerWeights,
+        topK: Int,
+        activation: ActivationFunction = .silu,
+        dispatcher: BackendDispatcher
+    ) throws(EngineError) -> MutableTensor {
+        let config = ForwardConfig(
+            router: weights.router, expertCount: weights.expertCount,
+            sharedExpert: weights.sharedExpert, perExpertScale: weights.perExpertScale,
+            topK: topK, activation: activation)
+        return try forwardImpl(input: input, config: config, dispatcher: dispatcher) { index throws(EngineError) in
+            try weights.expertBank.expert(layer: weights.layerIndex, index: index)
+        }
+    }
+
+    private static func forwardImpl(
+        input: TensorView,
+        config: ForwardConfig,
+        dispatcher: BackendDispatcher,
+        resolveExpert: (Int) throws(EngineError) -> ExpertWeights
+    ) throws(EngineError) -> MutableTensor {
+        let (router, expertCount, sharedExpert, perExpertScale, topK, activation) = (
+            config.router, config.expertCount, config.sharedExpert, config.perExpertScale,
+            config.topK, config.activation
+        )
         guard expertCount > 0, topK >= 1, topK <= expertCount else {
             throw EngineError.invalidShape(dimensions: [expertCount, topK])
         }
@@ -86,7 +151,7 @@ public enum QwenMoEFeedForward {
         }
 
         // 1. Router logits: [expertCount, tokens]
-        let routerLogits = try project(input, weights: weights.router, dispatcher: dispatcher)
+        let routerLogits = try project(input, weights: router, dispatcher: dispatcher)
         let logitValues = try routerLogits.toFloat32Array()
         guard logitValues.count == tokens * expertCount else {
             throw EngineError.shapeMismatch(
@@ -109,13 +174,13 @@ public enum QwenMoEFeedForward {
             for (expertIndex, weight) in zip(selection.experts, selection.weights) {
                 let expertOut = try evaluateExpert(
                     tokenView,
-                    expert: weights.experts[expertIndex],
+                    expert: try resolveExpert(expertIndex),
                     activation: activation,
                     dispatcher: dispatcher
                 )
                 let effectiveWeight =
                     weight
-                    * (weights.perExpertScale.flatMap { expertIndex < $0.count ? $0[expertIndex] : nil } ?? 1.0)
+                    * (perExpertScale.flatMap { expertIndex < $0.count ? $0[expertIndex] : nil } ?? 1.0)
                 let values = try expertOut.toFloat32Array()
                 for d in 0 ..< hidden {
                     tokenAccum[d] += effectiveWeight * values[d]
@@ -123,7 +188,7 @@ public enum QwenMoEFeedForward {
             }
 
             // 4. Optional always-on shared expert (gated by sigmoid scalar or ungated)
-            if let shared = weights.sharedExpert {
+            if let shared = sharedExpert {
                 let sharedOut = try evaluateExpert(
                     tokenView,
                     expert: shared.expert,
