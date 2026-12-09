@@ -7,6 +7,7 @@ import BasaltMetal
 import BasaltStructured
 import BasaltText
 public import Foundation
+import Synchronization
 
 /// KV-cache precision / quantization mode selectable by CLI (`--kv-cache`) or API callers.
 public enum KVCachePrecision: String, Sendable, CaseIterable {
@@ -97,6 +98,7 @@ public actor BasaltEngineSession {
     var savedSSDBoundaries: Set<Int> = []
     /// `unsharedChatSuffix(for:)`'s measurements, by thinking mode; -1 where the two renderings shared nothing.
     var unsharedSuffixByThinking: [String: Int] = [:]
+    let telemetryCounters = Mutex(TelemetryCounters())
 
     public init(
         modelPath: String,

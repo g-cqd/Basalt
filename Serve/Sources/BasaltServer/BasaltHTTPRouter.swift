@@ -24,25 +24,34 @@ public enum BasaltHTTPRouter {
         session: BasaltEngineSession,
         mcpServer: MCPServer,
         registry: BasaltModelRegistry? = nil,
-        maxBodyBytes: Int = defaultMaxBodyBytes
+        maxBodyBytes: Int = defaultMaxBodyBytes,
+        apiKey: String? = nil,
+        allowedOrigins: [String] = []
     ) -> MiddlewareChain {
         let effectiveRegistry = registry ?? BasaltModelRegistry(primarySession: session)
         let router = makeRouter(
             session: session, mcpServer: mcpServer, registry: effectiveRegistry)
-        return MiddlewareChain(
-            [
-                RequestIDMiddleware(),
-                SecurityHeadersMiddleware(),
-                CORSMiddleware(),
-                BodyLimitMiddleware(maxBytes: maxBodyBytes),
-                LoadSheddingMiddleware(
-                    maxInflight: Swift.max(8, session.slotCount * 4),
-                    maxQueue: 64,
-                    targetSojourn: .seconds(30),
-                    interval: .seconds(60),
-                    retryAfterSeconds: 2)
-            ],
-            terminatingAt: router)
+        let cors = CORSMiddleware(
+            allowedOrigin: allowedOrigins.isEmpty ? .any : .allowList(allowedOrigins),
+            allowedHeaders: ["content-type", "authorization", "x-api-key", "anthropic-version"],
+            exposedHeaders: ["X-Basalt-Seed", "X-Request-ID"])
+        var middlewares: [any HTTPMiddleware] = [
+            RequestIDMiddleware(),
+            SecurityHeadersMiddleware(),
+            cors
+        ]
+        if let apiKey, !apiKey.isEmpty {
+            middlewares.append(APIKeyAuthMiddleware(apiKey: apiKey))
+        }
+        middlewares.append(BodyLimitMiddleware(maxBytes: maxBodyBytes))
+        middlewares.append(
+            LoadSheddingMiddleware(
+                maxInflight: Swift.max(8, session.slotCount * 4),
+                maxQueue: 64,
+                targetSojourn: .seconds(30),
+                interval: .seconds(60),
+                retryAfterSeconds: 2))
+        return MiddlewareChain(middlewares, terminatingAt: router)
     }
 
     /// Builds the bare `AemiHTTP` `Router` without outer middleware (for callers composing their own chain).
@@ -61,6 +70,8 @@ public enum BasaltHTTPRouter {
                         accelerator: session.effectiveAcceleratorMode,
                         backend: session.backendSummary))
             }
+            Route.get("/metrics") { _, _, _ in await handleMetrics(session: session) }
+            Route.get("/slots") { _, _, _ in await handleSlots(session: session) }
             Route.post("/tokenize") { request, body, _ in
                 await handleTokenize(request: request, body: body, session: session)
             }
@@ -108,6 +119,8 @@ public enum BasaltHTTPRouter {
             }
             RouteGroup("/api") {
                 Route.get("/tags") { _, _, _ in await handleOllamaTags(registry: effectiveRegistry) }
+                Route.get("/ps") { _, _, _ in await handleOllamaPS(session: session, registry: effectiveRegistry) }
+                Route.get("/version") { _, _, _ in handleOllamaVersion() }
                 Route.post("/show") { request, body, _ in
                     await handleOllamaShow(request: request, body: body, registry: effectiveRegistry)
                 }

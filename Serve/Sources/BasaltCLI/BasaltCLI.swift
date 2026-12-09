@@ -110,7 +110,8 @@ struct BasaltCLI {
         }
         let mcp = BasaltMCPServerFactory.makeServer(session: session)
         let responder = BasaltHTTPRouter.makeResponder(
-            session: session, mcpServer: mcp, registry: registry)
+            session: session, mcpServer: mcp, registry: registry,
+            apiKey: opts.apiKey, allowedOrigins: opts.corsOrigins)
         let config = TransportConfiguration(
             host: opts.host, port: opts.port, backbone: .recommended)
         let server = HTTPServer(

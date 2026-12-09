@@ -18,6 +18,8 @@ struct CLIOptions {
     var aneChunkWidth = 256
     var host = "127.0.0.1"
     var port: UInt16 = 8080
+    var apiKey: String? = ProcessInfo.processInfo.environment["BASALT_API_KEY"]
+    var corsOrigins: [String] = []
     var ctx = 4096
     var slots = 4
     var maxLoadedModels = 2
@@ -137,6 +139,8 @@ struct CLIOptions {
             case "--max-models": if let v = value.flatMap(Int.init) { maxLoadedModels = Swift.max(1, v) }
             case "--host": if let v = value { host = v }
             case "--port", "-p": if let v = value.flatMap(UInt16.init) { port = v }
+            case "--api-key": if let v = value, !v.isEmpty { apiKey = v }
+            case "--cors-origin": if let v = value, !v.isEmpty { corsOrigins.append(v) }
             case "--ctx": if let v = value.flatMap(Int.init) { ctx = v }
             case "--slots": if let v = value.flatMap(Int.init) { slots = Swift.max(1, v) }
             case "--kv-cache":

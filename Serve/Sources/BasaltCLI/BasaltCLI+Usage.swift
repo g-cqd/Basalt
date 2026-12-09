@@ -58,6 +58,8 @@ extension BasaltCLI {
                   --schema <file.json>   JSON Schema file for grammar-constrained generation (+ GaaD)
                   --host <addr>          Server bind host (default: 127.0.0.1)
               -p, --port <uint16>        Server bind port (default: 8080)
+                  --api-key <secret>     Require Bearer / x-api-key auth (or BASALT_API_KEY env var)
+                  --cors-origin <origin> Allowlisted CORS origin (repeatable; default allows *)
 
             """)
     }

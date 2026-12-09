@@ -177,6 +177,9 @@ extension BasaltEngineSession {
         let reason = calls.isEmpty ? item.finishReason : "tool_calls"
         let d = (item.finishedAt ?? ended) - started
         let sec = Double(d.components.seconds) + Double(d.components.attoseconds) * 1e-18
+        recordTelemetry(
+            promptTokens: item.prompt.count, cachedPromptTokens: item.reusedPrefix,
+            completionTokens: item.emittedTokens.count, durationSeconds: sec)
         return GenerationResult(
             text: text, reasoning: item.reasoningPieces.joined(), reasoningTokens: item.reasoningTokens,
             toolCalls: calls, promptTokens: item.prompt.count, cachedPromptTokens: item.reusedPrefix,

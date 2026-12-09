@@ -20,6 +20,7 @@ extension BasaltEngineSession {
         var reasoningOpenToken: Int?
         /// The prompt position where the stream saves the cache's prefix checkpoint (hybrid models).
         var checkpointAt: Int?
+        var startedAt: ContinuousClock.Instant = ContinuousClock.now
     }
 
     struct StreamState {
@@ -499,6 +500,12 @@ extension BasaltEngineSession {
             } else {
                 "stop"
             }
+        let elapsed = ContinuousClock.now - ctx.startedAt
+        let durationSeconds =
+            Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
+        recordTelemetry(
+            promptTokens: ctx.prompt.count, cachedPromptTokens: cachedCount,
+            completionTokens: state.emittedTokens.count, durationSeconds: durationSeconds)
         ctx.continuation.yield(
             StreamEvent(
                 piece: "", isDone: true, promptTokens: ctx.prompt.count,

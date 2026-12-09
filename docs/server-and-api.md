@@ -46,7 +46,8 @@ chunks of their own with empty content.
 | --- | :---: | --- |
 | `GET /v1/models` | — | Lists loaded and discovered models with architecture, layer count, embedding width, vocab size, and active backends. |
 | `POST /v1/chat/completions` | SSE (`stream: true`) | Supports `messages`, multimodal `content` parts (`type: "image_url"`), `response_format` JSON Schema (`json_schema`), `tools`, `logit_bias`, `stop`, `seed`, `top_p`, `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, the [thinking](#thinking-models) parameters, and reports `usage.cached_prefix_tokens`. |
-| `POST /v1/completions` | SSE (`stream: true`) | Legacy raw-prompt text completions with full sampling controls and `cached_prefix_tokens`. The prompt and the text stay raw unless the request sets [thinking](#thinking-models) explicitly. |
+| `POST /v1/completions` | SSE (`stream: true`) | Legacy raw-prompt text completions with full sampling controls, optional FIM `suffix` (models with FIM tokens), and `cached_prefix_tokens`. The prompt and the text stay raw unless the request sets [thinking](#thinking-models) explicitly. |
+| `POST /v1/responses` | SSE (`stream: true`) | OpenAI Responses API (`input` string or items array with `message` / `function_call` / `function_call_output`, `instructions`, `max_output_tokens`, `tools`, `tool_choice`, `text.format`, `reasoning.effort`). |
 | `POST /v1/score` | JSON | Basalt extension: how likely the model finds `continuation` as the reply to `messages` (rendered with the chat template and its generation prompt; `enable_thinking` or `chat_template_kwargs.enable_thinking` choose it) or after a raw `prompt`. Nothing is generated. Returns every continuation token with its natural-log probability (`token_logprobs`), whether it was the model's top choice (`greedy`), and their sum and mean. The continuation is read in compiled prefill batches (teacher forcing), deterministic across runs. |
 | `POST /v1/embeddings` | — | Single string or array of strings → L2-normalised float vectors. |
 
@@ -54,6 +55,7 @@ chunks of their own with empty content.
 
 | Method & Path | Streaming | Notes |
 | --- | :---: | --- |
+| `POST /v1/messages/count_tokens` | JSON | Counts input tokens for Anthropic `system`, `messages`, `tools`, `tool_choice`, and `thinking` without requiring `max_tokens` (`{"input_tokens": N}`). |
 | `POST /v1/messages` | SSE (`stream: true`) | Accepts `system`, `messages` (including base64 `type: "image"` content blocks, and `tool_use` / `tool_result` blocks sent back, which reach the model's template as its tool calls and tool turns), `max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`, `tools`, `output_format`, `thinking`, and the controls in the table above; returns `tool_use` blocks; emits Anthropic SSE events (`message_start`, `content_block_start`, `content_block_delta`, `message_delta`, `message_stop`), with a `thinking` block before the `text` block when the model reasons. |
 
 ### Ollama-Compatible (`/api/*`)
@@ -61,6 +63,8 @@ chunks of their own with empty content.
 | Method & Path | Streaming | Notes |
 | --- | :---: | --- |
 | `GET /api/tags` | — | Lists available models with file size and format details. |
+| `GET /api/ps` | — | Lists currently loaded models and their memory footprints. |
+| `GET /api/version` | — | Returns the Ollama-compatible server version object. |
 | `POST /api/show` | — | Returns model metadata and architecture info. |
 | `POST /api/generate` | NDJSON | Single-prompt completion, rendered through the model's chat template unless `raw: true` (as Ollama does); accepts `images` (base64/paths), `think`, `format`, and Ollama `options` (`num_predict`, `temperature`, `top_p`, `top_k`, `min_p`, `typical_p`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`). |
 | `POST /api/chat` | NDJSON | Multi-turn chat; accepts per-message `images`, `think`, `format`, `tools` and Ollama `options`; reasoning is returned in `message.thinking`, calls in `message.tool_calls` (`arguments` an object). |
@@ -70,7 +74,10 @@ chunks of their own with empty content.
 
 | Method & Path | Notes |
 | --- | --- |
-| `GET /health` | Returns `{"status":"ok","model":...,"backend":...}`. |
+| `GET /health` | Returns `{"status":"ok","model":...,"backend":...}` (always exempt from `--api-key`). |
+| `GET /metrics` | Prometheus text exposition metrics (requests, prompt/cached/completion tokens, generation seconds, slots, macOS memory status). |
+| `GET /slots` | JSON array of KV slot occupancy, cached token counts, capacity, and hybrid checkpoint flags. |
+| `POST /infill` | llama.cpp-compatible code FIM infill (`input_prefix`, `input_suffix`, optional `spm_infill`, streaming SSE or JSON). |
 | `POST /tokenize` | Encodes `{"text": "..."}` to token IDs. |
 | `POST /detokenize` | Decodes `{"tokens": [...]}` to UTF-8 text. |
 | `POST /mcp` | Streamable HTTP MCP endpoint (`AemiMCPHTTP`, with Origin validation). |
