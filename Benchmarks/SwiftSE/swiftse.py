@@ -87,14 +87,22 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 def diagnostics(output: str, limit: int = 8) -> str:
     """The compiler's error lines, colour codes removed (they hide the `: error:` the filter looks for), without the
-    echoed compiler invocations, each error once (the compiler prints it again under the source excerpt)."""
-    seen: list[str] = []
-    for line in ANSI.sub("", output).splitlines():
-        if ": error:" in line and "Command line" not in line and "swift-frontend" not in line:
-            text = line.strip()
-            if text not in seen:
-                seen.append(text)
-    return "\n".join(seen[:limit])
+    echoed compiler invocations, each error once. Falls back to top-level `error:` / linker lines, then the tail of
+    the output so a failed build never records an empty diagnostic."""
+    cleaned = [line.strip() for line in ANSI.sub("", output).splitlines() if line.strip()]
+    compiler: list[str] = []
+    fallback: list[str] = []
+    for line in cleaned:
+        if "Command line" in line or "swift-frontend" in line:
+            continue
+        if ": error:" in line:
+            if line not in compiler:
+                compiler.append(line)
+        elif line.startswith(("error:", "fatal error:", "ld:", "Undefined symbols")):
+            if line not in fallback:
+                fallback.append(line)
+    chosen = compiler or fallback or cleaned[-limit:]
+    return "\n".join(chosen[:limit])
 
 
 def reap(package: Path) -> None:
@@ -129,7 +137,7 @@ def build_and_test(package: Path, module: str, build_timeout: int = 1800, test_t
         return "build_timeout", "build timed out", time.time() - t0, 0.0
     built = time.time() - t0
     if build.returncode != 0:
-        return "compile_error", diagnostics(build.stdout + build.stderr), built, 0.0
+        return "compile_error", diagnostics(build.stdout + "\n" + build.stderr), built, 0.0
     t1 = time.time()
     try:
         test = run_bounded([*POLITE, "swift", "test", "--skip-build", "--filter", f"{module}Tests"], package,

@@ -107,10 +107,32 @@ def scratch(work: Path, root: Path, repo: str) -> Path:
     return path
 
 
+DEP_ERROR_MARKERS = (
+    "Dependencies could not be resolved",
+    "could not find the commit",
+    "unable to read tree",
+    "Couldn’t check out revision",
+    "Couldn't check out revision",
+    "Repository not found",
+    "Failed to clone repository",
+)
+
+
+def is_dep_error(output: str) -> bool:
+    return any(marker in output for marker in DEP_ERROR_MARKERS)
+
+
 def checkout(clone: Path, commit: str, tests_from: str | None = None, tests: list[str] = ()) -> None:
     """`commit`'s tree, clean; with `tests_from`, the given test files taken from that commit instead."""
+    def manifest_digest() -> bytes:
+        return b"".join((clone / f).read_bytes() for f in ("Package.swift", "Package.resolved") if (clone / f).exists())
+
+    before = manifest_digest()
     git(clone, "checkout", "--quiet", "--force", "--detach", commit)
     git(clone, "clean", "--quiet", "-fdx", "-e", ".build")
+    if manifest_digest() != before:
+        # Stale workspace-state.json / checkouts from another commit's Package.resolved poison SwiftPM resolution.
+        (clone / ".build" / "workspace-state.json").unlink(missing_ok=True)
     if tests_from:
         present = [path for path in tests if exists(clone, tests_from, path)]
         if present:
@@ -137,7 +159,23 @@ def build_and_test(clone: Path, targets: list[str], build_timeout: int, test_tim
     except subprocess.TimeoutExpired:
         return "build_timeout", "build", time.time() - t0
     if build.returncode != 0:
-        return "compile_error", diagnostics(build.stdout + build.stderr) or build.stderr[-600:], time.time() - t0
+        combined = build.stdout + "\n" + build.stderr
+        if is_dep_error(combined):
+            # Retry once with a fresh dependency resolution (dropping a stale/rebased Package.resolved + workspace state).
+            (clone / "Package.resolved").unlink(missing_ok=True)
+            (clone / ".build" / "workspace-state.json").unlink(missing_ok=True)
+            try:
+                retry = run_bounded(BUILD, clone, build_timeout)
+            except subprocess.TimeoutExpired:
+                return "build_timeout", "build", time.time() - t0
+            if retry.returncode == 0:
+                build = retry
+            else:
+                retry_out = retry.stdout + "\n" + retry.stderr
+                kind = "dep_error" if is_dep_error(retry_out) else "compile_error"
+                return kind, diagnostics(retry_out) or retry_out[-600:], time.time() - t0
+        else:
+            return "compile_error", diagnostics(combined) or combined[-600:], time.time() - t0
     command = [*POLITE, "swift", "test", "--skip-build"] + [arg for target in targets for arg in ("--filter", target)]
     try:
         test = run_bounded(command, clone, test_timeout)

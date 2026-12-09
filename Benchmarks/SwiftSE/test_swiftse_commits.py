@@ -81,3 +81,14 @@ class EditTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DependencyResolutionTests(unittest.TestCase):
+    def test_detects_swiftpm_dependency_resolution_errors(self) -> None:
+        import swiftse_commits
+        self.assertTrue(swiftse_commits.is_dep_error(
+            "error: Dependencies could not be resolved because root depends on 'swift-crypto'"))
+        self.assertTrue(swiftse_commits.is_dep_error(
+            "error: could not find the commit bd30a75a in https://github.com/g-cqd/Aemi.git"))
+        self.assertFalse(swiftse_commits.is_dep_error(
+            "Sources/Foo.swift:12:5: error: cannot find 'bar' in scope"))

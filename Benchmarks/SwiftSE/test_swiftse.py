@@ -191,3 +191,12 @@ class HarnessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DiagnosticsFallbackTests(unittest.TestCase):
+    def test_top_level_error_and_tail_fallback_never_return_empty(self) -> None:
+        import swiftse
+        self.assertIn("error: link command failed", swiftse.diagnostics("info\nerror: link command failed\n"))
+        self.assertIn("Undefined symbols", swiftse.diagnostics("Undefined symbols for architecture arm64:\n  _foo"))
+        self.assertEqual(swiftse.diagnostics("some unexpected tool failure without marker\n"),
+                         "some unexpected tool failure without marker")
