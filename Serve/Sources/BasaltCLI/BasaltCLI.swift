@@ -65,7 +65,7 @@ struct BasaltCLI {
     }
 
     private static func runMCPStdio(_ opts: CLIOptions) async throws {
-        let session = try await makeSession(opts)
+        let session = try await makeSession(opts, precompilePrefill: true)
         let mcp = BasaltMCPServerFactory.makeServer(session: session)
         await MCPStdioServer.serve(mcp)
     }
@@ -77,7 +77,7 @@ struct BasaltCLI {
         let registry: BasaltModelRegistry
         let serverSampling = makeSamplingDefaults(opts)
         if !opts.modelPath.isEmpty {
-            session = try await makeSession(opts)
+            session = try await makeSession(opts, precompilePrefill: true)
             registry = BasaltModelRegistry(
                 primarySession: session,
                 modelDirectory: modelDirURL,
@@ -88,6 +88,7 @@ struct BasaltCLI {
                 ssdCacheDirectory: ssdURL,
                 acceleratorMode: opts.acceleratorMode,
                 samplingDefaults: serverSampling,
+                precompilePrefill: true,
                 lockWeights: opts.lockWeights)
         } else if let modelDirURL {
             registry = BasaltModelRegistry(
@@ -99,6 +100,7 @@ struct BasaltCLI {
                 ssdCacheDirectory: ssdURL,
                 acceleratorMode: opts.acceleratorMode,
                 samplingDefaults: serverSampling,
+                precompilePrefill: true,
                 lockWeights: opts.lockWeights)
             session = try await registry.session(for: nil).session
         } else {
@@ -167,22 +169,7 @@ struct BasaltCLI {
 
     private static func runPrompt(_ opts: CLIOptions, prompt: String) async throws {
         let needsSessionRoute =
-            opts.schemaPath != nil
-            || opts.draftModelPath != nil
-            || opts.dflashModelPath != nil
-            || opts.mmprojPath != nil
-            || !opts.imagePaths.isEmpty
-            || opts.acceleratorMode != .metal
-            || opts.kvCache != .float16
-            || opts.topP != nil
-            || opts.topK != nil
-            || opts.minP != nil
-            || opts.repetitionPenalty != 1.0
-            || !opts.stopStrings.isEmpty
-            || !opts.speculate
-            || opts.thinking != .automatic
-            || opts.thinkingBudget != nil
-            || opts.lockWeights
+            opts.requiresEngineSession
             // A reasoning model streams its thinking only through the session.
             || (try? ModelInfo.read(url: URL(fileURLWithPath: opts.modelPath)))?.reasoningFormat != nil
 
@@ -202,14 +189,22 @@ struct BasaltCLI {
                 topP: opts.topP,
                 topK: opts.topK,
                 minP: opts.minP,
+                typicalP: opts.typicalP,
+                topNSigma: opts.topNSigma,
+                presencePenalty: opts.presencePenalty,
+                frequencyPenalty: opts.frequencyPenalty,
                 repetitionPenalty: opts.repetitionPenalty,
+                dryMultiplier: opts.dryMultiplier,
+                dryBase: opts.dryBase,
+                dryAllowedLength: opts.dryAllowedLength,
                 seed: opts.seed,
                 stopStrings: opts.stopStrings,
                 jsonSchema: schema,
                 imageSources: opts.imagePaths,
                 speculate: opts.speculate,
                 thinking: opts.thinking,
-                thinkingBudget: opts.thinkingBudget)
+                thinkingBudget: opts.thinkingBudget,
+                logprobs: opts.logprobs)
             try await streamToTerminal(session: session, request: req, hideThinking: opts.hideThinking)
             return
         }
@@ -249,7 +244,9 @@ struct BasaltCLI {
             repetitionPenalty: opts.repetitionPenalty)
     }
 
-    private static func makeSession(_ opts: CLIOptions) async throws -> BasaltEngineSession {
+    private static func makeSession(
+        _ opts: CLIOptions, precompilePrefill: Bool = false
+    ) async throws -> BasaltEngineSession {
         try await BasaltEngineSession(
             modelPath: opts.modelPath,
             draftModelPath: opts.draftModelPath,
@@ -261,63 +258,8 @@ struct BasaltCLI {
             ssdCacheDirectory: opts.ssdCacheDir.map { URL(fileURLWithPath: $0, isDirectory: true) },
             acceleratorMode: opts.acceleratorMode,
             samplingDefaults: makeSamplingDefaults(opts),
-            // A server compiles its prefill widths before it listens, not inside its first request's time to first
-            // token (about 3 s on a 9B on an M3).
-            precompilePrefill: opts.serve || opts.mcpStdio,
+            precompilePrefill: precompilePrefill,
             lockWeights: opts.lockWeights)
-    }
-
-    private static func printUsage() {
-        writeStderr(
-            """
-            Basalt — Apple Silicon LLM CLI, OpenAI/Anthropic HTTP Server, MCP Server & FoundationModels Provider
-
-            USAGE:
-              basalt pull <hf-repo>[:file.gguf]                     Pull & cache a GGUF from Hugging Face Hub
-              basalt --model <path.gguf> --prompt <text> [options]  Generate text (streams via FoundationModels)
-              basalt --model <path.gguf> --embed <text>             Print L2-normalised dense embedding vector
-              basalt --model <path.gguf> --info                     Print model metadata & active backends JSON
-              basalt --model <path.gguf> --serve [options]          Start OpenAI + Anthropic HTTP/SSE & /mcp server
-              basalt --model <path.gguf> --mcp                      Start stdio Model Context Protocol server
-
-            OPTIONS:
-              -m, --model <path>         Path to local GGUF or MLX checkpoint
-                  --model-dir <dir>      Directory of models for multi-model LRU hot-swap serving
-                  --max-models <int>     Max simultaneously loaded models in --model-dir (default: 2)
-                  --ssd-cache <dir>      Cold-SSD KV + RHT-INT8 hybrid boundary prefix cache directory
-                  --draft-model <path>   Optional smaller draft GGUF for cross-model speculative decoding
-                  --dflash-model <path>  Optional DFlash 2 block-parallel speculative draft model
-                  --mmproj <path.gguf>   Optional CLIP/SigLIP multimodal vision projector GGUF
-                  --image <path|uri>     Attach an image to --prompt (repeatable, requires --mmproj)
-                  --ane-hybrid           Killer Combo: Full fused ANE prefill -> Compiled Metal decode
-                  --ane                  Pure ANE end-to-end prefill & decode (0% GPU usage)
-                  --ane-prefill          Per-layer ANE FFN prefill offload (auto-chunked)
-                  --ane-split <0.1..0.9> Splash-style channel-split GPU + ANE FFN prefill (e.g. 0.625)
-                  --ane-chunk <int>      Fixed ANE prefill chunk width (default: 256)
-                  --kv-cache <mode>      KV cache precision: f16 (default), f32, kivi4, kivi2
-                  --ctx <int>            KV cache context capacity (default: 4096)
-                  --slots <int>          LRU KV prefix-cache slot count (default: 4)
-              -n, --max-tokens <int>     Maximum generated tokens (default: 256; 8192 when thinking)
-              -t, --temperature <float>  Sampling temperature (0 = greedy + lossless speculation;
-                                         default 0, or 0.6 when thinking)
-              --think / --no-think       Make a reasoning model think, or answer directly
-              --thinking-budget <int>    Most reasoning tokens before the model must answer
-              --hide-thinking            Print only the answer (reasoning goes to stderr otherwise)
-              --mlock                    Lock the model's weights in memory so a busy machine cannot evict them
-                                         between tokens (counts against vm.user_wire_limit)
-                  --top-p <float>        Nucleus sampling threshold
-                  --top-k <int>          Top-k sampling cutoff
-                  --min-p <float>        Min-p sampling cutoff
-                  --repeat-penalty <f>   Multiplicative repetition penalty (default: 1.0)
-                  --seed <uint64>        PRNG seed for reproducible sampling
-                  --stop <string>        Stop sequence (may be specified multiple times)
-                  --no-speculate         Disable speculative decoding
-              -s, --system <text>        System prompt / instructions
-                  --schema <file.json>   JSON Schema file for grammar-constrained generation (+ GaaD)
-                  --host <addr>          Server bind host (default: 127.0.0.1)
-              -p, --port <uint16>        Server bind port (default: 8080)
-
-            """)
     }
 
     /// `, weights locked 6.64 GB` when the session locked its weights, else nothing.
@@ -345,7 +287,9 @@ extension BasaltCLI {
     ) async throws {
         let dim = isatty(STDERR_FILENO) != 0
         var reasoning = false
+        var logprobs: [TokenLogprobEntry] = []
         for try await event in session.streamGenerate(request) {
+            logprobs.append(contentsOf: event.logprobs)
             if !event.reasoning.isEmpty, !hideThinking {
                 if !reasoning { writeStderr(dim ? "\u{1B}[2m" : "") }
                 reasoning = true
@@ -358,6 +302,17 @@ extension BasaltCLI {
             }
         }
         if reasoning { writeStderr(dim ? "\u{1B}[0m\n" : "\n") }
+        if !logprobs.isEmpty {
+            writeStderr("\n[logprobs] \(logprobs.count) tokens:\n")
+            let fmt = FloatingPointFormatStyle<Float>.number.precision(.fractionLength(3))
+                .locale(Locale(identifier: "en_US_POSIX"))
+            for entry in logprobs {
+                let lp = entry.logprob.formatted(fmt)
+                let alts = entry.top.map { "\($0.text.debugDescription):\($0.logprob.formatted(fmt))" }
+                    .joined(separator: ", ")
+                writeStderr("  \(entry.text.debugDescription) (\(lp))\(alts.isEmpty ? "" : "  top=[\(alts)]")\n")
+            }
+        }
         writeStdout("\n")
     }
 }

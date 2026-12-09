@@ -34,7 +34,15 @@ struct CLIOptions {
     var topP: Float?
     var topK: Int?
     var minP: Float?
+    var typicalP: Float?
+    var topNSigma: Float?
+    var presencePenalty: Float = 0.0
+    var frequencyPenalty: Float = 0.0
     var repetitionPenalty: Float = 1.0
+    var dryMultiplier: Float = 0.0
+    var dryBase: Float = 1.75
+    var dryAllowedLength: Int = 2
+    var logprobs: Int?
     var seed: UInt64 = 0
     var stopStrings: [String] = []
     var speculate = true
@@ -157,12 +165,30 @@ struct CLIOptions {
             case "--top-p": topP = value.flatMap(Float.init)
             case "--top-k": topK = value.flatMap(Int.init)
             case "--min-p": minP = value.flatMap(Float.init)
+            case "--typical-p": typicalP = value.flatMap(Float.init)
+            case "--top-n-sigma": topNSigma = value.flatMap(Float.init)
+            case "--presence-penalty": if let v = value.flatMap(Float.init) { presencePenalty = v }
+            case "--frequency-penalty": if let v = value.flatMap(Float.init) { frequencyPenalty = v }
             case "--repeat-penalty": if let v = value.flatMap(Float.init) { repetitionPenalty = v }
+            case "--dry-multiplier": if let v = value.flatMap(Float.init) { dryMultiplier = v }
+            case "--dry-base": if let v = value.flatMap(Float.init) { dryBase = v }
+            case "--dry-allowed-length": if let v = value.flatMap(Int.init) { dryAllowedLength = v }
+            case "--logprobs": if let v = value.flatMap(Int.init) { logprobs = Swift.min(20, Swift.max(0, v)) }
             case "--seed": if let v = value.flatMap(UInt64.init) { seed = v }
             case "--stop": if let v = value { stopStrings.append(v) }
             case "--thinking-budget": thinkingBudget = value.flatMap(Int.init)
             default: return false
         }
         return true
+    }
+
+    /// Whether `--prompt` uses controls outside `FoundationModels.GenerationOptions` and must route via
+    /// `BasaltEngineSession`.
+    var requiresEngineSession: Bool {
+        schemaPath != nil || draftModelPath != nil || dflashModelPath != nil || mmprojPath != nil
+            || !imagePaths.isEmpty || acceleratorMode != .metal || kvCache != .float16 || topP != nil || topK != nil
+            || minP != nil || typicalP != nil || topNSigma != nil || presencePenalty != 0.0 || frequencyPenalty != 0.0
+            || repetitionPenalty != 1.0 || dryMultiplier != 0.0 || logprobs != nil || seed != 0
+            || !stopStrings.isEmpty || !speculate || thinking != .automatic || thinkingBudget != nil || lockWeights
     }
 }

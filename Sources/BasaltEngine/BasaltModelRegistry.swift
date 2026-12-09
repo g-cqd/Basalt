@@ -53,6 +53,8 @@ public actor BasaltModelRegistry {
     private let ssdCacheDirectory: URL?
     private let acceleratorMode: AcceleratorMode
     private let samplingDefaults: SamplingDefaults?
+    /// Whether models loaded on demand precompile prefill widths at load rather than on the first request.
+    private let precompilePrefill: Bool
     /// Whether models loaded on demand lock their weights in memory (`--mlock`).
     private let lockWeights: Bool
     private var catalog: [String: (url: URL, byteSize: Int64)] = [:]
@@ -82,8 +84,10 @@ public actor BasaltModelRegistry {
         ssdCacheDirectory: URL? = nil,
         acceleratorMode: AcceleratorMode = .metal,
         samplingDefaults: SamplingDefaults? = nil,
+        precompilePrefill: Bool = false,
         lockWeights: Bool = false
     ) {
+        self.precompilePrefill = precompilePrefill
         self.lockWeights = lockWeights
         self.pinnedIDs = pinnedModels
         self.maxLoadedModels = Swift.max(1, maxLoadedModels)
@@ -173,6 +177,7 @@ public actor BasaltModelRegistry {
             ssdCacheDirectory: ssdCacheDirectory,
             acceleratorMode: acceleratorMode,
             samplingDefaults: samplingDefaults,
+            precompilePrefill: precompilePrefill,
             lockWeights: lockWeights)
         loaded[targetID] = LoadedSlot(
             session: session, lastUsed: Date(), isPinned: pinnedIDs.contains(targetID))
