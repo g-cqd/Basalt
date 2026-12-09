@@ -21,7 +21,12 @@ extension MetalGraphBuilder {
                     node, residual: epilogue.addend,
                     gatedBy: fold == .gatedProjection ? absorbed : [],
                     normalisedBy: epilogue.normalisation)
-            case .rmsNorm: try emitNorm(node)
+            case .rmsNorm:
+                if fold == .gatedNorm {
+                    try emitGatedNorm(node, absorbing: absorbed)
+                } else {
+                    try emitNorm(node)
+                }
             case .rope: try emitRope(node)
             case .attention:
                 try emitAttention(
@@ -124,6 +129,46 @@ extension MetalGraphBuilder {
                 payloadIndex: 3,
                 threadgroups: MTLSize(width: rowCount, height: 1, depth: 1),
                 writes: [.buffer(output)]))
+    }
+
+    /// One launch computing `silu(gate) · rms_norm(x)` for a ``MetalGraphFusion/Fold/Kind/gatedNorm`` fold.
+    private mutating func emitGatedNorm(
+        _ node: GraphNode, absorbing absorbed: [GraphNode]
+    ) throws(EngineError) {
+        guard absorbed.count == 2, absorbed[0].operation == .silu, absorbed[1].operation == .multiply,
+            let epsilon = node.attributes.epsilon
+        else {
+            throw refusal(
+                "rmsNorm \(node.output.name) was planned as a gatedNorm over \(absorbed.map(\.operation.rawValue))")
+        }
+        let rowLength = node.output.shape.leadingDimension
+        guard rowLength > 0 else {
+            throw EngineError.invalidShape(dimensions: node.output.shape.dimensions)
+        }
+        let rowCount = node.output.shape.elementCount / rowLength
+        let source = try binding(of: node.inputs[0]).at(0)
+        var gain = source.at(1)
+        var hasGain: UInt32 = 0
+        if node.inputs.count == 2 {
+            guard let view = constants[node.inputs[1]], view.elementCount == rowLength else {
+                throw refusal("rmsNorm \(node.output.name): gatedNorm gain must be a constant matching rowLength")
+            }
+            gain = MetalGraphStep.Binding(.buffer(try materialise(view)), at: 1)
+            hasGain = 1
+        }
+        let gate = try binding(of: absorbed[0].inputs[0]).at(4)
+        let destination = try activation(absorbed[1].output)
+        steps.append(
+            MetalGraphStep(
+                kernel: .fixed(.rmsNormSiluGated),
+                bindings: [source, gain, MetalGraphStep.Binding(.buffer(destination), at: 2), gate],
+                payload: .norm(
+                    NormParams(
+                        rowLength: UInt32(rowLength), rowCount: UInt32(rowCount),
+                        hasGain: hasGain, epsilon: epsilon)),
+                payloadIndex: 3,
+                threadgroups: MTLSize(width: rowCount, height: 1, depth: 1),
+                writes: [.buffer(destination)]))
     }
 
     /// One launch producing both the residual sum and its normalisation; both must be declared in `writes`, or an undeclared write races silently.

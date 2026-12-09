@@ -1,4 +1,5 @@
 import BasaltCore
+import Foundation
 import Testing
 
 @testable import BasaltMetal
@@ -388,5 +389,76 @@ struct MetalGraphFusionTests {
                     replicated: [0]))
         ])
         #expect(whole.objections(against: graph, readers: readers).isEmpty)
+    }
+
+    @Test(
+        "gatedNorm folds per-head RMSNorm + silu(gate) * norm into one bit-exact launch",
+        arguments: [1, 16], [true, false]
+    )
+    func gatedNormBitExact(tokens: Int, hasGain: Bool) async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let headDim = 128
+        let heads = 4
+        let width = headDim * heads
+        let total = width * tokens
+        func tensor(_ values: [Float], _ dims: [Int], _ name: String) throws -> (MutableTensor, TensorView) {
+            var t = try MutableTensor(dataType: .float32, shape: TensorShape(dims))
+            t.withMutableSpan(of: Float.self) { span in
+                for index in values.indices { span[index] = values[index] }
+            }
+            return (t, try t.view(named: name))
+        }
+        let xVals = (0 ..< total).map { Float(sin(Double($0) * 0.13)) * 1.4 }
+        let gVals = (0 ..< total).map { Float(cos(Double($0) * 0.19)) * 1.2 }
+        let gainVals = (0 ..< headDim).map { Float(0.8 + 0.3 * sin(Double($0) * 0.11)) }
+        let (gainBuf, gainView) = try tensor(gainVals, [headDim], "gain")
+        let (xBuf, xView) = try tensor(xVals, [width, tokens], "x")
+        let (gBuf, gView) = try tensor(gVals, [width, tokens], "z")
+        _ = (gainBuf, xBuf, gBuf)
+
+        let normInputs = hasGain ? ["x", "gain"] : ["x"]
+        let graph = ComputeGraph(
+            name: "gated_norm",
+            inputs: [
+                GraphValue(name: "x", shape: try TensorShape([width, tokens]), dataType: .float32),
+                GraphValue(name: "z", shape: try TensorShape([width, tokens]), dataType: .float32)
+            ],
+            outputs: [GraphValue(name: "out", shape: try TensorShape([width, tokens]), dataType: .float32)],
+            constants: hasGain ? ["gain": gainView] : [:],
+            nodes: [
+                GraphNode(
+                    operation: .rmsNorm, inputs: normInputs,
+                    output: GraphValue(
+                        name: "n", shape: try TensorShape([headDim, heads * tokens]), dataType: .float32),
+                    attributes: GraphAttributes(epsilon: 1e-6)),
+                GraphNode(
+                    operation: .silu, inputs: ["z"],
+                    output: GraphValue(name: "za", shape: try TensorShape([width, tokens]), dataType: .float32)),
+                GraphNode(
+                    operation: .multiply, inputs: ["za", "n"],
+                    output: GraphValue(name: "out", shape: try TensorShape([width, tokens]), dataType: .float32))
+            ])
+
+        let fused = try #require(
+            try await MetalGraphFusion.$fusesGatedNorm.withValue(true) {
+                try await backend.compile(graph)
+            } as? MetalCompiledGraph)
+        let apart = try #require(
+            try await MetalGraphFusion.$fusesGatedNorm.withValue(false) {
+                try await backend.compile(graph)
+            } as? MetalCompiledGraph)
+        #expect(fused.stepCount == 1)
+        #expect(apart.stepCount == 2)
+        #expect(fused.barrierCount == apart.barrierCount - 1)
+        func run(_ compiled: MetalCompiledGraph) throws -> [Float] {
+            var outputs = ["out": try MutableTensor(dataType: .float32, shape: TensorShape([width, tokens]))]
+            try compiled.execute(inputs: ["x": xView, "z": gView], outputs: &outputs, cache: nil)
+            return try #require(outputs["out"]).view(named: "out").materialisedFloat32()
+        }
+        let got = try run(fused)
+        let ref = try run(apart)
+        #expect(got.allSatisfy { $0.isFinite })
+        let differing = zip(got, ref).filter { $0.bitPattern != $1.bitPattern }
+        #expect(differing.isEmpty, "tokens=\(tokens) hasGain=\(hasGain): \(differing.count)/\(total) differ")
     }
 }

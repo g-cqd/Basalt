@@ -72,6 +72,7 @@ struct MetalPlanKnobs: Sendable {
     let foldsProjectionBias: Bool
     let fusesDecodeAttention: Bool
     let fusesSwiGLUProjection: Bool
+    let fusesGatedNorm: Bool
     let q4KBlockFoldPays: Bool
     let q6KBlockFoldPays: Bool
     let mlxFourBitRowsPerSimdgroup: Int
@@ -86,6 +87,7 @@ struct MetalPlanKnobs: Sendable {
             foldsProjectionBias: MetalGraphFusion.foldsProjectionBias,
             fusesDecodeAttention: MetalGraphFusion.fusesDecodeAttention,
             fusesSwiGLUProjection: MetalGraphFusion.fusesSwiGLUProjection,
+            fusesGatedNorm: MetalGraphFusion.fusesGatedNorm,
             q4KBlockFoldPays: MetalKernel.q4KBlockFoldPays,
             q6KBlockFoldPays: MetalKernel.q6KBlockFoldPays,
             mlxFourBitRowsPerSimdgroup: MetalKernel.mlxFourBitRowsPerSimdgroup,
@@ -105,8 +107,9 @@ struct MetalPlanKnobs: Sendable {
         MetalGraphFusion.$replicatesNormalisation.withValue(replicatesNormalisation) {
             MetalGraphFusion.$foldsProjectionBias.withValue(foldsProjectionBias) {
                 MetalGraphFusion.$fusesDecodeAttention.withValue(fusesDecodeAttention) {
-                    MetalGraphFusion.$fusesSwiGLUProjection.withValue(
-                        fusesSwiGLUProjection, operation: body)
+                    MetalGraphFusion.$fusesSwiGLUProjection.withValue(fusesSwiGLUProjection) {
+                        MetalGraphFusion.$fusesGatedNorm.withValue(fusesGatedNorm, operation: body)
+                    }
                 }
             }
         }

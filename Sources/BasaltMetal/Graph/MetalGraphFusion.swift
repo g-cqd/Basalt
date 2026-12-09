@@ -25,6 +25,9 @@ struct MetalGraphFusion: Sendable {
             /// y = silu(Wg·x) · (Wu·x) at one position, in one dual-row GEMV: host is the up projection, absorbing the gate
             /// projection, its activation and the multiply — and the normalisation both read, replicated, when the twin folds it.
             case swiGLUProjection
+            /// y = silu(gate) · rms_norm(x) in one launch (the tail of every GatedDeltaNet linear-attention block):
+            /// host is the rmsNorm, absorbing the silu activation of `gate` and the multiply joining them.
+            case gatedNorm
         }
 
         let kind: Kind
@@ -90,6 +93,10 @@ struct MetalGraphFusion: Sendable {
     /// (cutting 2 dispatches & 1 barrier per layer) wherever the projection's packing has a SwiGLU twin.
     @TaskLocal static var fusesSwiGLUProjection = true
 
+    /// When enabled, `silu(gate) · rms_norm(x)` folds into one `rms_norm_silu_gated` launch (cutting 1 dispatch,
+    /// 1 barrier and the intermediate `delta_norm` write/read per GatedDeltaNet layer in both decode and prefill).
+    @TaskLocal static var fusesGatedNorm = true
+
     /// Skips validation — for tests exercising `objections(against:readers:)` on a plan it would reject. Production plans come from `init(of:readers:)`.
     init(actions: [Action]) { self.actions = actions }
 
@@ -138,6 +145,9 @@ struct MetalGraphFusion: Sendable {
             return fold
         }
         if let fold = gatedProjectionFold(at: index, of: graph, readers: readers, spoken: spoken) {
+            return fold
+        }
+        if let fold = gatedNormFold(at: index, of: graph, readers: readers, spoken: spoken) {
             return fold
         }
         if let fold = gateFold(at: index, of: graph, readers: readers, spoken: spoken) {

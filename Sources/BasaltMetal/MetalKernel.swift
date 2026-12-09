@@ -186,6 +186,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case rmsNormResidual = "rms_norm_residual"
     case rmsNormHalf = "rms_norm_half"
     case rmsNormResidualHalf = "rms_norm_residual_half"
+    case rmsNormSiluGated = "rms_norm_silu_gated"
     case rope = "rope_apply"
     case partialRope = "rope_partial_apply"
     case convolution = "conv1d_silu"

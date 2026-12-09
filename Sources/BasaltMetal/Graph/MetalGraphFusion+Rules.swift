@@ -23,6 +23,43 @@ extension MetalGraphFusion {
         return Fold(kind: .residualNorm, host: index, absorbed: [next], dropped: [])
     }
 
+    /// A per-row `rmsNorm` whose sole consumer multiplies it by `silu(gate)` — the GatedDeltaNet head-norm + gate
+    /// tail (`rmsnorm(o) · gain · silu(z)`). Runs in both decode and prefill, dropping both `delta_norm` and `silu(z)`.
+    static func gatedNormFold(
+        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
+    ) -> Fold? {
+        guard fusesGatedNorm else { return nil }
+        let norm = graph.nodes[index]
+        guard norm.operation == .rmsNorm, norm.attributes.epsilon != nil,
+            norm.inputs.count == 1 || norm.inputs.count == 2,
+            graph.constants[norm.inputs[0]] == nil,
+            norm.inputs.count == 1 || graph.constants[norm.inputs[1]] != nil
+        else { return nil }
+        let normOut = norm.output.name
+        guard readers.useCount(of: normOut) == 1, !readers.escaping.contains(normOut),
+            let multiplyIndex = readers.readers(of: normOut).first,
+            multiplyIndex > index, !spoken[multiplyIndex]
+        else { return nil }
+        let multiply = graph.nodes[multiplyIndex]
+        guard multiply.operation == .multiply, multiply.inputs.count == 2,
+            multiply.attributes.rowLength == nil,
+            multiply.output.shape.elementCount == norm.output.shape.elementCount,
+            let activated = multiply.inputs.first(where: { $0 != normOut }),
+            readers.useCount(of: activated) == 1, !readers.escaping.contains(activated),
+            let siluIndex = readers.producer(of: activated),
+            siluIndex > index, siluIndex < multiplyIndex, !spoken[siluIndex]
+        else { return nil }
+        let silu = graph.nodes[siluIndex]
+        guard silu.operation == .silu, silu.inputs.count == 1,
+            silu.output.shape.elementCount == norm.output.shape.elementCount,
+            graph.constants[silu.inputs[0]] == nil,
+            (readers.producer(of: silu.inputs[0]) ?? -1) < index
+        else { return nil }
+        return Fold(
+            kind: .gatedNorm, host: index, absorbed: [siluIndex, multiplyIndex],
+            dropped: [normOut, activated])
+    }
+
     /// An activation whose only consumer is a multiply — the gated feed-forward shape.
     static func gateFold(
         at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
