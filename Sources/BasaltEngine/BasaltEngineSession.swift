@@ -100,6 +100,7 @@ public actor BasaltEngineSession {
     var unsharedSuffixByThinking: [String: Int] = [:]
     let telemetryCounters = Mutex(TelemetryCounters())
     var liveBatch = LiveBatchState()
+    var memoryPressureMonitor: MemoryPressureMonitor?
 
     public init(
         modelPath: String,
@@ -237,6 +238,7 @@ public actor BasaltEngineSession {
         self.dflashModelName = aux.dflashModelName
         self.visionEncoder = aux.visionEncoder
         self.visionModelName = aux.visionModelName
+        installMemoryPressureMonitor()
         progress?(.ready)
     }
 
@@ -244,6 +246,7 @@ public actor BasaltEngineSession {
     /// state so an embedding app can immediately reclaim unified memory before dropping the session.
     public func unload() {
         isUnloaded = true
+        memoryPressureMonitor = nil
         for slot in slots { slot.cache.reset() }
         slots.removeAll(keepingCapacity: false)
         reusableDraftCache?.reset()

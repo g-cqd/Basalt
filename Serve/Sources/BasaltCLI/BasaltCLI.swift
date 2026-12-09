@@ -248,14 +248,28 @@ struct BasaltCLI {
     private static func makeSession(
         _ opts: CLIOptions, precompilePrefill: Bool = false
     ) async throws -> BasaltEngineSession {
-        try await BasaltEngineSession(
+        var ctx = opts.ctx
+        var slots = opts.slots
+        if opts.autoFit, !opts.modelPath.isEmpty,
+            let rec = try? MemoryAutoFit.hostRecommend(
+                modelURL: URL(fileURLWithPath: opts.modelPath), kvPrecision: opts.kvCache,
+                requestedCtx: opts.explicitCtx ? opts.ctx : nil,
+                requestedSlots: opts.explicitSlots ? opts.slots : nil)
+        {
+            ctx = rec.contextCapacity
+            slots = rec.slotCount
+            writeStderr(
+                "[basalt] --fit selected ctx=\(ctx) slots=\(slots) (kv~\(rec.estimatedKVBytesPerSlot >> 20) MiB/slot)\n"
+            )
+        }
+        return try await BasaltEngineSession(
             modelPath: opts.modelPath,
             draftModelPath: opts.draftModelPath,
             dflashModelPath: opts.dflashModelPath,
             mmprojPath: opts.mmprojPath,
-            contextCapacity: opts.ctx,
+            contextCapacity: ctx,
             kvCachePrecision: opts.kvCache,
-            slotCount: opts.slots,
+            slotCount: slots,
             ssdCacheDirectory: opts.ssdCacheDir.map { URL(fileURLWithPath: $0, isDirectory: true) },
             acceleratorMode: opts.acceleratorMode,
             samplingDefaults: makeSamplingDefaults(opts),

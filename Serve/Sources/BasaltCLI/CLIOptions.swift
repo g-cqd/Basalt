@@ -22,6 +22,9 @@ struct CLIOptions {
     var corsOrigins: [String] = []
     var ctx = 4096
     var slots = 4
+    var explicitCtx = false
+    var explicitSlots = false
+    var autoFit = false
     var maxLoadedModels = 2
     var kvCache: KVCachePrecision = .float16
     /// `nil`: 256, or the thinking default when the model thinks.
@@ -141,8 +144,17 @@ struct CLIOptions {
             case "--port", "-p": if let v = value.flatMap(UInt16.init) { port = v }
             case "--api-key": if let v = value, !v.isEmpty { apiKey = v }
             case "--cors-origin": if let v = value, !v.isEmpty { corsOrigins.append(v) }
-            case "--ctx": if let v = value.flatMap(Int.init) { ctx = v }
-            case "--slots": if let v = value.flatMap(Int.init) { slots = Swift.max(1, v) }
+            case "--ctx":
+                if let v = value.flatMap(Int.init) {
+                    ctx = v
+                    explicitCtx = true
+                }
+            case "--slots":
+                if let v = value.flatMap(Int.init) {
+                    slots = Swift.max(1, v)
+                    explicitSlots = true
+                }
+            case "--fit": autoFit = true
             case "--kv-cache":
                 guard let raw = value, let prec = KVCachePrecision(rawValue: raw) else {
                     throw NSError(

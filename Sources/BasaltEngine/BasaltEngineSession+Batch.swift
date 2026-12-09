@@ -199,14 +199,20 @@ extension BasaltEngineSession {
             slots[hit.slotIndex].inUse = true
             return (hit.slotIndex, hit.cache, hit.reusedPrefixCount)
         }
-        guard let idle = slots.indices.filter({ !slots[$0].inUse }).min(by: { slots[$0].lastUsed < slots[$1].lastUsed })
-        else { return nil }
-        slots[idle].inUse = true
-        slots[idle].cache.reset()
-        slots[idle].tokens.removeAll(keepingCapacity: true)
-        slots[idle].lastUsed = slotTick
+        if let idle = slots.indices.filter({ !slots[$0].inUse }).min(by: { slots[$0].lastUsed < slots[$1].lastUsed }) {
+            slots[idle].inUse = true
+            slots[idle].cache.reset()
+            slots[idle].tokens.removeAll(keepingCapacity: true)
+            slots[idle].lastUsed = slotTick
+            slotTick += 1
+            return (idle, slots[idle].cache, 0)
+        }
+        guard slots.count < slotCount else { return nil }
+        let cache = try makeCache()
+        let index = slots.count
+        slots.append(PrefixCacheSlot(cache: cache, tokens: [], lastUsed: slotTick, inUse: true))
         slotTick += 1
-        return (idle, slots[idle].cache, 0)
+        return (index, cache, 0)
     }
 
     private func prefillItem(_ item: BatchItem, arena: ScratchArena) async throws -> [Float] {

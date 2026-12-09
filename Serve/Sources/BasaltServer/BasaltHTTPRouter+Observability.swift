@@ -48,6 +48,9 @@ extension BasaltHTTPRouter {
             # HELP basalt_batched_waves_total Total weight-sharing multi-sequence decode waves.
             # TYPE basalt_batched_waves_total counter
             basalt_batched_waves_total \(snap.batchedWavesTotal)
+            # HELP basalt_memory_pressure_events_total macOS memory-pressure events handled by KV flexing.
+            # TYPE basalt_memory_pressure_events_total counter
+            basalt_memory_pressure_events_total \(snap.memoryPressureEventsTotal)
             # HELP basalt_slots_total Total configured KV slots.
             # TYPE basalt_slots_total gauge
             basalt_slots_total \(snap.slotCount)

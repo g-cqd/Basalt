@@ -19,6 +19,7 @@ extension BasaltEngineSession {
         public let completionTokensTotal: Int
         public let generationSecondsTotal: Double
         public let batchedWavesTotal: Int
+        public let memoryPressureEventsTotal: Int
         public let slotCount: Int
         public let activeSlots: Int
         public let contextCapacity: Int
@@ -32,6 +33,11 @@ extension BasaltEngineSession {
         var completionTokens = 0
         var generationSeconds = 0.0
         var batchedWaves = 0
+        var memoryPressureEvents = 0
+    }
+
+    func recordMemoryPressureEvent() {
+        telemetryCounters.withLock { $0.memoryPressureEvents += 1 }
     }
 
     func recordBatchedWave() {
@@ -67,6 +73,7 @@ extension BasaltEngineSession {
             completionTokensTotal: counters.completionTokens,
             generationSecondsTotal: counters.generationSeconds,
             batchedWavesTotal: counters.batchedWaves,
+            memoryPressureEventsTotal: counters.memoryPressureEvents,
             slotCount: slotCount,
             activeSlots: slotSnapshots.filter(\.in_use).count,
             contextCapacity: contextCapacity,
