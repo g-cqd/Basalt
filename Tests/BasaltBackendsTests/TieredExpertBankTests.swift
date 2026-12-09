@@ -150,7 +150,7 @@ struct TieredExpertBankTests {
             architecture: "qwen35moe", layerCount: 1, embeddingDimension: hidden,
             feedForwardDimension: inter, headCount: 2, keyValueHeadCount: 2, headDimension: 8,
             vocabularySize: 32, contextLength: 64, normEpsilon: 1e-6, ropeTheta: 10_000,
-            ropePairing: .splitHalves, activation: .silu, tiesWordEmbeddings: false,
+            ropePairing: .halved, activation: .silu, tiesWordEmbeddings: false,
             sparsity: SparseActivation(
                 expertCount: experts, activeExpertCount: topK, expertFeedForwardDimension: inter))
         let placements = [
@@ -173,7 +173,7 @@ struct TieredExpertBankTests {
         ]
         let weights = ModelWeights(
             format: "gguf", sourcePath: tempURL.path, architecture: arch,
-            tokenizer: .none, metadata: ModelMetadata(), placements: placements)
+            tokenizer: .absent, metadata: ModelMetadata(), placements: placements)
         let moe = try #require(MoELayerTensorNames.resolve(layer: 0, in: weights))
         let bank = try #require(try TieredExpertBank.build(for: weights, budgetBytes: 4096))
 
