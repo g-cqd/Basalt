@@ -157,10 +157,11 @@ extension MetalGraphBuilder {
             hasGain = 1
         }
         let gate = try binding(of: absorbed[0].inputs[0]).at(4)
+        let narrow = narrowing.isNarrow(absorbed[1].output.name)
         let destination = try activation(absorbed[1].output)
         steps.append(
             MetalGraphStep(
-                kernel: .fixed(.rmsNormSiluGated),
+                kernel: .fixed(narrow ? .rmsNormSiluGatedHalf : .rmsNormSiluGated),
                 bindings: [source, gain, MetalGraphStep.Binding(.buffer(destination), at: 2), gate],
                 payload: .norm(
                     NormParams(

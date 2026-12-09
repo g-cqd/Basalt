@@ -175,4 +175,78 @@ struct MetalNarrowingTests {
             head: "output.weight", tokenCount: 1)
         #expect(MetalNarrowing(of: decode, readers: MetalValueReaders(of: decode)).narrowed.isEmpty)
     }
+
+    @Test("a gatedNorm feeding a prefill tiled GEMM narrows to rms_norm_silu_gated_half")
+    func gatedNormNarrowsIntoPrefillGEMM() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let headDim = 64
+        let heads = 4
+        let width = headDim * heads
+        let tokens = 16
+        func f32(_ count: Int, _ dims: [Int], _ name: String, seed: Int) throws -> (MutableTensor, TensorView) {
+            var t = try MutableTensor(dataType: .float32, shape: TensorShape(dims))
+            t.withMutableSpan(of: Float.self) { span in
+                for i in 0 ..< count { span[i] = Float((i * 17 + seed * 31) % 97 - 48) * 0.03 }
+            }
+            return (t, try t.view(named: name))
+        }
+        let (gainBuf, gainView) = try f32(headDim, [headDim], "gain", seed: 1)
+        let (xBuf, xView) = try f32(width * tokens, [width, tokens], "x", seed: 3)
+        let (zBuf, zView) = try f32(width * tokens, [width, tokens], "z", seed: 4)
+        let wView = try MetalFixtures.tensor(shape: [width, width], scheme: .none(.float16), seed: 7, name: "w")
+        _ = (gainBuf, xBuf, zBuf)
+
+        let graph = ComputeGraph(
+            name: "gated_norm_narrow",
+            inputs: [
+                GraphValue(name: "x", shape: try TensorShape([width, tokens]), dataType: .float32),
+                GraphValue(name: "z", shape: try TensorShape([width, tokens]), dataType: .float32)
+            ],
+            outputs: [GraphValue(name: "y", shape: try TensorShape([width, tokens]), dataType: .float32)],
+            constants: ["gain": gainView, "w": wView],
+            nodes: [
+                GraphNode(
+                    operation: .rmsNorm, inputs: ["x", "gain"],
+                    output: GraphValue(
+                        name: "n", shape: try TensorShape([headDim, heads * tokens]), dataType: .float32),
+                    attributes: GraphAttributes(epsilon: 1e-6)),
+                GraphNode(
+                    operation: .silu, inputs: ["z"],
+                    output: GraphValue(name: "za", shape: try TensorShape([width, tokens]), dataType: .float32)),
+                GraphNode(
+                    operation: .multiply, inputs: ["za", "n"],
+                    output: GraphValue(name: "g", shape: try TensorShape([width, tokens]), dataType: .float32)),
+                GraphNode(
+                    operation: .matmul, inputs: ["g", "w"],
+                    output: GraphValue(name: "y", shape: try TensorShape([width, tokens]), dataType: .float32),
+                    attributes: GraphAttributes(transposeRight: true))
+            ])
+        let readers = MetalValueReaders(of: graph)
+        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        let narrowing = MetalNarrowing(of: graph, readers: readers, fusion: fusion)
+        #expect(narrowing.isNarrow("g"))
+
+        let fused = try #require(
+            try await MetalGraphFusion.$fusesGatedNorm.withValue(true) {
+                try await backend.compile(graph)
+            } as? MetalCompiledGraph)
+        let apart = try #require(
+            try await MetalGraphFusion.$fusesGatedNorm.withValue(false) {
+                try await backend.compile(graph)
+            } as? MetalCompiledGraph)
+        if case .fixed(let first) = fused.program.steps.first?.kernel {
+            #expect(first == .rmsNormSiluGatedHalf)
+        } else {
+            Issue.record("expected fixed rmsNormSiluGatedHalf step")
+        }
+        func run(_ compiled: MetalCompiledGraph) throws -> [Float] {
+            var outputs = ["y": try MutableTensor(dataType: .float32, shape: TensorShape([width, tokens]))]
+            try compiled.execute(inputs: ["x": xView, "z": zView], outputs: &outputs, cache: nil)
+            return try #require(outputs["y"]).view(named: "y").materialisedFloat32()
+        }
+        let got = try run(fused)
+        let ref = try run(apart)
+        let differing = zip(got, ref).filter { $0.bitPattern != $1.bitPattern }
+        #expect(differing.isEmpty, "\(differing.count) elements differ between narrowed and fp32 gatedNorm GEMM")
+    }
 }

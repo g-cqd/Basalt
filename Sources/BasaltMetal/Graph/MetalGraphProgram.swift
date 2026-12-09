@@ -57,7 +57,7 @@ struct MetalGraphProgram: Sendable {
                     + "emitted — \(objections.map(\.description).joined(separator: "; "))")
         }
         // Must run after fusion and before allocation: a buffer's element type decides its size, and a value the fusion dropped never gets one.
-        builder.narrowing = MetalNarrowing(of: graph, readers: readers)
+        builder.narrowing = MetalNarrowing(of: graph, readers: readers, fusion: fusion)
         builder.readsPackedWeights =
             MetalKernel.readsPackedWeights ?? (unpackedBytes(of: graph) > residentLimit)
         builder.planLifetimes(of: graph, fusion: fusion)

@@ -132,4 +132,44 @@ struct MetalHybridResetTests {
             #expect(try cache.snapshot() == before)
         }
     }
+
+    @Test
+    func `mid-prefill cancellation leaves the cache non-empty until reset, and resets cleanly`() async throws {
+        guard let setup = try await setup() else { return }
+        let fresh = try #require(try await run(setup, on: MetalKeyValueCache(shape: setup.shape, on: setup.backend)))
+
+        // Chunk width 2 over a multi-token prompt yields between chunks; cancel after chunk 1 mutates the cache.
+        var chunked = options()
+        chunked.prefillChunk = 2
+        let cache = try MetalKeyValueCache(shape: setup.shape, on: setup.backend)
+        let stream = try setup.model.stream(prompt: prompt, options: chunked, cache: cache)
+        let runner = Task { () throws -> [Int] in
+            var emitted: [Int] = []
+            for try await token in stream { emitted.append(token) }
+            return emitted
+        }
+        // Poll briefly until chunk 1 has written to layer 0 (or runner finishes), then cancel mid-prefill.
+        var cancelledMidPrefill = false
+        for _ in 0 ..< 5000 {
+            let filled = cache.length(ofLayer: 0)
+            if filled > 0 && filled < prompt.count {
+                runner.cancel()
+                cancelledMidPrefill = true
+                break
+            }
+            await Task.yield()
+        }
+        if !cancelledMidPrefill { runner.cancel() }
+        let partial = try await runner.value
+        #expect(stream.outcome.reason == .cancelled)
+        #expect(partial.count < 17)
+        // Partially prefilled cache must refuse a fresh stream until reset.
+        #expect(throws: EngineError.cacheNotEmpty) {
+            _ = try setup.model.stream(prompt: prompt, options: options(), cache: cache)
+        }
+        cache.reset()
+        #expect(try cache.snapshot() == MetalKeyValueCache(shape: setup.shape, on: setup.backend).snapshot())
+        let regenerated = try #require(try await run(setup, on: cache))
+        #expect(regenerated == fresh)
+    }
 }

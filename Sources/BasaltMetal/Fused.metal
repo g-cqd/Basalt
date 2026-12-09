@@ -63,34 +63,37 @@ RMS_NORM(rms_norm_half, half)
 
 /// Per-row RMSNorm followed by `silu(gate) * normed` in one launch — the tail of every GatedDeltaNet block
 /// (`rmsnorm(o) · gain · silu(z)`). Uses the exact same `rms_*` and `silu_of` definitions as `rms_norm` and
-/// `elementwise` case 6 so output is bit-for-bit identical while eliminating the intermediate `delta_norm` write/read
-/// and one barrier per linear-attention layer in both decode and prefill.
-kernel void rms_norm_silu_gated(
-    device const float *x [[buffer(0)]],
-    device const float *gain [[buffer(1)]],
-    device float *y [[buffer(2)]],
-    constant NormParams &p [[buffer(3)]],
-    device const float *gate [[buffer(4)]],
-    uint row [[threadgroup_position_in_grid]],
-    uint tid [[thread_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]],
-    uint sg [[simdgroup_index_in_threadgroup]]) {
-    if (row >= p.rowCount) { return; }
-    threadgroup float partial[FUSED_SIMDGROUPS];
-    const ulong base = (ulong)row * p.rowLength;
-    device const float *source = x + base;
-    device const float *g = gate + base;
-    device float *destination = y + base;
-
-    const float total = rms_total(
-        rms_sum(source, p.rowLength, tid), lane, sg, partial);
-    const float scale = rms_scale(total, p.rowLength, p.epsilon);
-    for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {
-        const float normed = rms_apply(
-            source[i], scale, p.hasGain != 0 ? gain[i] : 1.0f);
-        destination[i] = silu_of(g[i]) * normed;
+/// `elementwise` case 6 so output is bit-for-bit identical; `_half` narrows directly for prefill tiled GEMMs.
+#define RMS_NORM_SILU_GATED(name, out)                                            \
+    kernel void name(                                                             \
+        device const float *x [[buffer(0)]],                                      \
+        device const float *gain [[buffer(1)]],                                   \
+        device out *y [[buffer(2)]],                                              \
+        constant NormParams &p [[buffer(3)]],                                     \
+        device const float *gate [[buffer(4)]],                                   \
+        uint row [[threadgroup_position_in_grid]],                                \
+        uint tid [[thread_index_in_threadgroup]],                                 \
+        uint lane [[thread_index_in_simdgroup]],                                  \
+        uint sg [[simdgroup_index_in_threadgroup]]) {                             \
+        if (row >= p.rowCount) { return; }                                        \
+        threadgroup float partial[FUSED_SIMDGROUPS];                              \
+        const ulong base = (ulong)row * p.rowLength;                              \
+        device const float *source = x + base;                                    \
+        device const float *g = gate + base;                                      \
+        device out *destination = y + base;                                       \
+                                                                                  \
+        const float total = rms_total(                                            \
+            rms_sum(source, p.rowLength, tid), lane, sg, partial);                \
+        const float scale = rms_scale(total, p.rowLength, p.epsilon);             \
+        for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {                 \
+            const float normed = rms_apply(                                       \
+                source[i], scale, p.hasGain != 0 ? gain[i] : 1.0f);               \
+            destination[i] = (out)(silu_of(g[i]) * normed);                       \
+        }                                                                         \
     }
-}
+
+RMS_NORM_SILU_GATED(rms_norm_silu_gated, float)
+RMS_NORM_SILU_GATED(rms_norm_silu_gated_half, half)
 
 /// `sum_out` is stored, not just used internally: the residual stream feeds both the next sub-block's normalisation and the addition after it, so the sum is a value the region needs, not disposable.
 /// Bit-identical to the unfused pair (same fp32 add, same fma-chain reduction order, no extra rounding), so it needs no tolerance argument in tests.
