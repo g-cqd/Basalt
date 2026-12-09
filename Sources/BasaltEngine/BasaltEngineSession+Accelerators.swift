@@ -13,6 +13,8 @@ import Metal
 public enum AcceleratorMode: Sendable, Equatable, CustomStringConvertible {
     /// Default: compiled Metal GPU decode + prefill (plus AMX/Accelerate host floor).
     case metal
+    /// Host CPU only (AMX + Accelerate + reference; skips Metal GPU and ANE).
+    case cpu
     /// **The Killer Combo**: Full fused multi-layer Apple Neural Engine prefill (`ANEFullTransformer`,
     /// zero per-layer CPU sync, direct unified-memory FP16 KV handoff into `MetalKeyValueCache`)
     /// paired with **Compiled Metal Decode** for generation!
@@ -30,6 +32,7 @@ public enum AcceleratorMode: Sendable, Equatable, CustomStringConvertible {
     public var description: String {
         switch self {
             case .metal: "metal"
+            case .cpu: "cpu"
             case .aneHybrid(let w): "ane-hybrid(chunk=\(w))"
             case .ane(let w): "ane(chunk=\(w))"
             case .anePrefill(let w): "ane-prefill(chunk=\(w))"
@@ -51,14 +54,18 @@ extension BasaltEngineSession {
     static func discoverBackends(mode: AcceleratorMode) throws -> DiscoveredBackends {
         var backends: [any ComputeBackend] = [ReferenceBackend()]
         var names = ["reference"]
-        let isPureANE: Bool =
-            if case .ane = mode { true } else { false }
+        let skipMetal =
+            mode == .cpu
+            || {
+                if case .ane = mode { return true }
+                return false
+            }()
         let metal: MetalBackend? =
-            isPureANE ? nil : (MetalBackend.probe(calibration: .appleM1).backend as? MetalBackend)
+            skipMetal ? nil : (MetalBackend.probe(calibration: .appleM1).backend as? MetalBackend)
         let amx = AMXBackend.probe(calibration: .appleM1).backend as? AMXBackend
         let acc = AccelerateBackend.probe(calibration: .appleM1).backend
         let ane: ANEGraphBackend? =
-            if case .available(let b) = ANEGraphBackend.probe(calibration: .appleM1),
+            if mode != .cpu, case .available(let b) = ANEGraphBackend.probe(calibration: .appleM1),
                 let g = b as? ANEGraphBackend
             {
                 g
@@ -153,7 +160,7 @@ extension BasaltEngineSession {
                     return (nil, "ane-split-fallback(\(error))")
                 }
 
-            case .metal:
+            case .metal, .cpu:
                 return (nil, nil)
         }
     }

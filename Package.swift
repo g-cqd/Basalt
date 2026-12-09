@@ -325,9 +325,7 @@ let package = Package(
             swiftSettings: .strict),
         .target(
             name: "BasaltFoundationModels",
-            dependencies: [
-                "BasaltCore", "BasaltFormats", "BasaltBackends", "BasaltMetal", "BasaltStructured", "BasaltText"
-            ],
+            dependencies: ["BasaltEngine", "BasaltCore", "BasaltStructured"],
             swiftSettings: .strict),
         .target(
             name: "BasaltSilicon",

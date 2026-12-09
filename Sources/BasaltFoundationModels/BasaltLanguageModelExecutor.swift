@@ -1,30 +1,28 @@
-import BasaltBackends
 import BasaltCore
-import BasaltFormats
-import BasaltMetal
+import BasaltEngine
 import BasaltStructured
-import BasaltText
 import Foundation
 public import FoundationModels
 
-/// `FoundationModels.LanguageModelExecutor` implementation running GGUF checkpoints locally on Apple
-/// Silicon through Basalt (`MetalBackend` + `CompiledDecoder` + `JSONGrammar` constrained decoding +
-/// `RadixPrefixCache` prefix tracking).
+/// `FoundationModels.LanguageModelExecutor` backed directly by `BasaltEngineSession`, so Apple `FoundationModels`
+/// runs the exact same compiled Metal decode/prefill, dense/hybrid prefix reuse, zero-bandwidth speculation,
+/// phase-gated reasoning-before-schema, and tool-call paths as Basalt's HTTP, MCP and CLI surfaces.
 public final class BasaltLanguageModelExecutor: FoundationModels.LanguageModelExecutor, Sendable {
     public typealias Configuration = BasaltLanguageModel.Configuration
     public typealias Model = BasaltLanguageModel
 
-    private let runtime: RuntimeActor
+    private let runtime: SessionRuntime
 
     public init(configuration: Configuration) throws {
-        self.runtime = try RuntimeActor(configuration: configuration)
+        guard FileManager.default.fileExists(atPath: configuration.modelURL.path) else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: configuration.modelURL.path])
+        }
+        self.runtime = SessionRuntime(configuration: configuration)
     }
 
     public func prewarm(model: BasaltLanguageModel, transcript: Transcript) {
         let runtime = self.runtime
-        Task {
-            try? await runtime.prewarm(transcript: transcript)
-        }
+        Task { _ = try? await runtime.session() }
     }
 
     public nonisolated(nonsending) func respond(
@@ -36,254 +34,153 @@ public final class BasaltLanguageModelExecutor: FoundationModels.LanguageModelEx
     }
 }
 
-/// Serialized engine owner inside `BasaltLanguageModelExecutor`.
-/// Keeps the loaded `BasaltCore.LanguageModel`, compiled Metal decode graph, `GGUFTokenizer`,
-/// `TokenAlphabet` (lazily built on first `@Generable` schema request), and `RadixPrefixCache`.
-actor RuntimeActor {
+/// Lazily initializes and owns one `BasaltEngineSession` per `BasaltLanguageModelExecutor`.
+private actor SessionRuntime {
     let configuration: BasaltLanguageModel.Configuration
-    private let modelID: String
-    let tokenizer: GGUFTokenizer
-    /// The model's own template where it renders, and its reasoning format.
-    let promptFormat: ModelPromptFormat
-    let architecture: ArchitectureMetadata
-    let metalBackend: MetalBackend?
-    private let dispatcher: BackendDispatcher
-    var model: BasaltCore.LanguageModel
-    var preparedDecode = false
-    var preparedPrefillWidths = false
-    var preparedSpeculativeWidths = false
-    private var cachedAlphabet: TokenAlphabet?
-    private let prefixCache = RadixPrefixCache()
-    /// Reusable GPU/host KV cache kept across turns so shared prompt prefixes (system instructions,
-    /// tool definitions, prior conversation turns) truncate or restore their checkpoint and skip re-prefilling.
-    var reusableCache: (any KeyValueCache)?
-    var cachedTokens: [Int] = []
-    var cachedUnsharedSuffix: Int?
-    /// Exclusive lease over `reusableCache` across `await` suspension points (`Task.yield`, `channel.send`), so two
-    /// concurrent `LanguageModelSession`s sharing one `BasaltLanguageModel` cannot overwrite each other's KV/recurrent
-    /// state mid-generation.
-    private var turnInProgress = false
-    private var turnWaiters: [CheckedContinuation<Void, Never>] = []
+    let modelID: String
+    private var loaded: BasaltEngineSession?
 
-    private func acquireTurn() async {
-        while turnInProgress {
-            await withCheckedContinuation { turnWaiters.append($0) }
-        }
-        turnInProgress = true
-    }
-
-    private func releaseTurn() {
-        turnInProgress = false
-        if !turnWaiters.isEmpty { turnWaiters.removeFirst().resume() }
-    }
-
-    init(configuration: BasaltLanguageModel.Configuration) throws {
+    init(configuration: BasaltLanguageModel.Configuration) {
         self.configuration = configuration
         self.modelID = configuration.modelURL.deletingPathExtension().lastPathComponent
-        let loader = ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
-        let weights = try loader.load(at: configuration.modelURL)
-        // Before any backend reads a weight, so the GPU wires the pages already locked rather than counting them twice.
-        if configuration.lockWeights { try weights.lockResident() }
-        self.architecture = weights.architecture
-        let tokenizer = try GGUFTokenizer(weights: weights)
-        self.tokenizer = tokenizer
-        self.promptFormat = ModelPromptFormat(weights: weights, tokenizer: tokenizer)
-
-        var backends: [any ComputeBackend] = []
-        var metal: MetalBackend?
-        if configuration.preferMetal {
-            let (discovered, _) = BackendDispatcher.discovering([MetalBackend.self])
-            if let m = discovered.backends.compactMap({ $0 as? MetalBackend }).first {
-                backends.append(m)
-                metal = m
-            }
-        }
-        backends.append(ReferenceBackend())
-        self.dispatcher = BackendDispatcher(backends: backends)
-        self.metalBackend = metal
-        self.model = try BasaltCore.LanguageModel(
-            weights: weights, dispatcher: dispatcher, allowLayerVariation: true)
     }
 
-    func prewarm(transcript: Transcript) async throws {
-        try await ensurePrepared()
-        let prompt = promptTokens(transcript: transcript, tools: [], schema: nil)
-        if !prompt.isEmpty, prompt.count < configuration.contextCapacity {
-            _ = try? prefixCache.insert(tokens: prompt, slots: Array(0 ..< prompt.count))
-        }
+    func session() async throws -> BasaltEngineSession {
+        if let loaded { return loaded }
+        let created = try await BasaltEngineSession(
+            modelURL: configuration.modelURL,
+            modelName: modelID,
+            contextCapacity: configuration.contextCapacity,
+            cacheBudgetBytes: configuration.cacheBudgetBytes,
+            slotCount: 2,
+            acceleratorMode: configuration.preferMetal ? .metal : .cpu,
+            precompilePrefill: configuration.preferMetal,
+            lockWeights: configuration.lockWeights)
+        loaded = created
+        return created
     }
 
     func respond(
         to request: LanguageModelExecutorGenerationRequest,
         streamingInto channel: LanguageModelExecutorGenerationChannel
     ) async throws {
-        await acquireTurn()
-        defer { releaseTurn() }
-        try await ensurePrepared()
-
-        let prompt = promptTokens(
-            transcript: request.transcript, tools: request.enabledToolDefinitions, schema: request.schema)
+        let session = try await session()
+        let schemaJSON = try validateSchema(request.schema)
+        let turns = BasaltTranscriptCodec.turns(from: request.transcript)
+        let tools = BasaltTranscriptCodec.tools(from: request.enabledToolDefinitions)
+        let thinking: BasaltEngineSession.ThinkingMode =
+            switch configuration.thinking {
+                case nil: .automatic
+                case true?: .enabled
+                case false?: .disabled
+            }
+        let sampled = BasaltTranscriptCodec.sampling(from: request.generationOptions)
+        let probe = BasaltEngineSession.GenerationRequest(
+            turns: turns, jsonSchema: schemaJSON, tools: tools,
+            thinking: thinking, thinkingBudget: configuration.thinkingBudget)
+        let promptCount = await session.promptTokens(for: probe).count
         let capacity = configuration.contextCapacity
-        if prompt.count >= capacity {
+        if promptCount >= capacity {
             throw LanguageModelError.contextSizeExceeded(
                 .init(
-                    contextSize: capacity,
-                    tokenCount: prompt.count,
-                    debugDescription: "Prompt (\(prompt.count) tokens) exceeds Basalt context capacity (\(capacity))."))
+                    contextSize: capacity, tokenCount: promptCount,
+                    debugDescription:
+                        "Prompt requires \(promptCount) tokens, exceeding contextCapacity=\(capacity)."))
         }
 
-        let constraint = try buildConstraint(for: request.schema)
-        let availableTokens = Swift.max(1, capacity - prompt.count)
-        let defaultBudget = thinks ? 2048 : 512
-        let options = BasaltTranscriptCodec.mapOptions(
-            request.generationOptions,
-            defaultMaxTokens: Swift.min(defaultBudget, availableTokens),
-            stopTokens: tokenizer.stopTokens)
+        let available = Swift.max(1, capacity - promptCount)
+        let fallbackBudget = session.defaultMaxTokens(thinking: thinking, fallback: 512)
+        let maxTokens = Swift.min(sampled.maxTokens ?? fallbackBudget, available)
+        let genReq = BasaltEngineSession.GenerationRequest(
+            turns: turns, maxTokens: maxTokens, temperature: sampled.temperature ?? 0,
+            topP: sampled.topP, topK: sampled.topK, seed: sampled.seed,
+            jsonSchema: schemaJSON, tools: tools,
+            thinking: thinking, thinkingBudget: configuration.thinkingBudget)
 
-        let entryID = UUID().uuidString
-        let t0 = ContinuousClock.now
-        let (cache, reusedPrefix) = try prepareCacheForPrefix(prompt)
-        if prompt.count - reusedPrefix >= 4 { await ensureCompiledPrefills(over: cache) }
-        let prefixMatch = prefixCache.matchPrefix(prompt)
-        let reportedCached = Swift.max(reusedPrefix, prefixMatch.matchedTokenCount)
-
-        await emitOpeningMetadata(
-            entryID: entryID, requestID: request.id,
-            promptTokens: prompt.count, cachedTokens: reportedCached,
-            channel: channel)
-
-        let covered = try await prefillToPrefixCheckpoint(
-            prompt: prompt, covered: reusedPrefix, chunk: options.prefillChunk, cache: cache)
-        let directStream = request.schema != nil || request.enabledToolDefinitions.isEmpty
-        let ctx = DecodeContext(
-            prompt: prompt, options: options, constraint: constraint,
-            entryID: entryID, directStream: directStream, startedAt: t0,
-            reusedPrefixCount: covered)
-        var output = DecodeLoopOutput(splitter: splitter())
-        if steersReasoning(schema: request.schema) {
-            try await runReasoningSteeredLoop(ctx, cache: cache, into: &output, channel: channel)
-        } else {
-            try await runDecodeLoop(ctx, cache: cache, into: &output, channel: channel)
-        }
-        await release(output.finishSplitting(), ctx: ctx, into: &output, channel: channel)
-
-        if !directStream {
-            await emitParsedOutput(
-                output.answer, tools: request.enabledToolDefinitions, entryID: entryID,
-                tokenCount: output.generatedTokens, channel: channel)
-        }
-
-        await emitClosingMetrics(
-            RunMetrics(
-                entryID: entryID, startedAt: t0, firstTokenLatency: output.firstTokenLatency,
-                promptTokens: prompt.count, cachedTokens: reportedCached,
-                generatedTokens: output.generatedTokens, reasoningTokens: output.reasoningTokens),
-            channel: channel)
-
-        _ = try? prefixCache.insert(tokens: prompt, slots: Array(0 ..< prompt.count))
+        try await stream(genReq, requestID: request.id, promptTokens: promptCount, via: session, into: channel)
     }
 
-    private func runDecodeLoop(
-        _ ctx: DecodeContext,
-        cache: any KeyValueCache,
-        into out: inout DecodeLoopOutput,
-        channel: LanguageModelExecutorGenerationChannel
+    private func stream(
+        _ request: BasaltEngineSession.GenerationRequest,
+        requestID: UUID,
+        promptTokens: Int,
+        via session: BasaltEngineSession,
+        into channel: LanguageModelExecutorGenerationChannel
     ) async throws {
-        // On greedy decoding (default for `@Generable` structured output and `--temperature 0`),
-        // stream verified batches live via `AsyncThrowingStream` backed by `ZeroBandwidthSpeculativeDecoder`
-        // (GaaD + canonical BPE encoder + SuffixDecoding + `SkinnyGEMV.metal`) + real KV prefix reuse!
-        if case .greedy = ctx.options.policy,
-            model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding)
-        {
-            await ensureSpeculativePrefills(over: cache)
-            let decoder = try ZeroBandwidthSpeculativeDecoder(target: model)
-            let isHybrid = model.architecture.hybrid != nil
-            let suffix = SuffixDrafter(
-                minMatchLength: isHybrid ? 3 : 2, maxMatchLength: 16,
-                lengthMultiplier: isHybrid ? 1.5 : 2.0)
-            let encoder = self.tokenizer
-            let specOptions = ZeroBandwidthSpeculativeDecoder.Options(
-                maximumTokens: ctx.options.maximumTokens,
-                cachedPrefixCount: ctx.reusedPrefixCount,
-                suffixDrafter: suffix,
-                grammarConstraint: ctx.constraint,
-                grammarEncoder: { encoder.encode($0) },
-                maximumDraftLength: 7,
-                stopTokens: ctx.options.stopTokens)
-            let tokenStream = AsyncThrowingStream<Int, any Error> { continuation in
-                Task.detached(priority: .userInitiated) {
-                    do {
-                        _ = try decoder.generateGreedy(
-                            prompt: ctx.prompt, cache: cache, options: specOptions
-                        ) { token in
-                            continuation.yield(token)
-                            return !Task.isCancelled
-                        }
-                        continuation.finish()
-                    } catch {
-                        continuation.finish(throwing: error)
+        let t0 = ContinuousClock.now
+        let entryID = UUID().uuidString
+        let reasoningEntryID = UUID().uuidString
+        var opened = false
+        var firstTokenLatency: Duration?
+        var cachedTokens = 0
+        var completionTokens = 0
+        var reasoningTokens = 0
+
+        for try await event in session.streamGenerate(request) {
+            if !opened {
+                opened = true
+                cachedTokens = event.cachedPromptTokens
+                await emitOpeningMetadata(
+                    entryID: entryID, requestID: requestID, promptTokens: event.promptTokens,
+                    cachedTokens: cachedTokens, channel: channel)
+            }
+            if !event.reasoning.isEmpty {
+                if firstTokenLatency == nil { firstTokenLatency = ContinuousClock.now - t0 }
+                await channel.send(
+                    .reasoning(entryID: reasoningEntryID, action: .appendText(event.reasoning, tokenCount: 1)))
+            }
+            if !event.piece.isEmpty {
+                if firstTokenLatency == nil { firstTokenLatency = ContinuousClock.now - t0 }
+                await channel.send(
+                    .response(entryID: entryID, action: .appendText(event.piece, tokenCount: 1)))
+            }
+            if event.isDone {
+                completionTokens = event.completionTokens
+                reasoningTokens = event.reasoningTokens
+                if !event.toolCalls.isEmpty {
+                    let toolEntryID = UUID().uuidString
+                    for call in event.toolCalls {
+                        await channel.send(
+                            .toolCalls(
+                                entryID: toolEntryID,
+                                action: .toolCall(
+                                    id: call.id.isEmpty ? UUID().uuidString : call.id,
+                                    name: call.function.name,
+                                    action: .appendArguments(call.function.arguments, tokenCount: 1))))
                     }
                 }
             }
-            var emittedTokens: [Int] = []
-            for try await token in tokenStream {
-                if tokenizer.stopTokens.contains(token) { break }
-                emittedTokens.append(token)
-                await appendEmittedToken(token, ctx: ctx, into: &out, channel: channel)
-            }
-            recordResidentSequence(prompt: ctx.prompt, emitted: emittedTokens, cache: cache)
-            return
         }
-
-        let stream = try model.stream(
-            prompt: ctx.prompt, options: ctx.options, cache: cache,
-            constraint: ctx.constraint.map { $0 as any DecodingConstraint },
-            resumingAt: ctx.reusedPrefixCount)
-        var emittedTokens: [Int] = []
-        for try await token in stream {
-            if tokenizer.stopTokens.contains(token) { break }
-            emittedTokens.append(token)
-            await appendEmittedToken(token, ctx: ctx, into: &out, channel: channel)
+        if !opened {
+            await emitOpeningMetadata(
+                entryID: entryID, requestID: requestID, promptTokens: promptTokens,
+                cachedTokens: 0, channel: channel)
         }
-        recordResidentSequence(prompt: ctx.prompt, emitted: emittedTokens, cache: cache)
+        await emitClosingMetrics(
+            ClosingMetrics(
+                entryID: entryID, startedAt: t0, firstTokenLatency: firstTokenLatency,
+                promptTokens: promptTokens, cachedTokens: cachedTokens,
+                completionTokens: completionTokens, reasoningTokens: reasoningTokens),
+            channel: channel)
     }
 
-    func appendEmittedToken(
-        _ token: Int,
-        ctx: DecodeContext,
-        into out: inout DecodeLoopOutput,
-        channel: LanguageModelExecutorGenerationChannel
-    ) async {
-        if out.firstTokenLatency == nil { out.firstTokenLatency = ContinuousClock.now - ctx.startedAt }
-        out.generatedTokens += 1
-        // Bytes, not per-token strings: a character split across tokens (most emoji, much CJK) decodes only once
-        // its last byte arrives.
-        out.pendingBytes += tokenizer.tokenBytes(of: token, skipSpecial: true)
-        let boundary = TokenStreamDecoder.completePrefixLength(of: out.pendingBytes)
-        var piece = String(decoding: out.pendingBytes[..<boundary], as: UTF8.self)
-        out.pendingBytes.removeFirst(boundary)
-        // SentencePiece's word-initial space, dropped once at the start of the output — not from every token.
-        if !out.decodedAny, !piece.isEmpty {
-            out.decodedAny = true
-            if tokenizer.stripsLeadingSpaceOnDecode, piece.hasPrefix(" ") { piece.removeFirst() }
+    private func validateSchema(_ schema: GenerationSchema?) throws -> String? {
+        guard let schema else { return nil }
+        guard let schemaJSON = BasaltTranscriptCodec.encodeSchemaJSON(schema) else {
+            throw LanguageModelError.unsupportedGenerationGuide(
+                .init(
+                    schemaName: schema.name,
+                    debugDescription: "Could not encode GenerationSchema to JSON Schema."))
         }
-        await release(out.split(piece), ctx: ctx, into: &out, channel: channel)
-    }
-
-    /// Streams a split piece: reasoning as it comes, the answer as it comes where nothing holds it back for parsing.
-    private func release(
-        _ delta: ReasoningSplitter.Delta, ctx: DecodeContext, into out: inout DecodeLoopOutput,
-        channel: LanguageModelExecutorGenerationChannel
-    ) async {
-        if !delta.reasoning.isEmpty {
-            await channel.send(
-                .reasoning(entryID: out.reasoningEntryID, action: .appendText(delta.reasoning, tokenCount: 1)))
+        do {
+            _ = try JSONGrammar(schema: schemaJSON)
+        } catch {
+            throw LanguageModelError.unsupportedGenerationGuide(
+                .init(
+                    schemaName: schema.name,
+                    debugDescription: "Basalt JSONGrammar could not compile GenerationSchema: \(error)"))
         }
-        guard !delta.content.isEmpty else { return }
-        out.answer += delta.content
-        if ctx.directStream {
-            await channel.send(.response(entryID: ctx.entryID, action: .appendText(delta.content, tokenCount: 1)))
-        }
+        return schemaJSON
     }
 
     private func emitOpeningMetadata(
@@ -306,13 +203,22 @@ actor RuntimeActor {
                     output: .init(totalTokenCount: 0, reasoningTokenCount: 0))))
     }
 
+    private struct ClosingMetrics {
+        let entryID: String
+        let startedAt: ContinuousClock.Instant
+        let firstTokenLatency: Duration?
+        let promptTokens: Int
+        let cachedTokens: Int
+        let completionTokens: Int
+        let reasoningTokens: Int
+    }
+
     private func emitClosingMetrics(
-        _ m: RunMetrics,
-        channel: LanguageModelExecutorGenerationChannel
+        _ m: ClosingMetrics, channel: LanguageModelExecutorGenerationChannel
     ) async {
         let elapsed = ContinuousClock.now - m.startedAt
         let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
-        let tokPerSec = seconds > 0 ? Double(m.generatedTokens) / seconds : 0
+        let tokPerSec = seconds > 0 ? Double(m.completionTokens) / seconds : 0
         let ttftMs =
             m.firstTokenLatency.map {
                 Double($0.components.seconds) * 1000.0 + Double($0.components.attoseconds) * 1e-15
@@ -329,154 +235,6 @@ actor RuntimeActor {
                 entryID: m.entryID,
                 action: .updateUsage(
                     input: .init(totalTokenCount: m.promptTokens, cachedTokenCount: m.cachedTokens),
-                    output: .init(totalTokenCount: m.generatedTokens, reasoningTokenCount: m.reasoningTokens))))
-    }
-
-    private func buildConstraint(
-        for schema: GenerationSchema?
-    ) throws -> GrammarConstraint<JSONGrammar>? {
-        guard let schema else { return nil }
-        guard let schemaJSON = BasaltTranscriptCodec.encodeSchemaJSON(schema) else {
-            throw LanguageModelError.unsupportedGenerationGuide(
-                .init(
-                    schemaName: schema.name,
-                    debugDescription: "Could not encode GenerationSchema to JSON Schema."))
-        }
-        let grammar: JSONGrammar
-        do {
-            grammar = try JSONGrammar(schema: schemaJSON)
-        } catch {
-            throw LanguageModelError.unsupportedGenerationGuide(
-                .init(
-                    schemaName: schema.name,
-                    debugDescription: "Basalt JSONGrammar could not compile GenerationSchema: \(error)"))
-        }
-        let alphabet: TokenAlphabet
-        if let cached = cachedAlphabet {
-            alphabet = cached
-        } else {
-            alphabet = try tokenizer.makeTokenAlphabet()
-            cachedAlphabet = alphabet
-        }
-        return GrammarConstraint(grammar: grammar, alphabet: alphabet)
-    }
-}
-
-extension RuntimeActor {
-    struct DecodeContext {
-        let prompt: [Int]
-        let options: BasaltCore.GenerationOptions
-        let constraint: GrammarConstraint<JSONGrammar>?
-        let entryID: String
-        let directStream: Bool
-        let startedAt: ContinuousClock.Instant
-        let reusedPrefixCount: Int
-    }
-
-    struct DecodeLoopOutput {
-        /// Separates the reasoning from the answer as it streams; `nil` for a model that does not reason.
-        var splitter: ReasoningSplitter?
-        /// The answer so far, without the reasoning.
-        var answer = ""
-        var reasoningTokens = 0
-        let reasoningEntryID = UUID().uuidString
-        var generatedTokens = 0
-        var firstTokenLatency: Duration?
-        /// Decoded bytes not yet a complete character.
-        var pendingBytes: [UInt8] = []
-        /// Whether any text has been decoded yet.
-        var decodedAny = false
-
-        init(splitter: ReasoningSplitter?) { self.splitter = splitter }
-
-        /// `piece` split, counting it as a reasoning token when it belongs to the block.
-        mutating func split(_ piece: String) -> ReasoningSplitter.Delta {
-            guard var splitter else { return ReasoningSplitter.Delta(content: piece) }
-            let before = splitter.phase
-            let delta = piece.isEmpty ? ReasoningSplitter.Delta() : splitter.feed(piece)
-            if before == .reasoning || splitter.phase == .reasoning { reasoningTokens += 1 }
-            self.splitter = splitter
-            return delta
-        }
-
-        /// What the splitter and the UTF-8 buffer still hold at the end of the output.
-        mutating func finishSplitting() -> ReasoningSplitter.Delta {
-            let tail = String(decoding: pendingBytes, as: UTF8.self)
-            pendingBytes = []
-            guard var splitter else { return ReasoningSplitter.Delta(content: tail) }
-            var delta = tail.isEmpty ? ReasoningSplitter.Delta() : splitter.feed(tail)
-            let rest = splitter.finish()
-            delta.reasoning += rest.reasoning
-            delta.content += rest.content
-            self.splitter = splitter
-            return delta
-        }
-    }
-
-    fileprivate struct RunMetrics {
-        let entryID: String
-        let startedAt: ContinuousClock.Instant
-        let firstTokenLatency: Duration?
-        let promptTokens: Int
-        let cachedTokens: Int
-        let generatedTokens: Int
-        let reasoningTokens: Int
-    }
-}
-
-/// The model's own prompt format, reasoning split and tool-call parsing.
-extension RuntimeActor {
-    private func emitParsedOutput(
-        _ answer: String, tools: [Transcript.ToolDefinition], entryID: String, tokenCount: Int,
-        channel: LanguageModelExecutorGenerationChannel
-    ) async {
-        let parsed = BasaltTranscriptCodec.parseAnswer(answer, tools: tools)
-        if !parsed.toolCalls.isEmpty {
-            let toolEntryID = UUID().uuidString
-            for call in parsed.toolCalls {
-                await channel.send(
-                    .toolCalls(
-                        entryID: toolEntryID,
-                        action: .toolCall(
-                            id: UUID().uuidString, name: call.name,
-                            action: .appendArguments(call.arguments, tokenCount: 1))))
-            }
-            return
-        }
-        if !parsed.visibleText.isEmpty {
-            await channel.send(
-                .response(
-                    entryID: entryID, action: .replaceTextSegment(parsed.visibleText, tokenCount: tokenCount)))
-        }
-    }
-
-    /// The transcript's prompt: the model's own template where it renders, the hand-written framing where not.
-    private func promptTokens(
-        transcript: Transcript, tools: [Transcript.ToolDefinition], schema: GenerationSchema?
-    ) -> [Int] {
-        let conversation = BasaltTranscriptCodec.conversation(
-            transcript: transcript, tools: tools, schema: schema,
-            templateReadsTools: promptFormat.template?.readsTools == true)
-        let thinking = thinkingMode()
-        if let ids = promptFormat.promptTokens(
-            turns: conversation.turns, tools: conversation.tools, thinking: thinking)
-        {
-            return ids
-        }
-        return tokenizer.formatChat(
-            conversation.turns.map { $0.framed(reasoning: promptFormat.reasoning) },
-            reasoning: promptFormat.reasoning, thinking: thinking ?? true)
-    }
-
-    /// `enable_thinking`: the configuration's choice for a reasoning model, `nil` for a non-reasoning model.
-    private func thinkingMode() -> Bool? {
-        guard promptFormat.reasoning != nil else { return nil }
-        return configuration.thinking
-    }
-
-    /// The splitter for a response: inside the block from the first token when the prompt opened it.
-    private func splitter() -> ReasoningSplitter? {
-        guard let format = promptFormat.reasoning else { return nil }
-        return ReasoningSplitter(format: format, startsInsideReasoning: thinks && format.opensInPrompt)
+                    output: .init(totalTokenCount: m.completionTokens, reasoningTokenCount: m.reasoningTokens))))
     }
 }
