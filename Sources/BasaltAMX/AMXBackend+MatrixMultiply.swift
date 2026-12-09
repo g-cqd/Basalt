@@ -16,20 +16,26 @@ extension AMXBackend {
         let isFP16 =
             request.weights.quantisation == .none(.float16)
             && request.input.quantisation == .none(.float16)
+        let isBF16 =
+            supportsBFloat16
+            && request.weights.quantisation == .none(.bfloat16)
+            && request.input.quantisation == .none(.bfloat16)
         let isINT8 =
             request.weights.quantisation == .none(.int8)
             && request.input.quantisation == .none(.int8)
-        guard isFP16 || isINT8 else {
-            if request.weights.quantisation != .none(.float16)
-                && request.weights.quantisation != .none(.int8)
-            {
+        guard isFP16 || isBF16 || isINT8 else {
+            let weightSupported =
+                request.weights.quantisation == .none(.float16)
+                || request.weights.quantisation == .none(.int8)
+                || (supportsBFloat16 && request.weights.quantisation == .none(.bfloat16))
+            if !weightSupported {
                 throw EngineError.unsupportedQuantisation(
-                    "the coprocessor multiplies f16 or s8 only, and these weights are "
+                    "the coprocessor multiplies f16, bf16 (M2/M3+) or s8 only, and these weights are "
                         + "\(request.weights.quantisation)")
             }
             throw EngineError.unsupportedOperation(
                 backend: identifier.rawValue,
-                operation: "AMX requires matching fp16×fp16 or int8×int8 operands; refusing "
+                operation: "AMX requires matching fp16×fp16, bf16×bf16 or int8×int8 operands; refusing "
                     + "\(request.input.quantisation) × \(request.weights.quantisation)")
         }
         // The C entry points index with `int`; checked rather than assumed, because a shape outside Int32 range would otherwise truncate silently.
@@ -50,6 +56,11 @@ extension AMXBackend {
         let produced = try AMXWorker.shared.run { token throws(EngineError) -> Data in
             if isINT8 {
                 return try token.multiplyInt8Data(
+                    activations: activations, panels: panels,
+                    rows: rows, columns: columns, inner: inner)
+            }
+            if isBF16 {
+                return try token.multiplyBF16Data(
                     activations: activations, panels: panels,
                     rows: rows, columns: columns, inner: inner)
             }

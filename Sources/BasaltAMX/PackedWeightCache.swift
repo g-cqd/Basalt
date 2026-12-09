@@ -13,9 +13,9 @@ import Synchronization
 
     // Returns nil when the allocator refuses, which for a matrix this size is a real possibility and not a programmer error.
     init?(weights: TensorView, columns: Int, inner: Int) {
-        let isInt8 = weights.quantisation == .none(.int8)
+        let scheme = weights.quantisation
         let needed =
-            isInt8
+            scheme == .none(.int8)
             ? Int(amx_packed_int8_b_bytes(Int32(columns), Int32(inner)))
             : Int(amx_packed_operand_bytes(Int32(columns), Int32(inner)))
         // `aligned_alloc` rejects a size that isn't a multiple of the alignment and returns NULL rather than trapping on failure, unlike `UnsafeMutableRawPointer.allocate`.
@@ -27,14 +27,19 @@ import Synchronization
         // Packing is NEON, not AMX — it issues no coprocessor word — so it needs no `AMXThreadToken` and deliberately runs on the caller's thread instead of blocking the one AMX worker.
         unsafe weights.withUnsafeBytes { raw in
             guard let source = raw.baseAddress else { return }
-            if isInt8 {
-                unsafe amx_pack_int8_bt(
-                    source.assumingMemoryBound(to: Int8.self), allocation,
-                    Int32(columns), Int32(inner), Int32(inner))
-            } else {
-                unsafe amx_pack_bt(
-                    source.assumingMemoryBound(to: Float16.self), allocation,
-                    Int32(columns), Int32(inner), Int32(inner))
+            switch scheme {
+                case .none(.int8):
+                    unsafe amx_pack_int8_bt(
+                        source.assumingMemoryBound(to: Int8.self), allocation,
+                        Int32(columns), Int32(inner), Int32(inner))
+                case .none(.bfloat16):
+                    unsafe amx_pack_bf16_bt(
+                        source.assumingMemoryBound(to: UInt16.self), allocation,
+                        Int32(columns), Int32(inner), Int32(inner))
+                default:
+                    unsafe amx_pack_bt(
+                        source.assumingMemoryBound(to: Float16.self), allocation,
+                        Int32(columns), Int32(inner), Int32(inner))
             }
         }
     }
@@ -94,7 +99,7 @@ final class PackedWeightCache: Sendable {
         let length: Int
         let columns: Int
         let inner: Int
-        let isInt8: Bool
+        let scheme: QuantisationScheme
     }
 
     private struct Store {
@@ -115,10 +120,9 @@ final class PackedWeightCache: Sendable {
         for weights: TensorView, columns: Int, inner: Int
     ) throws(EngineError) -> PackedPanels {
         let address = unsafe weights.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
-        let isInt8 = weights.quantisation == .none(.int8)
         let key = Key(
             base: address, length: weights.bytes.count, columns: columns, inner: inner,
-            isInt8: isInt8)
+            scheme: weights.quantisation)
         let found = store.withLock { store -> PackedPanels? in
             if let existing = store.entries[key] { return existing }
             guard let made = PackedPanels(weights: weights, columns: columns, inner: inner)

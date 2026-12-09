@@ -97,6 +97,30 @@ extension AMXThreadToken {
         }
     }
 
+    /// Data-backed native M2/M3 AMX BF16 × BF16 -> FP32 GEMM (`C = A · Wᵀ`), zero intermediate array copies.
+    borrowing func multiplyBF16Data(
+        activations: Data, panels: borrowing PackedPanels,
+        rows: Int32, columns: Int32, inner: Int32
+    ) throws(EngineError) -> Data {
+        var buffer = Data(count: Int(rows) * Int(columns) * TensorDataType.float32.byteWidth)
+        let status: Int32 = unsafe buffer.withUnsafeMutableBytes { destination in
+            unsafe activations.withUnsafeBytes { source in
+                guard let a = source.baseAddress, let c = destination.baseAddress else {
+                    return Int32(1)
+                }
+                return unsafe amx_gemm_bf16_packed_bt(
+                    a.assumingMemoryBound(to: UInt16.self), unsafe panels.base,
+                    c.assumingMemoryBound(to: Float.self),
+                    rows, columns, inner, inner, columns)
+            }
+        }
+        guard status == 0 else {
+            let scratch = Int((rows + 31) / 32 * 32) * Int((inner + 7) & ~7) * 2
+            throw EngineError.allocationTooLarge(requested: scratch, limit: 0)
+        }
+        return buffer
+    }
+
     /// Fused Apple M2/M3 AMX `genlut` (mode 13) + `matint` (`s8->s32`) Q4 × INT8 -> INT32 GEMM.
     borrowing func multiplyQ4Int8(
         activations: [Int8], panels: borrowing PackedPanels, lut16: [Int8]? = nil,

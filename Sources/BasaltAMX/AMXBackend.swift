@@ -12,14 +12,21 @@ public struct AMXBackend: ComputeBackend, ProbeableBackend {
 
     let packed: PackedWeightCache
 
+    let supportsBFloat16: Bool
+
     init(calibration: CalibrationProfile) {
         let memory = HardwareProbe.physicalMemoryBytes
+        let hasBF16 = camx_has_bf16()
+        self.supportsBFloat16 = hasBF16
         packed = PackedWeightCache(budgetBytes: memory / 8)
+        let activationTypes: Set<TensorDataType> = hasBF16 ? [.float16, .bfloat16, .int8] : [.float16, .int8]
+        let quantisations: Set<QuantisationScheme> =
+            hasBF16 ? [.none(.float16), .none(.bfloat16), .none(.int8)] : [.none(.float16), .none(.int8)]
         capabilities = BackendCapabilities(
             supportedKinds: [.gemm],
-            // The kernel consumes fp16 or int8 operands directly; fp32 storage is not permission to narrow.
-            supportedActivationTypes: [.float16, .int8],
-            supportedQuantisations: [.none(.float16), .none(.int8)],
+            // The kernel consumes fp16, bf16 (M2/M3+) or int8 operands directly; fp32 storage is not permission to narrow.
+            supportedActivationTypes: activationTypes,
+            supportedQuantisations: quantisations,
             // Coprocessor reads ordinary memory, so the machine's memory is the limit.
             maxWorkingSetBytes: memory,
             maxAllocationBytes: memory,
@@ -49,6 +56,8 @@ public struct AMXBackend: ComputeBackend, ProbeableBackend {
     public func estimatedCost(of operation: OperationDescriptor) -> OperationCost? {
         let validPair =
             (operation.weightQuantisation == .none(.float16) && operation.activationType == .float16)
+            || (supportsBFloat16 && operation.weightQuantisation == .none(.bfloat16)
+                && operation.activationType == .bfloat16)
             || (operation.weightQuantisation == .none(.int8) && operation.activationType == .int8)
         guard validPair else { return nil }
         guard operation.rows > 1 else { return nil }

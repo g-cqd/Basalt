@@ -97,4 +97,56 @@ struct AMXExtendedShaderTests {
             }
         }
     }
+
+    @Test("AMXBackend dispatches and executes BF16 x BF16 -> FP32 GEMM + bias through ComputeBackend")
+    func backendBF16MatrixMultiply() throws {
+        guard camx_has_bf16(),
+            case .available(let backend) = AMXBackend.probe(calibration: .appleM1)
+        else { return }
+        let m = 20
+        let n = 48
+        let k = 64
+        let aBits: [UInt16] = (0 ..< m * k)
+            .map {
+                UInt16(Float((($0 * 11) % 17) - 8).bitPattern >> 16)
+            }
+        let wBits: [UInt16] = (0 ..< n * k)
+            .map {
+                UInt16((Float((($0 * 7) % 13) - 6) * 0.25).bitPattern >> 16)
+            }
+        let biasVals: [Float] = (0 ..< n).map { Float($0 % 7 - 3) * 0.5 }
+        let aData = aBits.withUnsafeBytes { raw in unsafe Data(raw) }
+        let wData = wBits.withUnsafeBytes { raw in unsafe Data(raw) }
+        let aView = try TensorView(
+            descriptor: TensorDescriptor(
+                name: "a", shape: TensorShape([k, m]), quantisation: .none(.bfloat16), dataOffset: 0),
+            bytes: aData)
+        let wView = try TensorView(
+            descriptor: TensorDescriptor(
+                name: "w", shape: TensorShape([k, n]), quantisation: .none(.bfloat16), dataOffset: 0),
+            bytes: wData)
+        var biasTensor = MutableTensor(dataType: .float32, shape: try TensorShape([n]))
+        biasTensor.withMutableSpan(of: Float.self) { span in
+            for i in 0 ..< n { span[i] = biasVals[i] }
+        }
+        let request = try MatrixMultiplyRequest(
+            input: aView, weights: wView, bias: try biasTensor.view(named: "bias"))
+        #expect(backend.estimatedCost(of: request.descriptor) != nil)
+        var out = MutableTensor(dataType: .float32, shape: request.outputShape)
+        try backend.matrixMultiply(request, into: &out)
+        let got = try out.toFloat32Array()
+        var maxErr: Float = 0
+        for r in 0 ..< m {
+            for c in 0 ..< n {
+                var acc = biasVals[c]
+                for kk in 0 ..< k {
+                    let av = Float(bitPattern: UInt32(aBits[r * k + kk]) << 16)
+                    let wv = Float(bitPattern: UInt32(wBits[c * k + kk]) << 16)
+                    acc += av * wv
+                }
+                maxErr = max(maxErr, abs(got[r * n + c] - acc))
+            }
+        }
+        #expect(maxErr < 1e-3, "backend BF16 maxErr=\(maxErr)")
+    }
 }
