@@ -83,7 +83,7 @@ public final class ANEFullTransformer: Sendable {
         prefillChunkWidth: Int = 256,
         pastCapacity: Int = 1024,
         compileDecode: Bool = false,
-        useE5ChainedDecode: Bool = false
+        useE5ChainedDecode: Bool = true
     ) async throws(EngineError) -> ANEFullTransformer {
         guard case .available = ANERuntime.availability else {
             throw EngineError.unsupportedOperation(

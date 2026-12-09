@@ -41,13 +41,17 @@ extension ANEFullTransformerProgram.Builder {
 
     mutating func emitRMSNorm(_ x: String, gain: String?, channels: Int, stem: String) -> String {
         let dims = [1, channels, 1, seq]
-        let sq = emitBinary("mul", x, x, dims: dims, stem: "\(stem)_sq")
+        // Scale by 1/64 before squaring so activation outliers up to 16,384 cannot overflow FP16
+        // (`256^2 > 65504 -> +inf -> rsqrt(+inf) = 0 -> ±0.0`), while staying 100% FP16 on ANE.
+        // `(x/64) * rsqrt(mean((x/64)^2) + eps/4096) == x * rsqrt(mean(x^2) + eps)`.
+        let xs = emitBinary("mul", x, scalars.rmsScaleDown, dims: dims, stem: "\(stem)_xs")
+        let sq = emitBinary("mul", xs, xs, dims: dims, stem: "\(stem)_sq")
         let ms = emitOp(
             "reduce_mean", dims: [1, 1, 1, seq],
             args: [("axes", scalars.normAxis), ("keep_dims", scalars.keepDims), ("x", sq)], stem: "\(stem)_ms")
         let inv = emitOp(
-            "rsqrt", dims: [1, 1, 1, seq], args: [("epsilon", scalars.epsStr), ("x", ms)], stem: "\(stem)_inv")
-        let nrm = emitBinary("mul", x, inv, dims: dims, stem: "\(stem)_n")
+            "rsqrt", dims: [1, 1, 1, seq], args: [("epsilon", scalars.rmsScaledEps), ("x", ms)], stem: "\(stem)_inv")
+        let nrm = emitBinary("mul", xs, inv, dims: dims, stem: "\(stem)_n")
         guard let gain else { return nrm }
         return emitBinary("mul", nrm, gain, dims: dims, stem: "\(stem)_g")
     }

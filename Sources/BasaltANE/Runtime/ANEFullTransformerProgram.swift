@@ -81,6 +81,8 @@ extension ANEFullTransformerProgram {
         let catSeqAxis: String
         let interleaveFalse: String
         let epsStr: String
+        let rmsScaleDown: String
+        let rmsScaledEps: String
         let attnScale: String
         let geluMode: String
     }
@@ -292,6 +294,8 @@ extension ANEFullTransformerProgram.Builder {
             catSeqAxis: emitter.int32Constant(3, stem: "cat_s"),
             interleaveFalse: emitter.boolConstant(false, stem: "cat_if"),
             epsStr: try emitter.floatConstant(arch.normEpsilon, type: "fp32", stem: "eps"),
+            rmsScaleDown: try emitter.floatConstant(1.0 / 64.0, type: "fp16", stem: "rmsdn"),
+            rmsScaledEps: try emitter.floatConstant(arch.normEpsilon / 4096.0, type: "fp32", stem: "rmseps"),
             attnScale: try emitter.floatConstant(
                 support.attentionScale / Float(arch.headDimension).squareRoot(),
                 type: "fp16", stem: "ascale"),

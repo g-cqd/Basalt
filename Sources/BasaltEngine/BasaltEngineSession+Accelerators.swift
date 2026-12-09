@@ -122,7 +122,8 @@ extension BasaltEngineSession {
                     let engine = try await ANEFullTransformer.compile(
                         weights: weights, prefillChunkWidth: width, pastCapacity: cap,
                         compileDecode: true)
-                    return (engine, "ane-full(\(engine.stageCount)stage@\(width),0%-gpu)")
+                    let path = engine.usesE5ChainedDecode ? "e5rt-chained" : "staged"
+                    return (engine, "ane-full(\(engine.stageCount)stage@\(width),\(path),0%-gpu)")
                 } catch {
                     return (nil, "ane-full-fallback(\(error))")
                 }

@@ -2,6 +2,7 @@ import BasaltBackends
 import BasaltCore
 import BasaltFormats
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BasaltANE
@@ -119,5 +120,87 @@ struct ANEE5ChainedPipelineTests {
         unsafe data.withUnsafeBytes { raw in
             unsafe Array(raw.bindMemory(to: Float16.self))
         }
+    }
+
+    @Test("multi-layer e5rt RMSNorm does not overflow FP16 on outlier activations (matches staged)")
+    func multiLayerE5MatchesStagedWithoutFP16Overflow() async throws {
+        let modelPath = "/tmp/basalt-models/SmolLM2-135M-Instruct-f16.gguf"
+        guard ANEE5ChainedPipeline.isAvailable, FileManager.default.fileExists(atPath: modelPath) else { return }
+        let weights = try GGUFFormat.load(at: URL(fileURLWithPath: modelPath))
+        let support = try ArchitectureSupport(of: weights)
+        let arch = weights.architecture
+        let dim = arch.embeddingDimension
+        let nH = arch.headCount
+        let nKV = arch.keyValueHeadCount
+        let hd = arch.headDimension
+        let kvDim = nKV * hd
+        let pastC = 32
+        let xArr = (0 ..< dim).map { Float16(sin(Double($0) * 0.13) * 0.5) }
+        let qCosArr = [Float16](repeating: 1, count: nH * hd)
+        let qSinArr = [Float16](repeating: 0, count: nH * hd)
+        let kCosArr = [Float16](repeating: 1, count: kvDim)
+        let kSinArr = [Float16](repeating: 0, count: kvDim)
+        var e5Mask = [Float16](repeating: Float16(-65504), count: pastC)
+        e5Mask[0] = 0
+        var stMask = [Float16](repeating: Float16(-65504), count: pastC + 1)
+        stMask[pastC] = 0
+        func bytes<T>(_ a: [T]) -> Data { a.withUnsafeBytes { raw in unsafe Data(raw) } }
+        let zeroKV = bytes([Float16](repeating: 0, count: kvDim * pastC))
+
+        // 8 layers crosses SmolLM2's layer-3 >256 activation outlier, which previously overflowed unscaled FP16 x*x.
+        let e5Prog = try ANEFullTransformerProgram.build(
+            weights: weights, support: support,
+            spec: .init(
+                layerRange: 0 ..< 8, sequenceLength: 1, pastCapacity: pastC,
+                includeFinalNorm: true, useResidentStateKV: true))
+        let stProg = try ANEFullTransformerProgram.build(
+            weights: weights, support: support,
+            spec: .init(
+                layerRange: 0 ..< 8, sequenceLength: 1, pastCapacity: pastC,
+                includeFinalNorm: true, useResidentStateKV: false))
+        let e5Pipe = try ANEE5ChainedPipeline(programs: [e5Prog], deviceMask: .aneAndCPU)
+        let stGraph = try ANECompiledGraph(
+            program: stProg, backend: ANEGraphBackend.backendIdentifier, coveredNodes: 0 ..< 1,
+            dispatchOverheadSeconds: 0)
+        try e5Pipe.zeroStates()
+        try e5Pipe.writeInput("x", data: bytes(xArr))
+        try e5Pipe.writeInput("qcos", data: bytes(qCosArr))
+        try e5Pipe.writeInput("qsin", data: bytes(qSinArr))
+        try e5Pipe.writeInput("kcos", data: bytes(kCosArr))
+        try e5Pipe.writeInput("ksin", data: bytes(kSinArr))
+        try e5Pipe.writeInput("mask", data: bytes(e5Mask))
+        try e5Pipe.writeInput("kv_beg", data: bytes([Int32(0), 0, 0, 0]))
+        try e5Pipe.writeInput("kv_end", data: bytes([Int32(1), Int32(kvDim), 1, 1]))
+        try e5Pipe.execute()
+        let e5Out = try decodeFP16(e5Pipe.readOutput(byteCount: dim * 2))
+
+        var stOut = [Float16](repeating: 0, count: dim)
+        let err: EngineError? = stGraph.state.withLock { st in
+            do throws(EngineError) {
+                for (i, b) in st.model.inputs.enumerated() {
+                    switch b.name {
+                        case "x": try st.model.write(bytes(xArr), toInput: i)
+                        case "qcos": try st.model.write(bytes(qCosArr), toInput: i)
+                        case "qsin": try st.model.write(bytes(qSinArr), toInput: i)
+                        case "kcos": try st.model.write(bytes(kCosArr), toInput: i)
+                        case "ksin": try st.model.write(bytes(kSinArr), toInput: i)
+                        case "mask": try st.model.write(bytes(stMask), toInput: i)
+                        default: try st.model.write(zeroKV, toInput: i)
+                    }
+                }
+                try st.model.evaluate()
+                var h = MutableTensor(dataType: .float16, shape: try TensorShape([dim]))
+                for (i, b) in st.model.outputs.enumerated() where b.name == "out" {
+                    try st.model.read(output: i, into: &h)
+                    stOut = ANEFullTransformer.extractFloat16Array(h)
+                }
+                return nil
+            } catch { return error }
+        }
+        if let err { throw err }
+        let maxAbs = e5Out.map { abs(Float($0)) }.max() ?? 0
+        let diff = zip(e5Out, stOut).map { abs(Float($0) - Float($1)) }.max() ?? .infinity
+        #expect(maxAbs > 1.0)
+        #expect(diff < 0.25)
     }
 }
