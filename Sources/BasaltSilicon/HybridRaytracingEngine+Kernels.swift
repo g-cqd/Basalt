@@ -22,58 +22,47 @@ extension HybridRaytracingEngine {
     ]
 
     static func buildDenoiserStage(width: Int, height: Int) -> (String, Data) {
-        // Depthwise 3x3 binomial/Gaussian smoothing kernel [3, 1, 3, 3] in FP16 (sums to 1.0 per channel)
-        let k: [Float16] = [
-            1 / 16, 2 / 16, 1 / 16,
-            2 / 16, 4 / 16, 2 / 16,
-            1 / 16, 2 / 16, 1 / 16
-        ]
-        let weights = k + k + k
-        let weightBytes = weights.withUnsafeBytes { raw in unsafe Data(raw) }
-
-        // Storage version 2 weight.bin (single FP16 blob at header offset 64, data at 4096)
-        var blob = Data(count: 4096)
-        func put32(_ v: UInt32, at off: Int) {
-            var le = v.littleEndian
-            unsafe blob.withUnsafeMutableBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                _ = unsafe memcpy(base.advanced(by: off), &le, 4)
-            }
-        }
-        func put64(_ v: UInt64, at off: Int) {
-            var le = v.littleEndian
-            unsafe blob.withUnsafeMutableBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                _ = unsafe memcpy(base.advanced(by: off), &le, 8)
-            }
-        }
-        put32(1, at: 0)
-        put32(2, at: 4)
-        put32(0xDEAD_BEEF, at: 64)
-        put32(1, at: 68)  // fp16
-        put64(UInt64(weightBytes.count), at: 72)
-        put64(4096, at: 80)
-        blob.append(weightBytes)
-        let aligned = ((blob.count + 4095) / 4096) * 4096
-        if blob.count < aligned { blob.append(Data(count: aligned - blob.count)) }
-
-        let shape = "[1, 3, \(height), \(width)]"
         let mil = """
             program(1.3)
-            [buildInfo = dict<string, string>({{"coremltools-version", "9.0"}})]
+            [buildInfo = dict<string, string>({{"coremlc-component-MIL", "3510.2.1"}, {"coremlc-version", "3505.4.1"}, {"coremltools-component-milinternal", ""}, {"coremltools-version", "9.0"}})]
             {
-              func main<ios18>(tensor<fp16, \(shape)> x) {
-                tensor<fp16, [3, 1, 3, 3]> w = const()[name=string("w"), val=tensor<fp16, [3, 1, 3, 3]>(BLOBFILE(path=string("@model_path/weights/weight.bin"), offset=uint64(64)))];
-                string pt = const()[name=string("pt"), val=string("same")];
-                tensor<int32, [2]> st = const()[name=string("st"), val=tensor<int32, [2]>([1, 1])];
-                tensor<int32, [4]> pd = const()[name=string("pd"), val=tensor<int32, [4]>([0, 0, 0, 0])];
-                tensor<int32, [2]> dl = const()[name=string("dl"), val=tensor<int32, [2]>([1, 1])];
-                int32 g3 = const()[name=string("g3"), val=int32(3)];
-                tensor<fp16, \(shape)> h1 = conv(dilations=dl, groups=g3, pad=pd, pad_type=pt, strides=st, weight=w, x=x)[name=string("h1")];
-                tensor<fp16, \(shape)> out = conv(dilations=dl, groups=g3, pad=pd, pad_type=pt, strides=st, weight=w, x=h1)[name=string("out")];
-              } -> (out);
+                func main<ios18>(tensor<fp16, [1, 3, \(height), \(width)]> x) {
+                    tensor<fp16, [3, 1, 3, 3]> w = const()[name=string("w"), val=tensor<fp16, [3, 1, 3, 3]>(BLOBFILE(path=string("@model_path/weights/weight.bin"), offset=uint64(64)))];
+                    string pad_type = const()[name=string("pt"), val=string("same")];
+                    tensor<int32, [2]> strides = const()[name=string("st"), val=tensor<int32, [2]>([1, 1])];
+                    tensor<int32, [4]> pad = const()[name=string("pd"), val=tensor<int32, [4]>([0, 0, 0, 0])];
+                    tensor<int32, [2]> dilations = const()[name=string("dl"), val=tensor<int32, [2]>([1, 1])];
+                    int32 groups = const()[name=string("gr"), val=int32(3)];
+                    tensor<fp16, [1, 3, \(height), \(width)]> h1 = conv(dilations=dilations, groups=groups, pad=pad, pad_type=pad_type, strides=strides, weight=w, x=x)[name=string("c1")];
+                    tensor<fp16, [1, 3, \(height), \(width)]> y = conv(dilations=dilations, groups=groups, pad=pad, pad_type=pad_type, strides=strides, weight=w, x=h1)[name=string("c2")];
+                } -> (y);
             }
             """
+        let kernel: [Float16] = [
+            0.0625, 0.125, 0.0625,
+            0.125, 0.25, 0.125,
+            0.0625, 0.125, 0.0625
+        ]
+        var weights: [Float16] = []
+        weights.reserveCapacity(27)
+        for _ in 0 ..< 3 { weights.append(contentsOf: kernel) }
+        var blob = Data(count: 128 + weights.count * 2)
+        blob[0] = 0x01
+        blob[4] = 0x02
+        blob[64] = 0xEF
+        blob[65] = 0xBE
+        blob[66] = 0xAD
+        blob[67] = 0xDE
+        blob[68] = 0x01
+        let dataBytes = UInt32(weights.count * 2)
+        blob[72] = UInt8(dataBytes & 0xFF)
+        blob[73] = UInt8((dataBytes >> 8) & 0xFF)
+        blob[80] = 128
+        for (i, w) in weights.enumerated() {
+            let bits = w.bitPattern
+            blob[128 + i * 2] = UInt8(bits & 0xFF)
+            blob[128 + i * 2 + 1] = UInt8(bits >> 8)
+        }
         return (mil, blob)
     }
 
@@ -92,32 +81,123 @@ extension HybridRaytracingEngine {
             uint frameIndex;
         };
 
-        static inline float hash01(uint n) {
-            n = (n << 13u) ^ n;
-            n = n * (n * n * 15731u + 789221u) + 1376312589u;
-            return float(n & 0x7fffffffu) / float(0x7fffffffu);
+        struct AtrousParams {
+            uint width;
+            uint height;
+            uint stepSize;
+            float sigmaLuma;
+        };
+
+        inline uint pcg(uint v) {
+            uint state = v * 747796405u + 2891336453u;
+            uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+            return (word >> 22u) ^ word;
+        }
+
+        inline float rand01(thread uint &seed) {
+            seed = pcg(seed);
+            return float(seed & 0x00FFFFFFu) / 16777216.0f;
+        }
+
+        inline float3 skyRadiance(float3 dir) {
+            float t = clamp(dir.y * 0.5f + 0.5f, 0.0f, 1.0f);
+            float3 horizon = float3(0.38f, 0.52f, 0.72f);
+            float3 zenith = float3(0.08f, 0.18f, 0.42f);
+            float3 sunDir = normalize(float3(0.55f, 0.85f, 0.45f));
+            float sunHalo = pow(max(dot(dir, sunDir), 0.0f), 64.0f) * 1.4f;
+            return mix(horizon, zenith, pow(t, 0.65f)) + float3(1.0f, 0.94f, 0.82f) * sunHalo;
+        }
+
+        inline float3 floorAlbedo(float3 p) {
+            int cx = int(floor(p.x * 1.25f));
+            int cz = int(floor(p.z * 1.25f));
+            float checker = ((cx + cz) & 1) == 0 ? 1.0f : 0.84f;
+            return float3(0.66f, 0.68f, 0.72f) * checker;
+        }
+
+        inline float3 acesFilm(float3 x) {
+            x *= 0.82f;
+            const float a = 2.51f, b = 0.03f, c = 2.43f, d = 0.59f, e = 0.14f;
+            return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0f, 1.0f);
+        }
+
+        inline float3 evalDirectIrradiance(float3 pos, float3 n, float3 center, float radius, thread uint &rng) {
+            float3 sunDir = normalize(float3(0.55f, 0.85f, 0.45f));
+            float3 up = abs(sunDir.y) > 0.99f ? float3(0, 0, 1) : float3(0, 1, 0);
+            float3 t = normalize(cross(up, sunDir));
+            float3 b = cross(sunDir, t);
+            float u1 = rand01(rng), u2 = rand01(rng);
+            float r = sqrt(u1) * 0.16f;
+            float phi = 6.2831853f * u2;
+            float3 lDir = normalize(sunDir + (t * cos(phi) + b * sin(phi)) * r);
+            float3 so = pos + n * 0.004f;
+            float3 soc = so - center;
+            float sb = dot(soc, lDir);
+            float sc = dot(soc, soc) - radius * radius;
+            float sdisc = sb * sb - sc;
+            bool shadowed = (sdisc > 0.0f) && ((-sb - sqrt(sdisc)) > 0.001f);
+            float ndl = max(dot(n, lDir), 0.0f);
+            return shadowed ? float3(0.0f) : float3(1.35f, 1.26f, 1.12f) * ndl;
+        }
+
+        inline float3 traceIndirectBounce(float3 pos, float3 n, float3 center, float radius, thread uint &rng) {
+            float3 up = abs(n.y) > 0.99f ? float3(0, 0, 1) : float3(0, 1, 0);
+            float3 t = normalize(cross(up, n));
+            float3 b = cross(n, t);
+            float u1 = rand01(rng), u2 = rand01(rng);
+            float r = sqrt(u1);
+            float phi = 6.2831853f * u2;
+            float3 dir = normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(0.0f, 1.0f - u1)));
+            float3 ro = pos + n * 0.003f;
+            float bestT = 1e6f;
+            int hitKind = 0;
+            float3 oc = ro - center;
+            float bb = dot(oc, dir);
+            float cc = dot(oc, oc) - radius * radius;
+            float disc = bb * bb - cc;
+            if (disc > 0.0f) {
+                float t1 = -bb - sqrt(disc);
+                if (t1 > 0.001f && t1 < bestT) { bestT = t1; hitKind = 1; }
+            }
+            if (dir.y < -1e-4f) {
+                float tp = (-0.6f - ro.y) / dir.y;
+                if (tp > 0.001f && tp < bestT) { bestT = tp; hitKind = 2; }
+            }
+            if (hitKind == 0) { return skyRadiance(dir) * 0.65f; }
+            float3 hp = ro + dir * bestT;
+            float3 hn = hitKind == 1 ? normalize(hp - center) : float3(0.0f, 1.0f, 0.0f);
+            float3 halb = hitKind == 1 ? float3(0.88f, 0.34f, 0.22f) : floorAlbedo(hp);
+            float3 sunDir = normalize(float3(0.55f, 0.85f, 0.45f));
+            float3 soc = (hp + hn * 0.004f) - center;
+            float sb = dot(soc, sunDir);
+            float sdisc = sb * sb - (dot(soc, soc) - radius * radius);
+            bool sh = (sdisc > 0.0f) && ((-sb - sqrt(sdisc)) > 0.001f);
+            float3 direct = sh ? float3(0.04f, 0.06f, 0.10f) : float3(1.55f, 1.46f, 1.32f) * max(dot(hn, sunDir), 0.0f) + float3(0.08f, 0.13f, 0.22f);
+            return halb * direct;
         }
 
         kernel void primary_shadow_trace(
-            device float4 *directRGBA [[buffer(0)]],
-            device half *nrcInput [[buffer(1)]],
-            constant RayParams &p [[buffer(2)]],
-            uint2 gid [[thread_position_in_grid]])
+            device float4 *irradDepth [[buffer(0)]],
+            device float4 *albedoMat [[buffer(1)]],
+            device float4 *normalHit [[buffer(2)]],
+            device half *nrcInput [[buffer(3)]],
+            constant RayParams &p [[buffer(4)]],
+            uint idx [[thread_position_in_grid]])
         {
-            if (gid.x >= p.width || gid.y >= p.height) { return; }
-            const uint idx = gid.y * p.width + gid.x;
-            const float u = ((float(gid.x) + 0.5f) / float(p.width)) * 2.0f - 1.0f;
-            const float v = 1.0f - ((float(gid.y) + 0.5f) / float(p.height)) * 2.0f;
+            const uint total = p.width * p.height;
+            if (idx >= total) { return; }
+            const uint px = idx % p.width;
+            const uint py = idx / p.width;
+            const float u = ((float(px) + 0.5f) / float(p.width)) * 2.0f - 1.0f;
+            const float v = 1.0f - ((float(py) + 0.5f) / float(p.height)) * 2.0f;
             const float3 ro = p.origin.xyz;
             const float3 rd = normalize(p.forward.xyz + p.right.xyz * u + p.camUp.xyz * v);
 
-            // Scene: sphere at (0, 0.2, -2.5) radius 0.8 + ground plane at y = -0.6
             const float3 center = float3(0.0f, 0.2f, -2.5f);
             const float radius = 0.8f;
             float bestT = 1e6f;
+            int matID = 0;
             float3 hitN = float3(0.0f, 1.0f, 0.0f);
-            float3 albedo = float3(0.08f, 0.14f, 0.26f);
-            bool hit = false;
 
             const float3 oc = ro - center;
             const float b = dot(oc, rd);
@@ -127,48 +207,42 @@ extension HybridRaytracingEngine {
                 const float t = -b - sqrt(disc);
                 if (t > 0.001f && t < bestT) {
                     bestT = t;
+                    matID = 1;
                     hitN = normalize((ro + rd * t) - center);
-                    albedo = float3(0.88f, 0.36f, 0.24f);
-                    hit = true;
                 }
             }
             if (rd.y < -1e-4f) {
-                const float tPlane = (-0.6f - ro.y) / rd.y;
-                if (tPlane > 0.001f && tPlane < bestT) {
-                    bestT = tPlane;
+                const float tp = (-0.6f - ro.y) / rd.y;
+                if (tp > 0.001f && tp < bestT) {
+                    bestT = tp;
+                    matID = 2;
                     hitN = float3(0.0f, 1.0f, 0.0f);
-                    albedo = float3(0.62f, 0.64f, 0.68f);
-                    hit = true;
                 }
             }
 
-            float3 direct = albedo;
-            float3 hitPos = ro + rd * (hit ? bestT : 5.0f);
-            if (hit) {
-                // 1-spp stochastic soft-shadow light sample (intentionally noisy so ANE denoiser shines)
-                const uint seed = idx * 747796405u + p.frameIndex * 2891336453u;
-                const float jx = (hash01(seed + 1u) - 0.5f) * 0.65f;
-                const float jz = (hash01(seed + 2u) - 0.5f) * 0.65f;
-                const float3 lightDir = normalize(float3(0.55f + jx, 0.85f, 0.45f + jz));
-                const float3 so = hitPos + hitN * 0.005f;
-                const float3 soc = so - center;
-                const float sb = dot(soc, lightDir);
-                const float sc = dot(soc, soc) - radius * radius;
-                const float sdisc = sb * sb - sc;
-                const bool shadowed = (sdisc > 0.0f) && ((-sb - sqrt(sdisc)) > 0.001f);
-                const float ndl = max(dot(hitN, lightDir), 0.0f);
-                const float jitterNoise = 0.82f + 0.36f * hash01(seed + 3u);
-                direct = albedo * ((shadowed ? 0.08f : (0.12f + 0.88f * ndl)) * jitterNoise);
+            uint rng = pcg(idx ^ (p.frameIndex * 0x9E3779B9u));
+            const float3 hitPos = (matID != 0) ? (ro + rd * bestT) : (ro + rd * 5.0f);
+            float3 albedo;
+            float3 irrad;
+            if (matID == 0) {
+                albedo = float3(1.0f);
+                irrad = skyRadiance(rd);
+            } else {
+                albedo = (matID == 1) ? float3(0.88f, 0.34f, 0.22f) : floorAlbedo(hitPos);
+                float3 direct = evalDirectIrradiance(hitPos, hitN, center, radius, rng);
+                float3 bounce = traceIndirectBounce(hitPos, hitN, center, radius, rng);
+                irrad = direct + bounce;
             }
+            irradDepth[idx] = float4(irrad, (matID != 0) ? bestT : 100.0f);
+            albedoMat[idx] = float4(albedo, float(matID));
+            normalHit[idx] = float4(hitN, (matID != 0) ? 1.0f : 0.0f);
 
-            directRGBA[idx] = float4(direct, hit ? 1.0f : 0.0f);
-
-            // Pack 64-channel GI probe features into the 128-probe ANE NRC SharedIOSurfaceBuffer (zero copy).
-            // Probe grid: 16 x 8 tiles over the framebuffer; tile center writes the probe feature vector.
             const uint tileW = max(p.width / 16u, 1u);
             const uint tileH = max(p.height / 8u, 1u);
-            if ((gid.x % tileW) == (tileW / 2u) && (gid.y % tileH) == (tileH / 2u)) {
-                const uint probe = min((gid.y / tileH) * 16u + (gid.x / tileW), 127u);
+            const uint tx = px / tileW;
+            const uint ty = py / tileH;
+            if (tx < 16u && ty < 8u && (px % tileW == tileW / 2u) && (py % tileH == tileH / 2u)) {
+                const uint probe = ty * 16u + tx;
                 const uint s = p.aneStride;
                 nrcInput[0 * s + probe] = half(hitPos.x * 0.25f);
                 nrcInput[1 * s + probe] = half(hitPos.y * 0.25f);
@@ -176,14 +250,14 @@ extension HybridRaytracingEngine {
                 nrcInput[3 * s + probe] = half(hitN.x);
                 nrcInput[4 * s + probe] = half(max(hitN.y, 0.0f));
                 nrcInput[5 * s + probe] = half(hitN.z);
-                if (hit) {
+                if (matID != 0) {
                     const float3 sun = normalize(float3(0.55f, 0.85f, 0.45f));
                     const float3 rel = hitPos - center;
                     const float d2 = dot(rel, rel);
                     const float proxNear = exp(-d2 * 1.2f);
                     const float proxMid = exp(-d2 * 0.35f);
-                    const float isFloor = (abs(hitPos.y + 0.6f) < 0.02f && hitN.y > 0.99f) ? 1.0f : 0.0f;
-                    const float isSphere = 1.0f - isFloor;
+                    const float isFloor = (matID == 2) ? 1.0f : 0.0f;
+                    const float isSphere = (matID == 1) ? 1.0f : 0.0f;
                     const float ny = hitN.y;
                     const float ndl = max(dot(hitN, sun), 0.0f);
                     const float floorNear = 1.0f / (1.0f + max(hitPos.y + 0.6f, 0.0f) * 3.0f);
@@ -208,60 +282,115 @@ extension HybridRaytracingEngine {
                 } else {
                     for (uint ch = 6; ch < 24; ++ch) { nrcInput[ch * s + probe] = half(0.0f); }
                 }
-                for (uint ch = 24; ch < 64; ++ch) {
-                    nrcInput[ch * s + probe] = half(0.0f);
-                }
+                for (uint ch = 24; ch < 64; ++ch) { nrcInput[ch * s + probe] = half(0.0f); }
             }
         }
 
         kernel void composite_nrc(
-            device const float4 *directRGBA [[buffer(0)]],
-            device const half *nrcOut [[buffer(1)]],
+            device const float4 *irradIn [[buffer(0)]],
+            device const float4 *albedoMat [[buffer(1)]],
+            device const half *nrcOut [[buffer(2)]],
+            device float4 *irradOut [[buffer(3)]],
+            device float *noisyRGB [[buffer(4)]],
+            constant RayParams &p [[buffer(5)]],
+            uint idx [[thread_position_in_grid]])
+        {
+            const uint total = p.width * p.height;
+            if (idx >= total) { return; }
+            const float4 ir = irradIn[idx];
+            const float4 am = albedoMat[idx];
+            float3 finalIrrad = ir.xyz;
+            if (am.w > 0.5f) {
+                const float px = float(idx % p.width) + 0.5f;
+                const float py = float(idx / p.width) + 0.5f;
+                const float fx = clamp(px * (16.0f / float(p.width)) - 0.5f, 0.0f, 15.0f);
+                const float fy = clamp(py * (8.0f / float(p.height)) - 0.5f, 0.0f, 7.0f);
+                const uint x0 = uint(floor(fx)), y0 = uint(floor(fy));
+                const uint x1 = min(x0 + 1u, 15u), y1 = min(y0 + 1u, 7u);
+                const float tx = fx - float(x0), ty = fy - float(y0);
+                const uint s = p.aneStride;
+                const uint p00 = y0 * 16u + x0, p10 = y0 * 16u + x1;
+                const uint p01 = y1 * 16u + x0, p11 = y1 * 16u + x1;
+                float3 c00 = float3(float(nrcOut[0 * s + p00]), float(nrcOut[1 * s + p00]), float(nrcOut[2 * s + p00]));
+                float3 c10 = float3(float(nrcOut[0 * s + p10]), float(nrcOut[1 * s + p10]), float(nrcOut[2 * s + p10]));
+                float3 c01 = float3(float(nrcOut[0 * s + p01]), float(nrcOut[1 * s + p01]), float(nrcOut[2 * s + p01]));
+                float3 c11 = float3(float(nrcOut[0 * s + p11]), float(nrcOut[1 * s + p11]), float(nrcOut[2 * s + p11]));
+                float v00 = (c00.x + c00.y + c00.z > 1e-4f) ? (1.0f - tx) * (1.0f - ty) : 0.0f;
+                float v10 = (c10.x + c10.y + c10.z > 1e-4f) ? tx * (1.0f - ty) : 0.0f;
+                float v01 = (c01.x + c01.y + c01.z > 1e-4f) ? (1.0f - tx) * ty : 0.0f;
+                float v11 = (c11.x + c11.y + c11.z > 1e-4f) ? tx * ty : 0.0f;
+                float wSum = v00 + v10 + v01 + v11;
+                if (wSum > 1e-5f) {
+                    // Demodulate ANE NRC indirect radiance back to incoming irradiance and gently anchor variance.
+                    float3 nrcIrrad = ((c00 * v00 + c10 * v10 + c01 * v01 + c11 * v11) / wSum) / max(am.xyz, float3(0.08f));
+                    finalIrrad += nrcIrrad * 0.35f;
+                }
+            }
+            irradOut[idx] = float4(finalIrrad, ir.w);
+            float3 preview = acesFilm(finalIrrad * am.xyz);
+            noisyRGB[idx * 3 + 0] = preview.x;
+            noisyRGB[idx * 3 + 1] = preview.y;
+            noisyRGB[idx * 3 + 2] = preview.z;
+        }
+
+        // SVGF-style 5x5 Edge-Stopping A-Trous Wavelet Denoiser on albedo-demodulated irradiance.
+        kernel void atrous_filter(
+            device const float4 *irradIn [[buffer(0)]],
+            device const float4 *albedoMat [[buffer(1)]],
+            device const float4 *normalHit [[buffer(2)]],
+            device float4 *irradOut [[buffer(3)]],
+            constant AtrousParams &p [[buffer(4)]],
+            uint2 gid [[thread_position_in_grid]])
+        {
+            if (gid.x >= p.width || gid.y >= p.height) { return; }
+            const uint idx = gid.y * p.width + gid.x;
+            const float4 centerI = irradIn[idx];
+            const float matC = albedoMat[idx].w;
+            if (matC < 0.5f) {
+                irradOut[idx] = centerI;
+                return;
+            }
+            const float3 nC = normalHit[idx].xyz;
+            const float zC = centerI.w;
+            const float lC = dot(centerI.xyz, float3(0.2126f, 0.7152f, 0.0722f));
+            const float h[5] = { 0.0625f, 0.25f, 0.375f, 0.25f, 0.0625f };
+            float3 sum = float3(0.0f);
+            float wSum = 0.0f;
+            const int step = int(p.stepSize);
+            for (int dy = -2; dy <= 2; ++dy) {
+                int y = clamp(int(gid.y) + dy * step, 0, int(p.height) - 1);
+                for (int dx = -2; dx <= 2; ++dx) {
+                    int x = clamp(int(gid.x) + dx * step, 0, int(p.width) - 1);
+                    uint qIdx = uint(y) * p.width + uint(x);
+                    if (abs(albedoMat[qIdx].w - matC) > 0.25f) { continue; }
+                    float4 qI = irradIn[qIdx];
+                    float3 nQ = normalHit[qIdx].xyz;
+                    float wN = pow(max(0.0f, dot(nC, nQ)), 64.0f);
+                    float wZ = exp(-abs(zC - qI.w) / (0.12f + 0.04f * zC));
+                    float lQ = dot(qI.xyz, float3(0.2126f, 0.7152f, 0.0722f));
+                    float wL = exp(-abs(lC - lQ) / max(p.sigmaLuma, 0.05f));
+                    float w = h[dx + 2] * h[dy + 2] * wN * wZ * wL;
+                    sum += qI.xyz * w;
+                    wSum += w;
+                }
+            }
+            irradOut[idx] = float4((wSum > 1e-5f) ? (sum / wSum) : centerI.xyz, zC);
+        }
+
+        // Albedo re-modulation + ACES filmic tone mapping.
+        kernel void resolve_frame(
+            device const float4 *irradIn [[buffer(0)]],
+            device const float4 *albedoMat [[buffer(1)]],
             device float *outRGB [[buffer(2)]],
             constant RayParams &p [[buffer(3)]],
             uint idx [[thread_position_in_grid]])
         {
             const uint total = p.width * p.height;
             if (idx >= total) { return; }
-            const float4 d = directRGBA[idx];
-            if (d.w < 0.5f) {
-                // Sky pixel: never add surface indirect bounce.
-                outRGB[idx * 3 + 0] = clamp(d.x, 0.0f, 1.0f);
-                outRGB[idx * 3 + 1] = clamp(d.y, 0.0f, 1.0f);
-                outRGB[idx * 3 + 2] = clamp(d.z, 0.0f, 1.0f);
-                return;
-            }
-            const float px = float(idx % p.width) + 0.5f;
-            const float py = float(idx / p.width) + 0.5f;
-            const float fx = clamp(px * (16.0f / float(p.width)) - 0.5f, 0.0f, 15.0f);
-            const float fy = clamp(py * (8.0f / float(p.height)) - 0.5f, 0.0f, 7.0f);
-            const uint x0 = uint(floor(fx));
-            const uint y0 = uint(floor(fy));
-            const uint x1 = min(x0 + 1u, 15u);
-            const uint y1 = min(y0 + 1u, 7u);
-            const float tx = fx - float(x0);
-            const float ty = fy - float(y0);
-            const uint s = p.aneStride;
-            const uint p00 = y0 * 16u + x0, p10 = y0 * 16u + x1;
-            const uint p01 = y1 * 16u + x0, p11 = y1 * 16u + x1;
-            const float w00 = (1.0f - tx) * (1.0f - ty);
-            const float w10 = tx * (1.0f - ty);
-            const float w01 = (1.0f - tx) * ty;
-            const float w11 = tx * ty;
-            // Weight-normalized bilinear interpolation over non-sky probes (avoids dark sky bleeding at silhouettes).
-            float3 c00 = float3(float(nrcOut[0 * s + p00]), float(nrcOut[1 * s + p00]), float(nrcOut[2 * s + p00]));
-            float3 c10 = float3(float(nrcOut[0 * s + p10]), float(nrcOut[1 * s + p10]), float(nrcOut[2 * s + p10]));
-            float3 c01 = float3(float(nrcOut[0 * s + p01]), float(nrcOut[1 * s + p01]), float(nrcOut[2 * s + p01]));
-            float3 c11 = float3(float(nrcOut[0 * s + p11]), float(nrcOut[1 * s + p11]), float(nrcOut[2 * s + p11]));
-            float v00 = (c00.x + c00.y + c00.z > 1e-4f) ? w00 : 0.0f;
-            float v10 = (c10.x + c10.y + c10.z > 1e-4f) ? w10 : 0.0f;
-            float v01 = (c01.x + c01.y + c01.z > 1e-4f) ? w01 : 0.0f;
-            float v11 = (c11.x + c11.y + c11.z > 1e-4f) ? w11 : 0.0f;
-            const float wSum = v00 + v10 + v01 + v11;
-            const float3 gi = (wSum > 1e-5f) ? ((c00 * v00 + c10 * v10 + c01 * v01 + c11 * v11) / wSum) : float3(0.0f);
-            outRGB[idx * 3 + 0] = clamp(d.x + gi.x, 0.0f, 1.0f);
-            outRGB[idx * 3 + 1] = clamp(d.y + gi.y, 0.0f, 1.0f);
-            outRGB[idx * 3 + 2] = clamp(d.z + gi.z, 0.0f, 1.0f);
+            float3 mapped = acesFilm(irradIn[idx].xyz * albedoMat[idx].xyz);
+            outRGB[idx * 3 + 0] = mapped.x;
+            outRGB[idx * 3 + 1] = mapped.y;
+            outRGB[idx * 3 + 2] = mapped.z;
         }
         """
 }

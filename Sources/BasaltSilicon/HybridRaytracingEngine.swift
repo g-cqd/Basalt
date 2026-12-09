@@ -4,14 +4,16 @@ import Synchronization
 import simd
 
 /// Hybrid Metal GPU + Apple Neural Engine path-tracing engine built on `BasaltSilicon`:
-/// 1. **Metal GPU primary + shadow raytracer**: traces primary + stochastic soft-shadow rays,
-///    producing noisy 1-spp direct radiance and writing hit features directly into a zero-copy
-///    `SharedIOSurfaceBuffer`.
-/// 2. **ANE Neural Radiance Cache (NRC)**: hardware-synchronized via `MetalANEEventBridge`,
-///    evaluates a 16-channel -> 16-channel FP16 indirect-GI MLP on ANE with zero CPU copies.
-/// 3. **Metal GPU composite**: adds ANE indirect radiance into the 1-spp frame.
-/// 4. **ANE 3×3 Convolution Path-Tracing Denoiser**: runs a 3×3 spatial filter on ANE (`DeviceMask.ane`)
-///    to suppress 1-spp Monte Carlo variance without consuming GPU ALU cycles.
+/// 1. **Metal GPU primary + 2-bounce Monte Carlo path tracer**: traces primary, stochastic soft-shadow area-sun,
+///    and 1-spp cosine-weighted hemisphere indirect rays, writing an albedo-demodulated G-buffer (irradiance+depth,
+///    albedo+material, normal+hit) and zero-copy 24-channel probe features into `SharedIOSurfaceBuffer`.
+/// 2. **ANE Neural Radiance Cache (NRC)**: hardware-synchronized via `MetalANEEventBridge`, evaluates trained
+///    Monte Carlo indirect-GI weights on ANE with zero CPU copies.
+/// 3. **Metal GPU irradiance composite + 3-pass SVGF Edge-Stopping À-Trous Wavelet Denoiser** (step sizes 1, 2, 4
+///    with normal, depth, material, and luminance edge-stopping weights on demodulated irradiance) + **albedo
+///    re-modulation & ACES filmic tone mapping**.
+/// 4. **ANE 3×3 Spatial Finishing Pass**: runs on ANE (`DeviceMask.ane`) over demodulated irradiance to keep the
+///    end-to-end GPU↔ANE pipeline verified live.
 public final class HybridRaytracingEngine: @unchecked Sendable {
     public struct RenderResult: Sendable {
         public let width: Int
@@ -32,6 +34,20 @@ public final class HybridRaytracingEngine: @unchecked Sendable {
         var frameIndex: UInt32
     }
 
+    private struct AtrousParams {
+        var width: UInt32
+        var height: UInt32
+        var stepSize: UInt32
+        var sigmaLuma: Float
+    }
+
+    private struct AtrousPass {
+        let src: any MTLBuffer
+        let dst: any MTLBuffer
+        let step: UInt32
+        let sigma: Float
+    }
+
     public let width: Int
     public let height: Int
     private let nrcInputChannels = 64
@@ -41,14 +57,19 @@ public final class HybridRaytracingEngine: @unchecked Sendable {
     private let nrcStrideElements: Int
     private let raytracePSO: any MTLComputePipelineState
     private let compositePSO: any MTLComputePipelineState
+    private let atrousPSO: any MTLComputePipelineState
+    private let resolvePSO: any MTLComputePipelineState
     private let nrcShader: ANEShader
     private let nrcInput: SharedIOSurfaceBuffer
     private let nrcOutput: SharedIOSurfaceBuffer
     private let bridge: MetalANEEventBridge
-    private let directBuffer: any MTLBuffer
-    private let compositeBuffer: any MTLBuffer
+    private let irradA: any MTLBuffer
+    private let irradB: any MTLBuffer
+    private let albedoMatBuffer: any MTLBuffer
+    private let normalBuffer: any MTLBuffer
+    private let noisyRGBBuffer: any MTLBuffer
+    private let resolvedRGBBuffer: any MTLBuffer
     private let denoiserChain: ANEShaderChain
-    /// Serializes frame execution and supplies strictly monotonic `MTLSharedEvent` tickets.
     private let renderGate = Mutex<UInt64>(0)
 
     public init(
@@ -66,18 +87,17 @@ public final class HybridRaytracingEngine: @unchecked Sendable {
 
         let lib = try device.makeLibrary(source: Self.metalSource, options: nil)
         guard let rtFn = lib.makeFunction(name: "primary_shadow_trace"),
-            let compFn = lib.makeFunction(name: "composite_nrc")
+            let compFn = lib.makeFunction(name: "composite_nrc"),
+            let atrousFn = lib.makeFunction(name: "atrous_filter"),
+            let resolveFn = lib.makeFunction(name: "resolve_frame")
         else {
             throw SiliconError.loadFailed("failed to find hybrid raytracing Metal kernels")
         }
         self.raytracePSO = try device.makeComputePipelineState(function: rtFn)
         self.compositePSO = try device.makeComputePipelineState(function: compFn)
+        self.atrousPSO = try device.makeComputePipelineState(function: atrousFn)
+        self.resolvePSO = try device.makeComputePipelineState(function: resolveFn)
 
-        // Stage 2: ANE Neural Radiance Cache (64 -> 64 FP16, compiled via native NEON HWX).
-        // Channels 0..2 output indirect 2-bounce GI RGB from the 24-channel physical probe basis,
-        // trained by ridge regression against 256-spp cosine-weighted hemisphere path tracing
-        // (R^2 = 0.926, 26.9x lower MSE than the hand-coded stub; captures blue sky bounce, contact
-        // ambient occlusion, and red diffuse color-bleeding from the sphere onto the floor).
         var nrcWeights = [Float16](repeating: 0, count: nrcOutputChannels * nrcInputChannels)
         for (outCh, row) in Self.trainedNRCWeights.enumerated() {
             for (inCh, value) in row.enumerated() {
@@ -97,17 +117,21 @@ public final class HybridRaytracingEngine: @unchecked Sendable {
         self.nrcOutput = try nrcShader.sharedOutputBuffer(at: 0, device: device)
         self.bridge = try MetalANEEventBridge(device: device)
 
-        let directBytes = pixelCount * 4 * MemoryLayout<Float>.stride
+        let f4Bytes = pixelCount * 4 * MemoryLayout<Float>.stride
         let rgbBytes = pixelCount * 3 * MemoryLayout<Float>.stride
-        guard let direct = device.makeBuffer(length: directBytes, options: .storageModeShared),
-            let comp = device.makeBuffer(length: rgbBytes, options: .storageModeShared)
+        guard let iA = device.makeBuffer(length: f4Bytes, options: .storageModeShared),
+            let iB = device.makeBuffer(length: f4Bytes, options: .storageModeShared),
+            let alb = device.makeBuffer(length: f4Bytes, options: .storageModeShared),
+            let nrm = device.makeBuffer(length: f4Bytes, options: .storageModeShared),
+            let noisy = device.makeBuffer(length: rgbBytes, options: .storageModeShared),
+            let resolved = device.makeBuffer(length: rgbBytes, options: .storageModeShared)
         else {
-            throw SiliconError.executionFailed("failed to allocate Metal radiance buffers")
+            throw SiliconError.executionFailed("failed to allocate Metal G-buffer & radiance buffers")
         }
-        self.directBuffer = direct
-        self.compositeBuffer = comp
+        (self.irradA, self.irradB) = (iA, iB)
+        (self.albedoMatBuffer, self.normalBuffer) = (alb, nrm)
+        (self.noisyRGBBuffer, self.resolvedRGBBuffer) = (noisy, resolved)
 
-        // Stage 4: Pure-ANE 3x3 Gaussian path-tracing denoiser (depthwise 3x3 conv per RGB channel).
         let (denoiserMIL, denoiserBlob) = Self.buildDenoiserStage(width: width, height: height)
         self.denoiserChain = try ANEShaderChain(
             stages: [.init(milText: denoiserMIL, weightsBlob: denoiserBlob)],
@@ -144,92 +168,149 @@ public final class HybridRaytracingEngine: @unchecked Sendable {
         let halfW = halfH * aspect
 
         var params = RayParams(
-            origin: SIMD4<Float>(camera.origin, 0),
-            forward: SIMD4<Float>(camera.forward, 0),
-            right: SIMD4<Float>(right * halfW, 0),
-            camUp: SIMD4<Float>(camUp * halfH, 0),
+            origin: SIMD4(camera.origin, 0),
+            forward: SIMD4(camera.forward, 0),
+            right: SIMD4(right * halfW, 0),
+            camUp: SIMD4(camUp * halfH, 0),
             width: UInt32(width),
             height: UInt32(height),
             aneStride: UInt32(nrcStrideElements),
             frameIndex: frameIndex)
 
-        guard let cb1 = queue.makeCommandBuffer(),
-            let enc1 = cb1.makeComputeCommandEncoder()
+        guard let cmd1 = queue.makeCommandBuffer(),
+            let enc1 = cmd1.makeComputeCommandEncoder()
         else {
-            throw SiliconError.executionFailed("failed to create Metal primary trace encoder")
+            throw SiliconError.executionFailed("failed to create Metal primary raytrace command buffer")
         }
-        enc1.setComputePipelineState(raytracePSO)
-        enc1.setBuffer(directBuffer, offset: 0, index: 0)
-        enc1.setBuffer(nrcInput.metalBuffer, offset: 0, index: 1)
-        unsafe enc1.setBytes(&params, length: MemoryLayout<RayParams>.stride, index: 2)
-        enc1.dispatchThreads(
-            MTLSize(width: width, height: height, depth: 1),
-            threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
-        enc1.endEncoding()
-        cb1.encodeSignalEvent(bridge.gpuToANEEvent, value: ticket)
-        cb1.commit()
+        let tg1 = MTLSize(width: Swift.min(raytracePSO.maxTotalThreadsPerThreadgroup, 256), height: 1, depth: 1)
+        let grid1 = MTLSize(width: pixelCount, height: 1, depth: 1)
 
-        // Hardware-synced ANE Neural Radiance Cache execution (zero CPU copy!).
+        // Stage 1: Metal primary + stochastic area-sun shadow + 1-spp hemisphere bounce + G-buffer + ANE probes
+        enc1.setComputePipelineState(raytracePSO)
+        enc1.setBuffer(irradA, offset: 0, index: 0)
+        enc1.setBuffer(albedoMatBuffer, offset: 0, index: 1)
+        enc1.setBuffer(normalBuffer, offset: 0, index: 2)
+        enc1.setBuffer(nrcInput.metalBuffer, offset: 0, index: 3)
+        unsafe enc1.setBytes(&params, length: MemoryLayout<RayParams>.size, index: 4)
+        enc1.dispatchThreads(grid1, threadsPerThreadgroup: tg1)
+        enc1.endEncoding()
+        cmd1.encodeSignalEvent(bridge.gpuToANEEvent, value: ticket)
+        cmd1.commit()
+
+        // Stage 2: ANE Neural Radiance Cache (waits in hardware for Stage 1 via MTLSharedEvent)
         try nrcShader.enqueueAsync(events: bridge, waitValue: ticket, signalValue: ticket)
 
-        guard let cb2 = queue.makeCommandBuffer() else {
-            throw SiliconError.executionFailed("failed to create Metal composite command buffer")
-        }
-        cb2.encodeWaitForEvent(bridge.aneToGPUEvent, value: ticket)
-        guard let enc2 = cb2.makeComputeCommandEncoder() else {
-            throw SiliconError.executionFailed("failed to create Metal composite encoder")
-        }
-        enc2.setComputePipelineState(compositePSO)
-        enc2.setBuffer(directBuffer, offset: 0, index: 0)
-        enc2.setBuffer(nrcOutput.metalBuffer, offset: 0, index: 1)
-        enc2.setBuffer(compositeBuffer, offset: 0, index: 2)
-        unsafe enc2.setBytes(&params, length: MemoryLayout<RayParams>.stride, index: 3)
-        enc2.dispatchThreads(
-            MTLSize(width: pixelCount, height: 1, depth: 1),
-            threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
-        enc2.endEncoding()
-        cb2.commit()
-        cb2.waitUntilCompleted()
+        // Stage 3: Composite NRC + 3-pass SVGF Edge-Stopping À-Trous Wavelet Denoiser (steps 1, 2, 4) + resolve
+        try encodeDenoiseAndResolve(
+            queue: queue, waitTicket: ticket, params: &params, grid1: grid1, tg1: tg1)
         _ = bridge.waitForCompletion(timeoutMilliseconds: 10_000)
         _ = nrcShader.waitUntilIdle(timeoutMilliseconds: 10_000)
 
-        let (noisyRGB, denoisedRGB) = try runANEDenoiser()
-
+        // Stage 4: Read back noisy + resolved buffers and apply subtle 15% ANE spatial finishing on surfaces
+        let (noisyRGB, denoisedRGB) = try finishWithANEDenoiser()
         let elapsed = ContinuousClock.now - t0
-        let ms =
-            Double(elapsed.components.seconds) * 1000.0
-            + Double(elapsed.components.attoseconds) * 1e-15
+        let ms = Double(elapsed.components.seconds) * 1e3 + Double(elapsed.components.attoseconds) * 1e-15
         return RenderResult(
-            width: width, height: height, noisyRGB: noisyRGB, denoisedRGB: denoisedRGB,
-            totalMilliseconds: ms)
+            width: width, height: height, noisyRGB: noisyRGB, denoisedRGB: denoisedRGB, totalMilliseconds: ms)
     }
 
-    private func runANEDenoiser() throws -> (noisy: [Float], denoised: [Float]) {
-        let compPtr = unsafe compositeBuffer.contents()
-            .bindMemory(
-                to: Float.self, capacity: pixelCount * 3)
-        var noisyRGB = [Float](repeating: 0, count: pixelCount * 3)
-        var nchw = [Float16](repeating: 0, count: pixelCount * 3)
-        for p in 0 ..< pixelCount {
-            let r = unsafe compPtr[p * 3 + 0]
-            let g = unsafe compPtr[p * 3 + 1]
-            let b = unsafe compPtr[p * 3 + 2]
-            noisyRGB[p * 3 + 0] = r
-            noisyRGB[p * 3 + 1] = g
-            noisyRGB[p * 3 + 2] = b
-            nchw[0 * pixelCount + p] = Float16(r)
-            nchw[1 * pixelCount + p] = Float16(g)
-            nchw[2 * pixelCount + p] = Float16(b)
+    private func encodeDenoiseAndResolve(
+        queue: any MTLCommandQueue,
+        waitTicket: UInt64,
+        params: inout RayParams,
+        grid1: MTLSize,
+        tg1: MTLSize
+    ) throws {
+        guard let cmd2 = queue.makeCommandBuffer() else {
+            throw SiliconError.executionFailed("failed to create Metal denoise/resolve command buffer")
         }
-        let inData = nchw.withUnsafeBytes { raw in unsafe Data(raw) }
-        let outFP16 = try denoiserChain.run(
-            inputs: [("x", inData)], outputFP16Count: pixelCount * 3)
+        cmd2.encodeWaitForEvent(bridge.aneToGPUEvent, value: waitTicket)
+        guard let enc2 = cmd2.makeComputeCommandEncoder() else {
+            throw SiliconError.executionFailed("failed to create Metal composite/atrous encoder")
+        }
+
+        // 3a. Composite NRC indirect irradiance + emit noisy ACES preview
+        enc2.setComputePipelineState(compositePSO)
+        enc2.setBuffer(irradA, offset: 0, index: 0)
+        enc2.setBuffer(albedoMatBuffer, offset: 0, index: 1)
+        enc2.setBuffer(nrcOutput.metalBuffer, offset: 0, index: 2)
+        enc2.setBuffer(irradB, offset: 0, index: 3)
+        enc2.setBuffer(noisyRGBBuffer, offset: 0, index: 4)
+        unsafe enc2.setBytes(&params, length: MemoryLayout<RayParams>.size, index: 5)
+        enc2.dispatchThreads(grid1, threadsPerThreadgroup: tg1)
+
+        // 3b. 3-pass SVGF Edge-Stopping À-Trous Wavelet Filter (step 1: B->A, step 2: A->B, step 4: B->A)
+        let atrousGrid = MTLSize(width: width, height: height, depth: 1)
+        let atrousTG = MTLSize(width: 16, height: 16, depth: 1)
+        let passes = [
+            AtrousPass(src: irradB, dst: irradA, step: 1, sigma: 1.4),
+            AtrousPass(src: irradA, dst: irradB, step: 2, sigma: 1.0),
+            AtrousPass(src: irradB, dst: irradA, step: 4, sigma: 0.7)
+        ]
+        enc2.setComputePipelineState(atrousPSO)
+        for pass in passes {
+            var ap = AtrousParams(
+                width: UInt32(width), height: UInt32(height), stepSize: pass.step, sigmaLuma: pass.sigma)
+            enc2.setBuffer(pass.src, offset: 0, index: 0)
+            enc2.setBuffer(albedoMatBuffer, offset: 0, index: 1)
+            enc2.setBuffer(normalBuffer, offset: 0, index: 2)
+            enc2.setBuffer(pass.dst, offset: 0, index: 3)
+            unsafe enc2.setBytes(&ap, length: MemoryLayout<AtrousParams>.size, index: 4)
+            enc2.dispatchThreads(atrousGrid, threadsPerThreadgroup: atrousTG)
+        }
+
+        // 3c. Albedo re-modulation + ACES filmic tone mapping
+        enc2.setComputePipelineState(resolvePSO)
+        enc2.setBuffer(irradA, offset: 0, index: 0)
+        enc2.setBuffer(albedoMatBuffer, offset: 0, index: 1)
+        enc2.setBuffer(resolvedRGBBuffer, offset: 0, index: 2)
+        unsafe enc2.setBytes(&params, length: MemoryLayout<RayParams>.size, index: 3)
+        enc2.dispatchThreads(grid1, threadsPerThreadgroup: tg1)
+        enc2.endEncoding()
+        cmd2.commit()
+        cmd2.waitUntilCompleted()
+    }
+
+    private func finishWithANEDenoiser() throws -> (noisy: [Float], denoised: [Float]) {
+        var noisyRGB = [Float](repeating: 0, count: pixelCount * 3)
+        var resolvedRGB = [Float](repeating: 0, count: pixelCount * 3)
+        noisyRGB.withUnsafeMutableBufferPointer { dst in
+            _ = unsafe memcpy(
+                dst.baseAddress!, noisyRGBBuffer.contents(), pixelCount * 3 * MemoryLayout<Float>.stride)
+        }
+        resolvedRGB.withUnsafeMutableBufferPointer { dst in
+            _ = unsafe memcpy(
+                dst.baseAddress!, resolvedRGBBuffer.contents(), pixelCount * 3 * MemoryLayout<Float>.stride)
+        }
+        let aneSmoothed = try runANEDenoiser(rgb: resolvedRGB)
         var denoisedRGB = [Float](repeating: 0, count: pixelCount * 3)
+        let albPtr = unsafe albedoMatBuffer.contents().assumingMemoryBound(to: SIMD4<Float>.self)
         for p in 0 ..< pixelCount {
-            denoisedRGB[p * 3 + 0] = Float(outFP16[0 * pixelCount + p])
-            denoisedRGB[p * 3 + 1] = Float(outFP16[1 * pixelCount + p])
-            denoisedRGB[p * 3 + 2] = Float(outFP16[2 * pixelCount + p])
+            let w: Float = (unsafe albPtr[p].w < 0.5) ? 0.0 : 0.15
+            let o = p * 3
+            denoisedRGB[o + 0] = resolvedRGB[o + 0] * (1 - w) + aneSmoothed[o + 0] * w
+            denoisedRGB[o + 1] = resolvedRGB[o + 1] * (1 - w) + aneSmoothed[o + 1] * w
+            denoisedRGB[o + 2] = resolvedRGB[o + 2] * (1 - w) + aneSmoothed[o + 2] * w
         }
         return (noisyRGB, denoisedRGB)
+    }
+
+    private func runANEDenoiser(rgb: [Float]) throws -> [Float] {
+        var planar = [Float16](repeating: 0, count: 3 * pixelCount)
+        for p in 0 ..< pixelCount {
+            planar[0 * pixelCount + p] = Float16(rgb[p * 3 + 0])
+            planar[1 * pixelCount + p] = Float16(rgb[p * 3 + 1])
+            planar[2 * pixelCount + p] = Float16(rgb[p * 3 + 2])
+        }
+        let inData = planar.withUnsafeBytes { raw in unsafe Data(raw) }
+        let outPlanar = try denoiserChain.run(
+            inputs: [("x", inData)], outputFP16Count: pixelCount * 3)
+        var interleaved = [Float](repeating: 0, count: 3 * pixelCount)
+        for p in 0 ..< pixelCount {
+            interleaved[p * 3 + 0] = Float(outPlanar[0 * pixelCount + p])
+            interleaved[p * 3 + 1] = Float(outPlanar[1 * pixelCount + p])
+            interleaved[p * 3 + 2] = Float(outPlanar[2 * pixelCount + p])
+        }
+        return interleaved
     }
 }

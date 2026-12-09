@@ -114,7 +114,22 @@ struct ANERaytracerTests {
         let cleanVar = patchVariance(result.denoisedRGB, width: 128, x0: 44, y0: 96, w: 40, h: 20)
         #expect(
             cleanVar < noisyVar,
-            "ANE 3x3 denoiser must reduce spatial variance: clean=\(cleanVar) vs noisy=\(noisyVar)")
+            "SVGF À-Trous + ANE denoiser must reduce spatial variance: clean=\(cleanVar) vs noisy=\(noisyVar)")
+
+        // Sphere center remains strongly warm red (R > B) while sky above it stays cool blue (B > R),
+        // confirming albedo-demodulated edge-stopping denoising preserves material silhouettes.
+        let sphereCenter = (64 * 128 + 64) * 3
+        let skyAbove = (12 * 128 + 64) * 3
+        #expect(result.denoisedRGB[sphereCenter + 0] > result.denoisedRGB[sphereCenter + 2] * 1.5)
+        #expect(result.denoisedRGB[skyAbove + 2] > result.denoisedRGB[skyAbove + 0] * 1.2)
+
+        if let dumpDir = ProcessInfo.processInfo.environment["BASALT_RT_DUMP_DIR"], !dumpDir.isEmpty {
+            let hires = try HybridRaytracingEngine(device: device, width: 256, height: 256)
+            let frame = try hires.renderFrame(queue: queue, camera: camera)
+            try FileManager.default.createDirectory(atPath: dumpDir, withIntermediateDirectories: true)
+            try writePPM(frame.noisyRGB, width: 256, height: 256, to: "\(dumpDir)/hybrid-noisy.ppm")
+            try writePPM(frame.denoisedRGB, width: 256, height: 256, to: "\(dumpDir)/hybrid-denoised.ppm")
+        }
 
         // Measure 10-frame throughput on live M3 hardware
         var totalMs = 0.0
@@ -144,5 +159,16 @@ struct ANERaytracerTests {
         }
         let mean = values.reduce(0, +) / Float(values.count)
         return values.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Float(values.count)
+    }
+
+    private func writePPM(_ rgb: [Float], width: Int, height: Int, to path: String) throws {
+        var bytes = Data("P6\n\(width) \(height)\n255\n".utf8)
+        bytes.reserveCapacity(bytes.count + width * height * 3)
+        for v in rgb {
+            let clamped = Swift.min(Swift.max(v, 0), 1)
+            let srgb = powf(clamped, 1.0 / 2.2)
+            bytes.append(UInt8((srgb * 255.0).rounded()))
+        }
+        try bytes.write(to: URL(fileURLWithPath: path))
     }
 }
