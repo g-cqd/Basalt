@@ -5,6 +5,7 @@ public struct TransformerLayer: Sendable {
     let architecture: ArchitectureMetadata
     let names: LayerTensorNames
     let weights: ModelWeights
+    let expertBank: TieredExpertBank?
 
     /// The recurrence of a linear-attention block; `nil` for a block that attends.
     let linearAttention: GatedDeltaNet?
@@ -50,7 +51,7 @@ public struct TransformerLayer: Sendable {
     /// `support` defaults to resolving fresh (refused the same way a whole model would be) — pass the shared instance from `LanguageModel` so a thirty-block model resolves it once, not per block.
     public init(
         layer index: Int, of weights: ModelWeights, dispatcher: BackendDispatcher,
-        support: ArchitectureSupport? = nil
+        support: ArchitectureSupport? = nil, expertBank: TieredExpertBank? = nil
     ) throws(EngineError) {
         let resolved: ArchitectureSupport
         if let support {
@@ -62,6 +63,7 @@ public struct TransformerLayer: Sendable {
         self.architecture = weights.architecture
         self.names = try LayerTensorNames(layer: index, in: weights)
         self.weights = weights
+        self.expertBank = expertBank
         // Extra post-trunk draft-head blocks (e.g. Qwen3.5 `blk.32.nextn.*` where `index == layerCount`)
         // inherit uniform attention geometry rather than indexing past `layerCount`.
         let geom: AttentionLayerGeometry? =
@@ -288,10 +290,18 @@ extension TransformerLayer {
                     feature: "mixture-of-experts routing",
                     detail: "block \(index) carries MoE tensors without an activeExpertCount")
             }
-            let moeWeights = try moe.buildWeights(from: weights)
-            let down = try QwenMoEFeedForward.forward(
-                input: againView, weights: moeWeights, topK: topK,
-                activation: architecture.activation, dispatcher: dispatcher)
+            let down: MutableTensor
+            if let expertBank {
+                let tiered = try moe.buildTieredWeights(from: weights, layerIndex: index, expertBank: expertBank)
+                down = try QwenMoEFeedForward.forward(
+                    input: againView, weights: tiered, topK: topK,
+                    activation: architecture.activation, dispatcher: dispatcher)
+            } else {
+                let moeWeights = try moe.buildWeights(from: weights)
+                down = try QwenMoEFeedForward.forward(
+                    input: againView, weights: moeWeights, topK: topK,
+                    activation: architecture.activation, dispatcher: dispatcher)
+            }
             if let normalisedAgain { scratch?.give(normalisedAgain) }
             let output = try add(
                 try afterAttention.view(),

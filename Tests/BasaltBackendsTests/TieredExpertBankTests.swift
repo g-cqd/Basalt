@@ -118,4 +118,82 @@ struct TieredExpertBankTests {
             _ = try bank.expert(layer: 0, index: 0)
         }
     }
+
+    @Test func `TieredExpertBank.build slices 3D stacked GGUF MoE weights and matches in-memory forward`() throws {
+        let hidden = 16
+        let inter = 8
+        let experts = 4
+        let topK = 2
+        let tokens = 2
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("basalt-moe-3d-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        func f32(_ count: Int, seed: Int) -> Data {
+            (0 ..< count).map { Float(sin(Double($0 * 13 + seed) * 0.19)) * 0.35 }
+                .withUnsafeBytes { raw in unsafe Data(raw) }
+        }
+        var blob = Data()
+        func append(_ d: Data) -> Int {
+            let off = blob.count
+            blob.append(d)
+            return off
+        }
+        let rOff = append(f32(hidden * experts, seed: 1))
+        let gOff = append(f32(hidden * inter * experts, seed: 2))
+        let uOff = append(f32(hidden * inter * experts, seed: 3))
+        let dOff = append(f32(inter * hidden * experts, seed: 4))
+        try blob.write(to: tempURL)
+
+        let file = try MappedFile(contentsOf: tempURL)
+        let arch = ArchitectureMetadata(
+            architecture: "qwen35moe", layerCount: 1, embeddingDimension: hidden,
+            feedForwardDimension: inter, headCount: 2, keyValueHeadCount: 2, headDimension: 8,
+            vocabularySize: 32, contextLength: 64, normEpsilon: 1e-6, ropeTheta: 10_000,
+            ropePairing: .splitHalves, activation: .silu, tiesWordEmbeddings: false,
+            sparsity: SparseActivation(
+                expertCount: experts, activeExpertCount: topK, expertFeedForwardDimension: inter))
+        let placements = [
+            TensorPlacement(
+                descriptor: try TensorDescriptor(
+                    name: "blk.0.ffn_gate_inp.weight", shape: TensorShape([hidden, experts]),
+                    quantisation: .none(.float32), dataOffset: rOff), file: file, baseOffset: 0),
+            TensorPlacement(
+                descriptor: try TensorDescriptor(
+                    name: "blk.0.ffn_gate_exps.weight", shape: TensorShape([hidden, inter, experts]),
+                    quantisation: .none(.float32), dataOffset: gOff), file: file, baseOffset: 0),
+            TensorPlacement(
+                descriptor: try TensorDescriptor(
+                    name: "blk.0.ffn_up_exps.weight", shape: TensorShape([hidden, inter, experts]),
+                    quantisation: .none(.float32), dataOffset: uOff), file: file, baseOffset: 0),
+            TensorPlacement(
+                descriptor: try TensorDescriptor(
+                    name: "blk.0.ffn_down_exps.weight", shape: TensorShape([inter, hidden, experts]),
+                    quantisation: .none(.float32), dataOffset: dOff), file: file, baseOffset: 0)
+        ]
+        let weights = ModelWeights(
+            format: "gguf", sourcePath: tempURL.path, architecture: arch,
+            tokenizer: .none, metadata: ModelMetadata(), placements: placements)
+        let moe = try #require(MoELayerTensorNames.resolve(layer: 0, in: weights))
+        let bank = try #require(try TieredExpertBank.build(for: weights, budgetBytes: 4096))
+
+        let xView = try TensorView(
+            descriptor: TensorDescriptor(
+                name: "x", shape: TensorShape([hidden, tokens]), quantisation: .none(.float32), dataOffset: 0),
+            bytes: f32(hidden * tokens, seed: 9))
+        let dispatcher = BackendDispatcher(backends: [ReferenceBackend()])
+        let ref =
+            try QwenMoEFeedForward.forward(
+                input: xView, weights: try moe.buildWeights(from: weights), topK: topK, dispatcher: dispatcher
+            )
+            .toFloat32Array()
+        let tiered =
+            try QwenMoEFeedForward.forward(
+                input: xView, weights: try moe.buildTieredWeights(from: weights, layerIndex: 0, expertBank: bank),
+                topK: topK, dispatcher: dispatcher
+            )
+            .toFloat32Array()
+        #expect(tiered == ref)
+        #expect(bank.stats().bytesStreamedFromDisk > 0)
+    }
 }

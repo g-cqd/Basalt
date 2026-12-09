@@ -33,6 +33,16 @@ final class MemoryPressureMonitor: Sendable {
 }
 
 extension BasaltEngineSession {
+    /// Builds an `F_NOCACHE` `TieredExpertBank` automatically when a sparse MoE checkpoint exceeds safe physical RAM.
+    static func autoExpertBank(for weights: ModelWeights, fileSizeBytes: Int) -> TieredExpertBank? {
+        guard weights.architecture.sparsity != nil else { return nil }
+        let physical = Int(ProcessInfo.processInfo.physicalMemory)
+        let safeBudget = Swift.max(0, physical - Swift.max(physical / 4, 3 << 30))
+        guard fileSizeBytes > safeBudget else { return nil }
+        let bankBudget = Swift.max(256 << 20, safeBudget / 2)
+        return try? TieredExpertBank.build(for: weights, budgetBytes: bankBudget)
+    }
+
     func installMemoryPressureMonitor() {
         memoryPressureMonitor = MemoryPressureMonitor { [weak self] critical in
             guard let self else { return }
@@ -47,6 +57,10 @@ extension BasaltEngineSession {
     @discardableResult
     public func handleMemoryPressure(critical: Bool) -> Int {
         recordMemoryPressureEvent()
+        if let bank = model.expertBank {
+            let current = bank.stats().budgetBytes
+            _ = bank.trim(toBudgetBytes: critical ? 0 : current / 2)
+        }
         let idleIndices = slots.indices
             .filter { !slots[$0].inUse }
             .sorted { slots[$0].lastUsed < slots[$1].lastUsed }

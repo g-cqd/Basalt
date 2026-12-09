@@ -26,6 +26,9 @@ public struct LanguageModel: Sendable {
     /// Keyed by batch size (`2...8`): weight-sharing multi-sequence decode regions.
     public internal(set) var compiledBatchedDecodes: [Int: CompiledBatchedDecode] = [:]
 
+    /// Optional `F_NOCACHE` direct-I/O MoE expert bank when the model's expert weights exceed safe RAM.
+    public let expertBank: TieredExpertBank?
+
     /// Optional heterogeneous prefill offload (e.g., `ANEMultiLayerPrefillOffload` using `ANESharedEventPair`
     /// zero-copy hardware events or `ChannelSplitANEFFN`), keyed by chunk token count.
     public var prefillOffloads: [Int: any PrefillFeedForwardOffload] = [:]
@@ -41,7 +44,8 @@ public struct LanguageModel: Sendable {
     /// `layerCount` under the checkpoint's own count only makes sense for a speculative draft model: every proposal is reverified by the full model, so a truncated stack is a legitimate proposer but never a legitimate answer.
     public init(
         weights: ModelWeights, dispatcher: BackendDispatcher, layerCount: Int? = nil,
-        scaling: RotaryScaling? = nil, allowLayerVariation: Bool = false
+        scaling: RotaryScaling? = nil, allowLayerVariation: Bool = false,
+        expertBank: TieredExpertBank? = nil
     ) throws(EngineError) {
         let depth = layerCount ?? weights.architecture.layerCount
         guard depth > 0, depth <= weights.architecture.layerCount else {
@@ -72,7 +76,7 @@ public struct LanguageModel: Sendable {
         for index in 0 ..< depth {
             layers.append(
                 try TransformerLayer(
-                    layer: index, of: weights, dispatcher: dispatcher, support: support))
+                    layer: index, of: weights, dispatcher: dispatcher, support: support, expertBank: expertBank))
         }
 
         self.cacheRequirements = try DecoderCacheRequirements(
@@ -81,6 +85,7 @@ public struct LanguageModel: Sendable {
         self.support = support
         self.weights = weights
         self.dispatcher = dispatcher
+        self.expertBank = expertBank
         self.layers = layers
         self.embeddingName = convention.embedding
         self.outputNormName = convention.norm

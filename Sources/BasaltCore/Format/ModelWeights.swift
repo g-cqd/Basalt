@@ -89,6 +89,20 @@ public struct ModelWeights: Sendable {
 
     public func contains(_ name: String) -> Bool { overrides[name] != nil || placements[name] != nil }
 
+    /// On-disk path, absolute byte offset, and descriptor for a file-backed single-plane tensor; `nil` for overlays.
+    public func fileLocation(
+        of name: String
+    ) -> (path: String, fileOffset: Int, descriptor: TensorDescriptor)? {
+        guard overrides[name] == nil, let placement = placements[name], placement.planes == nil else {
+            return nil
+        }
+        return (
+            path: placement.file.path,
+            fileOffset: placement.baseOffset + placement.descriptor.dataOffset,
+            descriptor: placement.descriptor
+        )
+    }
+
     /// File-backed pages can be evicted and re-faulted under memory pressure, unlike anonymous memory — the difference between a large model being slow and being impossible on a 16 GiB machine.
     public func view(of name: String) throws(EngineError) -> TensorView {
         if let overlay = overrides[name] { return overlay }

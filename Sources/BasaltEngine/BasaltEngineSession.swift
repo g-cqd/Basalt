@@ -192,7 +192,8 @@ public actor BasaltEngineSession {
         let dispatcher = BackendDispatcher(backends: discovered.backends)
         self.dispatcher = dispatcher
         var lm = try LanguageModel(
-            weights: weights, dispatcher: dispatcher, allowLayerVariation: true)
+            weights: weights, dispatcher: dispatcher, allowLayerVariation: true,
+            expertBank: Self.autoExpertBank(for: weights, fileSizeBytes: Int(info.fileSizeBytes)))
         let aneConfig = await Self.configureANEAcceleration(
             on: &lm, weights: weights, contextCapacity: contextCapacity, mode: acceleratorMode,
             ane: discovered.ane, metal: detectedMetal)
