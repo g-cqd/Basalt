@@ -28,6 +28,9 @@ public enum ANEFusedActivation: Int32, Sendable, Equatable {
     case sigmoid = 2
     case tanh = 3
     case silu = 4
+    case customLUT = 5
+    case geluTanh = 6
+    case gelu = 7
 }
 
 /// Errors produced by native NEON HWX compilation or precompiled driver loading.
@@ -35,6 +38,7 @@ public enum ANENativeCompilerError: Error, Sendable, Equatable {
     case unsupportedHostArchitecture
     case invalidShape(cin: Int, cout: Int, sequence: Int)
     case missingScales
+    case missingCustomLUT
     case invalidWeightLength(expected: Int, actual: Int)
     case compilerFailed(status: Int32)
 }
@@ -53,7 +57,8 @@ public enum ANENativeCompilerError: Error, Sendable, Equatable {
         weightFormat: ANENativeWeightFormat,
         activation: ANEFusedActivation = .none,
         weights: Data,
-        scalesFP16: [UInt16]? = nil
+        scalesFP16: [UInt16]? = nil,
+        customLUT128: Data? = nil
     ) throws(ANENativeCompilerError) -> Data {
         // @dl:accept -- BasaltANE and standalone BasaltSilicon validate dense HWX bounds independently to keep BasaltSilicon zero-dep
         guard let target = architecture ?? ANEArchitecture.host() else {
@@ -79,6 +84,9 @@ public enum ANENativeCompilerError: Error, Sendable, Equatable {
                 throw .missingScales
             }
         }
+        if activation == .customLUT {
+            guard let lut = customLUT128, lut.count == 128 else { throw .missingCustomLUT }
+        }
 
         let capacity = basalt_ane_hwx_estimate_bytes(
             Int32(cin), Int32(cout), Int32(sequence), weightFormat.rawValue, activation.rawValue
@@ -94,22 +102,25 @@ public enum ANENativeCompilerError: Error, Sendable, Equatable {
                 else {
                     return 1
                 }
-                if let scales = scalesFP16 {
-                    return scales.withUnsafeBufferPointer { scaleBuf in
-                        unsafe basalt_ane_hwx_compile_dense(
-                            target.rawValue, Int32(cin), Int32(cout), Int32(sequence),
-                            weightFormat.rawValue, activation.rawValue,
-                            wPtr, scaleBuf.baseAddress, nil,
-                            oPtr, capacity, &writtenBytes
-                        )
-                    }
+                func invoke(_ scalePtr: UnsafePointer<UInt16>?, _ lutPtr: UnsafePointer<UInt8>?) -> Int32 {
+                    unsafe basalt_ane_hwx_compile_dense(
+                        target.rawValue, Int32(cin), Int32(cout), Int32(sequence),
+                        weightFormat.rawValue, activation.rawValue,
+                        wPtr, scalePtr, lutPtr,
+                        oPtr, capacity, &writtenBytes)
                 }
-                return unsafe basalt_ane_hwx_compile_dense(
-                    target.rawValue, Int32(cin), Int32(cout), Int32(sequence),
-                    weightFormat.rawValue, activation.rawValue,
-                    wPtr, nil, nil,
-                    oPtr, capacity, &writtenBytes
-                )
+                func withLUT(_ scalePtr: UnsafePointer<UInt16>?) -> Int32 {
+                    if let lut = customLUT128 {
+                        return unsafe lut.withUnsafeBytes { lutBuf in
+                            unsafe invoke(scalePtr, lutBuf.baseAddress?.assumingMemoryBound(to: UInt8.self))
+                        }
+                    }
+                    return unsafe invoke(scalePtr, nil)
+                }
+                if let scales = scalesFP16 {
+                    return scales.withUnsafeBufferPointer { scaleBuf in unsafe withLUT(scaleBuf.baseAddress) }
+                }
+                return withLUT(nil)
             }
         }
         guard status == 0 else {
@@ -128,12 +139,13 @@ public enum ANENativeCompilerError: Error, Sendable, Equatable {
         weightFormat: ANENativeWeightFormat,
         activation: ANEFusedActivation = .none,
         weights: Data,
-        scalesFP16: [UInt16]? = nil
+        scalesFP16: [UInt16]? = nil,
+        customLUT128: Data? = nil
     ) throws -> ANEModel {
         let hwx = try compileDense(
             cin: cin, cout: cout, sequence: sequence,
             weightFormat: weightFormat, activation: activation,
-            weights: weights, scalesFP16: scalesFP16
+            weights: weights, scalesFP16: scalesFP16, customLUT128: customLUT128
         )
         let inLayout = ANETensorLayout.channelSequence(channels: cin, sequence: sequence)
         let outLayout = ANETensorLayout.channelSequence(channels: cout, sequence: sequence)
@@ -232,6 +244,8 @@ public enum ANENativeCompilerError: Error, Sendable, Equatable {
             case .silu: return .silu
             case .sigmoid: return .sigmoid
             case .tanh: return .tanh
+            case .geluTanh: return .geluTanh
+            case .gelu: return .gelu
             default: return nil
         }
     }
@@ -258,5 +272,32 @@ public enum ANENativeCompilerError: Error, Sendable, Equatable {
             default:
                 return nil
         }
+    }
+
+    /// Builds a 128-byte Apple ANE piecewise-linear activation LUT over `[-8, +8]` (33 knots, step 0.5) for
+    /// `.customLUT`. Outside `[-8, +8]`, hardware applies linear extrapolation (`slope * x + intercept`), clamped to
+    /// `yMin` / `yMax` past `xMin` / `xMax`.
+    public static func buildLUT128(
+        xMin: Float = -8, xMax: Float = .infinity,
+        yMin: Float = 0, yMax: Float = .infinity,
+        leftSlope: Float = 0, leftIntercept: Float = 0,
+        rightSlope: Float = 1, rightIntercept: Float = 0,
+        evaluate: (Float) -> Float
+    ) -> Data {
+        let knots: [UInt16] = (0 ..< 33).map { Float16(evaluate(-8.0 + 0.5 * Float($0))).bitPattern }
+        var out = Data(count: 128)
+        knots.withUnsafeBufferPointer { kBuf in
+            unsafe out.withUnsafeMutableBytes { oBuf in
+                guard let kPtr = kBuf.baseAddress,
+                    let oPtr = unsafe oBuf.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                else { return }
+                unsafe basalt_ane_hwx_build_lut128(
+                    kPtr, Float16(xMin).bitPattern, Float16(xMax).bitPattern,
+                    Float16(yMin).bitPattern, Float16(yMax).bitPattern,
+                    Float16(leftSlope).bitPattern, Float16(leftIntercept).bitPattern,
+                    Float16(rightSlope).bitPattern, Float16(rightIntercept).bitPattern, oPtr)
+            }
+        }
+        return out
     }
 }

@@ -364,6 +364,27 @@ static uint32_t bit_width_u32(uint32_t v) {
     return w;
 }
 
+/* ----------------------------------------------------- LUT builder ------- */
+
+void basalt_ane_hwx_build_lut128(
+    const uint16_t knots33_f16[33],
+    uint16_t x_min_f16, uint16_t x_max_f16,
+    uint16_t y_min_f16, uint16_t y_max_f16,
+    uint16_t left_slope_f16, uint16_t left_intercept_f16,
+    uint16_t right_slope_f16, uint16_t right_intercept_f16,
+    uint8_t out_lut128[128]
+) {
+    if (!knots33_f16 || !out_lut128) return;
+    memset(out_lut128, 0, 128);
+    uint16_t hdr[4] = { x_min_f16, x_max_f16, y_min_f16, y_max_f16 };
+    memcpy(out_lut128 + 0, hdr, 8);
+    memcpy(out_lut128 + 8, knots33_f16, 66);
+    uint16_t tail[4] = { left_slope_f16, left_intercept_f16, right_slope_f16, right_intercept_f16 };
+    memcpy(out_lut128 + 74, tail, 8);
+    uint16_t mode[2] = { 1u, 1u }; /* asymmetric [-8, +8] step 0.5 */
+    memcpy(out_lut128 + 82, mode, 4);
+}
+
 /* ----------------------------------------------------- HWX emitter ------- */
 
 size_t basalt_ane_hwx_estimate_bytes(
@@ -403,7 +424,7 @@ int32_t basalt_ane_hwx_compile_dense(
     if (weight_format < BASALT_ANE_WEIGHT_FP16 || weight_format > BASALT_ANE_WEIGHT_INT4) return 4;
     if ((weight_format == BASALT_ANE_WEIGHT_INT8 || weight_format == BASALT_ANE_WEIGHT_INT4)
         && !scales_f16) return 5;
-    if (activation < BASALT_ANE_ACT_NONE || activation > BASALT_ANE_ACT_CUSTOM_LUT) return 6;
+    if (activation < BASALT_ANE_ACT_NONE || activation > BASALT_ANE_ACT_GELU) return 6;
     if (activation == BASALT_ANE_ACT_CUSTOM_LUT && !custom_lut128) return 7;
 
     const int is_h14 = (arch == BASALT_ANE_ARCH_H14G);
@@ -415,6 +436,8 @@ int32_t basalt_ane_hwx_compile_dense(
         case BASALT_ANE_ACT_TANH:    act_lut = kANELutTanh; break;
         case BASALT_ANE_ACT_SILU:    act_lut = kANELutSiLU; break;
         case BASALT_ANE_ACT_CUSTOM_LUT: act_lut = custom_lut128; break;
+        case BASALT_ANE_ACT_GELU_TANH:  act_lut = kANELutGeluTanh; break;
+        case BASALT_ANE_ACT_GELU:       act_lut = kANELutGelu; break;
         default: act_lut = NULL; break;
     }
 

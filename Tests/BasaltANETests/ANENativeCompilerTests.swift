@@ -61,6 +61,11 @@ struct ANENativeCompilerTests {
         try verifyLiveDense(cin: 512, cout: 512, seq: 128, format: .int4, activation: .none)
         try verifyLiveDense(cin: 256, cout: 256, seq: 64, format: .int4, activation: .relu)
         try verifyLiveDense(cin: 256, cout: 256, seq: 64, format: .int4, activation: .silu)
+        try verifyLiveDense(cin: 256, cout: 256, seq: 64, format: .fp16, activation: .geluTanh)
+        try verifyLiveDense(cin: 256, cout: 256, seq: 64, format: .int4, activation: .gelu)
+        let mishLUT = ANENativeCompiler.buildLUT128 { x in x * tanh(log1p(exp(x))) }
+        try verifyLiveDense(
+            cin: 256, cout: 256, seq: 64, format: .fp16, activation: .customLUT, customLUT128: mishLUT)
     }
 
     @Test("ANEGraphBackend automatically uses native NEON HWX fast path on supported hosts")
@@ -179,7 +184,8 @@ struct ANENativeCompilerTests {
 
     private func verifyLiveDense(
         cin: Int, cout: Int, seq: Int,
-        format: ANENativeWeightFormat, activation: ANEFusedActivation
+        format: ANENativeWeightFormat, activation: ANEFusedActivation,
+        customLUT128: Data? = nil
     ) throws {
         let scale: Float = 0.0625
         let scaleF16 = Float16(scale).bitPattern
@@ -219,7 +225,8 @@ struct ANENativeCompilerTests {
         let model = try ANENativeCompiler.loadDense(
             cin: cin, cout: cout, sequence: seq,
             weightFormat: format, activation: activation,
-            weights: weightData, scalesFP16: format == .fp16 ? nil : scales
+            weights: weightData, scalesFP16: format == .fp16 ? nil : scales,
+            customLUT128: customLUT128
         )
         let isDirect = model.usesDirectEvaluate
         #expect(isDirect)
@@ -263,6 +270,13 @@ struct ANENativeCompilerTests {
                     case .sigmoid: expected = 1.0 / (1.0 + exp(-dot))
                     case .tanh: expected = tanh(dot)
                     case .silu: expected = dot / (1.0 + exp(-dot))
+                    case .geluTanh:
+                        let k = Float(sqrt(2.0 / Double.pi))
+                        expected = 0.5 * dot * (1.0 + tanh(k * (dot + 0.044715 * dot * dot * dot)))
+                    case .gelu:
+                        expected = 0.5 * dot * (1.0 + Float(erf(Double(dot) / sqrt(2.0))))
+                    case .customLUT:
+                        expected = dot * tanh(log1p(exp(dot)))
                 }
                 let got = Float(Float16(bitPattern: gotBits[o * seq + t]))
                 maxErr = max(maxErr, abs(got - expected))

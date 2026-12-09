@@ -115,7 +115,9 @@ enum {
     BASALT_ANE_ACT_SIGMOID    = 2,
     BASALT_ANE_ACT_TANH       = 3,
     BASALT_ANE_ACT_SILU       = 4,
-    BASALT_ANE_ACT_CUSTOM_LUT = 5
+    BASALT_ANE_ACT_CUSTOM_LUT = 5,
+    BASALT_ANE_ACT_GELU_TANH  = 6,
+    BASALT_ANE_ACT_GELU       = 7
 };
 
 /// Probes the live ANE hardware architecture via `_ANEDeviceInfo.aneSubTypeAndVariant`.
@@ -145,6 +147,17 @@ void basalt_ane_neon_f32_to_f16_transpose(
 /// NEON-accelerated FP16 channel-first `[width, tokens]` -> FP32 row-major `[tokens, width]` transpose.
 void basalt_ane_neon_f16_to_f32_transpose(
     const uint16_t *src_channel_first, float *dst_row_major, int32_t width, int32_t tokens);
+
+/// Packs a 128-byte Apple ANE asymmetric `[-8, +8]` (step 0.5) piecewise-linear FP16 activation LUT
+/// from 33 FP16 knot values (`knots33_f16[i] = f(-8 + 0.5 * i)`) and linear tail extrapolation parameters
+/// for use with `BASALT_ANE_ACT_CUSTOM_LUT`.
+void basalt_ane_hwx_build_lut128(
+    const uint16_t knots33_f16[33],
+    uint16_t x_min_f16, uint16_t x_max_f16,
+    uint16_t y_min_f16, uint16_t y_max_f16,
+    uint16_t left_slope_f16, uint16_t left_intercept_f16,
+    uint16_t right_slope_f16, uint16_t right_intercept_f16,
+    uint8_t out_lut128[128]);
 
 /// Upper-bound byte size required for `basalt_ane_hwx_compile_dense` output buffer.
 size_t basalt_ane_hwx_estimate_bytes(

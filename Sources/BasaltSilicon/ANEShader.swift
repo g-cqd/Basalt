@@ -16,6 +16,9 @@ public enum ANEDenseActivation: Int32, Sendable, Equatable {
     case sigmoid = 2
     case tanh = 3
     case silu = 4
+    case customLUT = 5
+    case geluTanh = 6
+    case gelu = 7
 }
 
 /// A compiled, resident Apple Neural Engine kernel with zero-copy Metal `MTLBuffer` aliases over
@@ -64,7 +67,8 @@ public enum ANEDenseActivation: Int32, Sendable, Equatable {
         precision: ANEWeightPrecision = .fp16,
         activation: ANEDenseActivation = .none,
         weights: Data,
-        scalesFP16: [UInt16]? = nil
+        scalesFP16: [UInt16]? = nil,
+        customLUT128: Data? = nil
     ) throws(SiliconError) -> ANEShader {
         let caps = SiliconCapabilities.probe()
         guard caps.hasANE else { throw .aneUnavailable }
@@ -78,6 +82,11 @@ public enum ANEDenseActivation: Int32, Sendable, Equatable {
             throw .invalidShape(
                 "cin=\(inputChannels) cout=\(outputChannels) S=\(spatialWidth) outside dense HWX domain")
         }
+        if activation == .customLUT {
+            guard let lut = customLUT128, lut.count == 128 else {
+                throw .invalidShape("customLUT activation requires a 128-byte LUT")
+            }
+        }
 
         let capacity = basalt_ane_hwx_estimate_bytes(
             Int32(inputChannels), Int32(outputChannels), Int32(spatialWidth),
@@ -89,18 +98,24 @@ public enum ANEDenseActivation: Int32, Sendable, Equatable {
                 guard let wPtr = wBuf.baseAddress,
                     let oPtr = unsafe oBuf.baseAddress?.assumingMemoryBound(to: UInt8.self)
                 else { return 1 }
-                if let scales = scalesFP16 {
-                    return scales.withUnsafeBufferPointer { sBuf in
-                        unsafe basalt_ane_hwx_compile_dense(
-                            arch.rawValue, Int32(inputChannels), Int32(outputChannels),
-                            Int32(spatialWidth), precision.rawValue, activation.rawValue,
-                            wPtr, sBuf.baseAddress, nil, oPtr, capacity, &written)
-                    }
+                func invoke(_ sPtr: UnsafePointer<UInt16>?, _ lPtr: UnsafePointer<UInt8>?) -> Int32 {
+                    unsafe basalt_ane_hwx_compile_dense(
+                        arch.rawValue, Int32(inputChannels), Int32(outputChannels),
+                        Int32(spatialWidth), precision.rawValue, activation.rawValue,
+                        wPtr, sPtr, lPtr, oPtr, capacity, &written)
                 }
-                return unsafe basalt_ane_hwx_compile_dense(
-                    arch.rawValue, Int32(inputChannels), Int32(outputChannels),
-                    Int32(spatialWidth), precision.rawValue, activation.rawValue,
-                    wPtr, nil, nil, oPtr, capacity, &written)
+                func withLUT(_ sPtr: UnsafePointer<UInt16>?) -> Int32 {
+                    if let lut = customLUT128 {
+                        return unsafe lut.withUnsafeBytes { lBuf in
+                            unsafe invoke(sPtr, lBuf.baseAddress?.assumingMemoryBound(to: UInt8.self))
+                        }
+                    }
+                    return unsafe invoke(sPtr, nil)
+                }
+                if let scales = scalesFP16 {
+                    return scales.withUnsafeBufferPointer { sBuf in unsafe withLUT(sBuf.baseAddress) }
+                }
+                return withLUT(nil)
             }
         }
         guard status == 0 else { throw .compilerFailed(status: status) }
