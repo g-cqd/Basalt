@@ -391,4 +391,24 @@ extension BasaltHTTPRouter {
             return inferenceProblem(for: error)
         }
     }
+
+    static func ollamaRoutes(session: BasaltEngineSession, registry: BasaltModelRegistry) -> RouteGroup {
+        RouteGroup("/api") {
+            Route.get("/tags") { _, _, _ in await handleOllamaTags(registry: registry) }
+            Route.get("/ps") { _, _, _ in await handleOllamaPS(session: session, registry: registry) }
+            Route.get("/version") { _, _, _ in handleOllamaVersion() }
+            Route.post("/show") { request, body, _ in
+                await handleOllamaShow(request: request, body: body, registry: registry)
+            }
+            Route.post("/generate") { request, body, _ in
+                await handleOllamaGenerate(request: request, body: body, registry: registry)
+            }
+            Route.post("/chat") { request, body, _ in
+                await handleOllamaChat(request: request, body: body, registry: registry)
+            }
+            Route.post("/embed") { request, body, _ in
+                await handleOllamaEmbed(request: request, body: body, registry: registry)
+            }
+        }
+    }
 }

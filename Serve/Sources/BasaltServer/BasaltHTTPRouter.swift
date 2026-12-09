@@ -61,6 +61,7 @@ public enum BasaltHTTPRouter {
         registry: BasaltModelRegistry? = nil
     ) -> Router {
         let effectiveRegistry = registry ?? BasaltModelRegistry(primarySession: session)
+        let responsesStore = ResponsesStore()
         let mcpHTTP = MCPHTTPResponder(server: mcpServer, endpointPath: "/mcp", healthPath: nil)
         return Router {
             Route.get("/health") { _, _, _ in
@@ -98,7 +99,13 @@ public enum BasaltHTTPRouter {
                 Route.post("/responses") { request, body, context in
                     await handleResponses(
                         request: request, body: body, context: context,
-                        registry: effectiveRegistry)
+                        registry: effectiveRegistry, store: responsesStore)
+                }
+                Route.get("/responses/:id") { _, _, context in
+                    handleGetResponse(id: context.parameters["id"] ?? "", store: responsesStore)
+                }
+                Route.delete("/responses/:id") { _, _, context in
+                    handleDeleteResponse(id: context.parameters["id"] ?? "", store: responsesStore)
                 }
                 Route.post("/messages") { request, body, context in
                     await handleAnthropicMessages(
@@ -117,23 +124,7 @@ public enum BasaltHTTPRouter {
                     await handleScore(request: request, body: body, registry: effectiveRegistry)
                 }
             }
-            RouteGroup("/api") {
-                Route.get("/tags") { _, _, _ in await handleOllamaTags(registry: effectiveRegistry) }
-                Route.get("/ps") { _, _, _ in await handleOllamaPS(session: session, registry: effectiveRegistry) }
-                Route.get("/version") { _, _, _ in handleOllamaVersion() }
-                Route.post("/show") { request, body, _ in
-                    await handleOllamaShow(request: request, body: body, registry: effectiveRegistry)
-                }
-                Route.post("/generate") { request, body, _ in
-                    await handleOllamaGenerate(request: request, body: body, registry: effectiveRegistry)
-                }
-                Route.post("/chat") { request, body, _ in
-                    await handleOllamaChat(request: request, body: body, registry: effectiveRegistry)
-                }
-                Route.post("/embed") { request, body, _ in
-                    await handleOllamaEmbed(request: request, body: body, registry: effectiveRegistry)
-                }
-            }
+            ollamaRoutes(session: session, registry: effectiveRegistry)
             Route.post("/mcp") { request, body, context in
                 await mcpHTTP.respond(to: request, body: body, context: context)
             }

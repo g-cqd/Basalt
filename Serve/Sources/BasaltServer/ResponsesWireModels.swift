@@ -20,6 +20,10 @@ public struct OpenAIResponsesRequest: Decodable, Sendable {
     public let tool_choice: ResponsesToolChoiceWire?
     public let text: ResponsesTextConfig?
     public let reasoning: ResponsesReasoningConfig?
+    /// Optional ID of an earlier `/v1/responses` turn to continue from server-side state.
+    public let previous_response_id: String?
+    /// Whether to persist this response for `previous_response_id` / `GET` lookup (default `true`).
+    public let store: Bool?
     public let stream: Bool?
 }
 
