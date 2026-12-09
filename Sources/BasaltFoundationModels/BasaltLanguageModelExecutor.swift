@@ -39,16 +39,16 @@ public final class BasaltLanguageModelExecutor: FoundationModels.LanguageModelEx
 /// Serialized engine owner inside `BasaltLanguageModelExecutor`.
 /// Keeps the loaded `BasaltCore.LanguageModel`, compiled Metal decode graph, `GGUFTokenizer`,
 /// `TokenAlphabet` (lazily built on first `@Generable` schema request), and `RadixPrefixCache`.
-private actor RuntimeActor {
-    private let configuration: BasaltLanguageModel.Configuration
+actor RuntimeActor {
+    let configuration: BasaltLanguageModel.Configuration
     private let modelID: String
-    private let tokenizer: GGUFTokenizer
+    let tokenizer: GGUFTokenizer
     /// The model's own template where it renders, and its reasoning format.
-    private let promptFormat: ModelPromptFormat
+    let promptFormat: ModelPromptFormat
     private let architecture: ArchitectureMetadata
     private let metalBackend: MetalBackend?
     private let dispatcher: BackendDispatcher
-    private var model: BasaltCore.LanguageModel
+    var model: BasaltCore.LanguageModel
     private var preparedDecode = false
     private var preparedSpeculativeWidths = false
     private var cachedAlphabet: TokenAlphabet?
@@ -113,9 +113,10 @@ private actor RuntimeActor {
 
         let constraint = try buildConstraint(for: request.schema)
         let availableTokens = Swift.max(1, capacity - prompt.count)
+        let defaultBudget = thinks ? 2048 : 512
         let options = BasaltTranscriptCodec.mapOptions(
             request.generationOptions,
-            defaultMaxTokens: Swift.min(512, availableTokens),
+            defaultMaxTokens: Swift.min(defaultBudget, availableTokens),
             stopTokens: tokenizer.stopTokens)
 
         let entryID = UUID().uuidString
@@ -134,8 +135,12 @@ private actor RuntimeActor {
             prompt: prompt, options: options, constraint: constraint,
             entryID: entryID, directStream: directStream, startedAt: t0,
             reusedPrefixCount: reusedPrefix)
-        var output = DecodeLoopOutput(splitter: splitter(schema: request.schema))
-        try await runDecodeLoop(ctx, cache: cache, into: &output, channel: channel)
+        var output = DecodeLoopOutput(splitter: splitter())
+        if steersReasoning(schema: request.schema) {
+            try await runReasoningSteeredLoop(ctx, cache: cache, into: &output, channel: channel)
+        } else {
+            try await runDecodeLoop(ctx, cache: cache, into: &output, channel: channel)
+        }
         await release(output.finishSplitting(), ctx: ctx, into: &output, channel: channel)
 
         if !directStream {
@@ -206,11 +211,10 @@ private actor RuntimeActor {
             return
         }
 
-        // Non-greedy path: if a prefix was reused, reset because `model.stream` prefills from 0.
-        if ctx.reusedPrefixCount > 0 { cache.reset() }
         let stream = try model.stream(
             prompt: ctx.prompt, options: ctx.options, cache: cache,
-            constraint: ctx.constraint.map { $0 as any DecodingConstraint })
+            constraint: ctx.constraint.map { $0 as any DecodingConstraint },
+            resumingAt: ctx.reusedPrefixCount)
         var emittedTokens: [Int] = []
         for try await token in stream {
             if tokenizer.stopTokens.contains(token) { break }
@@ -220,7 +224,7 @@ private actor RuntimeActor {
         recordResidentSequence(prompt: ctx.prompt, emitted: emittedTokens, cache: cache)
     }
 
-    private func appendEmittedToken(
+    func appendEmittedToken(
         _ token: Int,
         ctx: DecodeContext,
         into out: inout DecodeLoopOutput,
@@ -409,7 +413,7 @@ extension RuntimeActor {
         }
     }
 
-    fileprivate func recordResidentSequence(
+    func recordResidentSequence(
         prompt: [Int], emitted: [Int], cache: any KeyValueCache
     ) {
         guard model.architecture.hybrid == nil, model.layerCount > 0 else {
@@ -421,7 +425,7 @@ extension RuntimeActor {
         cachedTokens = Array(full.prefix(Swift.min(resident, full.count)))
     }
 
-    fileprivate struct DecodeContext {
+    struct DecodeContext {
         let prompt: [Int]
         let options: BasaltCore.GenerationOptions
         let constraint: GrammarConstraint<JSONGrammar>?
@@ -431,7 +435,7 @@ extension RuntimeActor {
         let reusedPrefixCount: Int
     }
 
-    fileprivate struct DecodeLoopOutput {
+    struct DecodeLoopOutput {
         /// Separates the reasoning from the answer as it streams; `nil` for a model that does not reason.
         var splitter: ReasoningSplitter?
         /// The answer so far, without the reasoning.
@@ -515,7 +519,7 @@ extension RuntimeActor {
         let conversation = BasaltTranscriptCodec.conversation(
             transcript: transcript, tools: tools, schema: schema,
             templateReadsTools: promptFormat.template?.readsTools == true)
-        let thinking = thinking(schema: schema)
+        let thinking = thinkingMode()
         if let ids = promptFormat.promptTokens(
             turns: conversation.turns, tools: conversation.tools, thinking: thinking)
         {
@@ -526,16 +530,15 @@ extension RuntimeActor {
             reasoning: promptFormat.reasoning, thinking: thinking ?? true)
     }
 
-    /// `enable_thinking`: off for a schema, whose constraint applies from the first token; else the configuration's.
-    private func thinking(schema: GenerationSchema?) -> Bool? {
+    /// `enable_thinking`: the configuration's choice for a reasoning model, `nil` for a non-reasoning model.
+    private func thinkingMode() -> Bool? {
         guard promptFormat.reasoning != nil else { return nil }
-        return schema != nil ? false : configuration.thinking
+        return configuration.thinking
     }
 
     /// The splitter for a response: inside the block from the first token when the prompt opened it.
-    private func splitter(schema: GenerationSchema?) -> ReasoningSplitter? {
+    private func splitter() -> ReasoningSplitter? {
         guard let format = promptFormat.reasoning else { return nil }
-        let thinks = thinking(schema: schema) ?? true
         return ReasoningSplitter(format: format, startsInsideReasoning: thinks && format.opensInPrompt)
     }
 }

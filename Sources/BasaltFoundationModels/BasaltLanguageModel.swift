@@ -25,9 +25,12 @@ public struct BasaltLanguageModel: FoundationModels.LanguageModel, Hashable, Sen
         public let contextCapacity: Int
         public let preferMetal: Bool
         public let cacheBudgetBytes: Int
-        /// Whether a reasoning model thinks (`enable_thinking`); `nil` keeps its template's default. Schema-guided
-        /// requests answer without thinking either way: their constraint applies from the first token.
+        /// Whether a reasoning model thinks (`enable_thinking`); `nil` keeps its template's default. On schema-guided
+        /// requests with thinking on, the model reasons freely first (streamed into `Transcript.Entry.reasoning`) and
+        /// the JSON grammar constraint engages once the reasoning block closes.
         public let thinking: Bool?
+        /// Optional cap on reasoning tokens before closing the reasoning block so the model writes its answer.
+        public let thinkingBudget: Int?
         /// Lock the model file in memory (`mlock`) at load, so a busy machine cannot evict weights between tokens.
         /// Counts against `vm.user_wire_limit`; loading fails with `EngineError.cannotLockMemory` if it does not fit.
         public let lockWeights: Bool
@@ -38,6 +41,7 @@ public struct BasaltLanguageModel: FoundationModels.LanguageModel, Hashable, Sen
             preferMetal: Bool = true,
             cacheBudgetBytes: Int = 512 << 20,
             thinking: Bool? = nil,
+            thinkingBudget: Int? = nil,
             lockWeights: Bool = false
         ) {
             self.modelURL = modelURL
@@ -45,6 +49,7 @@ public struct BasaltLanguageModel: FoundationModels.LanguageModel, Hashable, Sen
             self.preferMetal = preferMetal
             self.cacheBudgetBytes = cacheBudgetBytes
             self.thinking = thinking
+            self.thinkingBudget = thinkingBudget.map { Swift.max(0, $0) }
             self.lockWeights = lockWeights
         }
     }

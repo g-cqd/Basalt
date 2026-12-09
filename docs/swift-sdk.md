@@ -45,7 +45,7 @@ for try await snapshot in session.streamResponse(to: "List three Metal shader ti
 
 `BasaltLanguageModelExecutor` automatically handles:
 - Compiled Metal decode graphs + KV-cache prefix reuse across turns via `RadixPrefixCache`.
-- `@Generable` guided generation compiled directly into Basalt's `JSONGrammar` constraint + GaaD.
+- `@Generable` guided generation compiled directly into Basalt's `JSONGrammar` constraint + GaaD; on reasoning models with thinking enabled (`thinking` / `thinkingBudget`), the model thinks freely into `Transcript.Entry.reasoning` first and the grammar engages once the reasoning block closes.
 - `Tool` definitions and multi-turn `Transcript` rendering.
 
 ## Option B: Direct Engine API (`BasaltCore` + `BasaltMetal`)

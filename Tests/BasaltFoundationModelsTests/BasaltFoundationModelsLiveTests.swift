@@ -71,12 +71,25 @@ struct BasaltFoundationModelsLiveTests {
         #expect(!reply.content.contains("think>"))
         #expect(!reasoning.joined().isEmpty)
 
-        // A schema: answered directly, its constraint from the first token.
-        let structured = try await LanguageModelSession(model: model)
+        // A schema with thinking on: reasons first into a reasoning entry, then answers matching the schema.
+        let structuredSession = LanguageModelSession(model: model)
+        let structured = try await structuredSession.respond(
+            to: "Multiply 17 by 23.", generating: Product.self,
+            options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 256))
+        let structuredReasoning = structuredSession.transcript.contains {
+            if case .reasoning = $0 { true } else { false }
+        }
+        #expect(structuredReasoning)
+        #expect(structured.content.value == 391)
+
+        // And with thinking off: schema enforced directly from the first token.
+        let directModel = BasaltLanguageModel(
+            configuration: .init(modelURL: URL(fileURLWithPath: path), contextCapacity: 2048, thinking: false))
+        let direct = try await LanguageModelSession(model: directModel)
             .respond(
                 to: "Multiply 17 by 23.", generating: Product.self,
                 options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 32))
-        #expect(structured.content.value == 391)
+        #expect(direct.content.value == 391)
 
         // A tool, called in the model's own syntax and answered from its result.
         let log = CallLog()

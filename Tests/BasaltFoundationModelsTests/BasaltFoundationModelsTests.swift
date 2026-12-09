@@ -19,6 +19,7 @@ private struct CityWeatherReport {
 @Suite("BasaltFoundationModels — Apple FoundationModels.LanguageModel Provider")
 struct BasaltFoundationModelsTests {
     private static let modelPath = "/tmp/basalt-models/SmolLM2-135M-Instruct-Q8_0.gguf"
+    private static let reasoningPath = "/tmp/basalt-models/Qwen3.5-0.8B-Q8_0.gguf"
 
     @Test func `LanguageModelSession text respond, streaming & @Generable guided generation work on Basalt`()
         async throws
@@ -69,5 +70,51 @@ struct BasaltFoundationModelsTests {
         #expect(
             weather.content.advisory == nil || weather.content.advisory?.isEmpty == false
                 || weather.content.advisory == "")
+    }
+
+    @Test
+    func `a reasoning model reasons before a @Generable schema when thinking is enabled, and skips when disabled`()
+        async throws
+    {
+        guard FileManager.default.fileExists(atPath: Self.reasoningPath) else { return }
+
+        // 1. Default thinking + budget: reasons inside Transcript.Entry.reasoning, then emits schema-valid JSON.
+        let thinkingModel = BasaltLanguageModel(
+            configuration: .init(
+                modelURL: URL(fileURLWithPath: Self.reasoningPath), contextCapacity: 1024, thinkingBudget: 48))
+        let thinkingSession = LanguageModelSession(model: thinkingModel)
+        let reasoned = try await thinkingSession.respond(
+            to: "Give a weather report for Lyon in summer.",
+            generating: CityWeatherReport.self,
+            options: FoundationModels.GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 128))
+        let reasoningText = thinkingSession.transcript
+            .compactMap { entry -> String? in
+                guard case .reasoning(let reasoning) = entry else { return nil }
+                return reasoning.segments
+                    .compactMap { if case .text(let text) = $0 { text.content } else { nil } }
+                    .joined()
+            }
+            .joined()
+        print("[fm-reason-schema] reasoning len \(reasoningText.count), report \(reasoned.content)")
+        #expect(!reasoningText.isEmpty)
+        #expect((-50 ... 60).contains(reasoned.content.tempC))
+        #expect(["sunny", "cloudy", "rainy"].contains(reasoned.content.condition))
+        #expect(!reasoned.content.city.isEmpty)
+
+        // 2. Thinking disabled: no reasoning entry, schema enforced from token 0.
+        let directModel = BasaltLanguageModel(
+            configuration: .init(
+                modelURL: URL(fileURLWithPath: Self.reasoningPath), contextCapacity: 1024, thinking: false))
+        let directSession = LanguageModelSession(model: directModel)
+        let direct = try await directSession.respond(
+            to: "Give a weather report for Lyon in summer.",
+            generating: CityWeatherReport.self,
+            options: FoundationModels.GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 64))
+        let directReasoning = directSession.transcript.contains {
+            if case .reasoning = $0 { true } else { false }
+        }
+        #expect(!directReasoning)
+        #expect((-50 ... 60).contains(direct.content.tempC))
+        #expect(["sunny", "cloudy", "rainy"].contains(direct.content.condition))
     }
 }
