@@ -236,7 +236,7 @@ struct MetalHybridAttributionTests {
     @Test("where a hybrid prompt chunk's device time goes")
     func prefillAttribution() async throws {
         for name in try selectedModels([
-            "Qwen3.5-0.8B-Q8_0.gguf", "Qwen3.5-2B-Q4_K_M.gguf", "Ornith-1.5-9B-Q4_K_M.gguf"
+            "Qwen3.5-0.8B-Q8_0.gguf", "Qwen3.5-2B-Q4_K_M.gguf", "Ornith-1.5-9B-Q4_K_M.gguf", "Ornith-1.5-9B-Q5_K_M.gguf"
         ]) {
             // The 9B at the width its comparison prompt runs at: its prefill is the packed-weight GEMM.
             let width = name.hasPrefix("Ornith") ? 143 : 512

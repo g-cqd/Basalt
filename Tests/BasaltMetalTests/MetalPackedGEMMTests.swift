@@ -124,8 +124,8 @@ struct MetalPackedGEMMTests {
         #expect(!unpacked.kernels.contains { $0.hasPrefix("gemm_q") }, "the unpacked arm used \(unpacked.kernels)")
         let finite = unpacked.bits.allSatisfy { Float(bitPattern: $0).isFinite }
         #expect(finite, "the fixture's weights must decode to finite values for the comparison to mean anything")
-        // Both tile heights: the tall one covers 128 positions a threadgroup (q4_K / q6_K); q5_K uses 64-row tiles.
-        let tileHeights = shape.scheme == .q5_K ? [64] : [64, 128]
+        // Both tile heights: the tall one covers 128 positions a threadgroup (q4_K, q5_K, q6_K).
+        let tileHeights = [64, 128]
         for tileRows in tileHeights {
             let packed = try await run(
                 graph, packed: true, tileRows: tileRows, input: view, backend: backend)
@@ -142,5 +142,40 @@ struct MetalPackedGEMMTests {
             let differing = zip(packed.bits, unpacked.bits).count { $0 != $1 }
             #expect(differing == 0, "\(differing) of \(packed.bits.count) outputs differ at \(tileRows) rows")
         }
+    }
+
+    /// Alternating device-time race of 64-row vs 128-row packed tiles on a 9B feed-forward projection (`4096 -> 12288`).
+    @Test(.measurementOnly, arguments: [QuantisationScheme.q4_K, .q5_K, .q6_K], [128, 256])
+    func `packed tile height 64 vs 128 at power-of-two chunk widths`(
+        scheme: QuantisationScheme, tokens: Int
+    ) async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let shape = Shape(scheme: scheme, inner: 4096, columns: 12288, tokens: tokens, gated: false, narrow: true)
+        let graph = try graph(shape)
+        let compiled64 = try #require(
+            try await MetalKernel.$readsPackedWeights.withValue(true) {
+                try await MetalKernel.$packedTileRows.withValue(64) { try await backend.compile(graph) }
+            } as? MetalCompiledGraph)
+        let compiled128 = try #require(
+            try await MetalKernel.$readsPackedWeights.withValue(true) {
+                try await MetalKernel.$packedTileRows.withValue(128) { try await backend.compile(graph) }
+            } as? MetalCompiledGraph)
+        var best = [Double.infinity, .infinity]
+        for round in 0 ..< 6 {
+            for idx in round.isMultiple(of: 2) ? [0, 1] : [1, 0] {
+                let sec = try [compiled64, compiled128][idx].probeDeviceSeconds(omitting: [], cache: nil, iterations: 4)
+                best[idx] = Swift.min(best[idx], sec)
+            }
+        }
+        let flops = 2.0 * Double(tokens) * 4096.0 * 12288.0
+        let ms64 = Int((best[0] * 1e5).rounded())
+        let ms128 = Int((best[1] * 1e5).rounded())
+        let tf64 = Int((flops / best[0] / 1e10).rounded())
+        let tf128 = Int((flops / best[1] / 1e10).rounded())
+        print(
+            "[packed-tile] \(scheme) M=\(tokens): BM64 \(Double(ms64)/100) ms (\(Double(tf64)/100) TFLOP/s), "
+                + "BM128 \(Double(ms128)/100) ms (\(Double(tf128)/100) TFLOP/s), "
+                + "ratio \(Int((best[1] / best[0] * 1000).rounded()))/1000"
+        )
     }
 }

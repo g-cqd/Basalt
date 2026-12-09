@@ -35,6 +35,10 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemmQ5_KFloat16 = "gemm_q5_K_f16a"
     case gemmQ5_KFloat32Gated = "gemm_q5_K_f32a_gated"
     case gemmQ5_KFloat16Gated = "gemm_q5_K_f16a_gated"
+    case gemmQ5_KFloat32Tall = "gemm_q5_K_f32a_tall"
+    case gemmQ5_KFloat16Tall = "gemm_q5_K_f16a_tall"
+    case gemmQ5_KFloat32GatedTall = "gemm_q5_K_f32a_gated_tall"
+    case gemmQ5_KFloat16GatedTall = "gemm_q5_K_f16a_gated_tall"
     case gemmQ6_KFloat32 = "gemm_q6_K_f32a"
     case gemmQ6_KFloat16 = "gemm_q6_K_f16a"
     case gemmQ6_KFloat32Gated = "gemm_q6_K_f32a_gated"
@@ -428,7 +432,8 @@ extension MetalKernel {
             case .q5_K:
                 table = [
                     .gemmQ5_KFloat32, .gemmQ5_KFloat16, .gemmQ5_KFloat32Gated, .gemmQ5_KFloat16Gated,
-                    .gemmQ5_KFloat32, .gemmQ5_KFloat16, .gemmQ5_KFloat32Gated, .gemmQ5_KFloat16Gated
+                    .gemmQ5_KFloat32Tall, .gemmQ5_KFloat16Tall, .gemmQ5_KFloat32GatedTall,
+                    .gemmQ5_KFloat16GatedTall
                 ]
             case .q6_K:
                 table = [
