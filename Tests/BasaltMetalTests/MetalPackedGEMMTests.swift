@@ -144,6 +144,17 @@ struct MetalPackedGEMMTests {
         }
     }
 
+    @Test func `auto packed tile height picks 128 only for q6_K multiples of 128 and honours overrides`() {
+        #expect(!MetalKernel.prefersTallPackedTile(for: .q6_K, rows: 64))
+        #expect(MetalKernel.prefersTallPackedTile(for: .q6_K, rows: 128))
+        #expect(MetalKernel.prefersTallPackedTile(for: .q6_K, rows: 256))
+        #expect(!MetalKernel.prefersTallPackedTile(for: .q6_K, rows: 192))
+        #expect(!MetalKernel.prefersTallPackedTile(for: .q4_K, rows: 256))
+        #expect(!MetalKernel.prefersTallPackedTile(for: .q5_K, rows: 256))
+        #expect(MetalKernel.$packedTileRows.withValue(128) { MetalKernel.prefersTallPackedTile(for: .q4_K, rows: 64) })
+        #expect(!MetalKernel.$packedTileRows.withValue(64) { MetalKernel.prefersTallPackedTile(for: .q6_K, rows: 256) })
+    }
+
     /// Alternating device-time race of 64-row vs 128-row packed tiles on a 9B feed-forward projection (`4096 -> 12288`).
     @Test(.measurementOnly, arguments: [QuantisationScheme.q4_K, .q5_K, .q6_K], [128, 256])
     func `packed tile height 64 vs 128 at power-of-two chunk widths`(

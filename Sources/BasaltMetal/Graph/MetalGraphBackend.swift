@@ -76,7 +76,7 @@ struct MetalPlanKnobs: Sendable {
     let q6KBlockFoldPays: Bool
     let mlxFourBitRowsPerSimdgroup: Int
     let readsPackedWeights: Bool?
-    let packedTileRows: Int
+    let packedTileRows: Int?
     let projectsTwoPositionsByGEMV: Bool
     let savesStateAfterFirstToken: Bool
 

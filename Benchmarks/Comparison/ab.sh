@@ -15,6 +15,9 @@ A="$1"
 B="$2"
 REPS="${3:-5}"
 MODEL="${MODEL:-/tmp/basalt-models/SmolLM2-135M-Instruct-Q4_0.gguf}"
+# shellcheck source=env_state.sh
+source "$HERE/env_state.sh"
+env_snapshot before
 
 run() {
     "$1" --model "$MODEL" --prompt-file "$HERE/prompt-long.txt" \
@@ -46,3 +49,4 @@ for side, name in zip("ab", names):
           f"prefill {statistics.median(prefill):7.2f} / "
           f"{statistics.median(prefill_device):7.2f}")
 PY
+env_snapshot after

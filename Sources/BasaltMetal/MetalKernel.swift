@@ -412,9 +412,15 @@ extension MetalKernel {
 }
 
 extension MetalKernel {
-    /// Positions a packed-weight GEMM's threadgroup covers: 64 (four simdgroups) or 128 (eight). A taller tile decodes each
-    /// weight tile for twice as many positions.
-    @TaskLocal static var packedTileRows = 64
+    /// Tile height override for packed GEMMs (`nil`: auto — `128` for `q6_K` at multiples of 128 rows where halving
+    /// its heavier weight-unpack work wins ~5%, `64` otherwise; `64` or `128` forces one height for A/B tests).
+    @TaskLocal static var packedTileRows: Int?
+
+    /// Whether a packed GEMM for `scheme` and `rows` should use the 128-row `_tall` variant.
+    static func prefersTallPackedTile(for scheme: QuantisationScheme, rows: Int) -> Bool {
+        if let override = packedTileRows { return override == 128 }
+        return scheme == .q6_K && rows >= 128 && rows.isMultiple(of: 128)
+    }
 
     /// The packed-weight GEMM for `scheme`, or `nil` for a packing that has none. Named rather than computed: a kernel name
     /// a typo produced would fail at pipeline creation, but one that existed and was the wrong variant would not.

@@ -133,7 +133,7 @@ extension MetalGraphBuilder {
         guard
             let kernel = MetalKernel.packedGEMM(
                 for: weights.quantisation, narrow: narrow, gated: epilogue != nil,
-                tall: MetalKernel.packedTileRows == 128)
+                tall: MetalKernel.prefersTallPackedTile(for: weights.quantisation, rows: rows))
         else {
             throw refusal("matmul \(node.output.name): no packed GEMM reads \(weights.quantisation)")
         }

@@ -17,6 +17,9 @@ MODEL="${MODEL:-/tmp/basalt-models/SmolLM2-135M-Instruct-Q4_0.gguf}"
 REPS="${REPS:-5}"
 TOKENS="${TOKENS:-64}"
 LLAMA="${LLAMA:-/tmp/llamacpp/build/bin/llama-completion}"
+# shellcheck source=env_state.sh
+source "$HERE/env_state.sh"
+env_snapshot before
 
 for i in $(seq 1 "$REPS"); do
     "$ROOT/Benchmarks/.build/release/BasaltRun" --model "$MODEL" --prompt-file "$HERE/prompt-long.txt" \
@@ -58,3 +61,4 @@ if llama_decode:
     print(f"llama.cpp  decode {statistics.median(llama_decode):7.3f} ms            "
           f"           prefill {statistics.median(llama_prefill):7.2f} ms")
 PY
+env_snapshot after
