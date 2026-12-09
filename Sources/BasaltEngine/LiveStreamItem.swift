@@ -34,6 +34,7 @@ extension BasaltEngineSession {
         var reasoningTokens: Int
         var pendingUTF8: [UInt8]
         var splitter: ReasoningSplitter?
+        var constraint: (any DecodingConstraint)?
         var generator: SeededGenerator
         var hitStop = false
         var hitBudget = false
@@ -47,7 +48,8 @@ extension BasaltEngineSession {
             prefilled: Bool = false, covered: Int? = nil, tokens: [Int]? = nil,
             emittedTokens: [Int] = [], rawAccumulated: String = "", answerText: String = "",
             reasoningTokens: Int = 0, pendingUTF8: [UInt8] = [],
-            splitter: ReasoningSplitter?
+            splitter: ReasoningSplitter?,
+            constraint: (any DecodingConstraint)? = nil
         ) {
             self.request = request
             self.prompt = prompt
@@ -69,6 +71,7 @@ extension BasaltEngineSession {
             self.reasoningTokens = reasoningTokens
             self.pendingUTF8 = pendingUTF8
             self.splitter = splitter
+            self.constraint = constraint
             self.generator = SeededGenerator(seed: options.seed)
         }
     }

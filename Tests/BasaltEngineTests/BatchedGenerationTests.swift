@@ -91,4 +91,39 @@ struct BatchedGenerationTests {
             #expect(concurrent[i] == sequential[i], "\(label)[\(i)] diverged under live batching")
         }
     }
+
+    @Test func `concurrent grammar-constrained streams coalesce into weight-sharing waves and obey constraints`()
+        async throws
+    {
+        let path = "/tmp/basalt-models/SmolLM2-135M-Instruct-Q8_0.gguf"
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        let session = try await BasaltEngineSession(
+            modelPath: path, contextCapacity: 512, slotCount: 4, acceleratorMode: .metal)
+        let schema = #"{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}"#
+        let reqs: [ChatGenerationRequest] = [
+            ChatGenerationRequest(
+                messages: [(role: "user", content: "Is Paris in France?")],
+                maxTokens: 16, temperature: 0, regexPattern: #"(yes|no)"#),
+            ChatGenerationRequest(
+                messages: [(role: "user", content: "Write an ISO date.")],
+                maxTokens: 16, temperature: 0, regexPattern: #"\d{4}-\d{2}-\d{2}"#),
+            ChatGenerationRequest(
+                messages: [(role: "user", content: "Return ok true.")],
+                maxTokens: 20, temperature: 0, jsonSchema: schema)
+        ]
+        var outputs = [String](repeating: "", count: reqs.count)
+        let wavesBefore = await session.telemetry().batchedWavesTotal
+        try await withThrowingTaskGroup(of: (Int, String).self) { group in
+            for (i, req) in reqs.enumerated() {
+                group.addTask { (i, try await session.generate(req).text) }
+            }
+            for try await (i, text) in group { outputs[i] = text }
+        }
+        let waves = await session.telemetry().batchedWavesTotal - wavesBefore
+        #expect(waves > 0)
+        #expect(outputs[0] == "yes" || outputs[0] == "no")
+        #expect(outputs[1].split(separator: "-").count == 3)
+        let parsed = try JSONSerialization.jsonObject(with: Data(outputs[2].utf8)) as? [String: Any]
+        #expect(parsed?["ok"] is Bool)
+    }
 }

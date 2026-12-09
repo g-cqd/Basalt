@@ -11,12 +11,18 @@ extension BasaltEngineSession {
         var pumpRunning = false
     }
 
-    /// Eligible for weight-sharing live continuous batching (text-only, Metal, multi-slot, no grammar/draft/ANE).
+    /// Eligible for weight-sharing live continuous batching (text-only, Metal, multi-slot, including direct
+    /// JSONSchema / RegexGrammar constraints when not steering reasoning; excludes multimodal, draft & ANE).
     func isEligibleForLiveBatch(_ request: GenerationRequest) -> Bool {
-        slotCount > 1 && metal != nil && request.imageSources.isEmpty && request.jsonSchema == nil
-            && request.regexPattern == nil
-            && !steersReasoning(request, constraint: nil) && fullANE == nil && draftModel == nil
-            && dflashDrafter == nil
+        let hasConstraint =
+            (request.jsonSchema.map { !$0.isEmpty } ?? false)
+            || (request.regexPattern.map { !$0.isEmpty } ?? false)
+        let steers =
+            hasConstraint && reasoningFormat != nil
+            && (request.thinking == .enabled || request.thinking == .automatic)
+        return slotCount > 1 && metal != nil && request.imageSources.isEmpty
+            && !steers && request.thinkingBudget == nil && fullANE == nil
+            && draftModel == nil && dflashDrafter == nil
     }
 
     /// Admits a newly arrived concurrent request directly into the live continuous-batching pump.
@@ -43,12 +49,14 @@ extension BasaltEngineSession {
             (slotIndex, cache, reused) = (nil, try makeCache(), 0)
         }
         if prompt.count - reused >= 4 { await ensureCompiledPrefills(over: cache) }
+        let constraint = try buildGrammarConstraint(
+            schemaJSON: request.jsonSchema, regexPattern: request.regexPattern)
         let checkpoint = slotIndex != nil ? prefixCheckpointPosition(for: request, prompt: prompt) : nil
         let item = LiveStreamItem(
             request: request, prompt: prompt, options: options, slotIndex: slotIndex,
             cache: cache, reusedPrefix: reused, checkpointAt: checkpoint,
             continuation: continuation, cancelled: cancelled, startedAt: ContinuousClock.now,
-            splitter: reasoningSplitter(for: request))
+            splitter: reasoningSplitter(for: request), constraint: constraint)
         liveBatch.items.append(item)
         await ensureLiveBatchPump()
     }
@@ -119,7 +127,7 @@ extension BasaltEngineSession {
                         item.done = true
                         continue
                     }
-                    stepLiveItem(item, rawLogits: batchLogits[idx])
+                    try stepLiveItem(item, rawLogits: batchLogits[idx])
                 }
             } catch {
                 for item in live { failLiveItem(item, error: error) }
@@ -149,16 +157,17 @@ extension BasaltEngineSession {
             if item.covered < item.prompt.count { await Task.yield() }
         }
         item.prefilled = true
-        if !logits.isEmpty { stepLiveItem(item, rawLogits: logits) } else { item.done = true }
+        if !logits.isEmpty { try stepLiveItem(item, rawLogits: logits) } else { item.done = true }
     }
 
-    private func stepLiveItem(_ item: LiveStreamItem, rawLogits: [Float]) {
+    private func stepLiveItem(_ item: LiveStreamItem, rawLogits: [Float]) throws {
         var logits = rawLogits
         let opts = item.options
         opts.logitBias.apply(to: &logits)
         opts.penalties.apply(to: &logits, history: item.tokens)
         opts.dry.apply(to: &logits, history: item.tokens)
         opts.logitBias.enforceBans(on: &logits)
+        if let active = item.constraint { try active.mask(&logits) }
         let next = opts.policy.token(from: logits, using: &item.generator)
         item.tokens.append(next)
         if tokenizer.stopTokens.contains(next) {
@@ -166,6 +175,7 @@ extension BasaltEngineSession {
             item.done = true
             return
         }
+        try item.constraint?.advance(to: next)
         let logprob = opts.logprobs.map { TokenLogprob.of(next, in: rawLogits, top: $0) }
         let (keepGoing, piece) = Self.processEmittedToken(
             next, tokenizer: tokenizer, stopStrings: item.request.stopStrings,
@@ -180,7 +190,7 @@ extension BasaltEngineSession {
                     finishReason: nil, toolCalls: [],
                     logprobs: [TokenLogprobEntry(logprob, tokenizer: tokenizer)]))
         }
-        if !keepGoing {
+        if !keepGoing || item.constraint?.isComplete == true {
             item.hitStop = true
             item.done = true
         } else if item.emittedTokens.count >= opts.maximumTokens {

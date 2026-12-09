@@ -103,4 +103,34 @@ extension BasaltHTTPRouter {
             total_tokens: promptTokens + completionTokens, cached_prefix_tokens: cachedTokens)
         return (choices, usage)
     }
+
+    /// Merges `count` concurrent `session.streamGenerate` streams (distinct seeds `seed + index`) into one
+    /// ordered event stream so `n > 1` SSE responses automatically coalesce into weight-sharing decode waves.
+    static func streamChoices(
+        session: BasaltEngineSession,
+        request: BasaltEngineSession.GenerationRequest,
+        count: Int
+    ) -> AsyncThrowingStream<(index: Int, event: BasaltEngineSession.StreamEvent), any Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    try await withThrowingTaskGroup(of: Void.self) { group in
+                        for index in 0 ..< count {
+                            let choiceReq = requestForChoice(request, index: index)
+                            group.addTask {
+                                for try await event in session.streamGenerate(choiceReq) {
+                                    continuation.yield((index, event))
+                                }
+                            }
+                        }
+                        try await group.waitForAll()
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 }

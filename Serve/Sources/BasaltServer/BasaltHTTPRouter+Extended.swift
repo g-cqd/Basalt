@@ -76,35 +76,33 @@ extension BasaltHTTPRouter {
         return .serverSentEvents { writer in
             let keepAlive = startSSEKeepAlive(writer: writer)
             defer { keepAlive.cancel() }
-            for index in 0 ..< count {
-                var offset = 0
-                for try await event in session.streamGenerate(requestForChoice(request, index: index)) {
-                    keepAlive.cancel()
-                    if !event.logprobs.isEmpty {
-                        var choice = TextCompletionChoice(index: index, text: "", finish_reason: nil)
-                        choice.logprobs = TextLogprobs(event.logprobs, startingAt: offset)
-                        offset += event.logprobs.reduce(0) { $0 + $1.text.count }
-                        let chunk = TextCompletionResponse(
-                            id: completionID, object: "text_completion", created: created,
-                            model: modelID, choices: [choice], usage: nil)
-                        if let payload = try? chunkEncoder.encode(chunk) { try? await writer.write(sseFrame(payload)) }
-                    }
-                    if !event.piece.isEmpty || !event.reasoning.isEmpty {
-                        let choice = TextCompletionChoice(
-                            index: index, text: event.piece, finish_reason: nil,
-                            reasoning_content: event.reasoning.isEmpty ? nil : event.reasoning)
-                        let chunk = TextCompletionResponse(
-                            id: completionID, object: "text_completion", created: created,
-                            model: modelID, choices: [choice], usage: nil)
-                        if let payload = try? chunkEncoder.encode(chunk) { try? await writer.write(sseFrame(payload)) }
-                    }
-                    if event.isDone {
-                        let done = TextCompletionResponse(
-                            id: completionID, object: "text_completion", created: created, model: modelID,
-                            choices: [.init(index: index, text: "", finish_reason: event.finishReason ?? "stop")],
-                            usage: nil)
-                        if let payload = try? chunkEncoder.encode(done) { try? await writer.write(sseFrame(payload)) }
-                    }
+            var offsets = [Int](repeating: 0, count: count)
+            for try await (index, event) in streamChoices(session: session, request: request, count: count) {
+                keepAlive.cancel()
+                if !event.logprobs.isEmpty {
+                    var choice = TextCompletionChoice(index: index, text: "", finish_reason: nil)
+                    choice.logprobs = TextLogprobs(event.logprobs, startingAt: offsets[index])
+                    offsets[index] += event.logprobs.reduce(0) { $0 + $1.text.count }
+                    let chunk = TextCompletionResponse(
+                        id: completionID, object: "text_completion", created: created,
+                        model: modelID, choices: [choice], usage: nil)
+                    if let payload = try? chunkEncoder.encode(chunk) { try? await writer.write(sseFrame(payload)) }
+                }
+                if !event.piece.isEmpty || !event.reasoning.isEmpty {
+                    let choice = TextCompletionChoice(
+                        index: index, text: event.piece, finish_reason: nil,
+                        reasoning_content: event.reasoning.isEmpty ? nil : event.reasoning)
+                    let chunk = TextCompletionResponse(
+                        id: completionID, object: "text_completion", created: created,
+                        model: modelID, choices: [choice], usage: nil)
+                    if let payload = try? chunkEncoder.encode(chunk) { try? await writer.write(sseFrame(payload)) }
+                }
+                if event.isDone {
+                    let done = TextCompletionResponse(
+                        id: completionID, object: "text_completion", created: created, model: modelID,
+                        choices: [.init(index: index, text: "", finish_reason: event.finishReason ?? "stop")],
+                        usage: nil)
+                    if let payload = try? chunkEncoder.encode(done) { try? await writer.write(sseFrame(payload)) }
                 }
             }
             try? await writer.write(Array("data: [DONE]\n\n".utf8))

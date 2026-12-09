@@ -238,7 +238,7 @@ extension BasaltEngineSession {
                 token, tokenizer: tokenizer, ctx: ctx, cachedCount: ctx.reusedPrefix, state: &state)
             report(tokens.lastLogprob, ctx: ctx, state: state)
             if !keepGoing { break }
-            if batchEligible, liveBatch.joinRequested,
+            if batchEligible, ctx.constraint == nil, liveBatch.joinRequested,
                 state.emittedTokens.count < ctx.options.maximumTokens,
                 isCacheReconciled(cache, expectedLength: ctx.prompt.count + state.emittedTokens.count)
             {
