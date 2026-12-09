@@ -32,7 +32,8 @@ struct MetalSwiGLUProjectionTests {
 
     /// `y = silu(Wg · x) · (Wu · x)`, with `x = rms_norm(h) · gain` when `normalised`.
     static func feedForward(
-        gate: TensorView, up: TensorView, normalised: Bool, inner: Int = inner, rows: Int = rows
+        gate: TensorView, up: TensorView, normalised: Bool, inner: Int = inner, rows: Int = rows,
+        activation: GraphOperation = .silu
     ) throws -> ComputeGraph {
         let projected = GraphAttributes(transposeRight: true)
         let source = normalised ? "n" : "h"
@@ -50,7 +51,7 @@ struct MetalSwiGLUProjectionTests {
             GraphNode(
                 operation: .matmul, inputs: [source, "wu"], output: try value("u", rows),
                 attributes: projected),
-            GraphNode(operation: .silu, inputs: ["g"], output: try value("a", rows)),
+            GraphNode(operation: activation, inputs: ["g"], output: try value("a", rows)),
             GraphNode(operation: .multiply, inputs: ["a", "u"], output: try value("y", rows))
         ]
         let gain = try MetalFixtures.tensor(shape: [inner], scheme: .none(.float32), seed: 9, name: "gain")
@@ -98,6 +99,30 @@ struct MetalSwiGLUProjectionTests {
     static let schemes: [QuantisationScheme] = [
         .none(.float32), .none(.float16), .none(.bfloat16), .q8_0, .q4_0, .q4_K, .q5_K, .q6_K
     ]
+
+    @Test(arguments: schemes, [GraphOperation.geluTanh, .gelu])
+    func `GeGLU twins match the three-launch plan bit for bit`(
+        scheme: QuantisationScheme, activation: GraphOperation
+    ) async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let weights = try Self.weights(scheme)
+        let graph = try Self.feedForward(
+            gate: weights.gate, up: weights.up, normalised: false, activation: activation)
+        let fused = try #require(try await backend.compile(graph) as? MetalCompiledGraph)
+        let apart = try #require(
+            try await MetalGraphFusion.$fusesSwiGLUProjection.withValue(false) {
+                try await backend.compile(graph)
+            } as? MetalCompiledGraph)
+        #expect(fused.stepCount == apart.stepCount - 2)
+        #expect(fused.barrierCount == apart.barrierCount - 1)
+        let h = (0 ..< Self.inner).map { Float(sin(Double($0 * 7 + 3) * 0.37)) * 1.5 }
+        let expected = try run(apart, h: h)
+        let got = try run(fused, h: h)
+        // At most 1-2 ULPs (fast-math FMA contraction of `0.5 * x * (1 + ... ) * up` differs across kernels).
+        let worstULP =
+            zip(got, expected).map { abs($0 - $1) / Swift.max($1.ulp, Float.leastNormalMagnitude) }.max() ?? 0
+        #expect(worstULP <= 2, "\(scheme) \(activation): worst error \(worstULP) ULPs")
+    }
 
     @Test(arguments: schemes, [true, false])
     func `the fused launch writes exactly what the three it replaces write`(

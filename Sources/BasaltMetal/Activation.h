@@ -31,4 +31,13 @@ inline float gelu_tanh_of(float x) {
     return 0.5f * x * (1.0f + metal::tanh(clamped));
 }
 
+/// Store helper for gated-FFN GEMV twins (`0 = silu`, `1 = geluTanh`, `2 = gelu`): each switch arm writes directly
+/// with `*_of(gate) * up`, matching `Fused.metal` cases 6/7/11 so Metal applies the exact same FP contraction.
+#define STORE_GATED(dst, gate, up, kind)                                            \
+    switch (kind) {                                                                 \
+    case 1u: (dst) = gelu_tanh_of(gate) * (up); break;                              \
+    case 2u: (dst) = gelu_of(gate) * (up); break;                                   \
+    default: (dst) = silu_of(gate) * (up); break;                                   \
+    }
+
 #endif

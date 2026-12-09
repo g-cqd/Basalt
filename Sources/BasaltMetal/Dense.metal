@@ -16,7 +16,8 @@ struct GEMVParams {
     uint hasResidual;  // whether buffer(6) is a row to add to the product
     uint hasGain;      // normalising twins only: whether buffer(7) is a gain row
     float epsilon;     // normalising twins only: inside the square root
-    uint upWeightOffset; // SwiGLU twins only: bytes from buffer(8)'s start to the up weights
+    uint upWeightOffset; // SwiGLU/GeGLU twins only: bytes from buffer(8)'s start to the up weights
+    uint gateActivation; // 0 = silu, 1 = geluTanh, 2 = gelu
 };
 
 /// Folding the residual add into the projection removes 60 kernel launches a token (2 of every block's ~540, each ~3.1us of host encode) and changes no bit: the sum is the same two fp32 numbers added in the same order.
@@ -278,7 +279,7 @@ kernel void gemv_f32_norm(
 #define DENSE_SWIGLU_STORE                                                          \
     gate = simd_sum(gate);                                                          \
     up = simd_sum(up);                                                              \
-    if (lane == 0) { y[row] = silu_of(gate) * up; }
+    if (lane == 0) { STORE_GATED(y[row], gate, up, p.gateActivation) }
 
 #define DENSE_SWIGLU_KERNEL(name, WT, WT4, WEIGHT)                                  \
     kernel void name(                                                               \

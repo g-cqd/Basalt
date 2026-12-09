@@ -14,7 +14,9 @@ extension MetalGraphBuilder {
         guard absorbed.count == (normalisation == nil ? 3 : 4),
             let gate = absorbed.first(where: { $0.operation == .matmul }),
             let product = absorbed.first(where: { $0.operation == .multiply }),
-            absorbed.contains(where: { $0.operation == .silu }),
+            let activationNode = absorbed.first(where: {
+                $0.operation == .silu || $0.operation == .geluTanh || $0.operation == .gelu
+            }),
             gate.inputs.count == 2, up.inputs.count == 2
         else {
             throw refusal(
@@ -70,10 +72,19 @@ extension MetalGraphBuilder {
                         unitsPerRow: UInt32(MetalPacking.of(scheme)?.unitCount(forElements: inner) ?? inner),
                         groupSize: UInt32(blockSize), groupsPerRow: UInt32(inner / blockSize),
                         hasGain: gain.isRead ? 1 : 0, epsilon: gain.epsilon,
-                        upWeightOffset: UInt32(upBinding.offset))),
+                        upWeightOffset: UInt32(upBinding.offset),
+                        gateActivation: Self.gateActivationCode(for: activationNode.operation))),
                 payloadIndex: 3,
                 threadgroups: MTLSize(
                     width: rows.dividedRoundingUp(by: kernel.rowsPerThreadgroup), height: 1, depth: 1),
                 writes: [.buffer(destination)]))
+    }
+
+    private static func gateActivationCode(for operation: GraphOperation) -> UInt32 {
+        switch operation {
+            case .geluTanh: 1
+            case .gelu: 2
+            default: 0
+        }
     }
 }

@@ -42,9 +42,12 @@ extension MetalGraphFusion {
             soleReader(of: activated, readers: readers, spoken: spoken) == multiplyIndex,
             let activationIndex = readers.producer(of: activated), !spoken[activationIndex]
         else { return nil }
-        // silu only: the twins' epilogue is `Activation.h`'s `silu_of` compiled in, which is what keeps the fold bit-exact.
+        // `silu`, `geluTanh` (Gemma 2/3/4 GeGLU) and `gelu`: each evaluates `Activation.h`'s exact inline helper.
         let activation = graph.nodes[activationIndex]
-        guard activation.operation == .silu, activation.inputs.count == 1,
+        guard
+            activation.operation == .silu || activation.operation == .geluTanh
+                || activation.operation == .gelu,
+            activation.inputs.count == 1,
             soleReader(of: activation.inputs[0], readers: readers, spoken: spoken) == activationIndex,
             let gateIndex = readers.producer(of: activation.inputs[0]), gateIndex != index,
             !spoken[gateIndex]

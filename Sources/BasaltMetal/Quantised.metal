@@ -17,7 +17,8 @@ struct GEMVParams {
     uint hasResidual;  // whether buffer(6) is a row to add to the product
     uint hasGain;      // normalising twins only: whether buffer(7) is a gain row
     float epsilon;     // normalising twins only: inside the square root
-    uint upWeightOffset; // SwiGLU twins only: bytes from buffer(8)'s start to the up weights
+    uint upWeightOffset; // SwiGLU/GeGLU twins only: bytes from buffer(8)'s start to the up weights
+    uint gateActivation; // 0 = silu, 1 = geluTanh, 2 = gelu
 };
 
 inline float add_residual(float total, device const float *residual, uint row,
@@ -351,7 +352,7 @@ GEMV_KERNEL(gemv_iq4_XS, decodeIQ4_XS)
         const float gate = simd_sum(sumf[r]);                                       \
         const float up = simd_sum(sumf[r + 2]);                                     \
         const uint row = base + (uint)r;                                            \
-        if (lane == 0 && row < p.rowCount) { y[row] = silu_of(gate) * up; }         \
+        if (lane == 0 && row < p.rowCount) { STORE_GATED(y[row], gate, up, p.gateActivation) } \
     }
 
 #define GEMV_Q8_BLOCK_BODY GEMV_BLOCK_ROWS4 GEMV_Q8_BLOCK_ACCUMULATE GEMV_BLOCK_STORE4
@@ -885,7 +886,7 @@ GEMV_MLX_NORM_KERNEL(gemv_mlx4_r1_norm, decodeMLX4, 1)
     {                                                                               \
         const float gate = simd_sum(sumf[0]);                                       \
         const float up = simd_sum(sumf[1]);                                         \
-        if (lane == 0) { y[base] = silu_of(gate) * up; }                            \
+        if (lane == 0) { STORE_GATED(y[base], gate, up, p.gateActivation) } \
     }
 
 #define GEMV_Q4K_BLOCK_ACCUMULATE                                                   \
