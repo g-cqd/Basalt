@@ -157,27 +157,66 @@ extension BasaltHTTPRouter {
         }
     }
 
-    private static func buildAnthropicRequest(
-        _ decoded: AnthropicMessagesRequest,
-        session: BasaltEngineSession,
-        profile: BasaltModelRegistry.Profile? = nil
-    ) -> BasaltEngineSession.GenerationRequest {
+    static func handleAnthropicCountTokens(
+        request: HTTPRequest, body: RequestBody, registry: BasaltModelRegistry
+    ) async -> ServerResponse {
+        let decoded: AnthropicCountTokensRequest
+        do {
+            decoded = try await body.decode(
+                using: AemiJSONBodyDecoder<AnthropicCountTokensRequest>(), for: request)
+        } catch {
+            return .problem(status: .badRequest, detail: "Invalid /v1/messages/count_tokens payload.")
+        }
+        let resolved: (session: BasaltEngineSession, profile: BasaltModelRegistry.Profile?)
+        do {
+            let hit = try await registry.session(for: decoded.model)
+            resolved = (hit.session, hit.profile)
+        } catch {
+            return modelNotFoundProblem(for: decoded.model)
+        }
+        let turns = buildAnthropicTurns(system: decoded.system, messages: decoded.messages).turns
+        let tools = (decoded.tools ?? [])
+            .map { tool in
+                ToolDefinitionWire(
+                    type: "function",
+                    function: .init(name: tool.name, description: tool.description, parameters: tool.input_schema))
+            }
+        let controls = GenerationControls(
+            maxTokens: 1, tools: tools, toolChoice: decoded.tool_choice?.engineChoice ?? .auto)
+        let genReq = makeGenerationRequest(
+            .turns(turns), controls: controls, thinking: thinking(of: decoded.thinking),
+            session: resolved.session, profile: resolved.profile)
+        let tokens = await resolved.session.promptTokens(for: genReq)
+        return encodeJSON(AnthropicCountTokensResponse(input_tokens: tokens.count))
+    }
+
+    private static func buildAnthropicTurns(
+        system: AnthropicContentInput?, messages: [AnthropicMessageWire]
+    ) -> (turns: [BasaltEngineSession.Turn], images: [String]) {
         var turns: [BasaltEngineSession.Turn] = []
-        if let system = decoded.system {
+        if let system {
             let text = system.renderedText
             if !text.isEmpty { turns.append(.init(role: "system", content: text)) }
         }
         var images: [String] = []
-        for msg in decoded.messages {
+        for msg in messages {
             turns.append(contentsOf: anthropicTurns(msg))
             images.append(contentsOf: msg.content.imageSources)
         }
-        // A `tool_result` names only the call it answers; the template may want the tool's name too.
         let names = Dictionary(
             turns.flatMap(\.toolCalls).map { ($0.id, $0.function.name) }, uniquingKeysWith: { first, _ in first })
         for index in turns.indices where turns[index].role == "tool" && turns[index].name == nil {
             turns[index].name = turns[index].toolCallID.flatMap { names[$0] }
         }
+        return (turns, images)
+    }
+
+    private static func buildAnthropicRequest(
+        _ decoded: AnthropicMessagesRequest,
+        session: BasaltEngineSession,
+        profile: BasaltModelRegistry.Profile? = nil
+    ) -> BasaltEngineSession.GenerationRequest {
+        let (turns, images) = buildAnthropicTurns(system: decoded.system, messages: decoded.messages)
         return makeGenerationRequest(
             .turns(turns), images: images, controls: GenerationControls(decoded),
             thinking: thinking(of: decoded.thinking), session: session, profile: profile)

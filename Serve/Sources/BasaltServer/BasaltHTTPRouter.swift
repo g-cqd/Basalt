@@ -81,10 +81,19 @@ public enum BasaltHTTPRouter {
                         request: request, body: body, context: context,
                         registry: effectiveRegistry)
                 }
+                Route.post("/responses") { request, body, context in
+                    await handleResponses(
+                        request: request, body: body, context: context,
+                        registry: effectiveRegistry)
+                }
                 Route.post("/messages") { request, body, context in
                     await handleAnthropicMessages(
                         request: request, body: body, context: context,
                         registry: effectiveRegistry)
+                }
+                Route.post("/messages/count_tokens") { request, body, _ in
+                    await handleAnthropicCountTokens(
+                        request: request, body: body, registry: effectiveRegistry)
                 }
                 Route.post("/embeddings") { request, body, _ in
                     await handleEmbeddings(

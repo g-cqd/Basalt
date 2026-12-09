@@ -170,3 +170,17 @@ public struct AnthropicMessagesResponse: Encodable, Sendable {
     /// Basalt extension: each generated token's log-probability when the request asked (`logprobs: true`).
     public var logprobs: [ChatLogprobs.Token]?
 }
+
+/// `POST /v1/messages/count_tokens`: identical conversation fields to `/v1/messages` without requiring `max_tokens`.
+public struct AnthropicCountTokensRequest: Decodable, Sendable {
+    public let model: String?
+    public let system: AnthropicContentInput?
+    public let messages: [AnthropicMessageWire]
+    public let tools: [AnthropicToolWire]?
+    public let tool_choice: AnthropicToolChoiceWire?
+    public let thinking: AnthropicThinkingWire?
+}
+
+public struct AnthropicCountTokensResponse: Encodable, Sendable {
+    public let input_tokens: Int
+}
