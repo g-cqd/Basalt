@@ -79,40 +79,43 @@ public struct BatchedDecodeScheduler: Sendable {
             )
         }
 
-        // Prefill + step round-robin in waves of `maxBatchSize` so no single long request starves others.
-        while active.contains(where: { !$0.done }) {
-            for i in active.indices where !active[i].done {
-                let logits: [Float]
-                if !active[i].prefilled {
-                    let p = active[i].spec.prompt
-                    logits = try model.logitsOfLastPosition(
-                        tokens: p, positions: Array(0 ..< p.count), cache: active[i].cache)
-                    active[i].prefilled = true
-                } else {
-                    let last = active[i].tokens[active[i].tokens.count - 1]
-                    let pos = active[i].tokens.count - 1
-                    logits = try model.logitsOfLastPosition(
-                        tokens: [last], positions: [pos], cache: active[i].cache)
-                }
+        func accept(_ logits: [Float], for i: Int) {
+            let next = active[i].spec.policy.token(from: logits, using: &active[i].generator)
+            active[i].tokens.append(next)
+            active[i].emitted.append(next)
+            onToken?(active[i].spec.id, next)
+            if active[i].spec.stopTokens.contains(next) {
+                active[i].hitStop = true
+                active[i].done = true
+            } else if active[i].emitted.count >= active[i].spec.maxTokens {
+                active[i].done = true
+            }
+        }
 
-                let next: Int =
-                    switch active[i].spec.policy {
-                        case .greedy:
-                            SamplingPolicy.argmax(logits)
-                        default:
-                            SamplingPolicy.draw(
-                                from: active[i].spec.policy.distribution(from: logits),
-                                using: &active[i].generator)
-                    }
-                active[i].tokens.append(next)
-                active[i].emitted.append(next)
-                onToken?(active[i].spec.id, next)
-                if active[i].spec.stopTokens.contains(next) {
-                    active[i].hitStop = true
-                    active[i].done = true
-                } else if active[i].emitted.count >= active[i].spec.maxTokens {
-                    active[i].done = true
-                }
+        // Phase 1: Prefill each sequence's prompt and sample its first token.
+        for i in active.indices where !active[i].done {
+            let p = active[i].spec.prompt
+            let logits = try model.logitsOfLastPosition(
+                tokens: p, positions: Array(0 ..< p.count), cache: active[i].cache)
+            active[i].prefilled = true
+            accept(logits, for: i)
+        }
+
+        // Phase 2: Continuous weight-sharing wave decode via `logitsOfBatch` (up to `maxBatchSize` per sweep).
+        let cap = Swift.min(8, Swift.max(1, maxBatchSize))
+        while true {
+            let live = active.indices.filter { !active[$0].done }
+            if live.isEmpty { break }
+            var offset = 0
+            while offset < live.count {
+                let end = Swift.min(offset + cap, live.count)
+                let wave = Array(live[offset ..< end])
+                let waveLogits = try model.logitsOfBatch(
+                    tokens: wave.map { active[$0].tokens[active[$0].tokens.count - 1] },
+                    positions: wave.map { active[$0].tokens.count - 1 },
+                    caches: wave.map { active[$0].cache })
+                for (slot, i) in wave.enumerated() { accept(waveLogits[slot], for: i) }
+                offset = end
             }
         }
 

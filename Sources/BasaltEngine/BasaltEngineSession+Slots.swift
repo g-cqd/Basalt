@@ -194,7 +194,7 @@ extension BasaltEngineSession {
 
     // MARK: - Slot Pool Internals
 
-    private func matchWarmRAMSlot(
+    func matchWarmRAMSlot(
         for prompt: [Int]
     ) -> (slotIndex: Int, cache: any KeyValueCache, reusedPrefixCount: Int)? {
         var bestIdx: Int?

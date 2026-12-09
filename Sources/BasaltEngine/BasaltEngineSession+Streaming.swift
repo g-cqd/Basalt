@@ -61,7 +61,7 @@ extension BasaltEngineSession {
         return (true, piece)
     }
 
-    private static func completeUTF8PrefixLength(of bytes: [UInt8]) -> Int {
+    static func completeUTF8PrefixLength(of bytes: [UInt8]) -> Int {
         guard !bytes.isEmpty else { return 0 }
         let end = bytes.count
         let limit = Swift.max(0, end - 4)

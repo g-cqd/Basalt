@@ -42,13 +42,15 @@ extension BasaltHTTPRouter {
     static func generateChatChoices(
         session: BasaltEngineSession, request: BasaltEngineSession.GenerationRequest, count: Int
     ) async throws -> (choices: [ChatCompletionChoice], usage: UsageStats) {
+        let requests = (0 ..< count).map { requestForChoice(request, index: $0) }
+        let results =
+            count > 1 ? try await session.generateBatch(requests) : [try await session.generate(requests[0])]
         var choices: [ChatCompletionChoice] = []
         var promptTokens = 0
         var cachedTokens = 0
         var completionTokens = 0
         var reasoningTokens = 0
-        for index in 0 ..< count {
-            let result = try await session.generate(requestForChoice(request, index: index))
+        for (index, result) in results.enumerated() {
             if index == 0 {
                 promptTokens = result.promptTokens
                 cachedTokens = result.cachedPromptTokens
@@ -75,12 +77,14 @@ extension BasaltHTTPRouter {
     static func generateTextChoices(
         session: BasaltEngineSession, request: BasaltEngineSession.GenerationRequest, count: Int
     ) async throws -> (choices: [TextCompletionChoice], usage: UsageStats) {
+        let requests = (0 ..< count).map { requestForChoice(request, index: $0) }
+        let results =
+            count > 1 ? try await session.generateBatch(requests) : [try await session.generate(requests[0])]
         var choices: [TextCompletionChoice] = []
         var promptTokens = 0
         var cachedTokens = 0
         var completionTokens = 0
-        for index in 0 ..< count {
-            let result = try await session.generate(requestForChoice(request, index: index))
+        for (index, result) in results.enumerated() {
             if index == 0 {
                 promptTokens = result.promptTokens
                 cachedTokens = result.cachedPromptTokens

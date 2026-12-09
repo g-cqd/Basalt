@@ -340,45 +340,6 @@ extension BasaltEngineSession {
 }
 
 extension BasaltEngineSession {
-    /// Runs a batch of concurrent generation requests through `BatchedDecodeScheduler`, allocating
-    /// isolated `KeyValueCache` instances and stepping them round-robin so no single long request
-    /// starves concurrent callers.
-    public func generateBatch(
-        _ requests: [GenerationRequest],
-        maxBatchSize: Int = 8
-    ) throws -> [GenerationResult] {
-        guard !requests.isEmpty else { return [] }
-        let t0 = ContinuousClock.now
-        var specs: [BatchedDecodeScheduler.SequenceSpec] = []
-        var caches: [any KeyValueCache] = []
-        specs.reserveCapacity(requests.count)
-        caches.reserveCapacity(requests.count)
-        for (idx, req) in requests.enumerated() {
-            let prompt = buildPromptTokens(for: req)
-            let opts = buildGenerationOptions(for: req, room: contextCapacity - prompt.count)
-            specs.append(
-                BatchedDecodeScheduler.SequenceSpec(
-                    id: "req-\(idx)", prompt: prompt, maxTokens: opts.maximumTokens,
-                    policy: opts.policy, seed: opts.seed, stopTokens: opts.stopTokens))
-            caches.append(try makeCache())
-        }
-        let scheduler = BatchedDecodeScheduler(model: model, maxBatchSize: maxBatchSize)
-        let outputs = try scheduler.runInterleaved(sequences: specs, caches: caches)
-        let elapsed = ContinuousClock.now - t0
-        let sec = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-        return zip(requests, zip(specs, outputs))
-            .map { request, pair in
-                let (spec, out) = pair
-                let separated = separate(out.tokens, for: request)
-                let reason = out.finishedByStop ? "stop" : "length"
-                return GenerationResult(
-                    text: separated.text, reasoning: separated.reasoning,
-                    reasoningTokens: separated.reasoningTokens, toolCalls: [], promptTokens: spec.prompt.count,
-                    cachedPromptTokens: 0, completionTokens: out.tokens.count,
-                    finishReason: reason, durationSeconds: sec, seed: spec.seed)
-            }
-    }
-
     /// Generates an L2-normalised embedding vector for `input`.
     public func embed(_ input: String) throws -> (vector: [Float], promptTokens: Int) {
         let tokens = tokenizer.encode(input)
