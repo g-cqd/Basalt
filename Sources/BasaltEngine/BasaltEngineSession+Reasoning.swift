@@ -137,10 +137,11 @@ extension BasaltEngineSession {
     /// Masks `logits` for `gate`, keeping `opening`'s logit where a block may still open.
     static func mask(
         _ logits: inout [Float], with constraint: GrammarConstraint<JSONGrammar>, gate: ConstraintGate,
-        opening: Int?
+        opening: Int?, stopTokens: Set<Int> = []
     ) throws {
         switch gate {
-            case .open: return
+            case .open:
+                for stop in stopTokens where logits.indices.contains(stop) { logits[stop] = -.infinity }
             case .constrained: try constraint.mask(&logits)
             case .constrainedExceptOpening:
                 let kept = opening.flatMap { logits.indices.contains($0) ? logits[$0] : nil }

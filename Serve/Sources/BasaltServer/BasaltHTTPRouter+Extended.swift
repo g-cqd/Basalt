@@ -245,12 +245,24 @@ extension BasaltHTTPRouter {
         let type = "content_block_start"
         let index: Int
         let content_block: Block
-        /// A `text` block opens with empty text, a `thinking` block with empty reasoning and signature.
+        /// A `text` block opens with empty text, a `thinking` block with empty reasoning and signature, a `tool_use`
+        /// block with its `id`, `name` and empty `input` object.
         struct Block: Encodable, Sendable {
             let type: String
             let text: String?
             let thinking: String?
             let signature: String?
+            let id: String?
+            let name: String?
+            let input: RawJSONValue?
+
+            init(
+                type: String, text: String? = nil, thinking: String? = nil, signature: String? = nil,
+                id: String? = nil, name: String? = nil, input: RawJSONValue? = nil
+            ) {
+                (self.type, self.text, self.thinking, self.signature) = (type, text, thinking, signature)
+                (self.id, self.name, self.input) = (id, name, input)
+            }
         }
     }
 
@@ -258,11 +270,16 @@ extension BasaltHTTPRouter {
         let type = "content_block_delta"
         let index: Int
         let delta: Delta
-        /// `text_delta` carries `text`, `thinking_delta` carries `thinking`.
+        /// `text_delta` carries `text`, `thinking_delta` carries `thinking`, `input_json_delta` carries `partial_json`.
         struct Delta: Encodable, Sendable {
             let type: String
             let text: String?
             let thinking: String?
+            let partial_json: String?
+
+            init(type: String, text: String? = nil, thinking: String? = nil, partial_json: String? = nil) {
+                (self.type, self.text, self.thinking, self.partial_json) = (type, text, thinking, partial_json)
+            }
         }
     }
 
@@ -277,6 +294,7 @@ extension BasaltHTTPRouter {
         let writer: any ResponseBodyWriter
         private(set) var index = -1
         private(set) var open: String?
+        private(set) var emittedAny = false
 
         init(writer: any ResponseBodyWriter) { self.writer = writer }
 
@@ -285,8 +303,8 @@ extension BasaltHTTPRouter {
             await switchTo(kind)
             let delta =
                 kind == "thinking"
-                ? AnthropicBlockDelta.Delta(type: "thinking_delta", text: nil, thinking: text)
-                : AnthropicBlockDelta.Delta(type: "text_delta", text: text, thinking: nil)
+                ? AnthropicBlockDelta.Delta(type: "thinking_delta", thinking: text)
+                : AnthropicBlockDelta.Delta(type: "text_delta", text: text)
             if let bytes = try? AemiJSONBodyEncoder<AnthropicBlockDelta>()
                 .encode(AnthropicBlockDelta(index: index, delta: delta))
             {
@@ -294,9 +312,30 @@ extension BasaltHTTPRouter {
             }
         }
 
+        /// Emits a complete `tool_use` content block (start, `input_json_delta`, stop).
+        mutating func writeToolCall(_ call: ToolCallWire) async {
+            await stop()
+            index += 1
+            emittedAny = true
+            let start = AnthropicBlockStart(
+                index: index,
+                content_block: .init(type: "tool_use", id: call.id, name: call.function.name, input: .object([:])))
+            if let bytes = try? AemiJSONBodyEncoder<AnthropicBlockStart>().encode(start) {
+                try? await writer.write(sseFrame(bytes, event: "content_block_start"))
+            }
+            let delta = AnthropicBlockDelta(
+                index: index, delta: .init(type: "input_json_delta", partial_json: call.function.arguments))
+            if let bytes = try? AemiJSONBodyEncoder<AnthropicBlockDelta>().encode(delta) {
+                try? await writer.write(sseFrame(bytes, event: "content_block_delta"))
+            }
+            if let bytes = try? AemiJSONBodyEncoder<AnthropicBlockStop>().encode(AnthropicBlockStop(index: index)) {
+                try? await writer.write(sseFrame(bytes, event: "content_block_stop"))
+            }
+        }
+
         /// Stops the open block; a message that produced nothing still carries one empty text block.
         mutating func close() async {
-            if open == nil { await switchTo("text") }
+            if !emittedAny { await switchTo("text") }
             await stop()
         }
 
@@ -305,10 +344,11 @@ extension BasaltHTTPRouter {
             await stop()
             index += 1
             open = kind
+            emittedAny = true
             let block =
                 kind == "thinking"
-                ? AnthropicBlockStart.Block(type: kind, text: nil, thinking: "", signature: "")
-                : AnthropicBlockStart.Block(type: kind, text: "", thinking: nil, signature: nil)
+                ? AnthropicBlockStart.Block(type: kind, thinking: "", signature: "")
+                : AnthropicBlockStart.Block(type: kind, text: "")
             if let bytes = try? AemiJSONBodyEncoder<AnthropicBlockStart>()
                 .encode(AnthropicBlockStart(index: index, content_block: block))
             {
@@ -358,6 +398,7 @@ extension BasaltHTTPRouter {
                 await blocks.write(event.reasoning, as: "thinking")
                 await blocks.write(event.piece, as: "text")
                 if event.isDone {
+                    for call in event.toolCalls { await blocks.writeToolCall(call) }
                     outputTokens = event.completionTokens
                     stopReason =
                         event.finishReason == "length"

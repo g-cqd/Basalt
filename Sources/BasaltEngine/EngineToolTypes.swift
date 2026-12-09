@@ -1,4 +1,5 @@
 import AemiJSON
+import Foundation
 
 /// Wire-compatible tool invocation function name + serialized JSON arguments.
 public struct ToolFunctionWire: Codable, Sendable, Equatable {
@@ -118,7 +119,9 @@ public enum RawJSONValue: Codable, Sendable, Equatable {
     }
 
     public func jsonString() -> String {
-        guard let bytes = try? AemiJSON.JSONEncoder().encodeToBytes(self) else { return "{}" }
-        return String(decoding: bytes, as: UTF8.self)
+        let encoder = Foundation.JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(self) else { return "{}" }
+        return String(decoding: data, as: UTF8.self)
     }
 }

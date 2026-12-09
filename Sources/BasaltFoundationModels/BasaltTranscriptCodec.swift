@@ -106,7 +106,9 @@ enum BasaltTranscriptCodec {
     }
 
     static func encodeSchemaJSON(_ schema: GenerationSchema) -> String? {
-        guard let data = try? JSONEncoder().encode(schema) else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(schema) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 

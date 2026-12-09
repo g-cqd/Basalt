@@ -45,18 +45,37 @@ actor RuntimeActor {
     let tokenizer: GGUFTokenizer
     /// The model's own template where it renders, and its reasoning format.
     let promptFormat: ModelPromptFormat
-    private let architecture: ArchitectureMetadata
-    private let metalBackend: MetalBackend?
+    let architecture: ArchitectureMetadata
+    let metalBackend: MetalBackend?
     private let dispatcher: BackendDispatcher
     var model: BasaltCore.LanguageModel
-    private var preparedDecode = false
-    private var preparedSpeculativeWidths = false
+    var preparedDecode = false
+    var preparedPrefillWidths = false
+    var preparedSpeculativeWidths = false
     private var cachedAlphabet: TokenAlphabet?
     private let prefixCache = RadixPrefixCache()
     /// Reusable GPU/host KV cache kept across turns so shared prompt prefixes (system instructions,
-    /// tool definitions, prior conversation turns) truncate and skip re-prefilling!
-    private var reusableCache: (any KeyValueCache)?
-    private var cachedTokens: [Int] = []
+    /// tool definitions, prior conversation turns) truncate or restore their checkpoint and skip re-prefilling.
+    var reusableCache: (any KeyValueCache)?
+    var cachedTokens: [Int] = []
+    var cachedUnsharedSuffix: Int?
+    /// Exclusive lease over `reusableCache` across `await` suspension points (`Task.yield`, `channel.send`), so two
+    /// concurrent `LanguageModelSession`s sharing one `BasaltLanguageModel` cannot overwrite each other's KV/recurrent
+    /// state mid-generation.
+    private var turnInProgress = false
+    private var turnWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func acquireTurn() async {
+        while turnInProgress {
+            await withCheckedContinuation { turnWaiters.append($0) }
+        }
+        turnInProgress = true
+    }
+
+    private func releaseTurn() {
+        turnInProgress = false
+        if !turnWaiters.isEmpty { turnWaiters.removeFirst().resume() }
+    }
 
     init(configuration: BasaltLanguageModel.Configuration) throws {
         self.configuration = configuration
@@ -98,6 +117,8 @@ actor RuntimeActor {
         to request: LanguageModelExecutorGenerationRequest,
         streamingInto channel: LanguageModelExecutorGenerationChannel
     ) async throws {
+        await acquireTurn()
+        defer { releaseTurn() }
         try await ensurePrepared()
 
         let prompt = promptTokens(
@@ -122,6 +143,7 @@ actor RuntimeActor {
         let entryID = UUID().uuidString
         let t0 = ContinuousClock.now
         let (cache, reusedPrefix) = try prepareCacheForPrefix(prompt)
+        if prompt.count - reusedPrefix >= 4 { await ensureCompiledPrefills(over: cache) }
         let prefixMatch = prefixCache.matchPrefix(prompt)
         let reportedCached = Swift.max(reusedPrefix, prefixMatch.matchedTokenCount)
 
@@ -130,11 +152,13 @@ actor RuntimeActor {
             promptTokens: prompt.count, cachedTokens: reportedCached,
             channel: channel)
 
+        let covered = try await prefillToPrefixCheckpoint(
+            prompt: prompt, covered: reusedPrefix, chunk: options.prefillChunk, cache: cache)
         let directStream = request.schema != nil || request.enabledToolDefinitions.isEmpty
         let ctx = DecodeContext(
             prompt: prompt, options: options, constraint: constraint,
             entryID: entryID, directStream: directStream, startedAt: t0,
-            reusedPrefixCount: reusedPrefix)
+            reusedPrefixCount: covered)
         var output = DecodeLoopOutput(splitter: splitter())
         if steersReasoning(schema: request.schema) {
             try await runReasoningSteeredLoop(ctx, cache: cache, into: &output, channel: channel)
@@ -308,23 +332,6 @@ actor RuntimeActor {
                     output: .init(totalTokenCount: m.generatedTokens, reasoningTokenCount: m.reasoningTokens))))
     }
 
-    private func ensurePrepared() async throws {
-        guard !preparedDecode else { return }
-        preparedDecode = true
-        if let metal = metalBackend {
-            let cache = try MetalKeyValueCache(shape: try makeShape(), on: metal)
-            let (prepared, _) = await model.preparingDecode(over: cache)
-            model = prepared
-        }
-    }
-
-    private func ensureSpeculativePrefills(over cache: any KeyValueCache) async {
-        guard !preparedSpeculativeWidths, metalBackend != nil else { return }
-        preparedSpeculativeWidths = true
-        let (prepared, _) = await model.preparingPrefill(widths: [2, 3, 4, 5, 6, 7, 8], over: cache)
-        model = prepared
-    }
-
     private func buildConstraint(
         for schema: GenerationSchema?
     ) throws -> GrammarConstraint<JSONGrammar>? {
@@ -356,75 +363,6 @@ actor RuntimeActor {
 }
 
 extension RuntimeActor {
-    fileprivate func makeCache() throws(EngineError) -> any KeyValueCache {
-        let shape = try makeShape()
-        if let metal = metalBackend { return try MetalKeyValueCache(shape: shape, on: metal) }
-        return try InMemoryKeyValueCache(shape: shape)
-    }
-
-    fileprivate func makeShape() throws(EngineError) -> KeyValueCacheShape {
-        try KeyValueCacheShape(
-            architecture: architecture,
-            capacity: configuration.contextCapacity,
-            budgetBytes: configuration.cacheBudgetBytes,
-            support: model.support)
-    }
-
-    fileprivate func prepareCacheForPrefix(
-        _ prompt: [Int]
-    ) throws(EngineError) -> (cache: any KeyValueCache, reusedPrefixCount: Int) {
-        let cache: any KeyValueCache
-        if let existing = reusableCache {
-            cache = existing
-        } else {
-            let created = try makeCache()
-            reusableCache = created
-            cache = created
-        }
-        guard model.architecture.hybrid == nil, !cachedTokens.isEmpty, prompt.count > 1 else {
-            cache.reset()
-            cachedTokens.removeAll(keepingCapacity: true)
-            return (cache, 0)
-        }
-        var common = 0
-        let limit = Swift.min(cachedTokens.count, prompt.count - 1)
-        while common < limit, cachedTokens[common] == prompt[common] { common += 1 }
-        guard common > 0 else {
-            cache.reset()
-            cachedTokens.removeAll(keepingCapacity: true)
-            return (cache, 0)
-        }
-        do {
-            for layer in 0 ..< cache.layerCount {
-                let resident = cache.length(ofLayer: layer)
-                guard resident >= common else {
-                    cache.reset()
-                    cachedTokens.removeAll(keepingCapacity: true)
-                    return (cache, 0)
-                }
-                if resident > common { try cache.truncate(toLength: common, layer: layer) }
-            }
-            cachedTokens = Array(cachedTokens.prefix(common))
-            return (cache, common)
-        } catch {
-            cache.reset()
-            cachedTokens.removeAll(keepingCapacity: true)
-            return (cache, 0)
-        }
-    }
-
-    func recordResidentSequence(
-        prompt: [Int], emitted: [Int], cache: any KeyValueCache
-    ) {
-        guard model.architecture.hybrid == nil, model.layerCount > 0 else {
-            cachedTokens.removeAll(keepingCapacity: true)
-            return
-        }
-        let resident = cache.length(ofLayer: 0)
-        let full = prompt + emitted
-        cachedTokens = Array(full.prefix(Swift.min(resident, full.count)))
-    }
-
     struct DecodeContext {
         let prompt: [Int]
         let options: BasaltCore.GenerationOptions

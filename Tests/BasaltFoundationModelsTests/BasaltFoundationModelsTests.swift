@@ -117,4 +117,28 @@ struct BasaltFoundationModelsTests {
         #expect((-50 ... 60).contains(direct.content.tempC))
         #expect(["sunny", "cloudy", "rainy"].contains(direct.content.condition))
     }
+
+    @Test func `multi-turn hybrid LanguageModelSession reuses the prompt checkpoint and matches a fresh session`()
+        async throws
+    {
+        guard FileManager.default.fileExists(atPath: Self.reasoningPath) else { return }
+        let config = BasaltLanguageModel.Configuration(
+            modelURL: URL(fileURLWithPath: Self.reasoningPath), contextCapacity: 1024, thinking: false)
+        let warm = LanguageModelSession(
+            model: BasaltLanguageModel(configuration: config), instructions: "Answer in one short sentence.")
+        let opts = FoundationModels.GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 20)
+        _ = try await warm.respond(to: "Name a prime number between 10 and 20.", options: opts)
+        let second = try await warm.respond(to: "And one between 20 and 30?", options: opts)
+
+        // Same transcript up to turn 2, run on a fresh executor with no cached state: must match verbatim.
+        let freshConfig = BasaltLanguageModel.Configuration(
+            modelURL: URL(fileURLWithPath: Self.reasoningPath), contextCapacity: 1024, cacheBudgetBytes: 512 << 20 - 1,
+            thinking: false)
+        let prior = Transcript(entries: Array(warm.transcript.dropLast(2)))
+        let fresh = LanguageModelSession(model: BasaltLanguageModel(configuration: freshConfig), transcript: prior)
+        let baseline = try await fresh.respond(to: "And one between 20 and 30?", options: opts)
+        print("[fm-hybrid-reuse] warm=\(second.content.debugDescription) fresh=\(baseline.content.debugDescription)")
+        #expect(!second.content.isEmpty)
+        #expect(second.content == baseline.content)
+    }
 }

@@ -404,7 +404,9 @@ extension BasaltEngineSession {
             ctx.options.logitBias.enforceBans(on: &logits)
             let gate = Self.constraintGate(state)
             if let active = constraint {
-                try Self.mask(&logits, with: active, gate: gate, opening: ctx.reasoningOpenToken)
+                try Self.mask(
+                    &logits, with: active, gate: gate, opening: ctx.reasoningOpenToken,
+                    stopTokens: tokenizer.stopTokens)
             }
 
             let next = ctx.options.policy.token(from: logits, using: &generator)
