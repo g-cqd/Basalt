@@ -9,6 +9,23 @@ public protocol GraphBackend: ComputeBackend {
     func compile(_ graph: ComputeGraph) async throws(EngineError) -> any CompiledGraph
 }
 
+/// Optional extension for graph backends that can compile a `batchSize`-token graph as `batchSize` independent
+/// decode sequences sharing one weight sweep while each sequence attends over and updates its own cache.
+public protocol BatchedGraphBackend: GraphBackend {
+    func compileBatched(_ graph: ComputeGraph, batchSize: Int) async throws(EngineError) -> any BatchedCompiledGraph
+}
+
+/// A compiled graph that steps `batchSize` independent sequences in one submission, binding one cache per sequence.
+public protocol BatchedCompiledGraph: CompiledGraph {
+    var batchSize: Int { get }
+    func acceptsBatched(_ caches: [any KeyValueCache]) -> Bool
+    func executeBatched(
+        inputs: [String: TensorView],
+        outputs: inout [String: MutableTensor],
+        caches: [any KeyValueCache]
+    ) throws(EngineError)
+}
+
 extension CompiledGraph {
     public var averageDeviceSeconds: Double { 0 }
 

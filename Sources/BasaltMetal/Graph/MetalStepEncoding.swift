@@ -10,13 +10,15 @@ struct MetalStepEncoding: @unchecked Sendable {
         let buffer: (any MTLBuffer)?
         let plane: Plane
         let index: Int
+        let offset: Int
+        let sequenceIndex: Int
 
         enum Plane { case none, keys, values, convolution, delta, savedConvolution, savedDelta }
     }
 
     /// What stands at one argument-table index: a buffer or the constant table at an offset, unified because the two evict each other in the same table — modelled apart, a constant could wrongly survive a buffer bound over it.
     enum Occupant: Hashable {
-        case source(MetalGraphStep.Source)
+        case source(MetalGraphStep.Source, offset: Int, sequenceIndex: Int)
         case constant(Int)
     }
 
@@ -91,9 +93,13 @@ struct MetalStepEncoding: @unchecked Sendable {
             }
             var changed: [Binding] = []
             changed.reserveCapacity(step.bindings.count)
-            for binding in step.bindings where bound[binding.index] != .source(binding.source) {
-                bound[binding.index] = .source(binding.source)
-                changed.append(resolve(binding, buffers: buffers))
+            for binding in step.bindings {
+                let seq = binding.source == .buffer(0) ? 0 : step.sequenceIndex
+                let seqKey: Int = if case .buffer = binding.source { 0 } else { seq }
+                let occupant = Occupant.source(binding.source, offset: binding.offset, sequenceIndex: seqKey)
+                guard bound[binding.index] != occupant else { continue }
+                bound[binding.index] = occupant
+                changed.append(resolve(binding, sequenceIndex: seqKey, buffers: buffers))
             }
             var slots: [Constant] = []
             let base = index < constants.count ? constants[index] : 0
@@ -129,23 +135,32 @@ struct MetalStepEncoding: @unchecked Sendable {
     }
 
     private static func resolve(
-        _ binding: MetalGraphStep.Binding, buffers: [MetalBufferBox]
+        _ binding: MetalGraphStep.Binding, sequenceIndex: Int, buffers: [MetalBufferBox]
     ) -> Binding {
         switch binding.source {
             case .buffer(let index):
-                return Binding(buffer: buffers[index].buffer, plane: .none, index: binding.index)
+                return Binding(
+                    buffer: buffers[index].buffer, plane: .none, index: binding.index,
+                    offset: binding.offset, sequenceIndex: 0)
             case .cacheKeys:
-                return Binding(buffer: nil, plane: .keys, index: binding.index)
+                return Binding(
+                    buffer: nil, plane: .keys, index: binding.index, offset: 0, sequenceIndex: sequenceIndex)
             case .cacheValues:
-                return Binding(buffer: nil, plane: .values, index: binding.index)
+                return Binding(
+                    buffer: nil, plane: .values, index: binding.index, offset: 0, sequenceIndex: sequenceIndex)
             case .recurrentConvolution:
-                return Binding(buffer: nil, plane: .convolution, index: binding.index)
+                return Binding(
+                    buffer: nil, plane: .convolution, index: binding.index, offset: 0, sequenceIndex: sequenceIndex)
             case .recurrentDelta:
-                return Binding(buffer: nil, plane: .delta, index: binding.index)
+                return Binding(
+                    buffer: nil, plane: .delta, index: binding.index, offset: 0, sequenceIndex: sequenceIndex)
             case .checkpointConvolution:
-                return Binding(buffer: nil, plane: .savedConvolution, index: binding.index)
+                return Binding(
+                    buffer: nil, plane: .savedConvolution, index: binding.index, offset: 0,
+                    sequenceIndex: sequenceIndex)
             case .checkpointDelta:
-                return Binding(buffer: nil, plane: .savedDelta, index: binding.index)
+                return Binding(
+                    buffer: nil, plane: .savedDelta, index: binding.index, offset: 0, sequenceIndex: sequenceIndex)
         }
     }
 

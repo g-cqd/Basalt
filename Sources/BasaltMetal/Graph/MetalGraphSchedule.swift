@@ -29,23 +29,66 @@ enum MetalGraphSchedule {
     }
 
     /// `steps` reordered so mutually independent launches meet; a step's level is one past the last writer of anything it reads, and one past every reader since that write for anything it writes (a step that both reads and writes a slot appears only in `MetalGraphStep/writes`, so the two passes don't double-count).
+    private struct SlotKey: Hashable {
+        let source: MetalGraphStep.Source
+        /// Sequence index for cache planes; slice index (`-1` for whole buffer) for `.buffer`.
+        let lane: Int
+    }
+
+    private static func key(for source: MetalGraphStep.Source, step: MetalGraphStep) -> SlotKey {
+        switch source {
+            case .buffer: SlotKey(source: source, lane: step.slice ?? -1)
+            default: SlotKey(source: source, lane: step.sequenceIndex)
+        }
+    }
+
     static func levelled(_ steps: [MetalGraphStep]) -> [Int] {
-        var afterWrite: [MetalGraphStep.Source: Int] = [:]
-        var afterRead: [MetalGraphStep.Source: Int] = [:]
+        var afterWrite: [SlotKey: Int] = [:]
+        var afterRead: [SlotKey: Int] = [:]
+        // Also track the latest writer/reader across ANY slice of a `.buffer`, so whole-buffer accesses wait for all
+        // slices and sliced accesses wait for whole-buffer accesses.
+        var anyWrite: [MetalGraphStep.Source: Int] = [:]
+        var anyRead: [MetalGraphStep.Source: Int] = [:]
         var level = [Int](repeating: 0, count: steps.count)
         for (index, step) in steps.enumerated() {
             var at = 0
-            for source in step.reads { at = Swift.max(at, afterWrite[source] ?? 0) }
+            for source in step.reads {
+                let k = key(for: source, step: step)
+                at = Swift.max(at, afterWrite[k] ?? 0)
+                if case .buffer = source {
+                    if step.slice == nil {
+                        at = Swift.max(at, anyWrite[source] ?? 0)
+                    } else {
+                        at = Swift.max(at, afterWrite[SlotKey(source: source, lane: -1)] ?? 0)
+                    }
+                }
+            }
             for source in step.writes {
-                at = Swift.max(at, afterWrite[source] ?? 0, afterRead[source] ?? 0)
+                let k = key(for: source, step: step)
+                at = Swift.max(at, afterWrite[k] ?? 0, afterRead[k] ?? 0)
+                if case .buffer = source {
+                    if step.slice == nil {
+                        at = Swift.max(at, anyWrite[source] ?? 0, anyRead[source] ?? 0)
+                    } else {
+                        let whole = SlotKey(source: source, lane: -1)
+                        at = Swift.max(at, afterWrite[whole] ?? 0, afterRead[whole] ?? 0)
+                    }
+                }
             }
             level[index] = at
             for source in step.reads {
-                afterRead[source] = Swift.max(afterRead[source] ?? 0, at + 1)
+                let k = key(for: source, step: step)
+                afterRead[k] = Swift.max(afterRead[k] ?? 0, at + 1)
+                if case .buffer = source { anyRead[source] = Swift.max(anyRead[source] ?? 0, at + 1) }
             }
             for source in step.writes {
-                afterWrite[source] = at + 1
-                afterRead[source] = 0
+                let k = key(for: source, step: step)
+                afterWrite[k] = at + 1
+                afterRead[k] = 0
+                if case .buffer = source {
+                    anyWrite[source] = Swift.max(anyWrite[source] ?? 0, at + 1)
+                    if step.slice == nil { anyRead[source] = 0 }
+                }
             }
         }
         return steps.indices.sorted {
@@ -73,12 +116,8 @@ enum MetalGraphSchedule {
 
         var position = [Int](repeating: 0, count: order.count)
         for (slot, step) in order.enumerated() { position[step] = slot }
-        let reads = steps.map { Set($0.reads) }
-        let writes = steps.map { Set($0.writes) }
         func conflict(_ first: Int, _ second: Int) -> Bool {
-            !writes[first].isDisjoint(with: reads[second])
-                || !writes[first].isDisjoint(with: writes[second])
-                || !reads[first].isDisjoint(with: writes[second])
+            steps[first].conflicts(with: steps[second])
         }
         for first in steps.indices {
             for second in (first + 1) ..< steps.count where conflict(first, second) {

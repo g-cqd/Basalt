@@ -84,6 +84,14 @@ extension MetalCompiledGraph {
         let offset: Int
         let payload: MetalGraphStep.Payload
         let layer: Int
+        let sequenceIndex: Int
+
+        init(offset: Int, payload: MetalGraphStep.Payload, layer: Int, sequenceIndex: Int = 0) {
+            self.offset = offset
+            self.payload = payload
+            self.layer = layer
+            self.sequenceIndex = sequenceIndex
+        }
     }
 
     /// Safe to write directly into the buffer's CPU-visible memory only because a submission never starts until this returns, and the previous submission's GPU work is already done by the time `execute` returns.

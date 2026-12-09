@@ -12,6 +12,9 @@ struct MetalGraphBuilder {
     /// Everything one region may hold at once (weights plus activations); distinct from `allocationLimit`, the per-buffer ceiling.
     let residentLimit: Int
 
+    /// Number of independent decode sequences stepped together (`1` for single-sequence decode/prefill).
+    let batchSequences: Int
+
     var narrowing = MetalNarrowing(narrowed: [])
 
     /// Whether a projection over a chunk reads a packing's own blocks when it has a kernel that can (see `PackedGEMM.metal`).
@@ -166,14 +169,17 @@ struct MetalGraphBuilder {
         var table = MetalConstantTable()
         var dynamic: [MetalCompiledGraph.DynamicPayload] = []
         for step in steps {
-            let offset = table.append(step.payload)
             switch step.payload {
                 case .append, .attention, .fusedDecodeAttention:
+                    // Dynamic payloads are patched per sequence at execute time and must never be interned together.
+                    let offset = batchSequences > 1 ? table.appendUnique(step.payload) : table.append(step.payload)
                     guard let layer = step.layer else { continue }
                     dynamic.append(
                         MetalCompiledGraph.DynamicPayload(
-                            offset: offset, payload: step.payload, layer: layer))
-                default: continue
+                            offset: offset, payload: step.payload, layer: layer,
+                            sequenceIndex: step.sequenceIndex))
+                default:
+                    table.append(step.payload)
             }
         }
         guard let constants = context.copiedBuffer(Data(table.bytes)) else {
@@ -191,7 +197,8 @@ struct MetalGraphBuilder {
             inputs: inputs, outputs: outputs,
             attentionLayers: attentionLayers, cacheRequirement: combinedRequirement(),
             residentByteCount: residentByteCount, activationByteCount: activationByteCount,
-            groups: groups, emissionOrder: order, savesCheckpoint: savesCheckpoint)
+            groups: groups, emissionOrder: order, savesCheckpoint: savesCheckpoint,
+            batchSequences: batchSequences)
     }
 
     /// The attention node's requirement and the recurrent one, as one: either alone, or both when a hybrid region has both kinds of block.
@@ -208,22 +215,16 @@ struct MetalGraphBuilder {
     static func groups(of steps: [MetalGraphStep]) -> [Range<Int>] {
         var groups: [Range<Int>] = []
         var start = 0
-        var reads: Set<MetalGraphStep.Source> = []
-        var writes: Set<MetalGraphStep.Source> = []
-        for (index, step) in steps.enumerated() {
-            let stepWrites = Set(step.writes)
-            let stepReads = Set(step.reads)
-            let conflicts =
-                !stepWrites.isDisjoint(with: reads) || !stepWrites.isDisjoint(with: writes)
-                || !stepReads.isDisjoint(with: writes)
+        for index in steps.indices {
+            var conflicts = false
+            for prev in start ..< index where steps[prev].conflicts(with: steps[index]) {
+                conflicts = true
+                break
+            }
             if conflicts, index > start {
                 groups.append(start ..< index)
                 start = index
-                reads = []
-                writes = []
             }
-            reads.formUnion(stepReads)
-            writes.formUnion(stepWrites)
         }
         if start < steps.count { groups.append(start ..< steps.count) }
         return groups

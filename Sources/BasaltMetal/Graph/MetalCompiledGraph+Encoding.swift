@@ -55,11 +55,51 @@ extension MetalCompiledGraph {
                 case .savedDelta: buffer = residency.savedDelta
             }
             guard let buffer else { continue }
-            encoder.setBuffer(buffer, offset: 0, index: binding.index)
+            encoder.setBuffer(buffer, offset: binding.offset, index: binding.index)
         }
         if let scratch = encoding.scratch {
             encoder.setThreadgroupMemoryLength(
                 residency.element == .float32 ? scratch.float32 : scratch.float16, index: 0)
+        }
+        for constant in encoding.constants {
+            if constant.rebind {
+                encoder.setBuffer(payloads, offset: constant.offset, index: constant.index)
+            } else {
+                encoder.setBufferOffset(constant.offset, index: constant.index)
+            }
+        }
+        encoder.dispatchThreadgroups(
+            encoding.threadgroups, threadsPerThreadgroup: encoding.threadsPerThreadgroup)
+    }
+
+    /// Multi-sequence batched encode: each cache-plane binding selects `residencies[binding.sequenceIndex]`.
+    func encode(
+        _ index: Int, on encoder: any MTLComputeCommandEncoder, residencies: [Residency]
+    ) {
+        let payloads = program.constants.buffer
+        let encoding = program.encodings[index]
+        let stepResidency = residencies[program.steps[index].sequenceIndex]
+        if let pipeline = encoding.pipeline {
+            encoder.setComputePipelineState(pipeline.of(stepResidency.storage))
+        }
+        for binding in encoding.bindings {
+            let residency = residencies[binding.sequenceIndex]
+            let buffer: (any MTLBuffer)? =
+                switch binding.plane {
+                    case .none: binding.buffer
+                    case .keys: residency.keys
+                    case .values: residency.values
+                    case .convolution: residency.convolution
+                    case .delta: residency.delta
+                    case .savedConvolution: residency.savedConvolution
+                    case .savedDelta: residency.savedDelta
+                }
+            guard let buffer else { continue }
+            encoder.setBuffer(buffer, offset: binding.offset, index: binding.index)
+        }
+        if let scratch = encoding.scratch {
+            encoder.setThreadgroupMemoryLength(
+                stepResidency.element == .float32 ? scratch.float32 : scratch.float16, index: 0)
         }
         for constant in encoding.constants {
             if constant.rebind {

@@ -14,6 +14,10 @@ extension MetalGraphBuilder {
         _ node: GraphNode, fold: MetalGraphFusion.Fold.Kind? = nil, absorbed: [GraphNode] = []
     ) throws(EngineError) {
         let geometry = try MetalAttentionGeometry(of: node)
+        if batchSequences > 1 {
+            try emitBatchedAttention(node, geometry: geometry)
+            return
+        }
         if geometry.readsSharedCache {
             guard node.inputs.count == 1 else {
                 throw refusal(
@@ -55,6 +59,76 @@ extension MetalGraphBuilder {
             return
         }
         try emitRegisterReduction(node, queries: queries, geometry: geometry)
+    }
+
+    /// Batched independent-sequence decode: emits `B` 1-token `kv_append` (unless shared-KV) and `B` 1-token
+    /// `attentionSplit` dispatches, each offset to its own row in Q/K/V/output and bound to `caches[seq]`.
+    private mutating func emitBatchedAttention(
+        _ node: GraphNode, geometry: MetalAttentionGeometry
+    ) throws(EngineError) {
+        guard geometry.tokens == batchSequences else {
+            throw EngineError.shapeMismatch(expected: [batchSequences], actual: [geometry.tokens])
+        }
+        guard context.flashPipelines.splitPair(headDimension: geometry.headDimension) != nil else {
+            throw refusal("batched attention \(node.output.name): unsupported headDimension \(geometry.headDimension)")
+        }
+        try requireCache(for: node, geometry: geometry)
+        let floatBytes = TensorDataType.float32.byteWidth
+        let queryBase = try binding(of: node.inputs[0])
+        if !geometry.readsSharedCache {
+            guard node.inputs.count == 3 else {
+                throw refusal("attention \(node.output.name) takes three operands")
+            }
+            let keyBase = try binding(of: node.inputs[1])
+            let valBase = try binding(of: node.inputs[2])
+            let keyRowBytes = geometry.keyWidth * floatBytes
+            attentionLayers.append((layer: geometry.layer, tokenCount: 1))
+            for seq in 0 ..< batchSequences {
+                let k = keyBase.at(0, offset: seq * keyRowBytes)
+                let v = valBase.at(1, offset: seq * keyRowBytes)
+                steps.append(
+                    MetalGraphStep(
+                        kernel: .cacheAppend,
+                        bindings: [
+                            k, v, MetalGraphStep.Binding(.cacheKeys, at: 2),
+                            MetalGraphStep.Binding(.cacheValues, at: 3), k.at(5, offset: seq * keyRowBytes),
+                            k.at(6, offset: seq * keyRowBytes)
+                        ],
+                        payload: .append(
+                            CacheParams(
+                                headCount: UInt32(geometry.keyValueHeads),
+                                headDimension: UInt32(geometry.headDimension),
+                                capacity: 0, slot: 0, layer: UInt32(geometry.layer),
+                                tokenCount: 1, hasRope: 0, interleaved: 0)),
+                        payloadIndex: 4,
+                        threadgroups: MTLSize(
+                            width: geometry.keyWidth.dividedRoundingUp(by: Self.threadsPerThreadgroup),
+                            height: 1, depth: 1),
+                        writes: [.cacheKeys, .cacheValues], layer: geometry.layer,
+                        sequenceIndex: seq, slice: seq))
+            }
+        }
+        let scratchBytes =
+            (geometry.headDimension + 2) * Self.simdgroupsPerThreadgroup * floatBytes
+        let output = try activation(node.output)
+        let queryRowBytes = geometry.queryWidth * floatBytes
+        var params = geometry.parameters
+        params.tokenCount = 1
+        for seq in 0 ..< batchSequences {
+            steps.append(
+                MetalGraphStep(
+                    kernel: .attentionSplit(headDimension: geometry.headDimension),
+                    bindings: [
+                        queryBase.at(0, offset: seq * queryRowBytes),
+                        MetalGraphStep.Binding(.cacheKeys, at: 1),
+                        MetalGraphStep.Binding(.cacheValues, at: 2),
+                        MetalGraphStep.Binding(.buffer(output), at: 3, offset: seq * queryRowBytes)
+                    ],
+                    payload: .attention(params), payloadIndex: 4,
+                    threadgroups: MTLSize(width: geometry.heads, height: 1, depth: 1),
+                    writes: [.buffer(output)], scratch: .fixed(scratchBytes), layer: geometry.layer,
+                    sequenceIndex: seq, slice: seq))
+        }
     }
 
     private func checkOperands(

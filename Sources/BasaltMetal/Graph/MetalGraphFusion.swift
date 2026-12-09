@@ -100,11 +100,12 @@ struct MetalGraphFusion: Sendable {
     /// Skips validation — for tests exercising `objections(against:readers:)` on a plan it would reject. Production plans come from `init(of:readers:)`.
     init(actions: [Action]) { self.actions = actions }
 
-    init(of graph: ComputeGraph, readers: MetalValueReaders) {
+    init(of graph: ComputeGraph, readers: MetalValueReaders, batchSequences: Int = 1) {
         var actions = [Action](repeating: .emit, count: graph.nodes.count)
         var spoken = [Bool](repeating: false, count: graph.nodes.count)
         for index in graph.nodes.indices where !spoken[index] {
-            let planned = Self.folds(at: index, of: graph, readers: readers, spoken: spoken)
+            let planned = Self.folds(
+                at: index, of: graph, readers: readers, spoken: spoken, batchSequences: batchSequences)
             for fold in planned {
                 actions[fold.host] = .fused(fold)
                 spoken[fold.host] = true
@@ -118,27 +119,34 @@ struct MetalGraphFusion: Sendable {
     }
 
     private static func folds(
-        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
+        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool],
+        batchSequences: Int
     ) -> [Fold] {
         let normalised =
             replicatesNormalisation
             ? normalisedProjectionFolds(at: index, of: graph, readers: readers, spoken: spoken)
             : []
         if !normalised.isEmpty { return normalised }
-        return fold(at: index, of: graph, readers: readers, spoken: spoken).map { [$0] } ?? []
+        return fold(
+            at: index, of: graph, readers: readers, spoken: spoken, batchSequences: batchSequences
+        )
+        .map { [$0] } ?? []
     }
 
     private static func fold(
-        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
+        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool],
+        batchSequences: Int
     ) -> Fold? {
-        if fusesDecodeAttention,
-            let fold = fusedDecodeAttentionFold(
-                at: index, of: graph, readers: readers, spoken: spoken)
-        {
-            return fold
-        }
-        if let fold = rotatedAppendFold(at: index, of: graph, readers: readers, spoken: spoken) {
-            return fold
+        if batchSequences == 1 {
+            if fusesDecodeAttention,
+                let fold = fusedDecodeAttentionFold(
+                    at: index, of: graph, readers: readers, spoken: spoken)
+            {
+                return fold
+            }
+            if let fold = rotatedAppendFold(at: index, of: graph, readers: readers, spoken: spoken) {
+                return fold
+            }
         }
         if let fold = residualNormFold(at: index, of: graph, spoken: spoken) { return fold }
         if let fold = swiGLUProjectionFold(at: index, of: graph, readers: readers, spoken: spoken) {

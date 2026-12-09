@@ -23,6 +23,9 @@ struct MetalGraphProgram: Sendable {
     /// Whether running this region leaves the state after its first token in the cache's checkpoint.
     var savesCheckpoint = false
 
+    /// Number of independent sequences stepped together (`1` for single-sequence decode/prefill).
+    var batchSequences = 1
+
     /// What unpacking every quantised projection over a chunk to fp16 would hold resident: two bytes a weight, once a
     /// matrix however many projections read it.
     static func unpackedBytes(of graph: ComputeGraph) -> Int {
@@ -41,13 +44,15 @@ struct MetalGraphProgram: Sendable {
     }
 
     static func build(
-        _ graph: ComputeGraph, context: MetalContext, allocationLimit: Int, residentLimit: Int
+        _ graph: ComputeGraph, context: MetalContext, allocationLimit: Int, residentLimit: Int,
+        batchSequences: Int = 1
     ) throws(EngineError) -> MetalGraphProgram {
         var builder = MetalGraphBuilder(
-            context: context, allocationLimit: allocationLimit, residentLimit: residentLimit)
+            context: context, allocationLimit: allocationLimit, residentLimit: residentLimit,
+            batchSequences: batchSequences)
         let readers = MetalValueReaders(of: graph)
         // Fusion is decided first because lifetimes depend on it: a folded set is one dispatch, so its values are not dependencies any barrier has to express.
-        let fusion = MetalGraphFusion(of: graph, readers: readers)
+        let fusion = MetalGraphFusion(of: graph, readers: readers, batchSequences: batchSequences)
         let objections = fusion.objections(against: graph, readers: readers)
         guard objections.isEmpty else {
             throw EngineError.unsupportedOperation(

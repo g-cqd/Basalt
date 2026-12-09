@@ -2,7 +2,41 @@ public import BasaltCore
 
 import class Foundation.Thread
 
-extension MetalBackend: GraphBackend {
+extension MetalBackend: BatchedGraphBackend {
+    public func compileBatched(
+        _ graph: ComputeGraph, batchSize: Int
+    ) async throws(EngineError) -> any BatchedCompiledGraph {
+        guard batchSize >= 2, batchSize <= 8 else {
+            throw EngineError.shapeMismatch(expected: [2], actual: [batchSize])
+        }
+        guard graph.constantByteCount <= maximumCompiledConstantBytes else {
+            throw EngineError.allocationTooLarge(
+                requested: graph.constantByteCount, limit: maximumCompiledConstantBytes)
+        }
+        let context = self.context
+        let limit = capabilities.maxAllocationBytes
+        let resident = maximumCompiledConstantBytes
+        let coveredNodes = 0 ..< graph.nodes.count
+        let knobs = MetalPlanKnobs.current
+        let outcome: Result<MetalGraphProgram, EngineError> = await withCheckedContinuation { continuation in
+            let thread = Thread {
+                continuation.resume(
+                    returning: knobs.apply {
+                        Result { () throws(EngineError) in
+                            try MetalGraphProgram.build(
+                                graph, context: context, allocationLimit: limit,
+                                residentLimit: resident, batchSequences: batchSize)
+                        }
+                    })
+            }
+            thread.name = "basalt.metal.compile.batched"
+            thread.qualityOfService = .userInitiated
+            thread.start()
+        }
+        return MetalCompiledGraph(
+            program: try outcome.get(), context: context, coveredNodes: coveredNodes,
+            dispatchOverheadSeconds: Self.submissionSeconds)
+    }
     public var supportedOperations: Set<GraphOperation> {
         [
             .matmul, .rmsNorm, .rope, .attention, .add, .subtract, .multiply, .silu, .gelu,

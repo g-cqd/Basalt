@@ -120,6 +120,10 @@ extension MetalGraphBuilder {
                     + "\(channels) channels of \(width) taps")
         }
         let tokens = try rows(of: node, width: channels, operands: [(0, channels)])
+        if batchSequences > 1 {
+            try emitBatchedConvolution(node, geometry: geometry, slot: slot, taps: taps, tokens: tokens)
+            return
+        }
         try requireRecurrentState(for: node, geometry: geometry, slot: slot, tokens: tokens)
         let saving = savesFirstToken(of: tokens)
         try append(
@@ -179,6 +183,10 @@ extension MetalGraphBuilder {
                 (0, 2 * geometry.keyWidth), (1, geometry.convolutionChannels), (2, heads),
                 (3, heads)
             ])
+        if batchSequences > 1 {
+            try emitBatchedDeltaRule(node, geometry: geometry, slot: slot, bias: bias, rate: rate, tokens: tokens)
+            return
+        }
         try requireRecurrentState(for: node, geometry: geometry, slot: slot, tokens: tokens)
         var bindings = try (0 ..< 4)
             .map { (index) throws(EngineError) in
@@ -237,6 +245,91 @@ extension MetalGraphBuilder {
         let actual = try elementCount(of: node.inputs[0])
         guard actual == tokens * width else {
             throw EngineError.shapeMismatch(expected: [tokens * width], actual: [actual])
+        }
+    }
+
+    private mutating func emitBatchedConvolution(
+        _ node: GraphNode, geometry: LinearAttentionGeometry, slot: Int, taps: TensorView, tokens: Int
+    ) throws(EngineError) {
+        guard tokens == batchSequences else {
+            throw EngineError.shapeMismatch(expected: [batchSequences], actual: [tokens])
+        }
+        try requireRecurrentState(for: node, geometry: geometry, slot: slot, tokens: 1)
+        let channels = geometry.convolutionChannels
+        let width = geometry.convolutionWidth
+        let inputBase = try binding(of: node.inputs[0])
+        let tapBuf = try materialise(taps)
+        let output = try activation(node.output)
+        let rowBytes = channels * TensorDataType.float32.byteWidth
+        for seq in 0 ..< batchSequences {
+            steps.append(
+                MetalGraphStep(
+                    kernel: .fixed(.convolution),
+                    bindings: [
+                        inputBase.at(0, offset: seq * rowBytes),
+                        MetalGraphStep.Binding(.buffer(tapBuf), at: 1),
+                        MetalGraphStep.Binding(.recurrentConvolution, at: 2),
+                        MetalGraphStep.Binding(.buffer(output), at: 3, offset: seq * rowBytes),
+                        MetalGraphStep.Binding(.recurrentConvolution, at: 5)
+                    ],
+                    payload: .convolution(
+                        ConvolutionParams(
+                            channels: UInt32(channels), tokens: 1, width: UInt32(width),
+                            stateOffset: UInt32(slot * geometry.convolutionStateCount),
+                            saveAfter: ConvolutionParams.none)),
+                    payloadIndex: 4,
+                    threadgroups: grid(channels, per: Self.threadsPerThreadgroup),
+                    writes: [.buffer(output), .recurrentConvolution],
+                    sequenceIndex: seq, slice: seq))
+        }
+    }
+
+    private mutating func emitBatchedDeltaRule(
+        _ node: GraphNode, geometry: LinearAttentionGeometry, slot: Int, bias: TensorView, rate: TensorView, tokens: Int
+    ) throws(EngineError) {
+        guard tokens == batchSequences else {
+            throw EngineError.shapeMismatch(expected: [batchSequences], actual: [tokens])
+        }
+        try requireRecurrentState(for: node, geometry: geometry, slot: slot, tokens: 1)
+        let floatBytes = TensorDataType.float32.byteWidth
+        let heads = geometry.valueHeadCount
+        let qkBase = try binding(of: node.inputs[0])
+        let convBase = try binding(of: node.inputs[1])
+        let betaBase = try binding(of: node.inputs[2])
+        let alphaBase = try binding(of: node.inputs[3])
+        let biasBuf = try materialise(bias)
+        let rateBuf = try materialise(rate)
+        let output = try activation(node.output)
+        let qkRow = 2 * geometry.keyWidth * floatBytes
+        let convRow = geometry.convolutionChannels * floatBytes
+        let headRow = heads * floatBytes
+        let valRow = geometry.valueWidth * floatBytes
+        for seq in 0 ..< batchSequences {
+            steps.append(
+                MetalGraphStep(
+                    kernel: .fixed(.deltaRule),
+                    bindings: [
+                        qkBase.at(0, offset: seq * qkRow),
+                        convBase.at(1, offset: seq * convRow),
+                        betaBase.at(2, offset: seq * headRow),
+                        alphaBase.at(3, offset: seq * headRow),
+                        MetalGraphStep.Binding(.buffer(biasBuf), at: 4),
+                        MetalGraphStep.Binding(.buffer(rateBuf), at: 5),
+                        MetalGraphStep.Binding(.recurrentDelta, at: 6),
+                        MetalGraphStep.Binding(.buffer(output), at: 7, offset: seq * valRow),
+                        MetalGraphStep.Binding(.recurrentDelta, at: 9)
+                    ],
+                    payload: .delta(
+                        DeltaParams(
+                            geometry: geometry, slot: slot, tokens: 1,
+                            saveAfter: ConvolutionParams.none)),
+                    payloadIndex: 8,
+                    threadgroups: MTLSize(
+                        width: geometry.valueHeadDimension.dividedRoundingUp(
+                            by: DeltaParams.rowsPerThreadgroup),
+                        height: heads, depth: 1),
+                    writes: [.buffer(output), .recurrentDelta],
+                    sequenceIndex: seq, slice: seq))
         }
     }
 }

@@ -32,13 +32,17 @@ struct MetalGraphStep: Sendable {
         let source: Source
         /// The encoder index the kernel declares it at; carried explicitly because the constant payload sits between buffers on every kernel here, so an implied ordering would risk swapping weights and activations the first time one changes.
         let index: Int
+        /// Byte offset within the bound device buffer (`0` for single-sequence steps; row byte offset for batched
+        /// multi-sequence per-sequence steps).
+        let offset: Int
 
-        init(_ source: Source, at index: Int = 0) {
+        init(_ source: Source, at index: Int = 0, offset: Int = 0) {
             self.source = source
             self.index = index
+            self.offset = offset
         }
 
-        func at(_ index: Int) -> Binding { Binding(source, at: index) }
+        func at(_ index: Int, offset: Int = 0) -> Binding { Binding(source, at: index, offset: offset) }
     }
 
     /// A weight tensor wrapped in place, and where inside its page-aligned buffer it starts. Never reaches `setBuffer(offset:)`: `bytesNoCopy` rounds down to a page, so a tensor's in-page offset is an arbitrary byte count that violates the encoder's alignment requirement, and is passed to the kernel as a parameter instead.
@@ -98,10 +102,16 @@ struct MetalGraphStep: Sendable {
 
     let layer: Int?
 
+    /// Which cache in a multi-sequence batched submission (`0` for single-sequence regions).
+    let sequenceIndex: Int
+
+    /// Disjoint row slice within shared activation buffers (`nil` = whole buffer; non-nil = only slice `s`).
+    let slice: Int?
+
     init(
         kernel: Kernel, bindings: [Binding], payload: Payload, payloadIndex: Int,
         threadgroups: MTLSize, writes: [Source], scratch: Scratch = .none,
-        layer: Int? = nil
+        layer: Int? = nil, sequenceIndex: Int = 0, slice: Int? = nil
     ) {
         self.kernel = kernel
         self.bindings = bindings
@@ -111,6 +121,24 @@ struct MetalGraphStep: Sendable {
         self.writes = writes
         self.scratch = scratch
         self.layer = layer
+        self.sequenceIndex = sequenceIndex
+        self.slice = slice
+    }
+
+    /// Whether `self` and `other` access a conflicting buffer or cache plane (one writes what the other reads or writes).
+    func conflicts(with other: MetalGraphStep) -> Bool {
+        func match(_ a: [Source], _ b: [Source]) -> Bool {
+            for s in a where b.contains(s) {
+                switch s {
+                    case .buffer:
+                        if slice == nil || other.slice == nil || slice == other.slice { return true }
+                    default:
+                        if sequenceIndex == other.sequenceIndex { return true }
+                }
+            }
+            return false
+        }
+        return match(writes, other.reads) || match(writes, other.writes) || match(reads, other.writes)
     }
 
     var reads: [Source] {

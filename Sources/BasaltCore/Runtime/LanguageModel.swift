@@ -23,6 +23,9 @@ public struct LanguageModel: Sendable {
     /// A compiled region per prompt-chunk width, keyed by width because a region's geometry (and thus which widths need their own) is resolved when it compiles.
     public internal(set) var compiledPrefills: [Int: CompiledPrefill] = [:]
 
+    /// Keyed by batch size (`2...8`): weight-sharing multi-sequence decode regions.
+    public internal(set) var compiledBatchedDecodes: [Int: CompiledBatchedDecode] = [:]
+
     /// Optional heterogeneous prefill offload (e.g., `ANEMultiLayerPrefillOffload` using `ANESharedEventPair`
     /// zero-copy hardware events or `ChannelSplitANEFFN`), keyed by chunk token count.
     public var prefillOffloads: [Int: any PrefillFeedForwardOffload] = [:]
