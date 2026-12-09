@@ -33,6 +33,7 @@ extension BasaltHTTPRouter {
         let genReq = makeGenerationRequest(
             .raw(decoded.prompt), controls: GenerationControls(decoded), thinking: thinking(of: decoded),
             session: session, profile: profile)
+        let count = choiceCount(for: decoded.n)
         let completionID = context.id.map { "cmpl-\($0)" } ?? "cmpl-basalt"
         let created = Int(Date().timeIntervalSince1970)
         let modelID = decoded.model ?? session.modelName
@@ -41,29 +42,18 @@ extension BasaltHTTPRouter {
             return stampingSeed(
                 genReq.seed,
                 on: makeTextCompletionSSE(
-                    session: session, request: genReq,
+                    session: session, request: genReq, count: count,
                     completionID: completionID, created: created, modelID: modelID))
         }
 
         do {
-            let result = try await session.generate(genReq)
+            let (choices, usage) = try await generateTextChoices(session: session, request: genReq, count: count)
             return stampingSeed(
-                result.seed,
+                genReq.seed,
                 on: encodeJSON(
                     TextCompletionResponse(
                         id: completionID, object: "text_completion", created: created,
-                        model: modelID,
-                        choices: [
-                            .init(
-                                index: 0, text: result.text, finish_reason: result.finishReason,
-                                reasoning_content: result.reasoning.isEmpty ? nil : result.reasoning,
-                                logprobs: genReq.logprobs == nil ? nil : TextLogprobs(result.logprobs))
-                        ],
-                        usage: UsageStats(
-                            prompt_tokens: result.promptTokens,
-                            completion_tokens: result.completionTokens,
-                            total_tokens: result.promptTokens + result.completionTokens,
-                            cached_prefix_tokens: result.cachedPromptTokens))))
+                        model: modelID, choices: choices, usage: usage)))
         } catch {
             return inferenceProblem(for: error)
         }
@@ -72,6 +62,7 @@ extension BasaltHTTPRouter {
     private static func makeTextCompletionSSE(
         session: BasaltEngineSession,
         request: BasaltEngineSession.GenerationRequest,
+        count: Int,
         completionID: String,
         created: Int,
         modelID: String
@@ -80,43 +71,34 @@ extension BasaltHTTPRouter {
         return .serverSentEvents { writer in
             let keepAlive = startSSEKeepAlive(writer: writer)
             defer { keepAlive.cancel() }
-            var offset = 0
-            for try await event in session.streamGenerate(request) {
-                keepAlive.cancel()
-                if !event.logprobs.isEmpty {
-                    var choice = TextCompletionChoice(index: 0, text: "", finish_reason: nil)
-                    choice.logprobs = TextLogprobs(event.logprobs, startingAt: offset)
-                    offset += event.logprobs.reduce(0) { $0 + $1.text.count }
-                    let chunk = TextCompletionResponse(
-                        id: completionID, object: "text_completion", created: created,
-                        model: modelID, choices: [choice], usage: nil)
-                    if let payload = try? chunkEncoder.encode(chunk) {
-                        try? await writer.write(sseFrame(payload))
+            for index in 0 ..< count {
+                var offset = 0
+                for try await event in session.streamGenerate(requestForChoice(request, index: index)) {
+                    keepAlive.cancel()
+                    if !event.logprobs.isEmpty {
+                        var choice = TextCompletionChoice(index: index, text: "", finish_reason: nil)
+                        choice.logprobs = TextLogprobs(event.logprobs, startingAt: offset)
+                        offset += event.logprobs.reduce(0) { $0 + $1.text.count }
+                        let chunk = TextCompletionResponse(
+                            id: completionID, object: "text_completion", created: created,
+                            model: modelID, choices: [choice], usage: nil)
+                        if let payload = try? chunkEncoder.encode(chunk) { try? await writer.write(sseFrame(payload)) }
                     }
-                }
-                if !event.piece.isEmpty || !event.reasoning.isEmpty {
-                    let choice = TextCompletionChoice(
-                        index: 0, text: event.piece, finish_reason: nil,
-                        reasoning_content: event.reasoning.isEmpty ? nil : event.reasoning)
-                    let chunk = TextCompletionResponse(
-                        id: completionID, object: "text_completion", created: created,
-                        model: modelID, choices: [choice], usage: nil)
-                    if let payload = try? chunkEncoder.encode(chunk) {
-                        try? await writer.write(sseFrame(payload))
+                    if !event.piece.isEmpty || !event.reasoning.isEmpty {
+                        let choice = TextCompletionChoice(
+                            index: index, text: event.piece, finish_reason: nil,
+                            reasoning_content: event.reasoning.isEmpty ? nil : event.reasoning)
+                        let chunk = TextCompletionResponse(
+                            id: completionID, object: "text_completion", created: created,
+                            model: modelID, choices: [choice], usage: nil)
+                        if let payload = try? chunkEncoder.encode(chunk) { try? await writer.write(sseFrame(payload)) }
                     }
-                }
-                if event.isDone {
-                    let done = TextCompletionResponse(
-                        id: completionID, object: "text_completion", created: created,
-                        model: modelID,
-                        choices: [
-                            .init(
-                                index: 0, text: "",
-                                finish_reason: event.finishReason ?? "stop")
-                        ],
-                        usage: nil)
-                    if let payload = try? chunkEncoder.encode(done) {
-                        try? await writer.write(sseFrame(payload))
+                    if event.isDone {
+                        let done = TextCompletionResponse(
+                            id: completionID, object: "text_completion", created: created, model: modelID,
+                            choices: [.init(index: index, text: "", finish_reason: event.finishReason ?? "stop")],
+                            usage: nil)
+                        if let payload = try? chunkEncoder.encode(done) { try? await writer.write(sseFrame(payload)) }
                     }
                 }
             }
@@ -145,6 +127,12 @@ extension BasaltHTTPRouter {
         } catch {
             return modelNotFoundProblem(for: decoded.model)
         }
+        if let choice = decoded.tool_choice, choice.engineChoice == nil {
+            return .problem(status: .badRequest, detail: "Invalid tool_choice type '\(choice.type)'.")
+        }
+        if let problem = GenerationControls(decoded).validateToolChoice() {
+            return .problem(status: .badRequest, detail: problem)
+        }
         let session = resolved.session
         let genReq = buildAnthropicRequest(decoded, session: session, profile: resolved.profile)
         let msgID = context.id.map { "msg_\($0)" } ?? "msg_basalt"
@@ -161,7 +149,9 @@ extension BasaltHTTPRouter {
             let result = try await session.generate(genReq)
             return stampingSeed(
                 result.seed,
-                on: encodeJSON(buildAnthropicResponse(result, id: msgID, modelID: modelID)))
+                on: encodeJSON(
+                    buildAnthropicResponse(
+                        result, id: msgID, modelID: modelID, includeLogprobs: genReq.logprobs != nil)))
         } catch {
             return inferenceProblem(for: error)
         }
@@ -196,7 +186,8 @@ extension BasaltHTTPRouter {
     private static func buildAnthropicResponse(
         _ result: BasaltEngineSession.GenerationResult,
         id: String,
-        modelID: String
+        modelID: String,
+        includeLogprobs: Bool = false
     ) -> AnthropicMessagesResponse {
         var blocks: [AnthropicContentBlockOut] = []
         if !result.reasoning.isEmpty {
@@ -234,7 +225,8 @@ extension BasaltHTTPRouter {
                 input_tokens: result.promptTokens,
                 output_tokens: result.completionTokens,
                 cache_read_input_tokens: result.cachedPromptTokens > 0
-                    ? result.cachedPromptTokens : nil))
+                    ? result.cachedPromptTokens : nil),
+            logprobs: includeLogprobs ? ChatLogprobs.tokens(result.logprobs) : nil)
     }
 
     private struct AnthropicMessageStart: Encodable, Sendable {

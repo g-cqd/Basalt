@@ -3,6 +3,10 @@ import BasaltEngine
 /// Each protocol's spelling of the generation controls. A field a protocol has no name for is not set; Basalt's own
 /// extensions on Anthropic and Ollama use the OpenAI chat names.
 extension GenerationControls {
+    static func clampedLogprobs(enabled: Bool?, top: Int?) -> Int? {
+        enabled == true ? Swift.min(20, Swift.max(0, top ?? 0)) : nil
+    }
+
     init(_ request: ChatCompletionRequest) {
         self.init(
             maxTokens: request.max_completion_tokens ?? request.max_tokens, temperature: request.temperature,
@@ -14,7 +18,8 @@ extension GenerationControls {
             logitBias: request.logit_bias,
             jsonSchema: BasaltHTTPRouter.resolveJSONSchema(from: request.response_format),
             tools: request.tools ?? [],
-            logprobs: request.logprobs == true ? Swift.min(20, Swift.max(0, request.top_logprobs ?? 0)) : nil)
+            toolChoice: request.tool_choice?.engineChoice ?? .auto,
+            logprobs: Self.clampedLogprobs(enabled: request.logprobs, top: request.top_logprobs))
     }
 
     init(_ request: TextCompletionRequest) {
@@ -44,11 +49,16 @@ extension GenerationControls {
             presencePenalty: request.presence_penalty, frequencyPenalty: request.frequency_penalty,
             repetitionPenalty: request.repetition_penalty, dryMultiplier: request.dry_multiplier,
             dryBase: request.dry_base, dryAllowedLength: request.dry_allowed_length, seed: request.seed,
-            stop: request.stop_sequences ?? [], logitBias: request.logit_bias, jsonSchema: schema, tools: tools)
+            stop: request.stop_sequences ?? [], logitBias: request.logit_bias, jsonSchema: schema, tools: tools,
+            toolChoice: request.tool_choice?.engineChoice ?? .auto,
+            logprobs: Self.clampedLogprobs(enabled: request.logprobs, top: request.top_logprobs))
     }
 
-    /// Ollama's `options`, its request-level `format` (`"json"` or a schema) and, on `/api/chat`, its `tools`.
-    init(ollama options: OllamaOptions?, format: RawJSONValue?, tools: [ToolDefinitionWire]? = nil) {
+    /// Ollama's `options`, its request-level `format` (`"json"` or a schema), `logprobs` and, on `/api/chat`, `tools`.
+    init(
+        ollama options: OllamaOptions?, format: RawJSONValue?, tools: [ToolDefinitionWire]? = nil,
+        logprobs: Bool? = nil, topLogprobs: Int? = nil
+    ) {
         let schema: String? =
             switch format {
                 case .string("json"): #"{"type":"object","additionalProperties":true}"#
@@ -62,6 +72,7 @@ extension GenerationControls {
             topK: options?.top_k, minP: options?.min_p, typicalP: options?.typical_p,
             presencePenalty: options?.presence_penalty, frequencyPenalty: options?.frequency_penalty,
             repetitionPenalty: options?.repeat_penalty, seed: options?.seed, stop: options?.stop ?? [],
-            jsonSchema: schema, tools: tools ?? [])
+            jsonSchema: schema, tools: tools ?? [],
+            logprobs: Self.clampedLogprobs(enabled: logprobs, top: topLogprobs))
     }
 }

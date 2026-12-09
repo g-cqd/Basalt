@@ -25,8 +25,21 @@ struct GenerationControls: Sendable, Equatable {
     /// The JSON Schema the answer must match, as JSON text.
     var jsonSchema: String?
     var tools: [ToolDefinitionWire] = []
+    var toolChoice: BasaltEngineSession.ToolChoice = .auto
     /// `nil`: none. Otherwise each token's log-probability with this many likeliest alternatives.
     var logprobs: Int?
+
+    /// Returns a client-facing error detail if `toolChoice` conflicts with `tools`, else `nil`.
+    func validateToolChoice() -> String? {
+        switch toolChoice {
+            case .auto, .none: return nil
+            case .required:
+                return tools.isEmpty ? "tool_choice requires at least one tool." : nil
+            case .function(let name):
+                return tools.contains(where: { $0.function.name == name })
+                    ? nil : "tool_choice names unknown tool '\(name)'."
+        }
+    }
 }
 
 /// A request's prompt: turns the model's template renders, or raw text it receives as written.
@@ -93,6 +106,7 @@ extension BasaltHTTPRouter {
             logitBias: parseLogitBias(controls.logitBias),
             jsonSchema: controls.jsonSchema,
             tools: controls.tools,
+            toolChoice: controls.toolChoice,
             imageSources: images,
             continueFinalMessage: continueFinalMessage,
             thinking: thinking.mode,

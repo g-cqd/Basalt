@@ -35,9 +35,10 @@ chunks of their own with empty content. Not yet on image prompts.
 | `typical_p` | ✓ | ✓ | ✓ | `options` | — |
 | `top_n_sigma`, DRY (`dry_multiplier`, `dry_base`, `dry_allowed_length`), `logit_bias` | ✓ | ✓ | ✓ | — | — |
 | JSON Schema output | `response_format` | `response_format` | `output_format` (`json_schema`) | `format` (`"json"` or a schema) | `json_schema` (text) |
-| tools | `tools`, `tool_calls` | — | `tools`, `tool_use` / `tool_result` blocks | `tools`, `message.tool_calls` (`/api/chat`) | — |
+| tools | `tools`, `tool_choice`, `tool_calls` | — | `tools`, `tool_choice`, `tool_use` / `tool_result` blocks | `tools`, `message.tool_calls` (`/api/chat`) | — |
 | thinking | [OpenAI parameters](#thinking-models) | same, explicit only | `thinking` | `think` | `thinking` (`auto`/`on`/`off`) |
-| log-probabilities | `logprobs`, `top_logprobs` (≤ 20) → `choice.logprobs.content` | `logprobs` (≤ 20) → `tokens`, `token_logprobs`, `top_logprobs`, `text_offset` | — | — | — |
+| log-probabilities | `logprobs`, `top_logprobs` (≤ 20) → `choice.logprobs.content` | `logprobs` (≤ 20) → `tokens`, `token_logprobs`, `top_logprobs`, `text_offset` | `logprobs`, `top_logprobs` (≤ 20) → `logprobs` | `logprobs`, `top_logprobs` (≤ 20) → `logprobs` | — |
+| multiple choices | `n` (1–16; distinct seeds `seed + index`) | `n` (1–16) | — | — | — |
 
 ### OpenAI-Compatible (`/v1/*`)
 

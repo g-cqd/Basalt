@@ -197,8 +197,12 @@ extension BasaltHTTPRouter {
         } catch {
             return modelNotFoundProblem(for: decoded.model)
         }
+        if let problem = GenerationControls(decoded).validateToolChoice() {
+            return .problem(status: .badRequest, detail: problem)
+        }
         let session = resolved.session
         let genReq = buildChatRequest(decoded, session: session, profile: resolved.profile)
+        let count = choiceCount(for: decoded.n)
         let completionID = context.id.map { "chatcmpl-\($0)" } ?? "chatcmpl-basalt"
         let created = Int(Date().timeIntervalSince1970)
         let modelID = decoded.model ?? session.modelName
@@ -208,34 +212,19 @@ extension BasaltHTTPRouter {
             return stampingSeed(
                 genReq.seed,
                 on: makeChatSSE(
-                    session: session, request: genReq, completionID: completionID,
-                    created: created, modelID: modelID,
-                    includeUsage: decoded.stream_options?.include_usage ?? false))
+                    session: session, request: genReq,
+                    sse: OpenAISSEContext(
+                        id: completionID, created: created, modelID: modelID, count: count,
+                        includeUsage: decoded.stream_options?.include_usage ?? false)))
         }
 
         do {
-            let result = try await session.generate(genReq)
-            let message = ChatMessage(
-                role: "assistant",
-                content: result.text.isEmpty && !result.toolCalls.isEmpty ? nil : result.text,
-                tool_calls: result.toolCalls.isEmpty ? nil : result.toolCalls,
-                reasoning_content: result.reasoning.isEmpty ? nil : result.reasoning)
+            let (choices, usage) = try await generateChatChoices(session: session, request: genReq, count: count)
             let resp = encodeJSON(
                 ChatCompletionResponse(
                     id: completionID, object: "chat.completion", created: created, model: modelID,
-                    system_fingerprint: fingerprint,
-                    choices: [
-                        ChatCompletionChoice(
-                            index: 0, message: message, finish_reason: result.finishReason,
-                            logprobs: genReq.logprobs == nil ? nil : ChatLogprobs(result.logprobs))
-                    ],
-                    usage: UsageStats(
-                        prompt_tokens: result.promptTokens,
-                        completion_tokens: result.completionTokens,
-                        total_tokens: result.promptTokens + result.completionTokens,
-                        cached_prefix_tokens: result.cachedPromptTokens,
-                        reasoning_tokens: result.reasoningTokens)))
-            return stampingSeed(result.seed, on: resp)
+                    system_fingerprint: fingerprint, choices: choices, usage: usage))
+            return stampingSeed(genReq.seed, on: resp)
         } catch {
             return inferenceProblem(for: error)
         }
@@ -261,87 +250,75 @@ extension BasaltHTTPRouter {
     }
 
     private static func makeChatSSE(
-        session: BasaltEngineSession,
-        request: BasaltEngineSession.GenerationRequest,
-        completionID: String,
-        created: Int,
-        modelID: String,
-        includeUsage: Bool
+        session: BasaltEngineSession, request: BasaltEngineSession.GenerationRequest, sse: OpenAISSEContext
     ) -> ServerResponse {
         let fingerprint = "basalt-seed-\(request.seed)"
         let chunkEncoder = AemiJSONBodyEncoder<ChatStreamChunk>()
         return .serverSentEvents { writer in
             let keepAlive = startSSEKeepAlive(writer: writer)
             defer { keepAlive.cancel() }
-            let openChunk = ChatStreamChunk(
-                id: completionID, object: "chat.completion.chunk", created: created, model: modelID,
-                system_fingerprint: fingerprint,
-                choices: [
-                    ChatStreamChoice(
-                        index: 0,
-                        delta: ChatDelta(role: "assistant", content: nil, tool_calls: nil),
-                        finish_reason: nil)
-                ],
-                usage: nil)
-            if let payload = try? chunkEncoder.encode(openChunk) {
-                try? await writer.write(sseFrame(payload))
-            }
-            for try await event in session.streamGenerate(request) {
-                keepAlive.cancel()
-                if !event.logprobs.isEmpty {
-                    let chunk = ChatStreamChunk(
-                        id: completionID, object: "chat.completion.chunk", created: created,
-                        model: modelID, system_fingerprint: fingerprint,
-                        choices: [
-                            ChatStreamChoice(
-                                index: 0, delta: ChatDelta(role: nil, content: "", tool_calls: nil),
-                                finish_reason: nil, logprobs: ChatLogprobs(event.logprobs))
-                        ],
-                        usage: nil)
-                    if let payload = try? chunkEncoder.encode(chunk) {
-                        try? await writer.write(sseFrame(payload))
+            var totals = (prompt: 0, cached: 0, completion: 0, reasoning: 0)
+            for index in 0 ..< sse.count {
+                let open = ChatStreamChunk(
+                    id: sse.id, object: "chat.completion.chunk", created: sse.created, model: sse.modelID,
+                    system_fingerprint: fingerprint,
+                    choices: [
+                        ChatStreamChoice(
+                            index: index, delta: ChatDelta(role: "assistant", content: nil, tool_calls: nil),
+                            finish_reason: nil)
+                    ], usage: nil)
+                if let payload = try? chunkEncoder.encode(open) { try? await writer.write(sseFrame(payload)) }
+                for try await event in session.streamGenerate(requestForChoice(request, index: index)) {
+                    keepAlive.cancel()
+                    if !event.logprobs.isEmpty {
+                        let chunk = ChatStreamChunk(
+                            id: sse.id, object: "chat.completion.chunk", created: sse.created, model: sse.modelID,
+                            system_fingerprint: fingerprint,
+                            choices: [
+                                ChatStreamChoice(
+                                    index: index, delta: ChatDelta(role: nil, content: "", tool_calls: nil),
+                                    finish_reason: nil, logprobs: ChatLogprobs(event.logprobs))
+                            ], usage: nil)
+                        if let payload = try? chunkEncoder.encode(chunk) { try? await writer.write(sseFrame(payload)) }
                     }
-                }
-                // Reasoning first: one step can close the block and begin the answer.
-                let deltas = [
-                    event.reasoning.isEmpty
-                        ? nil : ChatDelta(role: nil, content: nil, tool_calls: nil, reasoning_content: event.reasoning),
-                    event.piece.isEmpty ? nil : ChatDelta(role: nil, content: event.piece, tool_calls: nil)
-                ]
-                for delta in deltas.compactMap(\.self) {
-                    let chunk = ChatStreamChunk(
-                        id: completionID, object: "chat.completion.chunk", created: created,
-                        model: modelID, system_fingerprint: fingerprint,
-                        choices: [ChatStreamChoice(index: 0, delta: delta, finish_reason: nil)],
-                        usage: nil)
-                    if let payload = try? chunkEncoder.encode(chunk) {
-                        try? await writer.write(sseFrame(payload))
+                    let deltas = [
+                        event.reasoning.isEmpty
+                            ? nil
+                            : ChatDelta(role: nil, content: nil, tool_calls: nil, reasoning_content: event.reasoning),
+                        event.piece.isEmpty ? nil : ChatDelta(role: nil, content: event.piece, tool_calls: nil)
+                    ]
+                    for delta in deltas.compactMap(\.self) {
+                        let chunk = ChatStreamChunk(
+                            id: sse.id, object: "chat.completion.chunk", created: sse.created, model: sse.modelID,
+                            system_fingerprint: fingerprint,
+                            choices: [ChatStreamChoice(index: index, delta: delta, finish_reason: nil)], usage: nil)
+                        if let payload = try? chunkEncoder.encode(chunk) { try? await writer.write(sseFrame(payload)) }
                     }
-                }
-                if event.isDone {
-                    let usage =
-                        includeUsage
-                        ? UsageStats(
-                            prompt_tokens: event.promptTokens,
-                            completion_tokens: event.completionTokens,
-                            total_tokens: event.promptTokens + event.completionTokens,
-                            cached_prefix_tokens: event.cachedPromptTokens,
-                            reasoning_tokens: event.reasoningTokens)
-                        : nil
-                    let doneChunk = ChatStreamChunk(
-                        id: completionID, object: "chat.completion.chunk", created: created,
-                        model: modelID, system_fingerprint: fingerprint,
-                        choices: [
-                            ChatStreamChoice(
-                                index: 0,
-                                delta: ChatDelta(
-                                    role: nil, content: nil,
-                                    tool_calls: event.toolCalls.isEmpty ? nil : event.toolCalls),
-                                finish_reason: event.finishReason ?? "stop")
-                        ],
-                        usage: usage)
-                    if let payload = try? chunkEncoder.encode(doneChunk) {
-                        try? await writer.write(sseFrame(payload))
+                    if event.isDone {
+                        if index == 0 {
+                            (totals.prompt, totals.cached) = (event.promptTokens, event.cachedPromptTokens)
+                        }
+                        totals.completion += event.completionTokens
+                        totals.reasoning += event.reasoningTokens
+                        let usage: UsageStats? =
+                            sse.includeUsage && index == sse.count - 1
+                            ? UsageStats(
+                                prompt_tokens: totals.prompt, completion_tokens: totals.completion,
+                                total_tokens: totals.prompt + totals.completion,
+                                cached_prefix_tokens: totals.cached, reasoning_tokens: totals.reasoning)
+                            : nil
+                        let done = ChatStreamChunk(
+                            id: sse.id, object: "chat.completion.chunk", created: sse.created, model: sse.modelID,
+                            system_fingerprint: fingerprint,
+                            choices: [
+                                ChatStreamChoice(
+                                    index: index,
+                                    delta: ChatDelta(
+                                        role: nil, content: nil,
+                                        tool_calls: event.toolCalls.isEmpty ? nil : event.toolCalls),
+                                    finish_reason: event.finishReason ?? "stop")
+                            ], usage: usage)
+                        if let payload = try? chunkEncoder.encode(done) { try? await writer.write(sseFrame(payload)) }
                     }
                 }
             }

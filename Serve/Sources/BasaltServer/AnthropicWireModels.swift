@@ -102,6 +102,7 @@ public struct AnthropicMessagesRequest: Decodable, Sendable {
     public let top_k: Int?
     public let stop_sequences: [String]?
     public let tools: [AnthropicToolWire]?
+    public let tool_choice: AnthropicToolChoiceWire?
     public let stream: Bool?
     /// Extended thinking: `{"type": "enabled", "budget_tokens": N}` or `{"type": "disabled"}`.
     public let thinking: AnthropicThinkingWire?
@@ -119,6 +120,8 @@ public struct AnthropicMessagesRequest: Decodable, Sendable {
     public let dry_allowed_length: Int?
     public let seed: UInt64?
     public let logit_bias: [String: Float]?
+    public let logprobs: Bool?
+    public let top_logprobs: Int?
 }
 
 public struct AnthropicOutputFormatWire: Decodable, Sendable {
@@ -164,4 +167,6 @@ public struct AnthropicMessagesResponse: Encodable, Sendable {
     public let content: [AnthropicContentBlockOut]
     public let stop_reason: String
     public let usage: AnthropicUsageOut
+    /// Basalt extension: each generated token's log-probability when the request asked (`logprobs: true`).
+    public var logprobs: [ChatLogprobs.Token]?
 }

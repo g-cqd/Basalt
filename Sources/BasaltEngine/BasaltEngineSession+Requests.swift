@@ -35,6 +35,18 @@ extension BasaltEngineSession {
         }
     }
 
+    /// How the model should use any attached tools.
+    public enum ToolChoice: Sendable, Equatable {
+        /// Model decides whether to call a tool or reply in text (the default).
+        case auto
+        /// Do not offer tools as callable for this turn, even if tools were sent.
+        case none
+        /// Require a call to at least one of the provided tools.
+        case required
+        /// Require a call to the named tool (only that tool is exposed to the model).
+        case function(String)
+    }
+
     public struct GenerationRequest: Sendable {
         /// The conversation. Given as `messages` (role and text) or as `turns` (with reasoning and tool calls).
         public let turns: [Turn]
@@ -59,6 +71,7 @@ extension BasaltEngineSession {
         public let logitBias: [Int: Float]
         public let jsonSchema: String?
         public let tools: [ToolDefinitionWire]
+        public let toolChoice: ToolChoice
         public let imageSources: [String]
         public let speculate: Bool
         public let continueFinalMessage: Bool
@@ -93,6 +106,7 @@ extension BasaltEngineSession {
             logitBias: [Int: Float] = [:],
             jsonSchema: String? = nil,
             tools: [ToolDefinitionWire] = [],
+            toolChoice: ToolChoice = .auto,
             imageSources: [String] = [],
             speculate: Bool = true,
             continueFinalMessage: Bool = false,
@@ -120,12 +134,22 @@ extension BasaltEngineSession {
             self.logitBias = logitBias
             self.jsonSchema = jsonSchema
             self.tools = tools
+            self.toolChoice = toolChoice
             self.imageSources = imageSources
             self.speculate = speculate
             self.continueFinalMessage = continueFinalMessage
             self.thinking = thinking
             self.thinkingBudget = thinkingBudget.map { Swift.max(0, $0) }
             self.logprobs = logprobs.map { Swift.max(0, $0) }
+        }
+
+        /// The tools offered to the model after applying `toolChoice`.
+        public var effectiveTools: [ToolDefinitionWire] {
+            switch toolChoice {
+                case .none: []
+                case .auto, .required: tools
+                case .function(let name): tools.filter { $0.function.name == name }
+            }
         }
     }
 

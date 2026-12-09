@@ -48,6 +48,9 @@ public struct OllamaGenerateRequest: Decodable, Sendable {
     public let raw: Bool?
     /// `"json"`, or a JSON Schema object the answer must match.
     public let format: RawJSONValue?
+    /// Per-token log-probabilities (Ollama 0.12+).
+    public let logprobs: Bool?
+    public let top_logprobs: Int?
 }
 
 public struct OllamaChatRequest: Decodable, Sendable {
@@ -60,6 +63,9 @@ public struct OllamaChatRequest: Decodable, Sendable {
     /// `"json"`, or a JSON Schema object the answer must match.
     public let format: RawJSONValue?
     public let tools: [ToolDefinitionWire]?
+    /// Per-token log-probabilities (Ollama 0.12+).
+    public let logprobs: Bool?
+    public let top_logprobs: Int?
 }
 
 public struct OllamaOptions: Decodable, Sendable {
@@ -85,13 +91,15 @@ public struct OllamaGenerateResponse: Encodable, Sendable {
     public let done_reason: String?
     public let prompt_eval_count: Int?
     public let eval_count: Int?
+    public let logprobs: [ChatLogprobs.Token]?
 
     public init(
         model: String, response: String, thinking: String? = nil, done: Bool, done_reason: String?,
-        prompt_eval_count: Int?, eval_count: Int?
+        prompt_eval_count: Int?, eval_count: Int?, logprobs: [ChatLogprobs.Token]? = nil
     ) {
         (self.model, self.response, self.thinking, self.done) = (model, response, thinking, done)
         (self.done_reason, self.prompt_eval_count, self.eval_count) = (done_reason, prompt_eval_count, eval_count)
+        self.logprobs = logprobs
     }
 }
 
@@ -134,6 +142,7 @@ public struct OllamaChatResponse: Encodable, Sendable {
     public let done_reason: String?
     public let prompt_eval_count: Int?
     public let eval_count: Int?
+    public var logprobs: [ChatLogprobs.Token]?
 }
 
 public struct OllamaEmbedRequest: Decodable, Sendable {
@@ -244,7 +253,9 @@ extension BasaltHTTPRouter {
                 + [BasaltEngineSession.Turn(role: "user", content: decoded.prompt)]
             let genReq = makeGenerationRequest(
                 decoded.raw == true ? .raw(decoded.prompt) : .turns(turns), images: decoded.images ?? [],
-                controls: GenerationControls(ollama: decoded.options, format: decoded.format),
+                controls: GenerationControls(
+                    ollama: decoded.options, format: decoded.format,
+                    logprobs: decoded.logprobs, topLogprobs: decoded.top_logprobs),
                 thinking: thinking(ollama: decoded.think), session: session, profile: profile)
             let modelID = decoded.model ?? session.modelName
 
@@ -259,7 +270,8 @@ extension BasaltHTTPRouter {
                             done: event.isDone,
                             done_reason: event.isDone ? (event.finishReason ?? "stop") : nil,
                             prompt_eval_count: event.isDone ? event.promptTokens : nil,
-                            eval_count: event.isDone ? event.completionTokens : nil)
+                            eval_count: event.isDone ? event.completionTokens : nil,
+                            logprobs: event.logprobs.isEmpty ? nil : ChatLogprobs.tokens(event.logprobs))
                         if let bytes = try? enc.encode(chunk) {
                             var line = bytes
                             line.append(UInt8(ascii: "\n"))
@@ -276,7 +288,8 @@ extension BasaltHTTPRouter {
                     thinking: result.reasoning.isEmpty ? nil : result.reasoning, done: true,
                     done_reason: result.finishReason,
                     prompt_eval_count: result.promptTokens,
-                    eval_count: result.completionTokens))
+                    eval_count: result.completionTokens,
+                    logprobs: genReq.logprobs == nil ? nil : ChatLogprobs.tokens(result.logprobs)))
         } catch {
             return inferenceProblem(for: error)
         }
@@ -301,7 +314,9 @@ extension BasaltHTTPRouter {
             }
             let genReq = makeGenerationRequest(
                 .turns(turns), images: decoded.messages.flatMap(\.allImageSources),
-                controls: GenerationControls(ollama: decoded.options, format: decoded.format, tools: decoded.tools),
+                controls: GenerationControls(
+                    ollama: decoded.options, format: decoded.format, tools: decoded.tools,
+                    logprobs: decoded.logprobs, topLogprobs: decoded.top_logprobs),
                 thinking: thinking(ollama: decoded.think), session: session, profile: profile)
             let modelID = decoded.model ?? session.modelName
 
@@ -317,7 +332,8 @@ extension BasaltHTTPRouter {
                             done: event.isDone,
                             done_reason: event.isDone ? (event.finishReason ?? "stop") : nil,
                             prompt_eval_count: event.isDone ? event.promptTokens : nil,
-                            eval_count: event.isDone ? event.completionTokens : nil)
+                            eval_count: event.isDone ? event.completionTokens : nil,
+                            logprobs: event.logprobs.isEmpty ? nil : ChatLogprobs.tokens(event.logprobs))
                         if let bytes = try? enc.encode(chunk) {
                             var line = bytes
                             line.append(UInt8(ascii: "\n"))
@@ -336,7 +352,8 @@ extension BasaltHTTPRouter {
                         toolCalls: result.toolCalls),
                     done: true, done_reason: result.finishReason,
                     prompt_eval_count: result.promptTokens,
-                    eval_count: result.completionTokens))
+                    eval_count: result.completionTokens,
+                    logprobs: genReq.logprobs == nil ? nil : ChatLogprobs.tokens(result.logprobs)))
         } catch {
             return inferenceProblem(for: error)
         }

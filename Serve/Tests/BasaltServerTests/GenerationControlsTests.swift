@@ -165,6 +165,95 @@ struct GenerationControlsTests {
         #expect(raw.rawPrompt == "hi" && raw.turns.isEmpty && raw.maxTokens == BasaltHTTPRouter.fallbackMaxTokens)
     }
 
+    @Test func `OpenAI and Anthropic tool_choice decode and validate against tools`() throws {
+        let openNone = try Self.decode(
+            ChatCompletionRequest.self, #"{"messages":[{"role":"user","content":"hi"}],"tool_choice":"none"}"#)
+        #expect(GenerationControls(openNone).toolChoice == .none)
+        let openReq = try Self.decode(
+            ChatCompletionRequest.self,
+            #"{"messages":[{"role":"user","content":"hi"}],"tools":["# + Self.tool + #"],"tool_choice":"required"}"#)
+        #expect(GenerationControls(openReq).toolChoice == .required)
+        #expect(GenerationControls(openReq).validateToolChoice() == nil)
+        let openFn = try Self.decode(
+            ChatCompletionRequest.self,
+            #"{"messages":[{"role":"user","content":"hi"}],"tools":["# + Self.tool
+                + #"],"tool_choice":{"type":"function","function":{"name":"lookup"}}}"#)
+        #expect(GenerationControls(openFn).toolChoice == .function("lookup"))
+        #expect(GenerationControls(openFn).validateToolChoice() == nil)
+        let badFn = try Self.decode(
+            ChatCompletionRequest.self,
+            #"{"messages":[{"role":"user","content":"hi"}],"tools":["# + Self.tool
+                + #"],"tool_choice":{"type":"function","function":{"name":"missing"}}}"#)
+        #expect(GenerationControls(badFn).validateToolChoice() != nil)
+        let badReq = try Self.decode(
+            ChatCompletionRequest.self, #"{"messages":[{"role":"user","content":"hi"}],"tool_choice":"required"}"#)
+        #expect(GenerationControls(badReq).validateToolChoice() != nil)
+
+        let anthAny = try Self.decode(
+            AnthropicMessagesRequest.self,
+            #"{"max_tokens":10,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"lookup"}],"tool_choice":{"type":"any"}}"#
+        )
+        #expect(GenerationControls(anthAny).toolChoice == .required)
+        let anthTool = try Self.decode(
+            AnthropicMessagesRequest.self,
+            #"{"max_tokens":10,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"lookup"}],"tool_choice":{"type":"tool","name":"lookup"}}"#
+        )
+        #expect(GenerationControls(anthTool).toolChoice == .function("lookup"))
+        let anthNone = try Self.decode(
+            AnthropicMessagesRequest.self,
+            #"{"max_tokens":10,"messages":[{"role":"user","content":"hi"}],"tool_choice":{"type":"none"}}"#)
+        #expect(GenerationControls(anthNone).toolChoice == .none)
+    }
+
+    @Test func `effectiveTools filters according to toolChoice`() {
+        let a = ToolDefinitionWire(function: .init(name: "a", description: nil, parameters: nil))
+        let b = ToolDefinitionWire(function: .init(name: "b", description: nil, parameters: nil))
+        #expect(
+            BasaltEngineSession.GenerationRequest(messages: [], tools: [a, b], toolChoice: .none).effectiveTools.isEmpty
+        )
+        #expect(
+            BasaltEngineSession.GenerationRequest(messages: [], tools: [a, b], toolChoice: .auto).effectiveTools.count
+                == 2)
+        #expect(
+            BasaltEngineSession.GenerationRequest(messages: [], tools: [a, b], toolChoice: .function("b"))
+                .effectiveTools
+                .map(\.function.name) == ["b"])
+    }
+
+    @Test func `multi-choice clamps n and derives distinct seeds per choice`() {
+        #expect(BasaltHTTPRouter.choiceCount(for: nil) == 1)
+        #expect(BasaltHTTPRouter.choiceCount(for: 0) == 1)
+        #expect(BasaltHTTPRouter.choiceCount(for: 3) == 3)
+        #expect(BasaltHTTPRouter.choiceCount(for: 99) == 16)
+        let base = BasaltEngineSession.GenerationRequest(rawPrompt: "hi", seed: 100)
+        #expect(BasaltHTTPRouter.requestForChoice(base, index: 0).seed == 100)
+        #expect(BasaltHTTPRouter.requestForChoice(base, index: 1).seed == 101)
+        #expect(BasaltHTTPRouter.requestForChoice(base, index: 2).seed == 102)
+    }
+
+    @Test func `Ollama and Anthropic logprobs decode and clamp to 20`() throws {
+        let ollamaChat = try Self.decode(
+            OllamaChatRequest.self, #"{"messages":[{"role":"user","content":"hi"}],"logprobs":true,"top_logprobs":4}"#)
+        #expect(
+            GenerationControls(
+                ollama: ollamaChat.options, format: ollamaChat.format, tools: ollamaChat.tools,
+                logprobs: ollamaChat.logprobs, topLogprobs: ollamaChat.top_logprobs
+            )
+            .logprobs == 4)
+        let ollamaGen = try Self.decode(
+            OllamaGenerateRequest.self, #"{"prompt":"hi","logprobs":true,"top_logprobs":50}"#)
+        #expect(
+            GenerationControls(
+                ollama: ollamaGen.options, format: ollamaGen.format,
+                logprobs: ollamaGen.logprobs, topLogprobs: ollamaGen.top_logprobs
+            )
+            .logprobs == 20)
+        let anth = try Self.decode(
+            AnthropicMessagesRequest.self,
+            #"{"max_tokens":10,"messages":[{"role":"user","content":"hi"}],"logprobs":true,"top_logprobs":3}"#)
+        #expect(GenerationControls(anth).logprobs == 3)
+    }
+
     /// A small checkpoint, for the defaults a session supplies; `nil` without it, and the test returns early.
     private static func session() async throws -> BasaltEngineSession? {
         let path = "/tmp/basalt-models/SmolLM2-135M-Instruct-Q8_0.gguf"

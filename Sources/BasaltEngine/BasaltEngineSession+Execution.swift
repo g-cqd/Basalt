@@ -64,7 +64,7 @@ extension BasaltEngineSession {
         }
         let ctx = StreamRunContext(
             slotIndex: slotIndex, prompt: prompt, reusedPrefix: reusedPrefix, request: request,
-            options: options, constraint: constraint, hasTools: !request.tools.isEmpty,
+            options: options, constraint: constraint, hasTools: !request.effectiveTools.isEmpty,
             continuation: continuation, reasoningCloseTokens: reasoningCloseTokens,
             reasoningOpenToken: reasoningFormat.flatMap { tokenizer.tokenID(for: $0.openTag) },
             checkpointAt: prefixCheckpointPosition(for: request, prompt: prompt))
@@ -472,7 +472,7 @@ extension BasaltEngineSession {
                         finishReason: nil, toolCalls: []))
             }
         }
-        let parsedCalls = ctx.hasTools ? Self.extractToolCalls(from: answer, tools: ctx.request.tools) : []
+        let parsedCalls = ctx.hasTools ? Self.extractToolCalls(from: answer, tools: ctx.request.effectiveTools) : []
         let finalText = ctx.hasTools ? Self.stripToolCallTags(from: answer) : ""
         if ctx.hasTools, !finalText.isEmpty {
             ctx.continuation.yield(

@@ -11,10 +11,20 @@ import Foundation
 extension BasaltEngineSession {
     func buildPromptTokens(for request: GenerationRequest) -> [Int] {
         if let raw = request.rawPrompt { return rawPromptTokens(raw, for: request) }
-        let templateTools = !request.tools.isEmpty && promptFormat.template?.readsTools == true
+        let tools = request.effectiveTools
+        let templateTools = !tools.isEmpty && promptFormat.template?.readsTools == true
         var turns = request.turns
         var appendix: [String] = []
-        if !request.tools.isEmpty, !templateTools { appendix.append(Self.renderToolPrompt(request.tools)) }
+        if !tools.isEmpty, !templateTools { appendix.append(Self.renderToolPrompt(tools)) }
+        if !tools.isEmpty {
+            switch request.toolChoice {
+                case .required:
+                    appendix.append("You must call one of the available tools; do not reply without a tool call.")
+                case .function(let name):
+                    appendix.append("You must call the \"\(name)\" tool; do not reply without calling it.")
+                case .auto, .none: break
+            }
+        }
         if let schema = request.jsonSchema, !schema.isEmpty {
             appendix.append("Respond ONLY with a single valid JSON document matching this JSON Schema:\n\(schema)")
         }
@@ -27,7 +37,7 @@ extension BasaltEngineSession {
             }
         }
         if let ids = promptFormat.promptTokens(
-            turns: turns.map(Self.chatTurn), tools: templateTools ? request.tools.map(\.templateValue) : [],
+            turns: turns.map(Self.chatTurn), tools: templateTools ? tools.map(\.templateValue) : [],
             thinking: templateThinking(request.thinking), continueFinalMessage: request.continueFinalMessage)
         {
             return ids
