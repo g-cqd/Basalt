@@ -60,6 +60,34 @@ extension MetalGraphFusion {
             dropped: [normOut, activated])
     }
 
+    /// A per-row `rmsNorm` whose sole consumer adds it to `other` — Gemma 2/3/4 post-norm residuals
+    /// (`x + post_norm(y)`) and PLE combination (`rms_norm(ple.projected, gain) + ple.tok`).
+    static func postNormAddFold(
+        at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
+    ) -> Fold? {
+        guard fusesPostNormAdd else { return nil }
+        let norm = graph.nodes[index]
+        guard norm.operation == .rmsNorm, norm.attributes.epsilon != nil,
+            norm.inputs.count == 1 || norm.inputs.count == 2,
+            graph.constants[norm.inputs[0]] == nil,
+            norm.inputs.count == 1 || graph.constants[norm.inputs[1]] != nil
+        else { return nil }
+        let normOut = norm.output.name
+        guard readers.useCount(of: normOut) == 1, !readers.escaping.contains(normOut),
+            let addIndex = readers.readers(of: normOut).first,
+            addIndex > index, !spoken[addIndex]
+        else { return nil }
+        let add = graph.nodes[addIndex]
+        guard add.operation == .add, add.inputs.count == 2,
+            add.attributes.rowLength == nil,
+            add.output.shape.elementCount == norm.output.shape.elementCount,
+            let other = add.inputs.first(where: { $0 != normOut }),
+            graph.constants[other] == nil,
+            (readers.producer(of: other) ?? -1) < index
+        else { return nil }
+        return Fold(kind: .postNormAdd, host: index, absorbed: [addIndex], dropped: [normOut])
+    }
+
     /// An activation whose only consumer is a multiply — the gated feed-forward shape.
     static func gateFold(
         at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]

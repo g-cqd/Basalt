@@ -95,6 +95,37 @@ RMS_NORM(rms_norm_half, half)
 RMS_NORM_SILU_GATED(rms_norm_silu_gated, float)
 RMS_NORM_SILU_GATED(rms_norm_silu_gated_half, half)
 
+/// Per-row RMSNorm followed by elementwise addition `rms_norm(x, gain) + other` in one launch — matches
+/// Gemma 2/3/4 post-norm residuals (`x + post_norm(attn_out)`, `x + post_norm(ffn_out)`, `x + post_norm(ple_proj)`)
+/// and Gemma 4 PLE token combination (`rms_norm(ple.projected, gain) + ple.tok`). Bit-for-bit identical to
+/// `rms_norm` followed by `elementwise` add while eliminating the intermediate buffer and barrier.
+kernel void rms_norm_add(
+    device const float *x [[buffer(0)]],
+    device const float *gain [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant NormParams &p [[buffer(3)]],
+    device const float *other [[buffer(4)]],
+    uint row [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]]) {
+    if (row >= p.rowCount) { return; }
+    threadgroup float partial[FUSED_SIMDGROUPS];
+    const ulong base = (ulong)row * p.rowLength;
+    device const float *source = x + base;
+    device const float *rhs = other + base;
+    device float *destination = y + base;
+
+    const float total = rms_total(
+        rms_sum(source, p.rowLength, tid), lane, sg, partial);
+    const float scale = rms_scale(total, p.rowLength, p.epsilon);
+    for (uint i = tid; i < p.rowLength; i += FUSED_THREADS) {
+        const float normed = rms_apply(
+            source[i], scale, p.hasGain != 0 ? gain[i] : 1.0f);
+        destination[i] = normed + rhs[i];
+    }
+}
+
 /// `sum_out` is stored, not just used internally: the residual stream feeds both the next sub-block's normalisation and the addition after it, so the sum is a value the region needs, not disposable.
 /// Bit-identical to the unfused pair (same fp32 add, same fma-chain reduction order, no extra rounding), so it needs no tolerance argument in tests.
 /// No barrier between the two loops: each thread re-reads `sum_out` only at the indices it wrote itself. And `sum_out` itself never narrows (stays fp32 in both twins) since nothing that reads it would round it.

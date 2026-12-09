@@ -28,6 +28,9 @@ struct MetalGraphFusion: Sendable {
             /// y = silu(gate) · rms_norm(x) in one launch (the tail of every GatedDeltaNet linear-attention block):
             /// host is the rmsNorm, absorbing the silu activation of `gate` and the multiply joining them.
             case gatedNorm
+            /// y = rms_norm(x, gain) + other in one launch (Gemma 2/3/4 post-norm residuals and PLE combination):
+            /// host is the rmsNorm, absorbing the add joining it with `other`.
+            case postNormAdd
         }
 
         let kind: Kind
@@ -97,6 +100,10 @@ struct MetalGraphFusion: Sendable {
     /// 1 barrier and the intermediate `delta_norm` write/read per GatedDeltaNet layer in both decode and prefill).
     @TaskLocal static var fusesGatedNorm = true
 
+    /// When enabled, `rms_norm(x, gain) + other` folds into one `rms_norm_add` launch (Gemma 2/3/4 post-norm
+    /// attention/FFN/PLE residuals and PLE token-embedding combination).
+    @TaskLocal static var fusesPostNormAdd = true
+
     /// Skips validation — for tests exercising `objections(against:readers:)` on a plan it would reject. Production plans come from `init(of:readers:)`.
     init(actions: [Action]) { self.actions = actions }
 
@@ -156,6 +163,9 @@ struct MetalGraphFusion: Sendable {
             return fold
         }
         if let fold = gatedNormFold(at: index, of: graph, readers: readers, spoken: spoken) {
+            return fold
+        }
+        if let fold = postNormAddFold(at: index, of: graph, readers: readers, spoken: spoken) {
             return fold
         }
         if let fold = gateFold(at: index, of: graph, readers: readers, spoken: spoken) {

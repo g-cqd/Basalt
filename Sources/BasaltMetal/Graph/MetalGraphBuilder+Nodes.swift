@@ -24,6 +24,8 @@ extension MetalGraphBuilder {
             case .rmsNorm:
                 if fold == .gatedNorm {
                     try emitGatedNorm(node, absorbing: absorbed)
+                } else if fold == .postNormAdd {
+                    try emitPostNormAdd(node, absorbing: absorbed)
                 } else {
                     try emitNorm(node)
                 }
@@ -163,6 +165,47 @@ extension MetalGraphBuilder {
             MetalGraphStep(
                 kernel: .fixed(narrow ? .rmsNormSiluGatedHalf : .rmsNormSiluGated),
                 bindings: [source, gain, MetalGraphStep.Binding(.buffer(destination), at: 2), gate],
+                payload: .norm(
+                    NormParams(
+                        rowLength: UInt32(rowLength), rowCount: UInt32(rowCount),
+                        hasGain: hasGain, epsilon: epsilon)),
+                payloadIndex: 3,
+                threadgroups: MTLSize(width: rowCount, height: 1, depth: 1),
+                writes: [.buffer(destination)]))
+    }
+
+    /// One launch computing `rms_norm(x, gain) + other` for a ``MetalGraphFusion/Fold/Kind/postNormAdd`` fold.
+    private mutating func emitPostNormAdd(
+        _ node: GraphNode, absorbing absorbed: [GraphNode]
+    ) throws(EngineError) {
+        guard absorbed.count == 1, absorbed[0].operation == .add,
+            let epsilon = node.attributes.epsilon,
+            let otherName = absorbed[0].inputs.first(where: { $0 != node.output.name })
+        else {
+            throw refusal(
+                "rmsNorm \(node.output.name) was planned as a postNormAdd over \(absorbed.map(\.operation.rawValue))")
+        }
+        let rowLength = node.output.shape.leadingDimension
+        guard rowLength > 0 else {
+            throw EngineError.invalidShape(dimensions: node.output.shape.dimensions)
+        }
+        let rowCount = node.output.shape.elementCount / rowLength
+        let source = try binding(of: node.inputs[0]).at(0)
+        var gain = source.at(1)
+        var hasGain: UInt32 = 0
+        if node.inputs.count == 2 {
+            guard let view = constants[node.inputs[1]], view.elementCount == rowLength else {
+                throw refusal("rmsNorm \(node.output.name): postNormAdd gain must be a constant matching rowLength")
+            }
+            gain = MetalGraphStep.Binding(.buffer(try materialise(view)), at: 1)
+            hasGain = 1
+        }
+        let other = try binding(of: otherName).at(4)
+        let destination = try activation(absorbed[0].output)
+        steps.append(
+            MetalGraphStep(
+                kernel: .fixed(.rmsNormAdd),
+                bindings: [source, gain, MetalGraphStep.Binding(.buffer(destination), at: 2), other],
                 payload: .norm(
                     NormParams(
                         rowLength: UInt32(rowLength), rowCount: UInt32(rowCount),
