@@ -36,6 +36,7 @@ public enum BasaltMCPServerFactory {
                 "seed": MCPSchema.integer("Random seed, for a reproducible sample.", minimum: 0),
                 "stop": MCPSchema.array(items: MCPSchema.string(), "Strings that end the generation."),
                 "json_schema": MCPSchema.string("A JSON Schema, as JSON text, the answer must match."),
+                "guided_regex": MCPSchema.string("A regex pattern the answer must match byte for byte."),
                 "thinking": MCPSchema.string("Whether a reasoning model thinks first.", enum: ["auto", "on", "off"])
             ], required: ["prompt"])
     }
@@ -58,7 +59,8 @@ public enum BasaltMCPServerFactory {
             frequencyPenalty: try args.double("frequency_penalty").map(Float.init),
             repetitionPenalty: try args.double("repetition_penalty").map(Float.init),
             seed: try args.integer("seed", in: 0 ... Int.max).map(UInt64.init), stop: try args.strings("stop"),
-            jsonSchema: try args.string("json_schema"))
+            jsonSchema: try args.string("json_schema"),
+            regexPattern: try args.string("guided_regex"))
         let thinking: BasaltHTTPRouter.Thinking =
             switch try args.string("thinking") {
                 case "on": (.enabled, nil)

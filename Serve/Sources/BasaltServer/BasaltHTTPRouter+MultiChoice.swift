@@ -35,6 +35,7 @@ extension BasaltHTTPRouter {
             repetitionPenalty: base.repetitionPenalty, dryMultiplier: base.dryMultiplier, dryBase: base.dryBase,
             dryAllowedLength: base.dryAllowedLength, seed: base.seed &+ UInt64(index),
             stopStrings: base.stopStrings, logitBias: base.logitBias, jsonSchema: base.jsonSchema,
+            regexPattern: base.regexPattern,
             tools: base.tools, toolChoice: base.toolChoice, imageSources: base.imageSources,
             speculate: base.speculate, continueFinalMessage: base.continueFinalMessage,
             thinking: base.thinking, thinkingBudget: base.thinkingBudget, logprobs: base.logprobs)

@@ -24,6 +24,8 @@ struct GenerationControls: Sendable, Equatable {
     var logitBias: [String: Float]?
     /// The JSON Schema the answer must match, as JSON text.
     var jsonSchema: String?
+    /// Optional regex pattern enforced byte-for-byte via `RegexGrammar`.
+    var regexPattern: String?
     var tools: [ToolDefinitionWire] = []
     var toolChoice: BasaltEngineSession.ToolChoice = .auto
     /// `nil`: none. Otherwise each token's log-probability with this many likeliest alternatives.
@@ -109,6 +111,7 @@ extension BasaltHTTPRouter {
             stopStrings: controls.stop,
             logitBias: parseLogitBias(controls.logitBias),
             jsonSchema: controls.jsonSchema,
+            regexPattern: controls.regexPattern,
             tools: controls.tools,
             toolChoice: controls.toolChoice,
             imageSources: images,

@@ -11,7 +11,7 @@ extension BasaltEngineSession {
         let reusedPrefix: Int
         let request: GenerationRequest
         let options: GenerationOptions
-        let constraint: GrammarConstraint<JSONGrammar>?
+        let constraint: (any DecodingConstraint)?
         let hasTools: Bool
         let continuation: AsyncThrowingStream<StreamEvent, any Error>.Continuation
         /// What a spent thinking budget appends; empty for a model that does not reason.
@@ -63,7 +63,7 @@ extension BasaltEngineSession {
             return
         }
 
-        let constraint = try buildGrammarConstraint(schemaJSON: request.jsonSchema)
+        let constraint = try buildGrammarConstraint(schemaJSON: request.jsonSchema, regexPattern: request.regexPattern)
         let options = buildGenerationOptions(
             for: request, room: Swift.max(1, contextCapacity - prompt.count))
         let (slotIndex, cache, reusedPrefix) = try await acquireSlotForPrefix(prompt)
@@ -78,17 +78,8 @@ extension BasaltEngineSession {
             continuation: continuation, reasoningCloseTokens: reasoningCloseTokens,
             reasoningOpenToken: reasoningFormat.flatMap { tokenizer.tokenID(for: $0.openTag) },
             checkpointAt: prefixCheckpointPosition(for: request, prompt: prompt))
-        // Skip multi-token suffix verification when the model prunes KV-shared layers on multi-token
-        // prefill (Gemma 4): otherwise target.forward falls back to uncompiled host execution.
-        let hasKVSharedPruning =
-            model.support.kvOwnerLayerCount > 0
-            && model.support.kvOwnerLayerCount < model.layerCount
-        let canZeroBandwidthSpec =
-            request.speculate && request.logprobs == nil && !liveBatch.joinRequested
-            && isGreedyUnmodified(options)
-            && (!hasKVSharedPruning || constraint != nil)
-            && (model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding))
-            && draftModel == nil
+        let canZeroBandwidthSpec = canUseZeroBandwidthSpec(
+            request: request, options: options, constraint: constraint, cache: cache)
 
         var state = StreamState(splitter: reasoningSplitter(for: request))
         var reportedCached = 0
@@ -128,6 +119,21 @@ extension BasaltEngineSession {
         }
 
         if !handedOffToBatch { finishStream(ctx: ctx, cachedCount: reportedCached, state: state) }
+    }
+
+    private func canUseZeroBandwidthSpec(
+        request: GenerationRequest, options: GenerationOptions,
+        constraint: (any DecodingConstraint)?, cache: any KeyValueCache
+    ) -> Bool {
+        let hasKVSharedPruning =
+            model.support.kvOwnerLayerCount > 0
+            && model.support.kvOwnerLayerCount < model.layerCount
+        return request.speculate && request.logprobs == nil && !liveBatch.joinRequested
+            && (constraint == nil || constraint is GrammarConstraint<JSONGrammar>)
+            && isGreedyUnmodified(options)
+            && (!hasKVSharedPruning || constraint != nil)
+            && (model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding))
+            && draftModel == nil
     }
 
     private func runDFlashSpeculation(
@@ -197,7 +203,7 @@ extension BasaltEngineSession {
             maximumTokens: ctx.options.maximumTokens,
             cachedPrefixCount: ctx.reusedPrefix,
             suffixDrafter: suffix,
-            grammarConstraint: ctx.constraint,
+            grammarConstraint: ctx.constraint as? GrammarConstraint<JSONGrammar>,
             grammarEncoder: { tok.encode($0) },
             maximumDraftLength: 7,
             stopTokens: ctx.options.stopTokens)
@@ -223,7 +229,7 @@ extension BasaltEngineSession {
         // A reused prefix resumes the same stream a fresh prompt runs: the chained decode, and one prefill loop.
         let stream = try model.stream(
             prompt: ctx.prompt, options: ctx.options, cache: cache,
-            constraint: ctx.constraint.map { $0 as any DecodingConstraint },
+            constraint: ctx.constraint,
             resumingAt: ctx.reusedPrefix, checkpointAt: ctx.checkpointAt)
         var tokens = stream.makeAsyncIterator()
         while let token = try await tokens.next() {

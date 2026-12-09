@@ -83,7 +83,7 @@ extension BasaltEngineSession {
 
     /// Whether the request must take the host-driven loop: it thinks, and a budget or a schema must act
     /// between its tokens.
-    func steersReasoning(_ request: GenerationRequest, constraint: GrammarConstraint<JSONGrammar>?) -> Bool {
+    func steersReasoning(_ request: GenerationRequest, constraint: (any DecodingConstraint)?) -> Bool {
         thinks(request.thinking) && (request.thinkingBudget != nil || constraint != nil)
     }
 
@@ -136,7 +136,7 @@ extension BasaltEngineSession {
 
     /// Masks `logits` for `gate`, keeping `opening`'s logit where a block may still open.
     static func mask(
-        _ logits: inout [Float], with constraint: GrammarConstraint<JSONGrammar>, gate: ConstraintGate,
+        _ logits: inout [Float], with constraint: any DecodingConstraint, gate: ConstraintGate,
         opening: Int?, stopTokens: Set<Int> = []
     ) throws {
         switch gate {

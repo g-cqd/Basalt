@@ -74,6 +74,8 @@ extension BasaltEngineSession {
         public let stopStrings: [String]
         public let logitBias: [Int: Float]
         public let jsonSchema: String?
+        /// Optional regex pattern string enforced at the byte level via `RegexGrammar` (linear-time RE# derivatives).
+        public let regexPattern: String?
         public let tools: [ToolDefinitionWire]
         public let toolChoice: ToolChoice
         public let imageSources: [String]
@@ -111,6 +113,7 @@ extension BasaltEngineSession {
             stopStrings: [String] = [],
             logitBias: [Int: Float] = [:],
             jsonSchema: String? = nil,
+            regexPattern: String? = nil,
             tools: [ToolDefinitionWire] = [],
             toolChoice: ToolChoice = .auto,
             imageSources: [String] = [],
@@ -141,6 +144,7 @@ extension BasaltEngineSession {
             self.stopStrings = stopStrings
             self.logitBias = logitBias
             self.jsonSchema = jsonSchema
+            self.regexPattern = regexPattern
             self.tools = tools
             self.toolChoice = toolChoice
             self.imageSources = imageSources

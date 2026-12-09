@@ -54,6 +54,7 @@ struct CLIOptions {
     var system: String?
     var prompt: String?
     var schemaPath: String?
+    var regexPattern: String?
     var embedText: String?
     var serve = false
     var mcpStdio = false
@@ -168,6 +169,7 @@ struct CLIOptions {
             case "--system", "-s": system = value
             case "--prompt": prompt = value
             case "--schema": schemaPath = value
+            case "--regex": regexPattern = value
             case "--embed": embedText = value
             default: return false
         }
@@ -201,7 +203,7 @@ struct CLIOptions {
     /// Whether `--prompt` uses controls outside `FoundationModels.GenerationOptions` and must route via
     /// `BasaltEngineSession`.
     var requiresEngineSession: Bool {
-        schemaPath != nil || draftModelPath != nil || dflashModelPath != nil || mmprojPath != nil
+        schemaPath != nil || regexPattern != nil || draftModelPath != nil || dflashModelPath != nil || mmprojPath != nil
             || !imagePaths.isEmpty || acceleratorMode != .metal || kvCache != .float16 || topP != nil || topK != nil
             || minP != nil || typicalP != nil || topNSigma != nil || presencePenalty != 0.0 || frequencyPenalty != 0.0
             || repetitionPenalty != 1.0 || dryMultiplier != 0.0 || logprobs != nil || seed != 0

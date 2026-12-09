@@ -28,7 +28,8 @@ extension BasaltEngineSession {
             return []
         }
         let canBatch = requests.allSatisfy { req in
-            req.imageSources.isEmpty && req.jsonSchema == nil && !steersReasoning(req, constraint: nil)
+            req.imageSources.isEmpty && req.jsonSchema == nil && req.regexPattern == nil
+                && !steersReasoning(req, constraint: nil)
         }
         guard canBatch else {
             var results: [GenerationResult] = []

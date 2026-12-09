@@ -201,6 +201,7 @@ struct BasaltCLI {
                 seed: opts.seed,
                 stopStrings: opts.stopStrings,
                 jsonSchema: schema,
+                regexPattern: opts.regexPattern,
                 imageSources: opts.imagePaths,
                 speculate: opts.speculate,
                 thinking: opts.thinking,

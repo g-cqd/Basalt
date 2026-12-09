@@ -228,6 +228,8 @@ public struct ChatCompletionRequest: Decodable, Sendable {
     public let stop: StopParameter?
     public let logit_bias: [String: Float]?
     public let response_format: ResponseFormatWire?
+    /// Byte-level regex constraint (`AemiRegex` linear-time symbolic derivatives).
+    public let guided_regex: String?
     public let tools: [ToolDefinitionWire]?
     public let tool_choice: OpenAIToolChoiceWire?
     /// Number of completions to generate (clamped to 1...16).
@@ -368,6 +370,8 @@ public struct TextCompletionRequest: Decodable, Sendable {
     public let logit_bias: [String: Float]?
     /// A JSON Schema the completion must match, as on chat completions.
     public let response_format: ResponseFormatWire?
+    /// Byte-level regex constraint (`AemiRegex` linear-time symbolic derivatives).
+    public let guided_regex: String?
     /// Number of completions to generate (clamped to 1...16).
     public let n: Int?
     public let stream: Bool?

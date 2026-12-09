@@ -122,6 +122,7 @@ public struct AnthropicMessagesRequest: Decodable, Sendable {
     public let logit_bias: [String: Float]?
     public let logprobs: Bool?
     public let top_logprobs: Int?
+    public let guided_regex: String?
 }
 
 public struct AnthropicOutputFormatWire: Decodable, Sendable {

@@ -14,6 +14,7 @@ extension BasaltEngineSession {
     /// Eligible for weight-sharing live continuous batching (text-only, Metal, multi-slot, no grammar/draft/ANE).
     func isEligibleForLiveBatch(_ request: GenerationRequest) -> Bool {
         slotCount > 1 && metal != nil && request.imageSources.isEmpty && request.jsonSchema == nil
+            && request.regexPattern == nil
             && !steersReasoning(request, constraint: nil) && fullANE == nil && draftModel == nil
             && dflashDrafter == nil
     }
