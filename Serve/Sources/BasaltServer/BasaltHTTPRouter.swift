@@ -73,6 +73,10 @@ public enum BasaltHTTPRouter {
             }
             Route.get("/metrics") { _, _, _ in await handleMetrics(session: session) }
             Route.get("/slots") { _, _, _ in await handleSlots(session: session) }
+            Route.get("/lora-adapters") { _, _, _ in await handleListLoRAAdapters(session: session) }
+            Route.post("/lora-adapters") { request, body, _ in
+                await handleSetLoRAAdapters(request: request, body: body, session: session)
+            }
             Route.post("/tokenize") { request, body, _ in
                 await handleTokenize(request: request, body: body, session: session)
             }

@@ -101,6 +101,8 @@ public actor BasaltEngineSession {
     let telemetryCounters = Mutex(TelemetryCounters())
     var liveBatch = LiveBatchState()
     var memoryPressureMonitor: MemoryPressureMonitor?
+    let baseWeights: ModelWeights
+    var loraRegistry: [LoadedLoRA]
 
     public init(
         modelPath: String,
@@ -159,16 +161,16 @@ public actor BasaltEngineSession {
     ) async throws {
         self.modelURL = modelURL
         self.modelName = modelName ?? modelURL.deletingPathExtension().lastPathComponent
-        self.contextCapacity = contextCapacity
-        self.cacheBudgetBytes = cacheBudgetBytes
-        self.kvCachePrecision = kvCachePrecision
-        self.acceleratorMode = acceleratorMode
+        (self.contextCapacity, self.cacheBudgetBytes) = (contextCapacity, cacheBudgetBytes)
+        (self.kvCachePrecision, self.acceleratorMode) = (kvCachePrecision, acceleratorMode)
         self.slotCount = Swift.max(1, slotCount)
         self.ssdStore = try ssdCacheDirectory.map { try SSDPrefixCacheStore(directory: $0) }
 
-        progress?(.mappingWeights)
         let loader = ModelLoader(formats: [GGUFFormat.self, MLXFormat.self])
-        let weights = try Self.loadWeights(using: loader, at: modelURL, loraAdapters: loraAdapters)
+        let loaded = try Self.loadWeightsAndLoRAs(
+            using: loader, at: modelURL, loraAdapters: loraAdapters, progress: progress)
+        (self.baseWeights, self.loraRegistry) = (loaded.base, loaded.loaded)
+        let weights = loaded.effective
         self.lockedWeightBytes = try Self.lockIfAsked(weights, lockWeights, progress: progress)
         let info = ModelInfo.from(weights: weights, url: modelURL)
         self.modelInfo = info
@@ -179,8 +181,7 @@ public actor BasaltEngineSession {
         let tokenizer = try GGUFTokenizer(weights: weights)
         self.tokenizer = tokenizer
         let promptFormat = ModelPromptFormat(weights: weights, tokenizer: tokenizer)
-        self.promptFormat = promptFormat
-        self.reasoningFormat = promptFormat.reasoning
+        (self.promptFormat, self.reasoningFormat) = (promptFormat, promptFormat.reasoning)
 
         progress?(.probingBackends)
         let discovered = try Self.discoverBackends(mode: acceleratorMode)
@@ -247,14 +248,22 @@ public actor BasaltEngineSession {
 
     /// Releases GPU KV caches, auxiliary draft/vision encoders, ANE pipelines, and cached grammar
     /// state so an embedding app can immediately reclaim unified memory before dropping the session.
-    private static func loadWeights(
-        using loader: ModelLoader, at modelURL: URL, loraAdapters: [(url: URL, scale: Float)]
-    ) throws -> ModelWeights {
-        var weights = try loader.load(at: modelURL)
-        for adapter in loraAdapters {
-            weights = try GGUFLoRAAdapter.load(at: adapter.url).apply(to: weights, scale: adapter.scale)
+    private static func loadWeightsAndLoRAs(
+        using loader: ModelLoader, at modelURL: URL, loraAdapters: [(url: URL, scale: Float)],
+        progress: (@Sendable (EngineLoadPhase) -> Void)?
+    ) throws -> (base: ModelWeights, effective: ModelWeights, loaded: [LoadedLoRA]) {
+        progress?(.mappingWeights)
+        let base = try loader.load(at: modelURL)
+        var effective = base
+        var loaded: [LoadedLoRA] = []
+        for (index, spec) in loraAdapters.enumerated() {
+            let adapter = try GGUFLoRAAdapter.load(at: spec.url)
+            loaded.append(LoadedLoRA(id: index, path: spec.url.path, adapter: adapter, scale: spec.scale))
+            if spec.scale != 0 {
+                effective = try adapter.apply(to: effective, scale: spec.scale)
+            }
         }
-        return weights
+        return (base, effective, loaded)
     }
 
     public func unload() {
