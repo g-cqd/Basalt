@@ -112,28 +112,31 @@ extension LanguageModel {
         segments: [MultimodalPromptSegment],
         options: GenerationOptions,
         cache: any DecoderCache,
-        onToken: ((Int) -> Bool)? = nil
+        onToken: ((Int) -> Bool)? = nil,
+        onLogprob: ((TokenLogprob) -> Void)? = nil
     ) throws(EngineError) -> (tokens: [Int], promptPositions: Int) {
         let (firstLogits, promptLen) = try prefillMultimodalSegments(segments, cache: cache)
+        var history: [Int] = segments.flatMap { segment -> [Int] in
+            if case .tokens(let ids) = segment { ids } else { [] }
+        }
         var emitted: [Int] = []
         var generator = SeededGenerator(seed: options.seed)
         var currentLogits = firstLogits
         var position = promptLen
 
         while emitted.count < options.maximumTokens {
-            let next: Int =
-                switch options.policy {
-                    case .greedy:
-                        SamplingPolicy.argmax(currentLogits)
-                    default:
-                        SamplingPolicy.draw(
-                            from: options.policy.distribution(from: currentLogits),
-                            using: &generator)
-                }
+            let raw = options.logprobs == nil ? [] : currentLogits
+            options.logitBias.apply(to: &currentLogits)
+            options.penalties.apply(to: &currentLogits, history: history)
+            options.dry.apply(to: &currentLogits, history: history)
+            options.logitBias.enforceBans(on: &currentLogits)
+            let next = options.policy.token(from: currentLogits, using: &generator)
+            let logprob = options.logprobs.map { TokenLogprob.of(next, in: raw, top: $0) }
+            history.append(next)
             emitted.append(next)
-            if !(onToken?(next) ?? true) || options.stopTokens.contains(next)
-                || emitted.count >= options.maximumTokens
-            {
+            let keepGoing = onToken?(next) ?? true
+            if let logprob { onLogprob?(logprob) }
+            if !keepGoing || options.stopTokens.contains(next) || emitted.count >= options.maximumTokens {
                 break
             }
             currentLogits = try logitsOfLastPosition(

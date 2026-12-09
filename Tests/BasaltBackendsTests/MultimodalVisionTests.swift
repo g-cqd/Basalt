@@ -224,6 +224,27 @@ struct MultimodalVisionTests {
         #expect(gen.tokens == streamed)
         #expect(gen.tokens[0] == SamplingPolicy.argmax(logitsRed))
 
+        // Verify logprobs and logitBias parity on multimodal generation.
+        let cacheLP = try InMemoryKeyValueCache(shape: cacheShape)
+        var collected: [TokenLogprob] = []
+        var lpOptions = GenerationOptions(maximumTokens: 5, policy: .greedy)
+        lpOptions.logprobs = 2
+        let genLP = try model.generateMultimodal(
+            segments: [.tokens([1, 2]), .embeddings(redEmb), .tokens([3])],
+            options: lpOptions, cache: cacheLP,
+            onToken: { _ in true },
+            onLogprob: { collected.append($0) })
+        #expect(genLP.tokens == gen.tokens)
+        #expect(collected.count == gen.tokens.count)
+        #expect(collected.allSatisfy { $0.top.count == 2 && abs($0.logprob - $0.top[0].logprob) < 1e-5 })
+        let banned = gen.tokens[0]
+        let cacheBias = try InMemoryKeyValueCache(shape: cacheShape)
+        let genBias = try model.generateMultimodal(
+            segments: [.tokens([1, 2]), .embeddings(redEmb), .tokens([3])],
+            options: GenerationOptions(maximumTokens: 1, policy: .greedy, logitBias: LogitBias([banned: -100])),
+            cache: cacheBias)
+        #expect(genBias.tokens.first != banned)
+
         // Text-only multimodal segment matches plain `logitsOfLastPosition` bit-for-bit!
         let cacheTextMM = try InMemoryKeyValueCache(shape: cacheShape)
         let cacheTextPlain = try InMemoryKeyValueCache(shape: cacheShape)

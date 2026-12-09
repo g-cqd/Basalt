@@ -25,7 +25,7 @@ below are the reference; Anthropic and MCP accept the controls their own API has
 Log-probabilities are the model's own (log-softmax of its logits, before any bias, penalty, temperature or schema mask),
 for each answer token (the stop token excluded) with the requested number of likeliest alternatives, each with its
 `bytes`. A request that asks for them decodes one step a submission, without speculation; streamed, they arrive in
-chunks of their own with empty content. Not yet on image prompts.
+chunks of their own with empty content.
 
 | Control | `/v1/chat/completions` | `/v1/completions` | `/v1/messages` | `/api/generate`, `/api/chat` | MCP `basalt_generate` |
 | --- | --- | --- | --- | --- | --- |

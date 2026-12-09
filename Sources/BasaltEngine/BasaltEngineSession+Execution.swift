@@ -194,12 +194,20 @@ extension BasaltEngineSession {
         let tok = self.tokenizer
         var localState = state
         _ = try model.generateMultimodal(
-            segments: segments, options: ctx.options, cache: cache
-        ) { token in
-            if Task.isCancelled { return false }
-            return Self.consumeToken(
-                token, tokenizer: tok, ctx: ctx, cachedCount: 0, state: &localState)
-        }
+            segments: segments, options: ctx.options, cache: cache,
+            onToken: { token in
+                if Task.isCancelled { return false }
+                return Self.consumeToken(
+                    token, tokenizer: tok, ctx: ctx, cachedCount: 0, state: &localState)
+            },
+            onLogprob: { logprob in
+                guard !tok.stopTokens.contains(logprob.token) else { return }
+                ctx.continuation.yield(
+                    StreamEvent(
+                        piece: "", isDone: false, promptTokens: ctx.prompt.count, cachedPromptTokens: 0,
+                        completionTokens: localState.emittedTokens.count, finishReason: nil, toolCalls: [],
+                        logprobs: [TokenLogprobEntry(logprob, tokenizer: tok)]))
+            })
         state = localState
         state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
         if ctx.slotIndex < slots.count {
