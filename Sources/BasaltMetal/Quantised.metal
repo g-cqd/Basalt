@@ -1033,10 +1033,7 @@ kernel void gemv_q4_K_blk_norm_swiglu(
 #undef LOAD_ACTIVATION
 
 /// `q5_K` in the `q4_K` super-block shape: the same lane geometry and scale decoding (a 176-byte block is the 144-byte one with a 32-byte fifth-bit plane after the scales), the nibbles read where the plane has moved them to, and sixteen added to a weight whose plane bit is set. Measured in the Qwen3.5-2B decode step, the per-unit `gemv_q5_K` it replaces reached 81 GB/s of a 186 GB/s streaming roof over its 36 launches (2.56 ms of 16.4), where the `q4_K` and `q6_K` super-block kernels beside it reach 126 and 147.
-/// The plane byte for weight `o` of a 32-weight half is byte `o`, and pair `p`'s low and high halves use bits `2p` and `2p + 1`; a lane covers pairs `iq` and `iq + 2`.
-inline float4 fifthBit(uchar4 plane, uchar mask) {
-    return select(float4(0.0f), float4(16.0f), (plane & mask) != 0);
-}
+/// The plane byte for weight `o` of a 32-weight half is byte `o`, and pair `p`'s low and high halves use bits `2p` and `2p + 1`; a lane covers pairs `iq` and `iq + 2`. Shifting `qh` once by `2 * iq` puts the four high bits at positions 0, 1, 4, 5 so each merges into its nibble by integer OR before the `float4` conversion.
 
 #define LOAD_ACTIVATION(at)                                                         \
     const float4 yl0 = *(device const float4 *)(x + (at) + 0);                      \
@@ -1048,19 +1045,11 @@ inline float4 fifthBit(uchar4 plane, uchar mask) {
     const float4 yh2 = *(device const float4 *)(x + (at) + 160);                    \
     const float4 yh3 = *(device const float4 *)(x + (at) + 164);
 
-#define GEMV_Q5K_BLOCK_BODY \
-    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 2; \
-    if (base >= p.rowCount) { return; } \
-    const uint spare = p.rowCount - 1 - base; \
+#define GEMV_Q5K_BLOCK_ACCUMULATE \
     const ushort stream = lane / 8; \
     const ushort it = lane % 8, iq = it / 4, ir = it % 4; \
     const uint blocks = p.unitsPerRow / 32; \
-    device const uchar *rows[2]; \
-    for (short r = 0; r < 2; ++r) { \
-        rows[r] = weightBytes + p.weightOffset + (ulong)(base + min((uint)r, spare)) * p.rowStride; \
-    } \
-    const uchar lowA = (uchar)(1u << (2 * iq)), highA = (uchar)(2u << (2 * iq)); \
-    const uchar lowB = (uchar)(1u << (2 * iq + 4)), highB = (uchar)(2u << (2 * iq + 4)); \
+    const uchar shift = (uchar)(2 * iq); \
     float sumf[2] = {0.0f, 0.0f}; \
     for (uint ib = stream; ib < blocks; ib += 4) { \
         const uint at = ib * 256 + 64 * iq + 8 * ir; \
@@ -1084,27 +1073,28 @@ inline float4 fifthBit(uchar4 plane, uchar mask) {
             device const uchar *q = b + 48 + 32 * iq + 8 * ir; \
             const uchar4 a0 = load4(q), a1 = load4(q + 4); \
             const uchar4 c0 = load4(q + 64), c1 = load4(q + 68); \
-            const uchar4 h0 = load4(b + 16 + 8 * ir), h1 = load4(b + 20 + 8 * ir); \
-            float4 lo = (float4(a0 & 0x0F) + fifthBit(h0, lowA)) * yl0; \
-            lo = fma(float4(a1 & 0x0F) + fifthBit(h1, lowA), yl1, lo); \
-            float4 hi = (float4(a0 >> 4) + fifthBit(h0, highA)) * yl2; \
-            hi = fma(float4(a1 >> 4) + fifthBit(h1, highA), yl3, hi); \
-            float4 lo2 = (float4(c0 & 0x0F) + fifthBit(h0, lowB)) * yh0; \
-            lo2 = fma(float4(c1 & 0x0F) + fifthBit(h1, lowB), yh1, lo2); \
-            float4 hi2 = (float4(c0 >> 4) + fifthBit(h0, highB)) * yh2; \
-            hi2 = fma(float4(c1 >> 4) + fifthBit(h1, highB), yh3, hi2); \
-            sumf[r] += d * (dot(lo, 1.0f) * scale0 + dot(hi, 1.0f) * scale1 \
-                            + dot(lo2, 1.0f) * scale2 + dot(hi2, 1.0f) * scale3) \
-                - dmin * (sumy0 * min0 + sumy1 * min1 + sumy2 * min2 + sumy3 * min3); \
-        } \
-    } \
-    for (short r = 0; r < 2; ++r) { \
-        const float total = simd_sum(sumf[r]); \
-        const uint row = base + (uint)r; \
-        if (lane == 0 && row < p.rowCount) { \
-            y[row] = add_residual(total, residual, row, p.hasResidual); \
+            const uchar4 sh0 = load4(b + 16 + 8 * ir) >> shift; \
+            const uchar4 sh1 = load4(b + 20 + 8 * ir) >> shift; \
+            float4 t = float4((a0 & 0x0F) | ((sh0 & 0x01) << 4)) * yl0; \
+            t = fma(float4((a1 & 0x0F) | ((sh1 & 0x01) << 4)), yl1, t); \
+            float acc = dot(t, 1.0f) * scale0; \
+            t = float4((a0 >> 4) | ((sh0 & 0x02) << 3)) * yl2; \
+            t = fma(float4((a1 >> 4) | ((sh1 & 0x02) << 3)), yl3, t); \
+            acc = fma(dot(t, 1.0f), scale1, acc); \
+            t = float4((c0 & 0x0F) | (sh0 & 0x10)) * yh0; \
+            t = fma(float4((c1 & 0x0F) | (sh1 & 0x10)), yh1, t); \
+            acc = fma(dot(t, 1.0f), scale2, acc); \
+            t = float4((c0 >> 4) | ((sh0 & 0x20) >> 1)) * yh2; \
+            t = fma(float4((c1 >> 4) | ((sh1 & 0x20) >> 1)), yh3, t); \
+            acc = fma(dot(t, 1.0f), scale3, acc); \
+            sumf[r] += d * acc - dmin * (sumy0 * min0 + sumy1 * min1 + sumy2 * min2 + sumy3 * min3); \
         } \
     }
+
+#define GEMV_Q5K_BLOCK_BODY \
+    GEMV_BLOCK_ROWS2 \
+    GEMV_Q5K_BLOCK_ACCUMULATE \
+    GEMV_BLOCK_STORE2
 
 kernel void gemv_q5_K_blk(
     device const uchar *weightBytes [[buffer(0)]],
@@ -1116,6 +1106,20 @@ kernel void gemv_q5_K_blk(
     uint simdgroup [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
     GEMV_Q5K_BLOCK_BODY
+}
+
+kernel void gemv_q5_K_blk_swiglu(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const uchar *upBytes [[buffer(8)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    GEMV_SWIGLU_ROWS2
+    GEMV_Q5K_BLOCK_ACCUMULATE
+    GEMV_SWIGLU_STORE2
 }
 
 #undef LOAD_ACTIVATION
@@ -1154,6 +1158,26 @@ kernel void gemv_q5_K_blk_norm(
         rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),
         p.columns, p.epsilon);
     GEMV_Q5K_BLOCK_BODY
+}
+
+kernel void gemv_q5_K_blk_norm_swiglu(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *gain [[buffer(7)]],
+    device const uchar *upBytes [[buffer(8)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid), lane, simdgroup, partial),
+        p.columns, p.epsilon);
+    GEMV_SWIGLU_ROWS2
+    GEMV_Q5K_BLOCK_ACCUMULATE
+    GEMV_SWIGLU_STORE2
 }
 
 #undef LOAD_ACTIVATION
@@ -1223,6 +1247,33 @@ kernel void gemv_q5_K_blk_norm(
     const float4 y2 = *(device const float4 *)(x + (at) + 64);                      \
     const float4 y3 = *(device const float4 *)(x + (at) + 96);
 
+#define GEMV_Q6K_BLOCK_SWIGLU_ACCUMULATE                                            \
+    const ushort tid = lane / 2, stream = lane % 2;                                 \
+    const ushort ip = tid / 8, il = tid % 8, l0 = 4 * il;                           \
+    const ushort is = 8 * ip + l0 / 16;                                             \
+    const uint blocks = p.unitsPerRow / 64;                                         \
+    float sumf[2] = {0.0f, 0.0f};                                                   \
+    for (uint ib = stream; ib < blocks; ib += 2) {                                  \
+        const uint at = ib * 256 + 128 * ip + l0;                                   \
+        LOAD_ACTIVATION(at)                                                         \
+        for (short r = 0; r < 2; ++r) {                                             \
+            device const uchar *b = rows[r] + (ulong)ib * 210;                      \
+            const float d = loadHalf(b + 208);                                      \
+            device const uchar *sc = b + 192 + is;                                  \
+            const uchar4 q1 = load4(b + 64 * ip + l0);                              \
+            const uchar4 q2 = load4(b + 64 * ip + l0 + 32);                         \
+            const uchar4 qh = load4(b + 128 + 32 * ip + l0);                        \
+            const float4 v0 = float4(q1 & 0x0F) + float4(qh & 0x03) * 16.0f - 32.0f;\
+            const float4 v1 = float4(q2 & 0x0F) + float4(qh & 0x0C) * 4.0f - 32.0f; \
+            const float4 v2 = float4(q1 >> 4) + float4(qh & 0x30) - 32.0f;          \
+            const float4 v3 = float4(q2 >> 4) + float4(qh & 0xC0) * 0.25f - 32.0f;  \
+            sumf[r] += d * (dot(y0, v0) * (float)signedByte(sc[0])                  \
+                            + dot(y1, v1) * (float)signedByte(sc[2])                \
+                            + dot(y2, v2) * (float)signedByte(sc[4])                \
+                            + dot(y3, v3) * (float)signedByte(sc[6]));              \
+        }                                                                           \
+    }
+
 kernel void gemv_q6_K_blk(
     device const uchar *weightBytes [[buffer(0)]],
     device const float *x [[buffer(1)]],
@@ -1233,6 +1284,20 @@ kernel void gemv_q6_K_blk(
     uint simdgroup [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
     GEMV_Q6K_BLOCK_BODY
+}
+
+kernel void gemv_q6_K_blk_swiglu(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const uchar *upBytes [[buffer(8)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    GEMV_SWIGLU_ROWS2
+    GEMV_Q6K_BLOCK_SWIGLU_ACCUMULATE
+    GEMV_SWIGLU_STORE2
 }
 
 #undef LOAD_ACTIVATION
@@ -1266,6 +1331,26 @@ kernel void gemv_q6_K_blk_norm(
         rms_total(rms_sum(x, p.columns, tid2), lane, simdgroup, partial),
         p.columns, p.epsilon);
     GEMV_Q6K_BLOCK_BODY
+}
+
+kernel void gemv_q6_K_blk_norm_swiglu(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const float *gain [[buffer(7)]],
+    device const uchar *upBytes [[buffer(8)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid2 [[thread_index_in_threadgroup]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[RMS_SIMDGROUPS];
+    const float scale = rms_scale(
+        rms_total(rms_sum(x, p.columns, tid2), lane, simdgroup, partial),
+        p.columns, p.epsilon);
+    GEMV_SWIGLU_ROWS2
+    GEMV_Q6K_BLOCK_SWIGLU_ACCUMULATE
+    GEMV_SWIGLU_STORE2
 }
 
 #undef LOAD_ACTIVATION

@@ -96,7 +96,7 @@ struct MetalSwiGLUProjectionTests {
     }
 
     static let schemes: [QuantisationScheme] = [
-        .none(.float32), .none(.float16), .none(.bfloat16), .q8_0, .q4_0, .q4_K
+        .none(.float32), .none(.float16), .none(.bfloat16), .q8_0, .q4_0, .q4_K, .q5_K, .q6_K
     ]
 
     @Test(arguments: schemes, [true, false])
@@ -155,7 +155,7 @@ struct MetalSwiGLUProjectionTests {
         let reached = Set(MetalKernel.allCases.compactMap(\.swiGLU))
         let shipped = Set(MetalKernel.allCases.filter { $0.rawValue.hasSuffix("_swiglu") })
         #expect(reached == shipped)
-        #expect(shipped.count == 12)
+        #expect(shipped.count == 16)
         #expect(MetalKernel.gemvFloat32NormalisingSwiGLU.normalisesItsActivation)
         #expect(!MetalKernel.gemvFloat32SwiGLU.normalisesItsActivation)
     }

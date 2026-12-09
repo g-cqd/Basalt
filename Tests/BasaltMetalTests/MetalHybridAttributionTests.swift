@@ -29,7 +29,9 @@ struct MetalHybridAttributionTests {
         let float = MemoryLayout<Float>.stride
         switch step.payload {
             case .gemv(let p):
-                return Int(p.rowCount) * Int(p.rowStride) + (Int(p.columns) + Int(p.rowCount)) * float
+                let weights: Int =
+                    if case .fixed(let kernel) = step.kernel, kernel.isSwiGLU { 2 } else { 1 }
+                return weights * Int(p.rowCount) * Int(p.rowStride) + (Int(p.columns) + Int(p.rowCount)) * float
             case .skinnyGEMV(let p):
                 return Int(p.rowCount) * Int(p.rowStride)
                     + Int(p.batch) * (Int(p.columns) + Int(p.rowCount)) * float
@@ -217,7 +219,7 @@ struct MetalHybridAttributionTests {
         var reported = false
         for name in try selectedModels([
             "Qwen3.5-0.8B-Q8_0.gguf", "Qwen3.5-0.8B-Q4_0.gguf", "Qwen3.5-2B-Q4_K_M.gguf",
-            "Ornith-1.5-9B-Q4_K_M.gguf"
+            "Ornith-1.5-9B-Q4_K_M.gguf", "Ornith-1.5-9B-Q5_K_M.gguf"
         ]) {
             for context in [64, 800] {
                 guard

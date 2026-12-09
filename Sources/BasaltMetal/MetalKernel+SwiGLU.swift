@@ -5,7 +5,7 @@ extension MetalKernel {
     /// The kernel computing `silu(Wg · x) · (Wu · x)` in one launch where this one computes `W · x`, or `nil`.
     ///
     /// Total over the plain and normalising GEMVs a decode step's gate and up projections actually take — the dense forms and
-    /// the `q8_0`, `q4_0` and `q4_K` super-block kernels — and `nil` elsewhere, where the plan keeps two GEMVs and the
+    /// the `q8_0`, `q4_0`, `q4_K`, `q5_K` and `q6_K` super-block kernels — and `nil` elsewhere, where the plan keeps two GEMVs and the
     /// elementwise gate. A wrong entry here computes the right expression over the wrong decoder, so the parity suite covers
     /// every row of it (`MetalSwiGLUProjectionTests`).
     var swiGLU: MetalKernel? {
@@ -16,12 +16,16 @@ extension MetalKernel {
             case .gemvQ8_0Block: .gemvQ8_0BlockSwiGLU
             case .gemvQ4_0Block: .gemvQ4_0BlockSwiGLU
             case .gemvQ4_KBlock: .gemvQ4_KBlockSwiGLU
+            case .gemvQ5_KBlock: .gemvQ5_KBlockSwiGLU
+            case .gemvQ6_KBlock: .gemvQ6_KBlockSwiGLU
             case .gemvFloat32Normalising: .gemvFloat32NormalisingSwiGLU
             case .gemvFloat16Normalising: .gemvFloat16NormalisingSwiGLU
             case .gemvBFloat16Normalising: .gemvBFloat16NormalisingSwiGLU
             case .gemvQ8_0BlockNormalising: .gemvQ8_0BlockNormalisingSwiGLU
             case .gemvQ4_0BlockNormalising: .gemvQ4_0BlockNormalisingSwiGLU
             case .gemvQ4_KBlockNormalising: .gemvQ4_KBlockNormalisingSwiGLU
+            case .gemvQ5_KBlockNormalising: .gemvQ5_KBlockNormalisingSwiGLU
+            case .gemvQ6_KBlockNormalising: .gemvQ6_KBlockNormalisingSwiGLU
             default: nil
         }
     }
