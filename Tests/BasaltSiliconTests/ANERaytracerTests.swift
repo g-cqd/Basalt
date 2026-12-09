@@ -104,6 +104,12 @@ struct ANERaytracerTests {
 
         // Denoised output must have strictly lower spatial noise variance on the uniform ground plane
         // than the noisy 1-spp input!
+        // Trained NRC captures cool blue sky bounce on the open floor (blue > red on the neutral grey plane).
+        let openFloorIdx = (115 * 128 + 16) * 3
+        #expect(
+            result.denoisedRGB[openFloorIdx + 2] > result.denoisedRGB[openFloorIdx + 0],
+            "open floor should pick up cool blue sky bounce from trained NRC")
+
         let noisyVar = patchVariance(result.noisyRGB, width: 128, x0: 44, y0: 96, w: 40, h: 20)
         let cleanVar = patchVariance(result.denoisedRGB, width: 128, x0: 44, y0: 96, w: 40, h: 20)
         #expect(
