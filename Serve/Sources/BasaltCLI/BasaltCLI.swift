@@ -179,6 +179,9 @@ struct BasaltCLI {
             let schema = try opts.schemaPath.map {
                 try String(contentsOfFile: $0, encoding: .utf8)
             }
+            let gbnf = try opts.grammarPath.map {
+                try String(contentsOfFile: $0, encoding: .utf8)
+            }
             let session = try await makeSession(opts)
             var messages: [(String, String)] = []
             if let sys = opts.system { messages.append(("system", sys)) }
@@ -203,6 +206,7 @@ struct BasaltCLI {
                 stopStrings: opts.stopStrings,
                 jsonSchema: schema,
                 regexPattern: opts.regexPattern,
+                gbnfGrammar: gbnf,
                 imageSources: opts.imagePaths,
                 speculate: opts.speculate,
                 thinking: opts.thinking,

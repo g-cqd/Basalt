@@ -59,6 +59,7 @@ extension BasaltCLI {
               -s, --system <text>        System prompt / instructions
                   --schema <file.json>   JSON Schema file for grammar-constrained generation (+ GaaD)
                   --regex <pattern>      Regex pattern for linear-time constrained generation
+                  --grammar <file.gbnf>  GBNF recursive grammar file (root ::= ...)
                   --host <addr>          Server bind host (default: 127.0.0.1)
               -p, --port <uint16>        Server bind port (default: 8080)
                   --api-key <secret>     Require Bearer / x-api-key auth (or BASALT_API_KEY env var)
