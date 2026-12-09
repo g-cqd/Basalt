@@ -99,7 +99,7 @@ extension HybridRaytracingEngine {
         }
 
         kernel void primary_shadow_trace(
-            device float *directRGB [[buffer(0)]],
+            device float4 *directRGBA [[buffer(0)]],
             device half *nrcInput [[buffer(1)]],
             constant RayParams &p [[buffer(2)]],
             uint2 gid [[thread_position_in_grid]])
@@ -161,9 +161,7 @@ extension HybridRaytracingEngine {
                 direct = albedo * ((shadowed ? 0.08f : (0.12f + 0.88f * ndl)) * jitterNoise);
             }
 
-            directRGB[idx * 3 + 0] = direct.x;
-            directRGB[idx * 3 + 1] = direct.y;
-            directRGB[idx * 3 + 2] = direct.z;
+            directRGBA[idx] = float4(direct, hit ? 1.0f : 0.0f);
 
             // Pack 64-channel GI probe features into the 128-probe ANE NRC SharedIOSurfaceBuffer (zero copy).
             // Probe grid: 16 x 8 tiles over the framebuffer; tile center writes the probe feature vector.
@@ -217,7 +215,7 @@ extension HybridRaytracingEngine {
         }
 
         kernel void composite_nrc(
-            device const float *directRGB [[buffer(0)]],
+            device const float4 *directRGBA [[buffer(0)]],
             device const half *nrcOut [[buffer(1)]],
             device float *outRGB [[buffer(2)]],
             constant RayParams &p [[buffer(3)]],
@@ -225,15 +223,45 @@ extension HybridRaytracingEngine {
         {
             const uint total = p.width * p.height;
             if (idx >= total) { return; }
-            const uint px = idx % p.width;
-            const uint py = idx / p.width;
-            const uint tileW = max(p.width / 16u, 1u);
-            const uint tileH = max(p.height / 8u, 1u);
-            const uint probe = min((py / tileH) * 16u + (px / tileW), 127u);
+            const float4 d = directRGBA[idx];
+            if (d.w < 0.5f) {
+                // Sky pixel: never add surface indirect bounce.
+                outRGB[idx * 3 + 0] = clamp(d.x, 0.0f, 1.0f);
+                outRGB[idx * 3 + 1] = clamp(d.y, 0.0f, 1.0f);
+                outRGB[idx * 3 + 2] = clamp(d.z, 0.0f, 1.0f);
+                return;
+            }
+            const float px = float(idx % p.width) + 0.5f;
+            const float py = float(idx / p.width) + 0.5f;
+            const float fx = clamp(px * (16.0f / float(p.width)) - 0.5f, 0.0f, 15.0f);
+            const float fy = clamp(py * (8.0f / float(p.height)) - 0.5f, 0.0f, 7.0f);
+            const uint x0 = uint(floor(fx));
+            const uint y0 = uint(floor(fy));
+            const uint x1 = min(x0 + 1u, 15u);
+            const uint y1 = min(y0 + 1u, 7u);
+            const float tx = fx - float(x0);
+            const float ty = fy - float(y0);
             const uint s = p.aneStride;
-            outRGB[idx * 3 + 0] = clamp(directRGB[idx * 3 + 0] + float(nrcOut[0 * s + probe]), 0.0f, 1.0f);
-            outRGB[idx * 3 + 1] = clamp(directRGB[idx * 3 + 1] + float(nrcOut[1 * s + probe]), 0.0f, 1.0f);
-            outRGB[idx * 3 + 2] = clamp(directRGB[idx * 3 + 2] + float(nrcOut[2 * s + probe]), 0.0f, 1.0f);
+            const uint p00 = y0 * 16u + x0, p10 = y0 * 16u + x1;
+            const uint p01 = y1 * 16u + x0, p11 = y1 * 16u + x1;
+            const float w00 = (1.0f - tx) * (1.0f - ty);
+            const float w10 = tx * (1.0f - ty);
+            const float w01 = (1.0f - tx) * ty;
+            const float w11 = tx * ty;
+            // Weight-normalized bilinear interpolation over non-sky probes (avoids dark sky bleeding at silhouettes).
+            float3 c00 = float3(float(nrcOut[0 * s + p00]), float(nrcOut[1 * s + p00]), float(nrcOut[2 * s + p00]));
+            float3 c10 = float3(float(nrcOut[0 * s + p10]), float(nrcOut[1 * s + p10]), float(nrcOut[2 * s + p10]));
+            float3 c01 = float3(float(nrcOut[0 * s + p01]), float(nrcOut[1 * s + p01]), float(nrcOut[2 * s + p01]));
+            float3 c11 = float3(float(nrcOut[0 * s + p11]), float(nrcOut[1 * s + p11]), float(nrcOut[2 * s + p11]));
+            float v00 = (c00.x + c00.y + c00.z > 1e-4f) ? w00 : 0.0f;
+            float v10 = (c10.x + c10.y + c10.z > 1e-4f) ? w10 : 0.0f;
+            float v01 = (c01.x + c01.y + c01.z > 1e-4f) ? w01 : 0.0f;
+            float v11 = (c11.x + c11.y + c11.z > 1e-4f) ? w11 : 0.0f;
+            const float wSum = v00 + v10 + v01 + v11;
+            const float3 gi = (wSum > 1e-5f) ? ((c00 * v00 + c10 * v10 + c01 * v01 + c11 * v11) / wSum) : float3(0.0f);
+            outRGB[idx * 3 + 0] = clamp(d.x + gi.x, 0.0f, 1.0f);
+            outRGB[idx * 3 + 1] = clamp(d.y + gi.y, 0.0f, 1.0f);
+            outRGB[idx * 3 + 2] = clamp(d.z + gi.z, 0.0f, 1.0f);
         }
         """
 }

@@ -97,8 +97,9 @@ public final class HybridRaytracingEngine: @unchecked Sendable {
         self.nrcOutput = try nrcShader.sharedOutputBuffer(at: 0, device: device)
         self.bridge = try MetalANEEventBridge(device: device)
 
+        let directBytes = pixelCount * 4 * MemoryLayout<Float>.stride
         let rgbBytes = pixelCount * 3 * MemoryLayout<Float>.stride
-        guard let direct = device.makeBuffer(length: rgbBytes, options: .storageModeShared),
+        guard let direct = device.makeBuffer(length: directBytes, options: .storageModeShared),
             let comp = device.makeBuffer(length: rgbBytes, options: .storageModeShared)
         else {
             throw SiliconError.executionFailed("failed to allocate Metal radiance buffers")
