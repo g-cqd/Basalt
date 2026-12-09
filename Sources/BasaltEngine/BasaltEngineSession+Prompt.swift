@@ -52,6 +52,9 @@ extension BasaltEngineSession {
     /// explicitly — a mode or a budget — does it get what the template would append after the assistant header
     /// (the opened block, or the empty one), on the understanding that a raw prompt ends at that header.
     func rawPromptTokens(_ raw: String, for request: GenerationRequest) -> [Int] {
+        if let suffix = request.suffix, let fim = promptFormat.fim {
+            return fim.encode(prefix: raw, suffix: suffix, tokenizer: tokenizer, spm: request.spmInfill)
+        }
         var text = raw
         if let format = reasoningFormat, setsThinking(request) {
             text += format.generationPrompt(thinking: request.thinking != .disabled)

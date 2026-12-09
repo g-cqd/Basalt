@@ -67,6 +67,9 @@ public enum BasaltHTTPRouter {
             Route.post("/detokenize") { request, body, _ in
                 await handleDetokenize(request: request, body: body, session: session)
             }
+            Route.post("/infill") { request, body, _ in
+                await handleInfill(request: request, body: body, registry: effectiveRegistry)
+            }
             RouteGroup("/v1") {
                 Route.get("/models") { _, _, _ in
                     await handleListModels(session: session, registry: effectiveRegistry)

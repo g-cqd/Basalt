@@ -28,7 +28,8 @@ extension BasaltHTTPRouter {
     ) -> BasaltEngineSession.GenerationRequest {
         guard index > 0 else { return base }
         return BasaltEngineSession.GenerationRequest(
-            turns: base.turns, rawPrompt: base.rawPrompt, maxTokens: base.maxTokens, temperature: base.temperature,
+            turns: base.turns, rawPrompt: base.rawPrompt, suffix: base.suffix, spmInfill: base.spmInfill,
+            maxTokens: base.maxTokens, temperature: base.temperature,
             topP: base.topP, topK: base.topK, minP: base.minP, typicalP: base.typicalP, topNSigma: base.topNSigma,
             presencePenalty: base.presencePenalty, frequencyPenalty: base.frequencyPenalty,
             repetitionPenalty: base.repetitionPenalty, dryMultiplier: base.dryMultiplier, dryBase: base.dryBase,

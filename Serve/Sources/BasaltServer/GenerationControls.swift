@@ -58,6 +58,8 @@ extension BasaltHTTPRouter {
     /// takes thinking defaults only when the request sets thinking itself.
     static func makeGenerationRequest(
         _ input: PromptInput,
+        suffix: String? = nil,
+        spmInfill: Bool = false,
         images: [String] = [],
         controls: GenerationControls,
         thinking requested: Thinking,
@@ -86,6 +88,8 @@ extension BasaltHTTPRouter {
         return BasaltEngineSession.GenerationRequest(
             turns: turns,
             rawPrompt: rawPrompt,
+            suffix: suffix,
+            spmInfill: spmInfill,
             maxTokens: controls.maxTokens ?? profile?.defaultMaxTokens
                 ?? session.defaultMaxTokens(thinking: mode, fallback: fallbackMaxTokens),
             temperature: controls.temperature ?? profile?.defaultTemperature

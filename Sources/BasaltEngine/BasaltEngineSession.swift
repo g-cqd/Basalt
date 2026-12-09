@@ -37,6 +37,9 @@ public actor BasaltEngineSession {
     public nonisolated let reasoningFormat: ReasoningFormat?
     /// The model's own chat template where it renders, and the added tokens its prompts map whole.
     nonisolated let promptFormat: ModelPromptFormat
+
+    /// Whether the loaded model advertises fill-in-the-middle (FIM) tokens.
+    public nonisolated var supportsFIM: Bool { promptFormat.fim != nil }
     public nonisolated let backendSummary: String
     /// Bytes of model file locked in memory (`lockWeights`), or 0.
     public nonisolated let lockedWeightBytes: Int

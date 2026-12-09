@@ -346,6 +346,8 @@ public struct ChatStreamChunk: Encodable, Sendable {
 public struct TextCompletionRequest: Decodable, Sendable {
     public let model: String?
     public let prompt: String
+    /// Optional fill-in-the-middle suffix (requires a model with FIM tokens).
+    public let suffix: String?
     public let max_tokens: Int?
     public let temperature: Float?
     public let top_p: Float?

@@ -38,6 +38,8 @@ public struct OllamaShowResponse: Encodable, Sendable {
 public struct OllamaGenerateRequest: Decodable, Sendable {
     public let model: String?
     public let prompt: String
+    /// Optional fill-in-the-middle suffix (forces raw FIM encoding; requires a model with FIM tokens).
+    public let suffix: String?
     public let system: String?
     public let images: [String]?
     public let stream: Bool?
@@ -247,12 +249,19 @@ extension BasaltHTTPRouter {
         }
         do {
             let (session, profile) = try await registry.session(for: decoded.model)
-            // Templated, as Ollama renders `/api/generate`, unless the client asks for `raw`.
+            if decoded.suffix != nil, !session.supportsFIM {
+                return .problem(
+                    status: .badRequest,
+                    detail: "Model '\(session.modelName)' does not advertise fill-in-the-middle (FIM) tokens.")
+            }
+            // Templated, as Ollama renders `/api/generate`, unless the client asks for `raw` or FIM `suffix`.
+            let useRaw = decoded.raw == true || decoded.suffix != nil
             let turns =
                 (decoded.system.map { [BasaltEngineSession.Turn(role: "system", content: $0)] } ?? [])
                 + [BasaltEngineSession.Turn(role: "user", content: decoded.prompt)]
             let genReq = makeGenerationRequest(
-                decoded.raw == true ? .raw(decoded.prompt) : .turns(turns), images: decoded.images ?? [],
+                useRaw ? .raw(decoded.prompt) : .turns(turns), suffix: decoded.suffix,
+                images: decoded.images ?? [],
                 controls: GenerationControls(
                     ollama: decoded.options, format: decoded.format,
                     logprobs: decoded.logprobs, topLogprobs: decoded.top_logprobs),

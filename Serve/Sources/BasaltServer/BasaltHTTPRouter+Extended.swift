@@ -29,10 +29,15 @@ extension BasaltHTTPRouter {
         }
         let session = resolved.session
         let profile = resolved.profile
+        if decoded.suffix != nil, !session.supportsFIM {
+            return .problem(
+                status: .badRequest,
+                detail: "Model '\(session.modelName)' does not advertise fill-in-the-middle (FIM) tokens.")
+        }
         // Only thinking the request sets: a profile does not turn a raw prompt into a templated one.
         let genReq = makeGenerationRequest(
-            .raw(decoded.prompt), controls: GenerationControls(decoded), thinking: thinking(of: decoded),
-            session: session, profile: profile)
+            .raw(decoded.prompt), suffix: decoded.suffix, controls: GenerationControls(decoded),
+            thinking: thinking(of: decoded), session: session, profile: profile)
         let count = choiceCount(for: decoded.n)
         let completionID = context.id.map { "cmpl-\($0)" } ?? "cmpl-basalt"
         let created = Int(Date().timeIntervalSince1970)

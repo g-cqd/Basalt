@@ -16,12 +16,15 @@ public struct ModelPromptFormat: Sendable {
     /// The template, when it renders a probe conversation; `nil` sends every prompt to the framings.
     public let template: ChatTemplate?
     public let reasoning: ReasoningFormat?
+    /// Fill-in-the-middle tokens when the model supports code infill; `nil` otherwise.
+    public let fim: FIMFormat?
     /// Control and user-defined tokens, matched whole wherever they appear in rendered text.
     public let addedTokens: [String]
     let tokenizer: GGUFTokenizer
 
     public init(weights: ModelWeights, tokenizer: GGUFTokenizer) {
         self.tokenizer = tokenizer
+        fim = FIMFormat.detect(metadata: weights.metadata) { tokenizer.tokenID(for: $0) }
         addedTokens = Self.addedTokens(metadata: weights.metadata, tokenizer: tokenizer)
         let source = weights.metadata["tokenizer.chat_template"]?.stringValue
         let tokenStrings = Self.tokenStrings(of: tokenizer)

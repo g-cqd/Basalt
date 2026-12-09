@@ -53,6 +53,10 @@ extension BasaltEngineSession {
         /// The conversation's roles and texts.
         public var messages: [(role: String, content: String)] { turns.map { ($0.role, $0.content) } }
         public let rawPrompt: String?
+        /// Optional code infill suffix paired with `rawPrompt`.
+        public let suffix: String?
+        /// When `true` with `suffix`, uses Suffix-Prefix-Middle ordering instead of Prefix-Suffix-Middle.
+        public let spmInfill: Bool
         public let maxTokens: Int
         public let temperature: Float
         public let topP: Float?
@@ -88,6 +92,8 @@ extension BasaltEngineSession {
             messages: [(role: String, content: String)] = [],
             turns: [Turn] = [],
             rawPrompt: String? = nil,
+            suffix: String? = nil,
+            spmInfill: Bool = false,
             maxTokens: Int = 256,
             temperature: Float = 0.0,
             topP: Float? = nil,
@@ -116,6 +122,8 @@ extension BasaltEngineSession {
         ) {
             self.turns = turns.isEmpty ? messages.map { Turn(role: $0.role, content: $0.content) } : turns
             self.rawPrompt = rawPrompt
+            self.suffix = suffix
+            self.spmInfill = spmInfill
             self.maxTokens = Swift.max(1, maxTokens)
             self.temperature = temperature
             self.topP = topP
