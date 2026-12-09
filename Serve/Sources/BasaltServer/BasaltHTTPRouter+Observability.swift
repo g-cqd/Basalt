@@ -45,6 +45,9 @@ extension BasaltHTTPRouter {
             # HELP basalt_generation_seconds_total Cumulative generation wall seconds.
             # TYPE basalt_generation_seconds_total counter
             basalt_generation_seconds_total \(snap.generationSecondsTotal)
+            # HELP basalt_batched_waves_total Total weight-sharing multi-sequence decode waves.
+            # TYPE basalt_batched_waves_total counter
+            basalt_batched_waves_total \(snap.batchedWavesTotal)
             # HELP basalt_slots_total Total configured KV slots.
             # TYPE basalt_slots_total gauge
             basalt_slots_total \(snap.slotCount)

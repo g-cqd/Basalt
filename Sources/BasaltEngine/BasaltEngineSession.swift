@@ -99,6 +99,7 @@ public actor BasaltEngineSession {
     /// `unsharedChatSuffix(for:)`'s measurements, by thinking mode; -1 where the two renderings shared nothing.
     var unsharedSuffixByThinking: [String: Int] = [:]
     let telemetryCounters = Mutex(TelemetryCounters())
+    var liveBatch = LiveBatchState()
 
     public init(
         modelPath: String,
@@ -332,14 +333,18 @@ extension BasaltEngineSession {
         _ request: GenerationRequest
     ) -> AsyncThrowingStream<StreamEvent, any Error> {
         AsyncThrowingStream { continuation in
+            let cancelled = CancellationFlag()
             let task = Task {
                 do {
-                    try await self.executeStream(request, continuation: continuation)
+                    try await self.executeStream(request, continuation: continuation, cancelled: cancelled)
                 } catch {
                     continuation.finish(throwing: error)
                 }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.onTermination = { _ in
+                cancelled.cancel()
+                task.cancel()
+            }
         }
     }
 }

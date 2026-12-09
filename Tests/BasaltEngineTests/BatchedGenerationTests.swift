@@ -46,4 +46,49 @@ struct BatchedGenerationTests {
         #expect(batched[0].logprobs.allSatisfy { $0.top.count == 2 && abs($0.logprob - $0.top[0].logprob) < 1e-4 })
         #expect(!batched[2].text.contains("4"))
     }
+
+    @Test(arguments: [0, 1])
+    func `concurrent streamGenerate calls coalesce into weight-sharing waves and match sequential output`(
+        index: Int
+    ) async throws {
+        let (label, path) = Self.models[index]
+        guard FileManager.default.fileExists(atPath: path) else { return }
+
+        let session = try await BasaltEngineSession(
+            modelPath: path, contextCapacity: 512, slotCount: 3, acceleratorMode: .metal)
+        let requests: [ChatGenerationRequest] = [
+            ChatGenerationRequest(
+                messages: [(role: "user", content: "Name the capital of France in one word.")],
+                maxTokens: 16, temperature: 0, speculate: false, thinking: .disabled),
+            ChatGenerationRequest(
+                messages: [(role: "user", content: "List the first four prime numbers.")],
+                maxTokens: 18, temperature: 0, speculate: false, thinking: .disabled),
+            ChatGenerationRequest(
+                messages: [(role: "user", content: "What color is a clear daytime sky?")],
+                maxTokens: 16, temperature: 0, speculate: false, thinking: .disabled)
+        ]
+
+        var sequential: [String] = []
+        for req in requests { sequential.append(try await session.generate(req).text) }
+        let wavesBefore = await session.telemetry().batchedWavesTotal
+
+        var concurrent = [String](repeating: "", count: requests.count)
+        try await withThrowingTaskGroup(of: (Int, String).self) { group in
+            for (i, req) in requests.enumerated() {
+                group.addTask {
+                    let result = try await session.generate(req)
+                    return (i, result.text)
+                }
+            }
+            for try await (i, text) in group { concurrent[i] = text }
+        }
+        let telemetry = await session.telemetry()
+        let waves = telemetry.batchedWavesTotal - wavesBefore
+        print("[live-batch] \(label): batchedWaves=\(waves) activeSlots=\(telemetry.activeSlots)")
+        #expect(waves > 0, "\(label): concurrent requests should coalesce into weight-sharing waves")
+        #expect(telemetry.activeSlots == 0)
+        for i in requests.indices {
+            #expect(concurrent[i] == sequential[i], "\(label)[\(i)] diverged under live batching")
+        }
+    }
 }

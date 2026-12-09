@@ -104,7 +104,7 @@ extension BasaltEngineSession {
             let prompt = buildPromptTokens(for: req)
             let options = buildGenerationOptions(for: req, room: Swift.max(1, contextCapacity - prompt.count))
             let (slotIndex, cache, reused): (Int?, any KeyValueCache, Int)
-            if let hit = try? acquireIdleSlot(for: prompt) {
+            if let hit = try? acquireIdleSlotForBatch(for: prompt) {
                 (slotIndex, cache, reused) = hit
             } else {
                 (slotIndex, cache, reused) = (nil, try makeCache(), 0)
@@ -145,6 +145,7 @@ extension BasaltEngineSession {
             let stepCaches: [any DecoderCache] = live.map(\.cache)
             let batchLogits = try model.logitsOfBatch(
                 tokens: stepTokens, positions: stepPositions, caches: stepCaches)
+            if live.count >= 2 { recordBatchedWave() }
             for (index, item) in live.enumerated() {
                 consumeBatchStep(batchLogits[index], item: item)
             }
@@ -188,7 +189,7 @@ extension BasaltEngineSession {
     }
 
     /// Non-blocking idle slot acquisition (matching warm prefix or LRU idle slot); `nil` if all slots are busy.
-    private func acquireIdleSlot(
+    func acquireIdleSlotForBatch(
         for prompt: [Int]
     ) throws -> (slotIndex: Int, cache: any KeyValueCache, reusedPrefix: Int)? {
         if prompt.count > 1,
