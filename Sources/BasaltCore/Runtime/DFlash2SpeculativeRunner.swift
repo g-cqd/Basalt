@@ -108,11 +108,17 @@ public enum DFlash2SpeculativeRunner {
     ) throws(EngineError) -> [Float] {
         let vocab = target.architecture.vocabularySize
         let taps = dflash.metadata.targetLayers
-        let chunkWidth = 512
+        let tapSet = Set(taps)
+        let compiledWidths = target.compiledPrefills
+            .filter { tapSet.isSubset(of: Set($0.value.capturedLayers)) }
+            .map(\.key)
+            .sorted(by: >)
         var lastLogits = [Float](repeating: 0, count: vocab)
         var start = 0
         while start < prompt.count {
-            let end = Swift.min(start + chunkWidth, prompt.count)
+            let remaining = prompt.count - start
+            let step = compiledWidths.first(where: { $0 <= remaining }) ?? Swift.min(remaining, 256)
+            let end = start + step
             let chunk = Array(prompt[start ..< end])
             let positions = Array(start ..< end)
             let (logitsTensor, captured) = try target.forwardWithLayerInputs(

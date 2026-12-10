@@ -76,6 +76,8 @@ public actor BasaltEngineSession {
     var model: LanguageModel
     var draftModel: LanguageModel?
     var dflashDrafter: DFlashBlockHeadDrafter?
+    var dflash2Model: DFlash2Model?
+    var reusableDFlash2Cache: (any KeyValueCache)?
     var visionEncoder: VisionEncoder?
     var fullANE: ANEFullTransformer?
     let dispatcher: BackendDispatcher
@@ -212,6 +214,18 @@ public actor BasaltEngineSession {
                 isBidirectional: false, pooling: .lastToken, l2Normalise: true),
             allowLayerVariation: true)
 
+        let aux = try await Self.loadAuxiliaryModels(
+            AuxiliaryLoadContext(
+                loader: loader, targetModel: lm, dispatcher: dispatcher,
+                detectedMetal: detectedMetal, contextCapacity: contextCapacity,
+                cacheBudgetBytes: cacheBudgetBytes, draftModelURL: draftModelURL,
+                dflashModelURL: dflashModelURL, mmprojURL: mmprojURL, progress: progress))
+        (self.draftModel, self.draftModelName, self.reusableDraftCache) =
+            (aux.draftModel, aux.draftModelName, aux.draftCache)
+        (self.dflashDrafter, self.dflash2Model, self.reusableDFlash2Cache, self.dflashModelName) =
+            (aux.dflashDrafter, aux.dflash2Model, aux.dflash2Cache, aux.dflashModelName)
+        (self.visionEncoder, self.visionModelName) = (aux.visionEncoder, aux.visionModelName)
+
         if let detectedMetal {
             progress?(.compilingDecode)
             let probeShape = try Self.makeShape(
@@ -221,34 +235,30 @@ public actor BasaltEngineSession {
             let probeCache = try MetalKeyValueCache(shape: probeShape, on: detectedMetal)
             let (prepared, _) = await lm.preparingDecode(over: probeCache)
             lm = prepared
-            if precompilePrefill {
+            let dflashTaps = aux.dflash2Model?.metadata.targetLayers ?? []
+            let widths = Self.initialPrefillWidths(
+                precompilePrefill: precompilePrefill, contextCapacity: contextCapacity,
+                dflashBlockSize: aux.dflash2Model?.metadata.blockSize)
+            if !widths.isEmpty {
                 progress?(.compilingPrefill)
-                let widths = [4, 8, 16, 32, 64, 128, 256].filter { $0 <= contextCapacity }
-                if !widths.isEmpty {
-                    let (withPrefill, _) = await lm.preparingPrefill(widths: widths, over: probeCache)
-                    lm = withPrefill
-                    self.preparedPrefillWidths = true
-                }
+                lm = await lm.preparingPrefill(widths: widths, over: probeCache, captureLayerInputs: dflashTaps).model
+                if precompilePrefill { self.preparedPrefillWidths = true }
             }
             self.slots = [PrefixCacheSlot(cache: probeCache)]
         }
         self.model = lm
-
-        let aux = try await Self.loadAuxiliaryModels(
-            AuxiliaryLoadContext(
-                loader: loader, targetModel: lm, dispatcher: dispatcher,
-                detectedMetal: detectedMetal, contextCapacity: contextCapacity,
-                cacheBudgetBytes: cacheBudgetBytes, draftModelURL: draftModelURL,
-                dflashModelURL: dflashModelURL, mmprojURL: mmprojURL, progress: progress))
-        self.draftModel = aux.draftModel
-        self.draftModelName = aux.draftModelName
-        self.reusableDraftCache = aux.draftCache
-        self.dflashDrafter = aux.dflashDrafter
-        self.dflashModelName = aux.dflashModelName
-        self.visionEncoder = aux.visionEncoder
-        self.visionModelName = aux.visionModelName
         installMemoryPressureMonitor()
         progress?(.ready)
+    }
+
+    private static func initialPrefillWidths(
+        precompilePrefill: Bool, contextCapacity: Int, dflashBlockSize: Int?
+    ) -> [Int] {
+        var widths = precompilePrefill ? [4, 8, 16, 32, 64, 128, 256].filter { $0 <= contextCapacity } : []
+        if let block = dflashBlockSize, block <= contextCapacity, !widths.contains(block) {
+            widths.append(block)
+        }
+        return widths
     }
 
     /// Releases GPU KV caches, auxiliary draft/vision encoders, ANE pipelines, and cached grammar
@@ -280,6 +290,8 @@ public actor BasaltEngineSession {
         reusableDraftCache = nil
         draftModel = nil
         dflashDrafter = nil
+        dflash2Model = nil
+        reusableDFlash2Cache = nil
         visionEncoder = nil
         fullANE = nil
         cachedAlphabet = nil

@@ -5,6 +5,11 @@ import Foundation
 public struct DFlash2Proposal: Sendable {
     public let tokens: [Int]
     public let distributions: [[(token: Int, probability: Float)]]
+
+    public init(tokens: [Int], distributions: [[(token: Int, probability: Float)]]) {
+        self.tokens = tokens
+        self.distributions = distributions
+    }
 }
 
 /// Sampling configuration passed into ``DFlash2Model/draftBlock``.
@@ -20,51 +25,71 @@ public struct DFlash2DraftSampling: Sendable {
     }
 }
 
+/// Optional hardware-accelerated execution backend for ``DFlash2Model`` (e.g., single-command-buffer
+/// Metal GPU execution in `BasaltMetal`).
+public protocol DFlash2Accelerator: Sendable {
+    func inject(
+        layerInputs: [Int: MutableTensor],
+        positions: [Int],
+        into draftCache: any KeyValueCache
+    ) throws(EngineError)
+
+    func draftBlock(
+        anchorToken: Int,
+        startPosition: Int,
+        maximumDraft: Int,
+        cache draftCache: any KeyValueCache,
+        sampling: DFlash2DraftSampling,
+        generator: inout SeededGenerator
+    ) throws(EngineError) -> DFlash2Proposal
+}
+
 /// Native DFlash / DFlash2 block-parallel speculative draft model (`general.architecture == "dflash"`).
 public struct DFlash2Model: Sendable {
-    struct LayerWeights: Sendable {
-        let index: Int
-        let attnNorm: String
-        let query: String
-        let key: String
-        let value: String?
-        let output: String
-        let queryBias: String?
-        let keyBias: String?
-        let valueBias: String?
-        let outputBias: String?
-        let queryNorm: String?
-        let keyNorm: String?
-        let attnPostNorm: String?
-        let ffnNorm: String
-        let gate: String
-        let up: String
-        let down: String
-        let ffnPostNorm: String?
-        let layerOutScale: Float?
-        let attnConvBase: [Float]?
-        let attnConvProj: String?
-        let ffnConvBase: [Float]?
-        let ffnConvProj: String?
+    public struct LayerWeights: Sendable {
+        public let index: Int
+        public let attnNorm: String
+        public let query: String
+        public let key: String
+        public let value: String?
+        public let output: String
+        public let queryBias: String?
+        public let keyBias: String?
+        public let valueBias: String?
+        public let outputBias: String?
+        public let queryNorm: String?
+        public let keyNorm: String?
+        public let attnPostNorm: String?
+        public let ffnNorm: String
+        public let gate: String
+        public let up: String
+        public let down: String
+        public let ffnPostNorm: String?
+        public let layerOutScale: Float?
+        public let attnConvBase: [Float]?
+        public let attnConvProj: String?
+        public let ffnConvBase: [Float]?
+        public let ffnConvProj: String?
     }
 
     public let weights: ModelWeights
     public let architecture: ArchitectureMetadata
     public let metadata: DFlashMetadata
     public let target: LanguageModel
+    public let layers: [LayerWeights]
+    public let inverseFrequencies: [Float]
+    public let fcName: String
+    public let fcNormName: String?
+    public let encOutputNormName: String
+    public let outputNormName: String
+    public let tokenNormName: String?
+    public let selectorHiddenName: String?
+    public let selectorPredecessorName: String?
+    public let selectorSuccessorName: String?
+    public let maskTokenID: Int
+    public let attentionScale: Float
+    public var accelerator: (any DFlash2Accelerator)?
     let dispatcher: BackendDispatcher
-    let layers: [LayerWeights]
-    let inverseFrequencies: [Float]
-    let fcName: String
-    let fcNormName: String?
-    let encOutputNormName: String
-    let outputNormName: String
-    let tokenNormName: String?
-    let selectorHiddenName: String?
-    let selectorPredecessorName: String?
-    let selectorSuccessorName: String?
-    let maskTokenID: Int
-    let attentionScale: Float
 
     /// Initializes a DFlash / DFlash2 drafter paired with `target`.
     public init(dflashWeights: ModelWeights, target: LanguageModel) throws(EngineError) {
@@ -124,6 +149,35 @@ public struct DFlash2Model: Sendable {
             storage: storage,
             eviction: .slidingWindow,
             budgetBytes: budgetBytes)
+    }
+
+    /// Returns the LM-head weight view (own `output.weight` or shared target head) for hardware backends.
+    public func lmHeadWeightView() throws(EngineError) -> TensorView {
+        if weights.contains("output.weight") { return try weights.view(of: "output.weight") }
+        return try target.weights.view(of: target.outputName)
+    }
+
+    /// Embeds `[anchorToken, mask, ..., mask]` (`blockLen` rows of `embeddingDimension` floats).
+    public func embedBlockFloats(anchorToken: Int, blockLen: Int) throws(EngineError) -> [Float] {
+        var tokens = [Int](repeating: maskTokenID, count: blockLen)
+        tokens[0] = anchorToken
+        let hasOwn = weights.contains("token_embd.weight")
+        let table = try (hasOwn ? weights.view(of: "token_embd.weight") : target.weights.view(of: target.embeddingName))
+        let d = architecture.embeddingDimension
+        let scaleRaw = weights.metadata.float(["dflash.embedding_scale"], default: 0)
+        let scale: Float = scaleRaw == 0 ? 1.0 : scaleRaw
+        var tmp = MutableTensor(dataType: .float32, shape: try TensorShape([d, blockLen]))
+        var row = MutableTensor(dataType: .float32, shape: try TensorShape([d]))
+        try LanguageModel.gather(token: anchorToken, from: table, scale: scale, index: 0, into: &tmp, row: &row)
+        if blockLen > 1 {
+            try LanguageModel.gather(token: maskTokenID, from: table, scale: scale, index: 1, into: &tmp, row: &row)
+            tmp.withMutableSpan(of: Float.self) { dst in
+                for pos in 2 ..< blockLen {
+                    for c in 0 ..< d { dst[pos * d + c] = dst[d + c] }
+                }
+            }
+        }
+        return try tmp.toFloat32Array()
     }
 
     private static func resolveLayer(_ i: Int, in w: ModelWeights) throws(EngineError) -> LayerWeights {

@@ -180,6 +180,8 @@ extension BasaltEngineSession {
         let draftModelName: String?
         let draftCache: (any KeyValueCache)?
         let dflashDrafter: DFlashBlockHeadDrafter?
+        let dflash2Model: DFlash2Model?
+        let dflash2Cache: (any KeyValueCache)?
         let dflashModelName: String?
         let visionEncoder: VisionEncoder?
         let visionModelName: String?
@@ -209,33 +211,58 @@ extension BasaltEngineSession {
         var draftModel: LanguageModel?
         var draftModelName: String?
         var draftCache: (any KeyValueCache)?
+        var dflashDrafter: DFlashBlockHeadDrafter?
+        var dflash2Model: DFlash2Model?
+        var dflash2Cache: (any KeyValueCache)?
+        var dflashModelName: String?
+
+        func loadDFlash(at url: URL) throws {
+            progress?(.loadingAuxiliary("DFlash drafter"))
+            let dflashWeights = try loader.load(at: url)
+            if dflashWeights.architecture.dflash != nil {
+                var df2 = try DFlash2Model(dflashWeights: dflashWeights, target: targetModel)
+                let dShape = try df2.cacheShape(
+                    capacity: contextCapacity, storage: .none(.float16),
+                    budgetBytes: Swift.max(cacheBudgetBytes / 4, 64 << 20))
+                if let detectedMetal {
+                    dflash2Cache = try MetalKeyValueCache(shape: dShape, on: detectedMetal)
+                    df2.accelerator = try? MetalDFlash2Accelerator(model: df2, metal: detectedMetal)
+                } else {
+                    dflash2Cache = try InMemoryKeyValueCache(shape: dShape)
+                }
+                dflash2Model = df2
+            } else {
+                dflashDrafter = try DFlashBlockHeadDrafter(
+                    target: targetModel, dflashWeights: dflashWeights)
+            }
+            dflashModelName = url.deletingPathExtension().lastPathComponent
+        }
+
         if let draftModelURL {
             progress?(.loadingAuxiliary("draft model"))
             let draftWeights = try loader.load(at: draftModelURL)
-            var dm = try LanguageModel(
-                weights: draftWeights, dispatcher: dispatcher, allowLayerVariation: true)
-            if let detectedMetal {
-                let dShape = try makeShape(
-                    architecture: draftWeights.architecture, support: dm.support,
-                    capacity: contextCapacity, precision: .float16,
-                    budgetBytes: cacheBudgetBytes / 2)
-                let dCache = try MetalKeyValueCache(shape: dShape, on: detectedMetal)
-                let (preparedDraft, _) = await dm.preparingDecode(over: dCache)
-                dm = preparedDraft
-                draftCache = dCache
+            if draftWeights.architecture.dflash != nil {
+                try loadDFlash(at: draftModelURL)
+            } else {
+                var dm = try LanguageModel(
+                    weights: draftWeights, dispatcher: dispatcher, allowLayerVariation: true)
+                if let detectedMetal {
+                    let dShape = try makeShape(
+                        architecture: draftWeights.architecture, support: dm.support,
+                        capacity: contextCapacity, precision: .float16,
+                        budgetBytes: cacheBudgetBytes / 2)
+                    let dCache = try MetalKeyValueCache(shape: dShape, on: detectedMetal)
+                    let (preparedDraft, _) = await dm.preparingDecode(over: dCache)
+                    dm = preparedDraft
+                    draftCache = dCache
+                }
+                draftModel = dm
+                draftModelName = draftModelURL.deletingPathExtension().lastPathComponent
             }
-            draftModel = dm
-            draftModelName = draftModelURL.deletingPathExtension().lastPathComponent
         }
 
-        var dflashDrafter: DFlashBlockHeadDrafter?
-        var dflashModelName: String?
         if let dflashModelURL {
-            progress?(.loadingAuxiliary("DFlash drafter"))
-            let dflashWeights = try loader.load(at: dflashModelURL)
-            dflashDrafter = try DFlashBlockHeadDrafter(
-                target: targetModel, dflashWeights: dflashWeights)
-            dflashModelName = dflashModelURL.deletingPathExtension().lastPathComponent
+            try loadDFlash(at: dflashModelURL)
         }
 
         var visionEncoder: VisionEncoder?
@@ -249,7 +276,8 @@ extension BasaltEngineSession {
 
         return AuxiliaryModels(
             draftModel: draftModel, draftModelName: draftModelName, draftCache: draftCache,
-            dflashDrafter: dflashDrafter, dflashModelName: dflashModelName,
+            dflashDrafter: dflashDrafter, dflash2Model: dflash2Model, dflash2Cache: dflash2Cache,
+            dflashModelName: dflashModelName,
             visionEncoder: visionEncoder, visionModelName: visionModelName)
     }
 }

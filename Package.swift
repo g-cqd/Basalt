@@ -264,7 +264,7 @@ let package = Package(
             resources: [
                 .process("Dense.metal"), .process("Quantised.metal"), .process("Fused.metal"),
                 .process("Attention.metal"), .process("AttentionKIVI.metal"),
-                .process("AttentionTurboQuant.metal"),
+                .process("AttentionTurboQuant.metal"), .process("DFlash2.metal"),
                 .process("Flash.metal"), .process("FlashDecode.metal"),
                 .process("Hybrid.metal"), .process("HybridChunked.metal"),
                 .process("PackedGEMM.metal"), .process("Sampling.metal"), .process("Tiled.metal")

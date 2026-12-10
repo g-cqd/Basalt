@@ -49,6 +49,65 @@ extension DFlash2Model {
     /// Low-rank bilinear path selector (`dflash2.cpp:build_dflash2_selector` + `speculative.cpp`).
     /// Computes the exact same scores as the `K × K` lattice walk, evaluating only the active
     /// predecessor row at each step (`O(B * K * rank)` = ~25 µs on CPU).
+    /// Runs the low-rank DFlash2 path selector over pre-extracted per-position top-K `(token, logit)`
+    /// candidates and GPU-projected `selector_hidden` gate values (`O(B * K * rank)` ≈ 20 µs on CPU).
+    public func selectPathFromTopK(
+        anchorToken: Int,
+        topKPerPosition: [[(token: Int, logit: Float)]],
+        gateVals: [Float]?,
+        sampling: DFlash2DraftSampling,
+        generator: inout SeededGenerator
+    ) throws(EngineError) -> DFlash2Proposal {
+        guard let prevName = selectorPredecessorName,
+            let nextName = selectorSuccessorName,
+            let gateVals,
+            metadata.isDFlash2
+        else {
+            return DFlash2Proposal(
+                tokens: topKPerPosition.compactMap { $0.first?.token }, distributions: [])
+        }
+        let rank = metadata.selectorRank
+        let topK = topKPerPosition.first?.count ?? 0
+        guard topK > 0 else { return DFlash2Proposal(tokens: [], distributions: []) }
+        let prevTable = try weights.view(of: prevName)
+        let nextTable = try weights.view(of: nextName)
+        let softcap = weights.metadata.float(["dflash.final_logit_softcapping"], default: 0)
+        let postCap: Float = (metadata.softcapAfterCorrection && softcap > 0) ? softcap : 0
+
+        var prevRow = MutableTensor(dataType: .float32, shape: try TensorShape([rank]))
+        var prevBuf = MutableTensor(dataType: .float32, shape: try TensorShape([rank, 1]))
+        var succBuf = MutableTensor(dataType: .float32, shape: try TensorShape([rank, topK]))
+        var cond = [Float](repeating: 0, count: rank)
+
+        var selected: [Int] = []
+        selected.reserveCapacity(topKPerPosition.count)
+        var distributions: [[(token: Int, probability: Float)]] = []
+        if sampling.probabilistic { distributions.reserveCapacity(topKPerPosition.count) }
+
+        var predToken = anchorToken
+        for (i, cands) in topKPerPosition.enumerated() {
+            try LanguageModel.gather(
+                token: predToken, from: prevTable, scale: 1.0, index: 0, into: &prevBuf, row: &prevRow)
+            for (ci, cand) in cands.enumerated() {
+                try LanguageModel.gather(
+                    token: cand.token, from: nextTable, scale: 1.0, index: ci, into: &succBuf, row: &prevRow)
+            }
+            let predArr = try prevBuf.toFloat32Array()
+            let succArr = try succBuf.toFloat32Array()
+            let gateBase = i * rank
+            for r in 0 ..< rank { cond[r] = predArr[r] * gateVals[gateBase + r] }
+            guard
+                let picked = pickSelectorCandidate(
+                    cands: cands, cond: cond, succArr: succArr,
+                    postSoftcap: postCap, sampling: sampling, generator: &generator)
+            else { break }
+            selected.append(picked.token)
+            if sampling.probabilistic { distributions.append(picked.distribution) }
+            predToken = picked.token
+        }
+        return DFlash2Proposal(tokens: selected, distributions: distributions)
+    }
+
     func selectPath(
         anchorToken: Int,
         embd: MutableTensor,

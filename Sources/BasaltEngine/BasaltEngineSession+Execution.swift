@@ -98,6 +98,11 @@ extension BasaltEngineSession {
         {
             reportedCached = 0
             try runFullANEStream(aneEngine: aneEngine, ctx: ctx, cache: cache, state: &state)
+        } else if let dflash2 = dflash2Model, request.speculate, request.logprobs == nil, constraint == nil,
+            !options.penalties.isActive, !options.logitBias.isActive, !options.dry.isActive,
+            model.architecture.hybrid == nil
+        {
+            try await runDFlash2Speculation(dflash2: dflash2, ctx: ctx, cache: cache, state: &state)
         } else if var drafter = dflashDrafter, request.speculate, request.logprobs == nil, constraint == nil,
             isGreedyUnmodified(options),
             model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding)
@@ -135,6 +140,47 @@ extension BasaltEngineSession {
             && (!hasKVSharedPruning || constraint != nil)
             && (model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding))
             && draftModel == nil
+    }
+
+    private func runDFlash2Speculation(
+        dflash2: DFlash2Model,
+        ctx: StreamRunContext,
+        cache: any KeyValueCache,
+        state: inout StreamState
+    ) async throws {
+        let taps = dflash2.metadata.targetLayers
+        let blockW = dflash2.metadata.blockSize
+        let needsVerifyCompile =
+            model.compiledPrefills[blockW] == nil
+            || !Set(taps).isSubset(of: Set(model.compiledPrefills[blockW]?.capturedLayers ?? []))
+        if needsVerifyCompile {
+            let (prepared, _) = await model.preparingPrefill(
+                widths: [blockW], over: cache, captureLayerInputs: taps)
+            model = prepared
+        }
+        cache.reset()
+        let draftCache: any KeyValueCache
+        if let reusable = reusableDFlash2Cache {
+            reusable.reset()
+            draftCache = reusable
+        } else {
+            let dShape = try dflash2.cacheShape(capacity: contextCapacity, storage: .none(.float16))
+            draftCache = try InMemoryKeyValueCache(shape: dShape)
+        }
+        let tok = self.tokenizer
+        var localState = state
+        _ = try DFlash2SpeculativeRunner.generate(
+            prompt: ctx.prompt, options: ctx.options, target: model, dflash: dflash2,
+            targetCache: cache, draftCache: draftCache
+        ) { token in
+            if Task.isCancelled { return false }
+            return Self.consumeToken(
+                token, tokenizer: tok, ctx: ctx, cachedCount: 0, state: &localState)
+        }
+        state = localState
+        state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
+        recordResidentSequence(
+            slotIndex: ctx.slotIndex, prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
     }
 
     private func runDFlashSpeculation(

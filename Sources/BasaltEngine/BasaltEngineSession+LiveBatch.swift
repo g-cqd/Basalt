@@ -23,7 +23,7 @@ extension BasaltEngineSession {
             && (request.thinking == .enabled || request.thinking == .automatic)
         return slotCount > 1 && metal != nil && request.imageSources.isEmpty
             && !steers && request.thinkingBudget == nil && fullANE == nil
-            && draftModel == nil && dflashDrafter == nil
+            && draftModel == nil && dflashDrafter == nil && dflash2Model == nil
     }
 
     /// Admits a newly arrived concurrent request directly into the live continuous-batching pump.

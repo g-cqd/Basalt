@@ -9,6 +9,10 @@ extension DFlash2Model {
         positions: [Int],
         into draftCache: any KeyValueCache
     ) throws(EngineError) {
+        if let accelerator {
+            try accelerator.inject(layerInputs: layerInputs, positions: positions, into: draftCache)
+            return
+        }
         let tokenCount = positions.count
         guard tokenCount > 0 else { return }
         let fused = try encodeTargetFeatures(layerInputs: layerInputs, tokenCount: tokenCount)
@@ -47,6 +51,11 @@ extension DFlash2Model {
         sampling: DFlash2DraftSampling = DFlash2DraftSampling(),
         generator: inout SeededGenerator
     ) throws(EngineError) -> DFlash2Proposal {
+        if let accelerator {
+            return try accelerator.draftBlock(
+                anchorToken: anchorToken, startPosition: startPosition, maximumDraft: maximumDraft,
+                cache: draftCache, sampling: sampling, generator: &generator)
+        }
         let nDraft = Swift.min(Swift.max(maximumDraft, 0), Swift.max(metadata.blockSize - 1, 0))
         guard nDraft > 0 else { return DFlash2Proposal(tokens: [], distributions: []) }
         let blockLen = nDraft + 1
