@@ -1,54 +1,60 @@
 import AemiKernels
+import AemiVector
 
 import func Foundation.sqrt
 
-/// **TurboQuant / PolarQuant + QJL** (Zandieh, Daliri, Hadian & Mirrokni, Google Research 2025):
-/// Randomized Walsh-Hadamard preconditioning (`AemiKernels.fwhtFloat`) + optimal Gaussian Lloyd-Max
-/// scalar quantization + **1-bit Quantized Johnson-Lindenstrauss (QJL)** residual sign correction for
-/// **strictly unbiased inner-product estimation** `<q, k>` at 3–4 bits per key coordinate!
-///
-/// Why this beats uniform affine KIVI at 2–4 bits:
-/// 1. Random signed Walsh-Hadamard transform (`H · D · x`, in $O(d \log d)$ using `AemiKernels.fwhtFloat`)
-///    rotates outlier channels evenly across all coordinates, turning arbitrary KV distributions into
-///    near-i.i.d. $\mathcal{N}(0, \|x\|_2^2 / d)$ without storing per-channel min/max metadata.
-/// 2. Optimal 3-bit (7-level) or 2-bit (3-level) Lloyd-Max centroids minimize MSE on the rotated vector.
-/// 3. The quantization residual $r = \tilde{x} - \hat{x}$ is compressed to **1 sign bit per coordinate**
-///    with norm $\|r\|_2$ (QJL): $\mathbb{E}[\langle q, \hat{x}_{\text{qjl}} \rangle] = \langle q, x \rangle$
-///    with zero bias, cutting attention logit distortion sharply compared to biased uniform rounding.
+/// **TurboQuant + Extended RaBitQ / QJL** (Zandieh et al., ICLR 2026; Gao et al., SIGMOD 2025):
+/// Randomized orthogonal block-Hadamard preconditioning (`AemiVector.BlockHadamardRotation`) +
+/// exact finite-`d` `Beta((d-1)/2, (d-1)/2)` Lloyd-Max scalar quantization (`AemiVector.BetaLloydMaxCodebook`)
+/// supporting:
+/// 1. **Extended RaBitQ length-renormalization (`quantizeRenorm` / `innerProductRenorm`)**: 2-, 3-, or 4-bit
+///    codebook with a single unbiased length-renormalization scalar `||x|| / <u, x_hat>` (zero extra bit-plane,
+///    zero second FWHT, ~2× lower attention KL & 2× higher retrieval R@1 than 3+1 QJL at 4 bits/dim).
+/// 2. **1-bit QJL residual mode (`quantize` / `innerProduct`)**: 2- or 3-bit Lloyd-Max + 1-bit QJL residual
+///    sign projection retained for compatibility and head-to-head comparison.
 public struct TurboQuantCodec: Sendable {
     public let dimension: Int
     public let valueBits: Int
-    /// Deterministic Rademacher diagonal signs (`+1` / `-1`) for the preconditioning transform `H · D`.
+    private let rotation: BlockHadamardRotation
+    private let codebook: BetaLloydMaxCodebook
+    /// Exact finite-`d` `Beta((d-1)/2, (d-1)/2)` Lloyd-Max centroids.
+    public var centroids: [Float] { codebook.centroids }
+    /// Deterministic Rademacher diagonal signs (`+1` / `-1`) for the legacy single-round QJL path.
     public let signs: [Float]
     /// Deterministic second Rademacher diagonal for QJL residual projection `H · D_qjl`.
     public let qjlSigns: [Float]
 
-    /// Optimal unit-normal Lloyd-Max centroids for 2-bit (4 levels) and 3-bit (8 levels) quantization.
-    static let centroids2Bit: [Float] = [-1.5104176, -0.4527800, 0.4527800, 1.5104176]
-    static let centroids3Bit: [Float] = [
-        -2.1519927, -1.3439093, -0.7560053, -0.2450942,
-        0.2450942, 0.7560053, 1.3439093, 2.1519927
-    ]
+    /// Compact length-renormalized representation (`valueBits` bits/dim + 1 float `||x|| / <u, x_hat>`).
+    public struct PackedRenormVector: Sendable, Equatable {
+        /// Original L2 norm `||x||_2`.
+        public let norm: Float
+        /// Length-renormalization factor `||x||_2 / max(<u, x_hat>, 1e-6)` for unbiased inner products.
+        public let renormScale: Float
+        /// Packed exact Beta Lloyd-Max centroid indices (`valueBits` bits per coordinate).
+        public let codes: [UInt8]
+    }
 
     /// Packed representation of one rotated key/value vector (`valueBits` Lloyd-Max + 1-bit QJL residual).
     public struct PackedVector: Sendable, Equatable {
-        /// Original L2 norm `||x||_2`.
         public let norm: Float
-        /// Residual L2 norm `||r||_2` after Lloyd-Max quantization (for unbiased QJL inner-product correction).
         public let residualNorm: Float
-        /// Packed Lloyd-Max centroid indices (`valueBits` bits per coordinate).
         public let codes: [UInt8]
-        /// Packed 1-bit QJL signs of `H · D_qjl · r` (1 bit per coordinate: bit=1 means `+1`, bit=0 means `-1`).
         public let qjlBits: [UInt64]
     }
 
-    public init(dimension: Int, valueBits: Int = 3, seed: UInt64 = 0x5455_5242_4F51_5541) throws(EngineError) {
-        guard dimension >= 8, (dimension & (dimension - 1)) == 0 else {
+    public init(dimension: Int, valueBits: Int = 4, seed: UInt64 = 0x5455_5242_4F51_5541) throws(EngineError) {
+        guard dimension >= 8, dimension <= BlockHadamardRotation.maxDimension, dimension % 8 == 0 else {
             throw EngineError.invalidShape(dimensions: [dimension])
         }
-        guard valueBits == 2 || valueBits == 3 else {
+        guard valueBits >= 2, valueBits <= 4 else {
             throw EngineError.unsupportedQuantisation(
-                "TurboQuant supports 2-bit or 3-bit (+1-bit QJL), not \(valueBits)")
+                "TurboQuant supports 2-, 3-, or 4-bit codebooks, not \(valueBits)")
+        }
+        do {
+            self.rotation = try BlockHadamardRotation(dimension: dimension, seed: seed)
+            self.codebook = try BetaLloydMaxCodebook.make(bits: valueBits, dimension: dimension)
+        } catch {
+            throw EngineError.invalidShape(dimensions: [dimension])
         }
         self.dimension = dimension
         self.valueBits = valueBits
@@ -56,8 +62,9 @@ public struct TurboQuantCodec: Sendable {
         self.qjlSigns = Self.rademacher(count: dimension, seed: seed ^ 0x9E37_79B9_7F4A_7C15)
     }
 
-    /// Quantizes `vector` (`dimension` floats) into a `PackedVector` (`(valueBits + 1)` bits/dim + 2 floats).
-    public func quantize(_ vector: [Float]) throws(EngineError) -> PackedVector {
+    /// Quantizes `vector` using 2-round permuted block-Hadamard + exact finite-`d` Beta Lloyd-Max
+    /// + RaBitQ length-renormalization (`||x|| / <u, x_hat>`). Works for any `8 | dimension`.
+    public func quantizeRenorm(_ vector: [Float]) throws(EngineError) -> PackedRenormVector {
         guard vector.count == dimension else {
             throw EngineError.shapeMismatch(expected: [dimension], actual: [vector.count])
         }
@@ -66,26 +73,83 @@ public struct TurboQuantCodec: Sendable {
             return unsafe AemiKernels.l2NormSquaredFloat(ptr, count: dimension)
         }
         let norm = sqrt(normSq)
+        guard norm > 1e-12 else {
+            return PackedRenormVector(
+                norm: 0, renormScale: 0,
+                codes: Self.packCodes([UInt8](repeating: 0, count: dimension), bits: valueBits))
+        }
+        var rotated = [Float](repeating: 0, count: dimension)
+        var scratch = [Float](repeating: 0, count: dimension)
+        rotation.applyScaled(from: vector, scale: 1.0 / norm, into: &rotated, scratch: &scratch)
+
+        let cents = codebook.centroids
+        var indices = [UInt8](repeating: 0, count: dimension)
+        var align: Float = 0
+        for i in 0 ..< dimension {
+            let code = codebook.encodeScalar(rotated[i])
+            indices[i] = UInt8(code)
+            align += rotated[i] * cents[code]
+        }
+        return PackedRenormVector(
+            norm: norm, renormScale: norm / max(align, 1e-6),
+            codes: Self.packCodes(indices, bits: valueBits))
+    }
+
+    /// Unbiased inner product `<query, key>` directly in rotated space via RaBitQ length-renormalization.
+    public func innerProductRenorm(query: [Float], key: PackedRenormVector) throws(EngineError) -> Float {
+        guard query.count == dimension else {
+            throw EngineError.shapeMismatch(expected: [dimension], actual: [query.count])
+        }
+        var qRot = [Float](repeating: 0, count: dimension)
+        var scratch = [Float](repeating: 0, count: dimension)
+        rotation.applyScaled(from: query, scale: 1.0, into: &qRot, scratch: &scratch)
+        let cents = codebook.centroids
+        let indices = Self.unpackCodes(key.codes, count: dimension, bits: valueBits)
+        var dot: Float = 0
+        for i in 0 ..< dimension { dot += qRot[i] * cents[Int(indices[i])] }
+        return dot * key.renormScale
+    }
+
+    /// Reconstructs an approximate dense vector in the original basis from a length-renormalized code.
+    public func dequantizeRenorm(_ packed: PackedRenormVector) throws(EngineError) -> [Float] {
+        let cents = codebook.centroids
+        let indices = Self.unpackCodes(packed.codes, count: dimension, bits: valueBits)
+        var rotHat = [Float](repeating: 0, count: dimension)
+        for i in 0 ..< dimension { rotHat[i] = cents[Int(indices[i])] * packed.norm }
+        do {
+            return try rotation.applyInverse(rotHat)
+        } catch {
+            throw EngineError.invalidShape(dimensions: [dimension])
+        }
+    }
+
+    /// Quantizes `vector` (`dimension` power-of-2 floats) into `valueBits` Beta Lloyd-Max + 1-bit QJL residual.
+    public func quantize(_ vector: [Float]) throws(EngineError) -> PackedVector {
+        guard vector.count == dimension else {
+            throw EngineError.shapeMismatch(expected: [dimension], actual: [vector.count])
+        }
+        guard (dimension & (dimension - 1)) == 0 else {
+            throw EngineError.invalidShape(dimensions: [dimension])
+        }
+        let normSq: Float = vector.withUnsafeBufferPointer { buf in
+            guard let ptr = buf.baseAddress else { return 0 }
+            return unsafe AemiKernels.l2NormSquaredFloat(ptr, count: dimension)
+        }
+        let norm = sqrt(normSq)
         let invNorm: Float = norm > 1e-12 ? (1.0 / norm) : 0
-        // 1. Normalize and apply randomized Hadamard rotation `H · D · (x / ||x||)`.
         var rotated = [Float](repeating: 0, count: dimension)
         for i in 0 ..< dimension { rotated[i] = vector[i] * invNorm * signs[i] }
         Self.applyFWHT(&rotated)
 
-        // 2. Nearest Lloyd-Max centroid on coordinates scaled by `sqrt(d)` (so variance == 1).
-        let sqrtD = sqrt(Float(dimension))
-        let invSqrtD = 1.0 / sqrtD
-        let table = valueBits == 3 ? Self.centroids3Bit : Self.centroids2Bit
+        let cents = codebook.centroids
         var indices = [UInt8](repeating: 0, count: dimension)
         var residual = [Float](repeating: 0, count: dimension)
         for i in 0 ..< dimension {
-            let scaled = rotated[i] * sqrtD
-            let bestIdx = Self.nearestCentroid(scaled, in: table)
+            let bestIdx = codebook.encodeScalar(rotated[i])
             indices[i] = UInt8(bestIdx)
-            residual[i] = rotated[i] - table[bestIdx] * invSqrtD
+            residual[i] = rotated[i] - cents[bestIdx]
         }
 
-        // 3. 1-bit QJL compression of `residual`: `sign(H · D_qjl · residual)` + `||residual||_2`.
         let resNormSq: Float = residual.withUnsafeBufferPointer { buf in
             guard let ptr = buf.baseAddress else { return 0 }
             return unsafe AemiKernels.l2NormSquaredFloat(ptr, count: dimension)
@@ -105,7 +169,7 @@ public struct TurboQuantCodec: Sendable {
             codes: Self.packCodes(indices, bits: valueBits), qjlBits: qjlBits)
     }
 
-    /// Computes the unbiased inner product `<query, key>` directly in rotated space with QJL correction!
+    /// Computes the unbiased inner product `<query, key>` in rotated space with 1-bit QJL correction.
     public func innerProduct(query: [Float], key: PackedVector) throws(EngineError) -> Float {
         guard query.count == dimension else {
             throw EngineError.shapeMismatch(expected: [dimension], actual: [query.count])
@@ -114,16 +178,11 @@ public struct TurboQuantCodec: Sendable {
         for i in 0 ..< dimension { qRot[i] = query[i] * signs[i] }
         Self.applyFWHT(&qRot)
 
-        // 1. Main Lloyd-Max term: `norm * <qRot, xHat>`
-        let invSqrtD = 1.0 / sqrt(Float(dimension))
-        let table = valueBits == 3 ? Self.centroids3Bit : Self.centroids2Bit
+        let cents = codebook.centroids
         let indices = Self.unpackCodes(key.codes, count: dimension, bits: valueBits)
         var mainDot: Float = 0
-        for i in 0 ..< dimension {
-            mainDot += qRot[i] * table[Int(indices[i])] * invSqrtD
-        }
+        for i in 0 ..< dimension { mainDot += qRot[i] * cents[Int(indices[i])] }
 
-        // 2. Unbiased 1-bit QJL residual term: `norm * residualNorm * sqrt(pi/2)/d * <H·D_qjl·qRot, sign(H·D_qjl·r)>`
         var qQjl = [Float](repeating: 0, count: dimension)
         for i in 0 ..< dimension { qQjl[i] = qRot[i] * qjlSigns[i] }
         Self.applyFWHT(&qQjl)
@@ -132,85 +191,28 @@ public struct TurboQuantCodec: Sendable {
             let bit = (key.qjlBits[i >> 6] >> UInt64(i & 63)) & 1
             qjlDot += (bit == 1) ? qQjl[i] : -qQjl[i]
         }
-        let qjlScale = Float(1.2533141373155001) / sqrt(Float(dimension))  // sqrt(pi / 2) / sqrt(d)
+        let qjlScale = Float(1.2533141373155001) / sqrt(Float(dimension))
         return key.norm * (mainDot + key.residualNorm * qjlScale * qjlDot)
     }
 
-    /// Reconstructs an approximate dense vector in the original basis (for value-cache aggregation).
+    /// Reconstructs an approximate dense vector in the original basis from a QJL `PackedVector`.
     public func dequantize(_ packed: PackedVector) -> [Float] {
-        let invSqrtD = 1.0 / sqrt(Float(dimension))
-        let table = valueBits == 3 ? Self.centroids3Bit : Self.centroids2Bit
+        let cents = codebook.centroids
         let indices = Self.unpackCodes(packed.codes, count: dimension, bits: valueBits)
         var vec = [Float](repeating: 0, count: dimension)
-        for i in 0 ..< dimension {
-            vec[i] = table[Int(indices[i])] * invSqrtD * packed.norm
-        }
-        // Inverse of orthogonal `H · D` is `D · H` (since `H` is symmetric orthogonal!).
+        for i in 0 ..< dimension { vec[i] = cents[Int(indices[i])] * packed.norm }
         Self.applyFWHT(&vec)
         for i in 0 ..< dimension { vec[i] *= signs[i] }
         return vec
     }
 
-    /// In-place normalized Walsh-Hadamard transform via `AemiKernels.fwhtFloat` (SIMD NEON/AVX2!).
     private static func applyFWHT(_ data: inout [Float]) {
         let n = data.count
-        data.withUnsafeMutableBufferPointer { buf in
-            guard let ptr = buf.baseAddress else { return }
-            unsafe AemiKernels.fwhtFloat(ptr, count: n)
-        }
         let invSqrtN = 1.0 / sqrt(Float(n))
         data.withUnsafeMutableBufferPointer { buf in
             guard let ptr = buf.baseAddress else { return }
-            unsafe AemiKernels.scaleFloat(into: ptr, from: ptr, count: n, by: invSqrtN)
+            unsafe AemiKernels.whtBlockFloat(ptr, block: n, invSqrtBlock: invSqrtN)
         }
-    }
-
-    private static func nearestCentroid(_ value: Float, in centroids: [Float]) -> Int {
-        var best = 0
-        var bestDist = abs(value - centroids[0])
-        for i in 1 ..< centroids.count {
-            let d = abs(value - centroids[i])
-            if d < bestDist {
-                bestDist = d
-                best = i
-            }
-        }
-        return best
-    }
-
-    private static func packCodes(_ indices: [UInt8], bits: Int) -> [UInt8] {
-        let totalBits = indices.count * bits
-        var out = [UInt8](repeating: 0, count: (totalBits + 7) >> 3)
-        var bitPos = 0
-        let mask = UInt8((1 << bits) - 1)
-        for idx in indices {
-            let v = idx & mask
-            let byteIdx = bitPos >> 3
-            let shift = bitPos & 7
-            out[byteIdx] |= v << shift
-            if shift + bits > 8 {
-                out[byteIdx + 1] |= v >> (8 - shift)
-            }
-            bitPos += bits
-        }
-        return out
-    }
-
-    private static func unpackCodes(_ bytes: [UInt8], count: Int, bits: Int) -> [UInt8] {
-        var out = [UInt8](repeating: 0, count: count)
-        var bitPos = 0
-        let mask = UInt8((1 << bits) - 1)
-        for i in 0 ..< count {
-            let byteIdx = bitPos >> 3
-            let shift = bitPos & 7
-            var v = bytes[byteIdx] >> shift
-            if shift + bits > 8 {
-                v |= bytes[byteIdx + 1] << (8 - shift)
-            }
-            out[i] = v & mask
-            bitPos += bits
-        }
-        return out
     }
 
     private static func rademacher(count: Int, seed: UInt64) -> [Float] {
@@ -221,8 +223,35 @@ public struct TurboQuantCodec: Sendable {
             var z = state
             z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
             z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-            z ^= z >> 31
+            z ^= (z >> 31)
             out[i] = (z & 1) == 0 ? 1.0 : -1.0
+        }
+        return out
+    }
+
+    private static func packCodes(_ indices: [UInt8], bits: Int) -> [UInt8] {
+        let totalBits = indices.count * bits
+        var out = [UInt8](repeating: 0, count: (totalBits + 7) >> 3)
+        var bitPos = 0
+        for code in indices {
+            for b in 0 ..< bits {
+                if ((code >> b) & 1) != 0 { out[bitPos >> 3] |= UInt8(1 << (bitPos & 7)) }
+                bitPos += 1
+            }
+        }
+        return out
+    }
+
+    private static func unpackCodes(_ packed: [UInt8], count: Int, bits: Int) -> [UInt8] {
+        var out = [UInt8](repeating: 0, count: count)
+        var bitPos = 0
+        for i in 0 ..< count {
+            var v: UInt8 = 0
+            for b in 0 ..< bits {
+                if ((packed[bitPos >> 3] >> (bitPos & 7)) & 1) != 0 { v |= UInt8(1 << b) }
+                bitPos += 1
+            }
+            out[i] = v
         }
         return out
     }

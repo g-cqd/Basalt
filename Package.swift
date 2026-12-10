@@ -168,7 +168,11 @@ let package = Package(
         // command plugins `Scripts/quality.sh` and the reusable workflow run.
         .package(
             url: "https://github.com/g-cqd/Aemi.git",
-            from: "0.1.0"),
+            from: "0.1.4"),
+        // Vector quantization foundation (`BetaLloydMaxCodebook`, `BlockHadamardRotation`) shared with `AemiSearch`.
+        .package(
+            url: "https://github.com/g-cqd/AemiSearch.git",
+            from: "0.2.0"),
         // Linear-time RE# symbolic derivative DFA engine (Varatalu, Veanes & Ernits, POPL 2025)
         // for regex-constrained decoding and JSON Schema `pattern` enforcement in `BasaltStructured`.
         // Already in the resolved graph beneath `AemiJSON`; pinned to the exact same revision.
@@ -189,7 +193,8 @@ let package = Package(
             dependencies: [
                 .product(name: "AemiJSON", package: "AemiJSON"),
                 .product(name: "AemiKernels", package: "Aemi"),
-                .product(name: "AemiIO", package: "Aemi")
+                .product(name: "AemiIO", package: "Aemi"),
+                .product(name: "AemiVector", package: "AemiSearch")
             ],
             swiftSettings: .strict),
         .target(
@@ -250,7 +255,7 @@ let package = Package(
         // would copy a header into a shipped bundle.
         .target(
             name: "BasaltMetal",
-            dependencies: ["BasaltCore"],
+            dependencies: ["BasaltCore", .product(name: "AemiVector", package: "AemiSearch")],
             exclude: [
                 "QuantisedDecoders.h", "AttentionParams.h", "TiledStaging.h",
                 "TiledEpilogue.h", "Activation.h", "Normalisation.h",
@@ -259,6 +264,7 @@ let package = Package(
             resources: [
                 .process("Dense.metal"), .process("Quantised.metal"), .process("Fused.metal"),
                 .process("Attention.metal"), .process("AttentionKIVI.metal"),
+                .process("AttentionTurboQuant.metal"),
                 .process("Flash.metal"), .process("FlashDecode.metal"),
                 .process("Hybrid.metal"), .process("HybridChunked.metal"),
                 .process("PackedGEMM.metal"), .process("Sampling.metal"), .process("Tiled.metal")
