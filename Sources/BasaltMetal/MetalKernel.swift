@@ -201,10 +201,14 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case appendCacheFloat32 = "kv_append_f32"
     case appendCacheKIVI4 = "kv_append_kivi4"
     case appendCacheKIVI2 = "kv_append_kivi2"
+    case appendCacheTQ4 = "kv_append_tq4"
+    case appendCacheTQ2 = "kv_append_tq2"
     case attentionSplitFloat16 = "attention_split2_f16"
     case attentionSplitFloat32 = "attention_split2_f32"
     case attentionSplitKIVI4 = "attention_split_kivi4"
     case attentionSplitKIVI2 = "attention_split_kivi2"
+    case attentionSplitTQ4 = "attention_split_tq4"
+    case attentionSplitTQ2 = "attention_split_tq2"
     case attentionFusedDecodeFloat16 = "attention_fused_decode_f16"
     case attentionFusedDecodeFloat32 = "attention_fused_decode_f32"
     case attentionFusedDecodeSplitFloat16 = "attention_fused_decode_split_f16"
@@ -284,6 +288,7 @@ extension MetalKernel {
             case .attentionFlashFloat16, .attentionFlashFloat32,
                 .attentionSplitFloat16, .attentionSplitFloat32,
                 .attentionSplitKIVI4, .attentionSplitKIVI2,
+                .attentionSplitTQ4, .attentionSplitTQ2,
                 .attentionFusedDecodeFloat16, .attentionFusedDecodeFloat32,
                 .attentionFusedDecodeSplitFloat16, .attentionFusedDecodeSplitFloat32,
                 .flashDecodeFloat16, .flashDecodeFloat32:
@@ -292,7 +297,7 @@ extension MetalKernel {
         }
     }
 
-    /// One namespace per library: Flash.metal=0, Attention.metal=1, AttentionKIVI.metal=2, FlashDecode.metal=3.
+    /// One namespace per library: Flash.metal=0, Attention.metal=1, AttentionKIVI.metal=2, FlashDecode.metal=3, FusedDecode=4, AttentionTurboQuant.metal=5.
     var headDimensionConstantIndex: Int {
         switch self {
             case .attentionSplitFloat16, .attentionSplitFloat32: 1
@@ -301,6 +306,7 @@ extension MetalKernel {
                 .attentionFusedDecodeSplitFloat16, .attentionFusedDecodeSplitFloat32:
                 3
             case .attentionFusedDecodeFloat16, .attentionFusedDecodeFloat32: 4
+            case .attentionSplitTQ4, .attentionSplitTQ2: 5
             default: 0
         }
     }

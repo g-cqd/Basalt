@@ -29,7 +29,7 @@ extension BasaltCLI {
                   --ane-prefill          Per-layer ANE FFN prefill offload (auto-chunked)
                   --ane-split <0.1..0.9> Splash-style channel-split GPU + ANE FFN prefill (e.g. 0.625)
                   --ane-chunk <int>      Fixed ANE prefill chunk width (default: 256)
-                  --kv-cache <mode>      KV cache precision: f16 (default), f32, kivi4, kivi2
+                  --kv-cache <mode>      KV cache precision: f16 (default), f32, kivi4, kivi2, tq4, tq2
                   --ctx <int>            KV cache context capacity (default: 4096)
                   --slots <int>          LRU KV prefix-cache slot count (default: 4)
                   --fit                  Auto-size --ctx and --slots to fit safely in available RAM

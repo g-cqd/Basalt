@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/Aemi.git",
       "state" : {
-        "revision" : "716ab57e9e4693ff009487351f737a7d422c6660",
-        "version" : "0.1.0"
+        "revision" : "426f69033f6ca582aa555546da8a8a4bc8d7a002",
+        "version" : "0.1.5"
       }
     },
     {
@@ -53,6 +53,15 @@
       "state" : {
         "revision" : "bbf13a5cfc84f5737e142071b6c9cd2b63c32279",
         "version" : "0.1.0"
+      }
+    },
+    {
+      "identity" : "aemisearch",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/g-cqd/AemiSearch.git",
+      "state" : {
+        "revision" : "8f5eab8df8aebe17865651962088275f179d8208",
+        "version" : "0.2.1"
       }
     },
     {

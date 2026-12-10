@@ -19,7 +19,7 @@ extension TransformerLayer {
         let cacheGeometry = try cache.layerShape(at: cacheLayer)
         let pricingScheme: QuantisationScheme =
             switch cache.storage {
-                case .kivi4, .kivi2: .q4_0
+                case .kivi4, .kivi2, .tq4, .tq2: .q4_0
                 default: cache.storage
             }
         _ = try dispatcher.backend(

@@ -103,7 +103,7 @@ struct MetalPacking: Sendable {
                             hasSiblingPlanes: true)
                     default: nil
                 }
-            case .iq2_S, .iq3_XXS, .iq3_S, .kivi4, .kivi2: nil
+            case .iq2_S, .iq3_XXS, .iq3_S, .kivi4, .kivi2, .tq4, .tq2: nil
             case .none, .opaque: nil
         }
     }

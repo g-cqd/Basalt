@@ -168,11 +168,11 @@ let package = Package(
         // command plugins `Scripts/quality.sh` and the reusable workflow run.
         .package(
             url: "https://github.com/g-cqd/Aemi.git",
-            from: "0.1.4"),
+            from: "0.1.5"),
         // Vector quantization foundation (`BetaLloydMaxCodebook`, `BlockHadamardRotation`) shared with `AemiSearch`.
         .package(
             url: "https://github.com/g-cqd/AemiSearch.git",
-            from: "0.2.0"),
+            from: "0.2.1"),
         // Linear-time RE# symbolic derivative DFA engine (Varatalu, Veanes & Ernits, POPL 2025)
         // for regex-constrained decoding and JSON Schema `pattern` enforcement in `BasaltStructured`.
         // Already in the resolved graph beneath `AemiJSON`; pinned to the exact same revision.

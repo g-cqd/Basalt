@@ -25,6 +25,12 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
     case kivi4
     case kivi2
 
+    /// TurboQuant + Extended RaBitQ KV-cache packing (Zandieh et al., ICLR 2026; Gao et al., SIGMOD 2025):
+    /// orthogonal Walsh-Hadamard preconditioning + exact finite-d Beta Lloyd-Max codebook + single FP16
+    /// length-renormalization scalar per head-slot (4-bit: D/2 + 2 B/slot = 3.88x vs FP16; 2-bit: D/4 + 2 B/slot = 7.53x).
+    case tq4
+    case tq2
+
     /// A packing whose size is known but not implemented: the file still loads, and only reading this tensor's values fails (naming the type), rather than refusing a whole model over one exotic tensor.
     case opaque(name: String, blockElementCount: Int, blockByteCount: Int)
 
@@ -37,7 +43,7 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
     public var blockElementCount: Int {
         switch self {
             case .none: 1
-            case .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .iq4_NL, .kivi4, .kivi2: 32
+            case .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .iq4_NL, .kivi4, .kivi2, .tq4, .tq2: 32
             case .q2_K, .q3_K, .q4_K, .q5_K, .q6_K: 256
             case .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS: 256
             case .mlxAffine(_, let groupSize): groupSize
@@ -56,6 +62,8 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
             case .q8_0: 2 + 32
             case .kivi4: 2 + 2 + 16
             case .kivi2: 2 + 2 + 8
+            case .tq4: 1 + 16
+            case .tq2: 1 + 8
             case .q2_K: 16 + 64 + 2 + 2
             case .q3_K: 32 + 64 + 12 + 2
             case .q4_K: 2 + 2 + 12 + 128

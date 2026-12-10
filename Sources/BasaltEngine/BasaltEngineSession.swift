@@ -15,6 +15,8 @@ public enum KVCachePrecision: String, Sendable, CaseIterable {
     case float32 = "f32"
     case kivi4 = "kivi4"
     case kivi2 = "kivi2"
+    case tq4 = "tq4"
+    case tq2 = "tq2"
 
     var storage: QuantisationScheme {
         switch self {
@@ -22,6 +24,8 @@ public enum KVCachePrecision: String, Sendable, CaseIterable {
             case .float32: .none(.float32)
             case .kivi4: .kivi4
             case .kivi2: .kivi2
+            case .tq4: .tq4
+            case .tq2: .tq2
         }
     }
 }

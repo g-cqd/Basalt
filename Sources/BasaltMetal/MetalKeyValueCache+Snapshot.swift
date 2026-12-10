@@ -11,7 +11,7 @@ extension MetalKeyValueCache {
         tokens: [Int]
     ) throws(EngineError) -> SSDPrefixCacheStore.SnapshotPayload {
         try requireRecurrentStateIntact()
-        guard kiviOffsets == nil else {
+        guard kiviOffsets == nil, tqOffsets == nil else {
             throw EngineError.unsupportedQuantisation(
                 "SSD prefix snapshots require uncompressed f16 or f32 MetalKeyValueCache")
         }
@@ -96,7 +96,7 @@ extension MetalKeyValueCache {
     public func restorePrefixSnapshot(
         _ payload: SSDPrefixCacheStore.SnapshotPayload
     ) throws(EngineError) {
-        guard kiviOffsets == nil else {
+        guard kiviOffsets == nil, tqOffsets == nil else {
             throw EngineError.unsupportedQuantisation(
                 "SSD prefix restore requires uncompressed f16 or f32 MetalKeyValueCache")
         }

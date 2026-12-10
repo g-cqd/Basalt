@@ -26,6 +26,7 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
 
     let elementType: TensorDataType
     let kiviOffsets: MetalKIVILayout.Offsets?
+    let tqOffsets: MetalTurboQuantLayout.Offsets?
 
     private struct Bookkeeping {
         var nextSlot: [Int]
@@ -36,31 +37,45 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
 
     private let state: Mutex<Bookkeeping>
 
-    /// Throws unsupportedQuantisation for anything other than fp16, fp32, kivi4, or kivi2.
+    /// Throws unsupportedQuantisation for anything other than fp16, fp32, kivi4, kivi2, tq4, or tq2.
     public init(shape: KeyValueCacheShape, on backend: MetalBackend) throws(EngineError) {
         let element: TensorDataType
         let kivi: MetalKIVILayout.Offsets?
+        let tq: MetalTurboQuantLayout.Offsets?
         switch shape.storage {
             case .none(let type) where type == .float16 || type == .float32:
                 element = type
                 kivi = nil
+                tq = nil
             case .kivi4:
                 element = .uint8
                 kivi = MetalKIVILayout.offsets(of: shape, bits: 4)
+                tq = nil
             case .kivi2:
                 element = .uint8
                 kivi = MetalKIVILayout.offsets(of: shape, bits: 2)
+                tq = nil
+            case .tq4 where shape.headDimension == 64 || shape.headDimension == 128 || shape.headDimension == 256:
+                element = .uint8
+                kivi = nil
+                tq = MetalTurboQuantLayout.offsets(of: shape, bits: 4)
+            case .tq2 where shape.headDimension == 64 || shape.headDimension == 128 || shape.headDimension == 256:
+                element = .uint8
+                kivi = nil
+                tq = MetalTurboQuantLayout.offsets(of: shape, bits: 2)
             default:
                 throw EngineError.unsupportedQuantisation(
-                    "a device-resident cache stores f16, f32, kivi4 or kivi2, not \(shape.storage)")
+                    "a device-resident cache stores f16, f32, kivi4, kivi2, tq4 or tq2, not \(shape.storage)")
         }
         let elements =
             shape.layerCount * shape.keyValueHeadCount * shape.headDimension
             * shape.capacity
         let keyBytes =
-            kivi?.keyArenaBytes ?? element.byteCount(forElements: elements + Self.slack(of: shape))
+            kivi?.keyArenaBytes ?? tq?.arenaBytes
+            ?? element.byteCount(forElements: elements + Self.slack(of: shape))
         let valBytes =
-            kivi?.valArenaBytes ?? element.byteCount(forElements: elements + Self.slack(of: shape))
+            kivi?.valArenaBytes ?? tq?.arenaBytes
+            ?? element.byteCount(forElements: elements + Self.slack(of: shape))
         let limit = backend.capabilities.maxAllocationBytes
         guard keyBytes <= limit, valBytes <= limit else {
             throw EngineError.allocationTooLarge(
@@ -85,6 +100,7 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
         }
         self.elementType = element
         self.kiviOffsets = kivi
+        self.tqOffsets = tq
         self.planes = Planes(keys: keys, values: values)
         let zeroes = [Int](repeating: 0, count: shape.layerCount)
         self.state = Mutex(Bookkeeping(nextSlot: zeroes, length: zeroes, evicted: zeroes))

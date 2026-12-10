@@ -102,8 +102,7 @@ public struct ModelInfo: Sendable, Equatable {
             switch kvCachePrecision {
                 case .float32: 4
                 case .float16: 2
-                case .kivi4: 1
-                case .kivi2: 1
+                case .kivi4, .kivi2, .tq4, .tq2: 1
             }
         let kvLayers: Int64 =
             if isHybrid {

@@ -22,23 +22,29 @@ struct MetalStepEncoding: @unchecked Sendable {
         case constant(Int)
     }
 
-    /// Pipelines keyed by the bound cache's storage scheme (`f32`, `f16`, `kivi4`, `kivi2`).
+    /// Pipelines keyed by the bound cache's storage scheme (`f32`, `f16`, `kivi4`, `kivi2`, `tq4`, `tq2`).
     struct Pipeline {
         let float32: any MTLComputePipelineState
         let float16: any MTLComputePipelineState
         let kivi4: (any MTLComputePipelineState)?
         let kivi2: (any MTLComputePipelineState)?
+        let tq4: (any MTLComputePipelineState)?
+        let tq2: (any MTLComputePipelineState)?
 
         init(
             float32: any MTLComputePipelineState,
             float16: any MTLComputePipelineState,
             kivi4: (any MTLComputePipelineState)? = nil,
-            kivi2: (any MTLComputePipelineState)? = nil
+            kivi2: (any MTLComputePipelineState)? = nil,
+            tq4: (any MTLComputePipelineState)? = nil,
+            tq2: (any MTLComputePipelineState)? = nil
         ) {
             self.float32 = float32
             self.float16 = float16
             self.kivi4 = kivi4
             self.kivi2 = kivi2
+            self.tq4 = tq4
+            self.tq2 = tq2
         }
 
         func of(_ storage: QuantisationScheme) -> any MTLComputePipelineState {
@@ -46,6 +52,8 @@ struct MetalStepEncoding: @unchecked Sendable {
                 case .none(.float16): float16
                 case .kivi4: kivi4 ?? float32
                 case .kivi2: kivi2 ?? float32
+                case .tq4: tq4 ?? float32
+                case .tq2: tq2 ?? float32
                 default: float32
             }
         }
@@ -217,16 +225,18 @@ struct MetalStepEncoding: @unchecked Sendable {
             return specialised
         }
         let kernels = variants(of: kernel)
-        let kiviPipelines: (kivi4: (any MTLComputePipelineState)?, kivi2: (any MTLComputePipelineState)?) =
-            switch kernel {
-                case .cacheAppend:
-                    (context.pipeline(.appendCacheKIVI4), context.pipeline(.appendCacheKIVI2))
-                default: (nil, nil)
-            }
+        if case .cacheAppend = kernel {
+            return Pipeline(
+                float32: context.pipeline(kernels.float32),
+                float16: context.pipeline(kernels.float16),
+                kivi4: context.pipeline(.appendCacheKIVI4),
+                kivi2: context.pipeline(.appendCacheKIVI2),
+                tq4: context.pipeline(.appendCacheTQ4),
+                tq2: context.pipeline(.appendCacheTQ2))
+        }
         return Pipeline(
             float32: context.pipeline(kernels.float32),
-            float16: context.pipeline(kernels.float16),
-            kivi4: kiviPipelines.kivi4, kivi2: kiviPipelines.kivi2)
+            float16: context.pipeline(kernels.float16))
     }
 
     static func variants(

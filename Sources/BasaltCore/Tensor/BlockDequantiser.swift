@@ -15,7 +15,7 @@ public enum BlockDequantiser {
                 guard bits > 0, bits <= 8, 32 % bits == 0 else {
                     throw EngineError.unsupportedQuantisation("MLX affine at \(bits) bits")
                 }
-            case .kivi4, .kivi2:
+            case .kivi4, .kivi2, .tq4, .tq2:
                 throw EngineError.unsupportedQuantisation(
                     "KIVI (\(scheme)) is an asymmetric KV-cache storage scheme, not a flat weight tensor")
             case .opaque(let name, _, _):

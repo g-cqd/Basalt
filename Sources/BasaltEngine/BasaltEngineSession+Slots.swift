@@ -181,7 +181,7 @@ extension BasaltEngineSession {
             || support.kvOwnerLayerCount != architecture.layerCount
             || architecture.layerAttention != nil
         let effectiveStorage: QuantisationScheme =
-            hasLayerVariation && (precision == .kivi4 || precision == .kivi2)
+            hasLayerVariation && (precision == .kivi4 || precision == .kivi2 || precision == .tq4 || precision == .tq2)
             ? .none(.float16) : precision.storage
         return try KeyValueCacheShape(
             architecture: architecture,

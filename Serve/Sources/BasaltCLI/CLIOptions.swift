@@ -165,7 +165,7 @@ struct CLIOptions {
                         domain: "BasaltCLI", code: 2,
                         userInfo: [
                             NSLocalizedDescriptionKey:
-                                "Invalid --kv-cache value. Expected: f16, f32, kivi4, kivi2."
+                                "Invalid --kv-cache value. Expected: f16, f32, kivi4, kivi2, tq4, tq2."
                         ])
                 }
                 kvCache = prec

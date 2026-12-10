@@ -23,7 +23,7 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
                 expected: [tokenCount * heads * shape.headDimension],
                 actual: [keys.elementCount])
         }
-        if kiviOffsets != nil, layerDim != shape.headDimension {
+        if kiviOffsets != nil || tqOffsets != nil, layerDim != shape.headDimension {
             throw EngineError.shapeMismatch(
                 expected: [tokenCount * heads * shape.headDimension],
                 actual: [keys.elementCount])
@@ -36,6 +36,12 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
                 keys: keyValues, values: valueValues,
                 into: MetalKIVILayout.Buffers(
                     shape: shape, offsets: kiviOffsets, keys: planes.keys, values: planes.values),
+                span: KeyValueRingSpan(layer: layer, start: plan.slot, count: tokenCount))
+        } else if let tqOffsets {
+            MetalTurboQuantLayout.scatter(
+                keys: keyValues, values: valueValues,
+                into: MetalTurboQuantLayout.Buffers(
+                    shape: shape, offsets: tqOffsets, keys: planes.keys, values: planes.values),
                 span: KeyValueRingSpan(layer: layer, start: plan.slot, count: tokenCount))
         } else {
             let span = KeyValueRingSpan(layer: layer, start: plan.slot, count: tokenCount)
@@ -90,6 +96,21 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
                 into: MetalKIVILayout.Buffers(
                     shape: shape, offsets: kiviOffsets, keys: planes.keys, values: planes.values),
                 span: KeyValueRingSpan(layer: layer, start: plan.slot, count: tokenCount))
+        } else if let tqOffsets {
+            var kf = [Float](repeating: 0, count: tokenCount * kvDim)
+            var vf = [Float](repeating: 0, count: tokenCount * kvDim)
+            for t in 0 ..< tokenCount {
+                let row = t * kvDim
+                for c in 0 ..< kvDim {
+                    kf[row + c] = Float(keys[c * channelStride + t])
+                    vf[row + c] = Float(values[c * channelStride + t])
+                }
+            }
+            MetalTurboQuantLayout.scatter(
+                keys: kf, values: vf,
+                into: MetalTurboQuantLayout.Buffers(
+                    shape: shape, offsets: tqOffsets, keys: planes.keys, values: planes.values),
+                span: KeyValueRingSpan(layer: layer, start: plan.slot, count: tokenCount))
         } else if elementType == .float16 {
             unsafe withPlanes(as: Float16.self) { keyStore, valueStore in
                 for t in 0 ..< tokenCount {
@@ -140,7 +161,7 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
             destDim = shape.headDimension
         } else if destination.elementCount % resident == 0 {
             let inferred = destination.elementCount / resident
-            guard inferred > 0, inferred <= shape.headDimension, kiviOffsets == nil else {
+            guard inferred > 0, inferred <= shape.headDimension, kiviOffsets == nil, tqOffsets == nil else {
                 throw EngineError.shapeMismatch(
                     expected: [resident * shape.headDimension], actual: [destination.elementCount])
             }
@@ -157,6 +178,12 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
                 plane,
                 from: MetalKIVILayout.Buffers(
                     shape: shape, offsets: kiviOffsets, keys: planes.keys, values: planes.values),
+                window: window, into: &destination)
+        } else if let tqOffsets {
+            MetalTurboQuantLayout.gather(
+                plane,
+                from: MetalTurboQuantLayout.Buffers(
+                    shape: shape, offsets: tqOffsets, keys: planes.keys, values: planes.values),
                 window: window, into: &destination)
         } else {
             switch elementType {

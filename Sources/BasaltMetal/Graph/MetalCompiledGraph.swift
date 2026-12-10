@@ -94,7 +94,7 @@ public final class MetalCompiledGraph: CompiledGraph {
                 default: false
             }
         }
-        if disallowsKIVI, device.kiviOffsets != nil { return false }
+        if disallowsKIVI, device.kiviOffsets != nil || device.tqOffsets != nil { return false }
         let headMatch =
             requirement.allowsMixedHeadDimension
             ? device.shape.headDimension >= requirement.headDimension

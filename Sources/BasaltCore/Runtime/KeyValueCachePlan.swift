@@ -25,7 +25,7 @@ public struct KeyValueCachePlan: Sendable, Hashable {
         recurrentByteCount: Int = 0, budgetBytes: Int
     ) throws(EngineError) {
         switch storage {
-            case .none(.float16), .none(.float32), .q8_0, .kivi4, .kivi2: break
+            case .none(.float16), .none(.float32), .q8_0, .kivi4, .kivi2, .tq4, .tq2: break
             default:
                 throw EngineError.unsupportedQuantisation("no KV cache codec for \(storage)")
         }
