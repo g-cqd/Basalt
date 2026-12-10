@@ -72,8 +72,10 @@ struct MetalContext: Sendable {
         return .success(
             MetalContext(
                 device: device, queue: queue, library: library,
-                // Half the working set: wired pages can't be evicted, so the other half must hold activations, outputs, and everything else on the machine.
-                weightBuffers: WeightBufferCache(budgetBytes: workingSet / 2),
+                // 85% of recommendedMaxWorkingSetSize (already ~2/3 of physical RAM): allows 5.4-8.5 GiB models
+                // (9B Q4/Q5, 3B BF16) to stay wired zero-copy on 16 GiB Macs without LRU thrashing, while leaving
+                // 15% of the GPU working set for activations/KV and 1/3 of physical RAM for macOS.
+                weightBuffers: WeightBufferCache(budgetBytes: (workingSet * 85) / 100),
                 pipelines: pipelines,
                 flashPipelines: flashPipelines,
                 workingSetBytes: workingSet,

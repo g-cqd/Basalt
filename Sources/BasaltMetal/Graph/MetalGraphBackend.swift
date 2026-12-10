@@ -15,7 +15,7 @@ extension MetalBackend: BatchedGraphBackend {
         }
         let context = self.context
         let limit = capabilities.maxAllocationBytes
-        let resident = maximumCompiledConstantBytes
+        let resident = (context.workingSetBytes * 90) / 100
         let coveredNodes = 0 ..< graph.nodes.count
         let knobs = MetalPlanKnobs.current
         let outcome: Result<MetalGraphProgram, EngineError> = await withCheckedContinuation { continuation in
@@ -45,8 +45,10 @@ extension MetalBackend: BatchedGraphBackend {
         ]
     }
 
-    /// Half the device's working set — `bytesNoCopy` wires pages so they can't be evicted, and the other half must hold activations, cache, and everything else on the machine.
-    public var maximumCompiledConstantBytes: Int { context.workingSetBytes / 2 }
+    /// 85% of the device's recommended GPU working set (already ~2/3 of physical RAM on Apple Silicon),
+    /// allowing 5.4–8.5 GiB checkpoints (9B Q4/Q5, 3B BF16) to compile on 16 GiB Macs while leaving room
+    /// for KV caches, activations, and macOS.
+    public var maximumCompiledConstantBytes: Int { (context.workingSetBytes * 85) / 100 }
 
     /// Measured per-submission cost on this machine (145–193 µs isolated); the midpoint, since the dispatcher prices with it and a floor would flatter the compiled path.
     public static let submissionSeconds = 0.000_169
@@ -73,7 +75,7 @@ extension MetalBackend: BatchedGraphBackend {
         }
         let context = self.context
         let limit = capabilities.maxAllocationBytes
-        let resident = maximumCompiledConstantBytes
+        let resident = (context.workingSetBytes * 90) / 100
         let coveredNodes = 0 ..< graph.nodes.count
         // Read here, on the caller's task: the thread below inherits no task-local value, and a plan knob a caller set
         // would otherwise reach nothing, so that an A/B race compiled one plan twice.
