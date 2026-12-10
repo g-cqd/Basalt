@@ -437,3 +437,75 @@ kernel void skinny_mma_f16(
 
     skinnyStoreOut16(acc, (threadgroup float *)sb, y, n0, p.rowCount, M, tid, sg);
 }
+
+// =========================================================================
+// BFloat16 zero-copy multi-position SkinnyGEMV (M in [1..8], simdgroup_half8x8)
+// =========================================================================
+kernel void skinny_mma_bf16(
+    device const uchar *weights [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant SkinnyGEMVParams &p [[buffer(3)]],
+    uint tgIdx [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]])
+{
+    const uint n0 = tgIdx * SKINNY_BN;
+    if (n0 >= p.rowCount) { return; }
+    const uint M = min(p.batch, 8u);
+    const uint LD = 40u;
+
+    alignas(16) threadgroup half sa[8u * 40u];
+    alignas(16) threadgroup half sb[SKINNY_BN * 40u];
+
+    simdgroup_float8x8 acc = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+
+    const uint bRow = tid >> 2u;
+    const uint bSub = tid & 3u;
+    const uint globalRow = min(n0 + bRow, p.rowCount - 1u);
+    device const bfloat *wRow = (device const bfloat *)(weights + p.weightOffset + (ulong)globalRow * p.rowStride);
+    const uint fullK = p.columns & ~31u;
+    const uint sgN = sg * 8u;
+
+    for (uint k0 = 0; k0 < fullK; k0 += 32u) {
+        skinnyLoadA32(x, p.columns, M, k0, tid, sa);
+        device const bfloat *wp = wRow + k0 + bSub * 8u;
+        threadgroup half *dst = sb + bRow * LD + bSub * 8u;
+        *(threadgroup half4 *)(dst)      = half4(*(device const bfloat4 *)(wp));
+        *(threadgroup half4 *)(dst + 4u) = half4(*(device const bfloat4 *)(wp + 4u));
+
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        #pragma unroll
+        for (uint kk = 0; kk < 32u; kk += 8u) {
+            simdgroup_half8x8 ma, mb;
+            simdgroup_load(ma, sa + kk, LD);
+            simdgroup_load(mb, sb + sgN * LD + kk, LD, ulong2(0, 0), true);
+            simdgroup_multiply_accumulate(acc, ma, mb, acc);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (fullK < p.columns) {
+        const uint aRow = tid >> 3u;
+        const uint aCol = (tid & 7u) * 4u;
+        for (uint i = 0; i < 4u; ++i) {
+            const uint k = fullK + aCol + i;
+            sa[aRow * LD + aCol + i] = (aRow < M && k < p.columns) ? half(x[(ulong)aRow * p.columns + k]) : 0.0h;
+        }
+        for (uint i = 0; i < 8u; ++i) {
+            const uint k = fullK + bSub * 8u + i;
+            sb[bRow * LD + bSub * 8u + i] = (k < p.columns) ? half(wRow[k]) : 0.0h;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        #pragma unroll
+        for (uint kk = 0; kk < 32u; kk += 8u) {
+            simdgroup_half8x8 ma, mb;
+            simdgroup_load(ma, sa + kk, LD);
+            simdgroup_load(mb, sb + sgN * LD + kk, LD, ulong2(0, 0), true);
+            simdgroup_multiply_accumulate(acc, ma, mb, acc);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    skinnyStoreOut16(acc, (threadgroup float *)sb, y, n0, p.rowCount, M, tid, sg);
+}

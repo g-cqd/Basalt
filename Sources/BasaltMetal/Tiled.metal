@@ -153,3 +153,22 @@ TILED_GEMM(gemm_f16w_f32a_exact_gated, float, half, half, 64, 64, 32, 2, 2, 4X, 
 TILED_GEMM(gemm_f16w_f16a_gated, half, half, half, 64, 64, 32, 2, 2, 4, 1)
 TILED_GEMM(gemm_f16w_f16a_narrow_gated, half, half, half, 64, 64, 32, 2, 2, 1, 1)
 TILED_GEMM(gemm_f16w_f16a_exact_gated, half, half, half, 64, 64, 32, 2, 2, 4X, 1)
+
+// Native zero-copy bfloat16 weights (Metal 3.1+ hardware `bfloat` loads -> fp32 or fp16 tiles).
+TILED_GEMM(gemm_bf16w_f32s, float, bfloat, float, 64, 64, 16, 2, 2, 4, 0)
+TILED_GEMM(gemm_bf16w_f32s_narrow, float, bfloat, float, 64, 64, 16, 2, 2, 1, 0)
+
+TILED_GEMM(gemm_bf16w_f32a, float, bfloat, half, 64, 64, 32, 2, 2, 4, 0)
+TILED_GEMM(gemm_bf16w_f32a_narrow, float, bfloat, half, 64, 64, 32, 2, 2, 1, 0)
+TILED_GEMM(gemm_bf16w_f32a_exact, float, bfloat, half, 64, 64, 32, 2, 2, 4X, 0)
+
+TILED_GEMM(gemm_bf16w_f16a, half, bfloat, half, 64, 64, 32, 2, 2, 4, 0)
+TILED_GEMM(gemm_bf16w_f16a_narrow, half, bfloat, half, 64, 64, 32, 2, 2, 1, 0)
+TILED_GEMM(gemm_bf16w_f16a_exact, half, bfloat, half, 64, 64, 32, 2, 2, 4X, 0)
+
+TILED_GEMM(gemm_bf16w_f32a_gated, float, bfloat, half, 64, 64, 32, 2, 2, 4, 1)
+TILED_GEMM(gemm_bf16w_f32a_narrow_gated, float, bfloat, half, 64, 64, 32, 2, 2, 1, 1)
+TILED_GEMM(gemm_bf16w_f32a_exact_gated, float, bfloat, half, 64, 64, 32, 2, 2, 4X, 1)
+TILED_GEMM(gemm_bf16w_f16a_gated, half, bfloat, half, 64, 64, 32, 2, 2, 4, 1)
+TILED_GEMM(gemm_bf16w_f16a_narrow_gated, half, bfloat, half, 64, 64, 32, 2, 2, 1, 1)
+TILED_GEMM(gemm_bf16w_f16a_exact_gated, half, bfloat, half, 64, 64, 32, 2, 2, 4X, 1)
