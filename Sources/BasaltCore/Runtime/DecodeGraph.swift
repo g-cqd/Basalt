@@ -8,7 +8,8 @@ public enum DecodeGraph {
         layerRange: Range<Int>? = nil,
         skipOutputNorm: Bool = false,
         flashDecodeSplits: Int? = nil,
-        kvCacheIsQuantised: Bool = false
+        kvCacheIsQuantised: Bool = false,
+        captureLayerInputs: [Int] = []
     ) throws(EngineError) -> ComputeGraph {
         let architecture = weights.architecture
         guard tokenCount >= 1 else {
@@ -25,6 +26,8 @@ public enum DecodeGraph {
             tokenCount: tokenCount, inputs: inputs.map(\.name))
 
         var stream = Self.hiddenName
+        let captureSet = Set(captureLayerInputs)
+        var extraOutputs: [GraphValue] = []
         let pleByLayer: [Int: String] =
             if let ple = support.perLayerEmbedding {
                 try PerLayerEmbeddings.emitGraphNodes(
@@ -35,11 +38,18 @@ public enum DecodeGraph {
                 [:]
             }
         for index in range {
+            if captureSet.contains(index) {
+                let tapName = Self.layerInputName(index)
+                try builder.emit(.identity, [stream], named: tapName, shape: [width, tokenCount])
+                extraOutputs.append(
+                    GraphValue(name: tapName, shape: try TensorShape([width, tokenCount]), dataType: .float32))
+            }
             let geom =
                 index < architecture.layerCount
                 ? try architecture.attentionGeometry(atLayer: index) : nil
+            let physicalIndex = architecture.physicalLayer(forLogical: index)
             let lowering = TransformerBlockLowering(
-                index: index, names: try LayerTensorNames(layer: index, in: weights),
+                index: index, names: try LayerTensorNames(layer: physicalIndex, in: weights),
                 architecture: architecture, attentionScale: support.attentionScale,
                 attentionSoftcap: support.attentionLogitSoftcap,
                 isBidirectional: isBidirectional, layerGeometry: geom,
@@ -53,6 +63,12 @@ public enum DecodeGraph {
             stream = try lowering.emit(
                 into: &builder, reading: stream,
                 rotary: rotarySpecs[layerRotaryIndex[index]].tables, of: weights)
+            if architecture.appliesLoopBoundaryNorm(afterLogicalLayer: index) {
+                stream = try builder.emit(
+                    .rmsNorm, [stream, builder.constant(try weights.view(of: outputNorm))],
+                    named: "b\(index).loop_norm", shape: [width, tokenCount],
+                    attributes: GraphAttributes(epsilon: architecture.normEpsilon))
+            }
         }
         let output = try emitOutput(
             into: &builder, stream: stream, outputNorm: outputNorm, head: head,
@@ -61,7 +77,7 @@ public enum DecodeGraph {
         let kind = head == nil ? "prefill" : "decode"
         let graph = ComputeGraph(
             name: "\(kind).\(architecture.architecture).\(range.lowerBound)-\(range.upperBound)x\(width)@\(tokenCount)",
-            inputs: inputs, outputs: [output],
+            inputs: inputs, outputs: [output] + extraOutputs,
             constants: builder.constants, nodes: builder.nodes)
         try graph.validate()
         return graph
@@ -109,6 +125,8 @@ public enum DecodeGraph {
     public static let perLayerInitialHiddenName = "ple.hidden0"
 
     public static func perLayerInputName(_ layer: Int) -> String { "ple.\(layer)" }
+
+    public static func layerInputName(_ layer: Int) -> String { "layer_inp.\(layer)" }
 
     /// In the order a caller should allocate its inputs (standard single-rotary-table signature).
     public static func inputValues(

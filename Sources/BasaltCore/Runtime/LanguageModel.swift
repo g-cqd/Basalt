@@ -154,6 +154,50 @@ public struct LanguageModel: Sendable {
     func normalisedStates(
         tokens: [Int], positions: [Int], cache: any DecoderCache, scratch: ScratchArena?
     ) throws(EngineError) -> MutableTensor {
+        var ignored: [Int: MutableTensor] = [:]
+        return try normalisedStates(
+            tokens: tokens, positions: positions, cache: cache, scratch: scratch,
+            captureLayerInputs: [], captured: &ignored)
+    }
+
+    /// Runs a forward pass returning BOTH full-position logits AND the target-layer input hidden states
+    /// (`t_layer_inp[layer]` BEFORE logical `layer` runs, matching llama.cpp / DFlash2 exact semantics).
+    public func forwardWithLayerInputs(
+        tokens: [Int], positions: [Int], cache: any DecoderCache,
+        captureLayerInputs: [Int], scratch: ScratchArena? = nil
+    ) throws(EngineError) -> (logits: MutableTensor, layerInputs: [Int: MutableTensor]) {
+        guard tokens.count == positions.count, !tokens.isEmpty else {
+            throw EngineError.shapeMismatch(expected: [positions.count], actual: [tokens.count])
+        }
+        let sortedTaps = Array(Set(captureLayerInputs)).sorted()
+        let normalised: MutableTensor
+        var captured: [Int: MutableTensor] = [:]
+        if let uniform = cache as? any KeyValueCache,
+            let prefill = compiledPrefills[tokens.count],
+            prefill.accepts(uniform), prefill.sharedTail == nil,
+            Set(sortedTaps).isSubset(of: Set(prefill.capturedLayers))
+        {
+            try cacheRequirements.validate(cache, tokenCount: tokens.count)
+            let result = try prefill.normalisedStatesAndTaps(
+                tokens: tokens, positions: positions, cache: uniform)
+            normalised = result.normalised
+            for layer in sortedTaps {
+                if let tap = result.taps[layer] { captured[layer] = tap }
+            }
+        } else {
+            normalised = try normalisedStates(
+                tokens: tokens, positions: positions, cache: cache, scratch: scratch,
+                captureLayerInputs: sortedTaps, captured: &captured)
+        }
+        let logits = try projectAfterForward(
+            try normalised.view(named: "normalised"), cache: cache, scratch: scratch)
+        return (logits, captured)
+    }
+
+    func normalisedStates(
+        tokens: [Int], positions: [Int], cache: any DecoderCache, scratch: ScratchArena?,
+        captureLayerInputs: [Int], captured: inout [Int: MutableTensor]
+    ) throws(EngineError) -> MutableTensor {
         guard tokens.count == positions.count, !tokens.isEmpty else {
             throw EngineError.shapeMismatch(
                 expected: [positions.count], actual: [tokens.count])
@@ -161,6 +205,7 @@ public struct LanguageModel: Sendable {
         try cacheRequirements.validate(cache, tokenCount: tokens.count)
         let recurrent = try cacheRequirements.hostRecurrentState(in: cache)
         var hidden = try embed(tokens, scratch: scratch)
+        let captureSet = Set(captureLayerInputs)
         let perLayerInputs: [MutableTensor]? =
             if let ple = support.perLayerEmbedding {
                 try PerLayerEmbeddings.compute(
@@ -171,6 +216,9 @@ public struct LanguageModel: Sendable {
             }
         do throws(EngineError) {
             for (idx, layer) in layers.enumerated() {
+                if captureSet.contains(idx) {
+                    captured[idx] = hidden
+                }
                 let pleView: TensorView? =
                     if let perLayerInputs, idx < perLayerInputs.count {
                         try perLayerInputs[idx].view(named: "ple.\(idx)")
@@ -180,8 +228,16 @@ public struct LanguageModel: Sendable {
                 let next = try layer.forward(
                     hidden: try hidden.view(named: "hidden"), positions: positions, cache: cache,
                     scratch: scratch, perLayerInput: pleView)
-                scratch?.give(hidden)
-                hidden = next
+                if !captureSet.contains(idx) {
+                    scratch?.give(hidden)
+                }
+                if architecture.appliesLoopBoundaryNorm(afterLogicalLayer: idx) {
+                    let normed = try normalise(try next.view(named: "loop_norm"), scratch: scratch)
+                    scratch?.give(next)
+                    hidden = normed
+                } else {
+                    hidden = next
+                }
             }
             // Once per sequence, after every block has folded these tokens into its state.
             recurrent?.advance(by: tokens.count)

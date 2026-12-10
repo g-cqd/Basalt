@@ -134,13 +134,15 @@ extension LanguageModel {
 
 extension LanguageModel {
     /// Compiles a region per prompt-chunk width used, since a region resolves every threadgroup count and constant at compile time — a prompt fed in 512-chunks with 795 tokens uses two widths (512, 283), both known before the first token runs.
+    /// When `captureLayerInputs` is non-empty (e.g. DFlash2 target taps), each compiled region exports those pre-layer hidden states in the same GPU command buffer.
     public func preparingPrefill(
-        widths: [Int], over cache: any KeyValueCache
+        widths: [Int], over cache: any KeyValueCache, captureLayerInputs: [Int] = []
     ) async -> (model: LanguageModel, declined: [String]) {
         var prepared = self
         var declined: [String] = []
-        for width in Set(widths).sorted() where width > 1 {
-            switch await compiledPrefill(width: width, over: cache) {
+        let sortedTaps = Array(Set(captureLayerInputs)).sorted()
+        for width in Set(widths).sorted() where width > 0 && (width > 1 || !sortedTaps.isEmpty) {
+            switch await compiledPrefill(width: width, over: cache, captureLayerInputs: sortedTaps) {
                 case .compiled(let region): prepared.compiledPrefills[width] = region
                 case .refused(let reason): declined.append("\(width) positions: \(reason)")
             }
@@ -154,14 +156,13 @@ extension LanguageModel {
     }
 
     private func compiledPrefill(
-        width: Int, over cache: any KeyValueCache
+        width: Int, over cache: any KeyValueCache, captureLayerInputs: [Int]
     ) async -> PrefillOutcome {
-        // KV-shared prefill pruning (Gemma 4 E2B/E4B): layers `kvOwner ..< layerCount` never write
-        // to the KV cache, so only the final prompt row's state matters for next-token logits.
-        // Splitting into a `width`-token KV-owning prefix and a 1-token shared tail is mathematically
-        // bit-exact and eliminates ~72% of prefill FLOPs on Gemma 4 E2B!
+        // KV-shared prefill pruning (Gemma 4 E2B/E4B): disabled when layer-input taps are requested so every
+        // token's full layer trajectory is preserved for DFlash/DFlash2 injection.
         let splitLayer: Int? =
-            if support.kvOwnerLayerCount > 0, support.kvOwnerLayerCount < layerCount,
+            if captureLayerInputs.isEmpty,
+                support.kvOwnerLayerCount > 0, support.kvOwnerLayerCount < layerCount,
                 (support.kvOwnerLayerCount ..< layerCount).allSatisfy({ !support.ownsKV(atLayer: $0) })
             {
                 support.kvOwnerLayerCount
@@ -184,7 +185,8 @@ extension LanguageModel {
             } else {
                 graph = try DecodeGraph.lower(
                     of: weights, support: support, layerCount: layerCount,
-                    outputNorm: outputNormName, head: nil, tokenCount: width)
+                    outputNorm: outputNormName, head: nil, tokenCount: width,
+                    captureLayerInputs: captureLayerInputs)
                 tailGraph = nil
             }
         } catch {
@@ -229,7 +231,8 @@ extension LanguageModel {
             let prefill = try CompiledPrefill(
                 compiled: compiled, weights: weights, embedding: embeddingName,
                 support: support, tokenCount: width, nodeCount: totalNodes,
-                dispatcher: dispatcher, sharedTail: compiledTail, sharedSplitLayer: splitLayer)
+                dispatcher: dispatcher, sharedTail: compiledTail, sharedSplitLayer: splitLayer,
+                capturedLayers: captureLayerInputs)
             guard prefill.accepts(cache) else {
                 return .refused("the compiled chunk does not match this cache's geometry")
             }

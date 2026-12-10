@@ -16,8 +16,14 @@ enum GGUFArchitecture {
         guard totalBlocks >= 0, nextnBlocks >= 0, nextnBlocks <= totalBlocks else {
             throw EngineError.invalidShape(dimensions: [totalBlocks, nextnBlocks])
         }
-        let layerCount = totalBlocks - nextnBlocks
-        let blocks = (total: totalBlocks, trunk: layerCount)
+        let physicalLayers = totalBlocks - nextnBlocks
+        let loopCount = try GGUFIntegerField.scalar(metadata, key: key("num_loops"), fallback: 1)
+        guard loopCount >= 1, physicalLayers * loopCount <= 512 else {
+            throw EngineError.invalidShape(dimensions: [physicalLayers, loopCount])
+        }
+        let skipLoopFinalNorm = metadata[key("skip_loop_final_norm")]?.boolValue ?? false
+        let layerCount = physicalLayers * loopCount
+        let blocks = (total: totalBlocks, trunk: physicalLayers)
         let embedding = try metadata.requireInt([key("embedding_length")])
         let heads = try metadata.requireInt([key("attention.head_count")])
         // Multi-head attention is the default when the key is absent — grouped-query attention was the later innovation, so files predating it omit it.
@@ -40,8 +46,19 @@ enum GGUFArchitecture {
         let vocabulary =
             metadata["tokenizer.ggml.tokens"]?.arrayValue?.count
             ?? metadata.int([key("vocab_size")], default: 0)
-        try refuseBidirectionalAttention(metadata, key: key, family: family)
+        if family != "dflash" {
+            try refuseBidirectionalAttention(metadata, key: key, family: family)
+        }
         try validateTextOnlySections(metadata, key: key, family: family)
+
+        let baseLayerAttention = try layerAttention(
+            metadata: metadata, family: family, blocks: blocks, heads: heads, kv: kv,
+            dimensions: (key: headDimension, rotary: rotary))
+        let expandedLayerAttention = Self.repeatAcrossLoops(baseLayerAttention, loopCount: loopCount)
+        let expandedFF = Self.repeatAcrossLoops(feedForward.perLayer, loopCount: loopCount)
+        let dflashMeta = try dflashMetadata(from: metadata, key: key, family: family)
+        let (ropePairingValue, activationValue) = try resolvePairingAndActivation(
+            metadata: metadata, key: key, family: family)
 
         return ArchitectureMetadata(
             architecture: family,
@@ -55,20 +72,66 @@ enum GGUFArchitecture {
             contextLength: contextLength,
             normEpsilon: normEpsilon,
             ropeTheta: ropeTheta,
-            ropePairing: try pairing(
-                for: family,
-                declaresRotarySections: metadata[key("rope.dimension_sections")] != nil),
-            activation: try activation(for: family),
+            ropePairing: ropePairingValue,
+            activation: activationValue,
             // llama.cpp emits no `output.weight` when the model ties embeddings, so the tensor's absence is the signal; the metadata key is preferred when present.
             tiesWordEmbeddings: metadata[key("tie_word_embeddings")]?.boolValue ?? false,
             sparsity: sparsity(from: metadata, key: key),
             ropeDimension: rotary,
             attentionOutputGate: GGUFFamily.gatedAttentionFamilies.contains(family),
             hybrid: try hybridLayout(from: metadata, key: key, layerCount: layerCount),
-            layerAttention: try layerAttention(
-                metadata: metadata, family: family, blocks: blocks, heads: heads, kv: kv,
-                dimensions: (key: headDimension, rotary: rotary)),
-            layerFeedForwardDimensions: feedForward.perLayer)
+            layerAttention: expandedLayerAttention,
+            layerFeedForwardDimensions: expandedFF,
+            loopCount: loopCount,
+            skipLoopFinalNorm: skipLoopFinalNorm,
+            dflash: dflashMeta)
+    }
+
+    private static func repeatAcrossLoops<T>(_ values: [T]?, loopCount: Int) -> [T]? {
+        guard let values, loopCount > 1 else { return values }
+        return Array(repeating: values, count: loopCount).flatMap { $0 }
+    }
+
+    private static func resolvePairingAndActivation(
+        metadata: ModelMetadata, key: (String) -> String, family: String
+    ) throws(EngineError) -> (RotaryPairing, ActivationFunction) {
+        if family == "dflash" {
+            let rope: RotaryPairing =
+                (metadata[key("hyper_connection.count")]?.intValue ?? 0) > 0
+                    || (metadata[key("attention.key_length_mla")]?.intValue ?? 0) > 0
+                ? .interleaved : .halved
+            let act: ActivationFunction =
+                switch metadata[key("hidden_act")]?.stringValue {
+                    case "gelu": .gelu
+                    case "gelu_pytorch_tanh": .geluTanh
+                    default: .silu
+                }
+            return (rope, act)
+        }
+        return (
+            try pairing(for: family, declaresRotarySections: metadata[key("rope.dimension_sections")] != nil),
+            try activation(for: family)
+        )
+    }
+
+    private static func dflashMetadata(
+        from metadata: ModelMetadata, key: (String) -> String, family: String
+    ) throws(EngineError) -> DFlashMetadata? {
+        guard family == "dflash" else { return nil }
+        let targetLayers = metadata[key("target_layers")]?.intArrayValue ?? []
+        guard !targetLayers.isEmpty else {
+            throw EngineError.malformedField("dflash.target_layers is required for DFlash checkpoints")
+        }
+        return DFlashMetadata(
+            blockSize: metadata.int([key("block_size")], default: 8),
+            convKernelSize: metadata.int([key("conv_kernel_size")], default: 0),
+            convGroupSize: metadata.int([key("conv_group_size")], default: 0),
+            selectorRank: metadata.int([key("selector_rank")], default: 0),
+            selectorTopK: metadata.int([key("selector_top_k")], default: 0),
+            targetLayers: targetLayers,
+            maskTokenID: metadata["tokenizer.ggml.mask_token_id"]?.intValue,
+            isCausal: metadata[key("attention.causal")]?.boolValue ?? false,
+            softcapAfterCorrection: metadata[key("selector_softcap_after_correction")]?.boolValue ?? false)
     }
 
     /// Absent for a model with no state-space or linear-attention keys, which is every family but Qwen3.5.

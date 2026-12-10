@@ -166,7 +166,7 @@ extension ArchitectureSupport {
     /// transformer missing a term altogether, and running it would produce
     /// fluent text that means something the checkpoint does not.
     static func refuseUnnormalisedBlocks(in weights: ModelWeights) throws(EngineError) {
-        for layer in 0 ..< weights.architecture.layerCount {
+        for layer in 0 ..< weights.architecture.physicalLayerCount {
             guard let names = try? LayerTensorNames(layer: layer, in: weights) else { continue }
             // Per sub-block, not per block. A block whose feed-forward is
             // normalised and whose attention is not is not a placement — it is
@@ -196,7 +196,7 @@ extension ArchitectureSupport {
     static func refuseUnresolvableTensors(
         in weights: ModelWeights, sharedKVSourceLayer: [Int?] = []
     ) throws(EngineError) {
-        for layer in 0 ..< weights.architecture.layerCount {
+        for layer in 0 ..< weights.architecture.physicalLayerCount {
             let names = try LayerTensorNames(layer: layer, in: weights)
             let sharesKV =
                 layer < sharedKVSourceLayer.count && sharedKVSourceLayer[layer] != nil
@@ -211,7 +211,7 @@ extension ArchitectureSupport {
     static func refuseUndiscoverableBias(in weights: ModelWeights) throws(EngineError) {
         var attention = false
         var feedForward = false
-        for layer in 0 ..< weights.architecture.layerCount {
+        for layer in 0 ..< weights.architecture.physicalLayerCount {
             guard let names = try? LayerTensorNames(layer: layer, in: weights) else { continue }
             attention =
                 attention || names.queryBias != nil || names.keyBias != nil

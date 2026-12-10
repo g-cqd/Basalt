@@ -8,6 +8,8 @@ public final class CompiledPrefill: Sendable {
     public let tokenCount: Int
 
     public let nodeCount: Int
+    /// Logical layer indices whose pre-layer hidden states (`layer_inp.<i>`) are exported alongside `output_norm`.
+    public let capturedLayers: [Int]
 
     public var averageDeviceSeconds: Double {
         compiled.averageDeviceSeconds + (sharedTail?.averageDeviceSeconds ?? 0)
@@ -52,12 +54,14 @@ public final class CompiledPrefill: Sendable {
         compiled: any CompiledGraph, weights: ModelWeights, embedding: String,
         support: ArchitectureSupport, tokenCount: Int, nodeCount: Int,
         dispatcher: BackendDispatcher? = nil,
-        sharedTail: (any CompiledGraph)? = nil, sharedSplitLayer: Int? = nil
+        sharedTail: (any CompiledGraph)? = nil, sharedSplitLayer: Int? = nil,
+        capturedLayers: [Int] = []
     ) throws(EngineError) {
         let architecture = weights.architecture
         self.compiled = compiled
         self.sharedTail = sharedTail
         self.sharedSplitLayer = sharedSplitLayer
+        self.capturedLayers = capturedLayers
         self.backend = compiled.backend
         self.tokenCount = tokenCount
         self.nodeCount = nodeCount
@@ -95,6 +99,12 @@ public final class CompiledPrefill: Sendable {
         let pleWidth = support.perLayerEmbedding?.width ?? 0
         let prefixLayers = sharedSplitLayer ?? architecture.layerCount
         let tailLayers = sharedTail != nil ? (architecture.layerCount - prefixLayers) : 0
+        var outputsMap: [String: MutableTensor] = [
+            DecodeGraph.normalisedName: try buffer(architecture.embeddingDimension)
+        ]
+        for layer in capturedLayers {
+            outputsMap[DecodeGraph.layerInputName(layer)] = try buffer(architecture.embeddingDimension)
+        }
         self.state = Mutex(
             Staging(
                 hidden: try buffer(architecture.embeddingDimension),
@@ -108,9 +118,7 @@ public final class CompiledPrefill: Sendable {
                 pleRow: MutableTensor(
                     dataType: .float32,
                     shape: try TensorShape([pleWidth * architecture.layerCount])),
-                outputs: [
-                    DecodeGraph.normalisedName: try buffer(architecture.embeddingDimension)
-                ],
+                outputs: outputsMap,
                 tailHidden: try buffer(architecture.embeddingDimension, rows: tailRows),
                 tailInitialHidden: try buffer(architecture.embeddingDimension, rows: tailRows),
                 tailQueryCosines: tqCos, tailQuerySines: tqSin,
@@ -139,6 +147,14 @@ public final class CompiledPrefill: Sendable {
     public func normalisedStates(
         tokens: [Int], positions: [Int], cache: any KeyValueCache
     ) throws(EngineError) -> MutableTensor {
+        try normalisedStatesAndTaps(tokens: tokens, positions: positions, cache: cache).normalised
+    }
+
+    /// Executes the compiled prefill/verify region and returns both `output_norm` and any requested
+    /// `capturedLayers` input hidden states (`t_layer_inp[layer]`) from the same GPU command buffer.
+    public func normalisedStatesAndTaps(
+        tokens: [Int], positions: [Int], cache: any KeyValueCache
+    ) throws(EngineError) -> (normalised: MutableTensor, taps: [Int: MutableTensor]) {
         guard tokens.count == tokenCount, positions.count == tokenCount else {
             throw EngineError.shapeMismatch(expected: [tokenCount], actual: [tokens.count])
         }
@@ -147,7 +163,7 @@ public final class CompiledPrefill: Sendable {
                 expected: [architecture.vocabularySize], actual: [token])
         }
         let table = try weights.view(of: embeddingName)
-        let outcome: Result<MutableTensor, EngineError> = state.withLock { state in
+        let outcome: Result<(MutableTensor, [Int: MutableTensor]), EngineError> = state.withLock { state in
             do throws(EngineError) {
                 for (index, token) in tokens.enumerated() {
                     try LanguageModel.gather(
@@ -173,18 +189,25 @@ public final class CompiledPrefill: Sendable {
                 guard let produced = state.outputs[DecodeGraph.normalisedName] else {
                     throw EngineError.missingTensor(name: DecodeGraph.normalisedName)
                 }
-                guard let tailGraph = sharedTail, let splitLayer = sharedSplitLayer else {
-                    return .success(produced)
+                var taps: [Int: MutableTensor] = [:]
+                for layer in capturedLayers {
+                    if let tap = state.outputs[DecodeGraph.layerInputName(layer)] {
+                        taps[layer] = tap
+                    }
                 }
-                return .success(
-                    try runSharedTail(
-                        tailGraph, splitLayer: splitLayer, produced: produced,
-                        prompt: (tokens, positions), cache: cache, state: &state))
+                guard let tailGraph = sharedTail, let splitLayer = sharedSplitLayer else {
+                    return .success((produced, taps))
+                }
+                let finalState = try runSharedTail(
+                    tailGraph, splitLayer: splitLayer, produced: produced,
+                    prompt: (tokens, positions), cache: cache, state: &state)
+                return .success((finalState, taps))
             } catch {
                 return .failure(error)
             }
         }
-        return try outcome.get()
+        let pair = try outcome.get()
+        return (pair.0, pair.1)
     }
 
     private func fillRotaryInputs(

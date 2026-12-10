@@ -30,6 +30,7 @@ struct MetalGraphBuilder {
     var constants: [String: TensorView] = [:]
 
     var materialisedConstants: [String: Int] = [:]
+    var wrappedWeights: [String: MetalGraphStep.WrappedWeight] = [:]
     var inputs: [(name: String, buffer: Int, byteCount: Int)] = []
     var attentionLayers: [(layer: Int, tokenCount: Int)] = []
     var requirement: MetalCacheRequirement?
@@ -85,16 +86,20 @@ struct MetalGraphBuilder {
     }
 
     /// `bytesNoCopy` requires a page-aligned buffer, so the binding carries the byte offset the tensor starts at within it.
+    /// Deduplicated by tensor name so looped transformers (e.g. Nanbeige4.3 `num_loops = 2`) share one `MTLBuffer` across loops.
     mutating func wrap(_ view: TensorView) throws(EngineError) -> MetalGraphStep.WrappedWeight {
+        let name = view.descriptor.name
+        if let existing = wrappedWeights[name] { return existing }
         var found: MetalGraphStep.WrappedWeight?
         let wrapped: Void? = context.withDeviceBuffer(view.bytes) { buffer, offset in
             buffers.append(MetalBufferBox(buffer, backing: view))
             found = MetalGraphStep.WrappedWeight(buffer: buffers.count - 1, offset: offset)
         }
         guard wrapped != nil, let found else {
-            throw refusal("could not wrap \(view.descriptor.name) as an MTLBuffer")
+            throw refusal("could not wrap \(name) as an MTLBuffer")
         }
         residentByteCount += view.bytes.count
+        wrappedWeights[name] = found
         return found
     }
 

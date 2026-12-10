@@ -42,6 +42,15 @@ public struct ArchitectureMetadata: Sendable, Hashable {
     /// `nil` when every block uses ``feedForwardDimension``.
     public let layerFeedForwardDimensions: [Int]?
 
+    /// Number of times the physical trunk is looped in sequence (`2` for Nanbeige4.3-3B: 22 physical → 44 logical layers).
+    public let loopCount: Int
+
+    /// When `false` (default for Nanbeige4.3), applies `output_norm` between consecutive loops (`(il + 1) % physicalLayerCount == 0`).
+    public let skipLoopFinalNorm: Bool
+
+    /// Non-`nil` for `general.architecture == "dflash"` DFlash / DFlash2 parallel speculative draft checkpoints.
+    public let dflash: DFlashMetadata?
+
     public init(
         architecture: String,
         layerCount: Int,
@@ -62,7 +71,10 @@ public struct ArchitectureMetadata: Sendable, Hashable {
         attentionOutputGate: Bool = false,
         hybrid: HybridLayout? = nil,
         layerAttention: [AttentionLayerGeometry]? = nil,
-        layerFeedForwardDimensions: [Int]? = nil
+        layerFeedForwardDimensions: [Int]? = nil,
+        loopCount: Int = 1,
+        skipLoopFinalNorm: Bool = false,
+        dflash: DFlashMetadata? = nil
     ) {
         self.architecture = architecture
         self.layerCount = layerCount
@@ -84,6 +96,26 @@ public struct ArchitectureMetadata: Sendable, Hashable {
         self.hybrid = hybrid
         self.layerAttention = layerAttention
         self.layerFeedForwardDimensions = layerFeedForwardDimensions
+        self.loopCount = Swift.max(loopCount, 1)
+        self.skipLoopFinalNorm = skipLoopFinalNorm
+        self.dflash = dflash
+    }
+
+    /// Number of distinct physical weight blocks stored in the checkpoint (`layerCount / loopCount`).
+    public var physicalLayerCount: Int {
+        loopCount > 1 ? (layerCount / loopCount) : layerCount
+    }
+
+    /// Maps logical layer index `0 ..< layerCount` to its physical weight block `0 ..< physicalLayerCount`.
+    public func physicalLayer(forLogical index: Int) -> Int {
+        loopCount > 1 ? (index % physicalLayerCount) : index
+    }
+
+    /// Whether an inter-loop `output_norm` RMSNorm runs after logical layer `index` (Nanbeige4.3 looped trunk).
+    public func appliesLoopBoundaryNorm(afterLogicalLayer index: Int) -> Bool {
+        loopCount > 1 && !skipLoopFinalNorm
+            && ((index + 1) % physicalLayerCount) == 0
+            && (index + 1) < layerCount
     }
 
     /// The feed-forward width of block `layer`, falling back to ``feedForwardDimension`` when uniform.

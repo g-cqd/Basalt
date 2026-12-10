@@ -61,7 +61,8 @@ public struct TransformerLayer: Sendable {
         }
         self.dispatcher = dispatcher
         self.architecture = weights.architecture
-        self.names = try LayerTensorNames(layer: index, in: weights)
+        let physicalIndex = weights.architecture.physicalLayer(forLogical: index)
+        self.names = try LayerTensorNames(layer: physicalIndex, in: weights)
         self.weights = weights
         self.expertBank = expertBank
         // Extra post-trunk draft-head blocks (e.g. Qwen3.5 `blk.32.nextn.*` where `index == layerCount`)
