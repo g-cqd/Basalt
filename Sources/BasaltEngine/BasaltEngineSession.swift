@@ -78,6 +78,7 @@ public actor BasaltEngineSession {
     var dflashDrafter: DFlashBlockHeadDrafter?
     var dflash2Model: DFlash2Model?
     var reusableDFlash2Cache: (any KeyValueCache)?
+    var dflash2ResidentTokens: [Int] = []
     var visionEncoder: VisionEncoder?
     var fullANE: ANEFullTransformer?
     let dispatcher: BackendDispatcher
@@ -292,6 +293,7 @@ public actor BasaltEngineSession {
         dflashDrafter = nil
         dflash2Model = nil
         reusableDFlash2Cache = nil
+        dflash2ResidentTokens = []
         visionEncoder = nil
         fullANE = nil
         cachedAlphabet = nil

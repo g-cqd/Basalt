@@ -42,6 +42,14 @@ public protocol DFlash2Accelerator: Sendable {
         sampling: DFlash2DraftSampling,
         generator: inout SeededGenerator
     ) throws(EngineError) -> DFlash2Proposal
+
+    /// Optional GPU-fused target LM-head projection + greedy per-row `argmax` (returns `rows` token IDs
+    /// directly without copying `[vocab, rows]` FP32 logits back to host memory). Return `nil` to fall back.
+    func greedyTargetArgmax(normalised: MutableTensor, rows: Int) throws(EngineError) -> [Int]?
+}
+
+extension DFlash2Accelerator {
+    public func greedyTargetArgmax(normalised: MutableTensor, rows: Int) throws(EngineError) -> [Int]? { nil }
 }
 
 /// Native DFlash / DFlash2 block-parallel speculative draft model (`general.architecture == "dflash"`).

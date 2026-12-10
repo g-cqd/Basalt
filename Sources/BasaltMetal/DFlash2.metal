@@ -96,6 +96,40 @@ kernel void dflash2_topk_rows(
     const uint K = min(p.topK, 32u);
     device const float *src = logits + (ulong)row * p.vocab;
 
+    // Fast zero-spill path for greedy argmax (`K == 1`): 2 scalar registers per thread, 0 thread-local spills!
+    if (K == 1u) {
+        float bestVal = -INFINITY;
+        uint bestIdx = 0u;
+        for (uint v = tid; v < p.vocab; v += 256u) {
+            float val = src[v];
+            if (val > bestVal || (val == bestVal && v < bestIdx)) {
+                bestVal = val;
+                bestIdx = v;
+            }
+        }
+        threadgroup float tgVal[256];
+        threadgroup uint tgIdx[256];
+        tgVal[tid] = bestVal;
+        tgIdx[tid] = bestIdx;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+            if (tid < stride) {
+                float a = tgVal[tid], b = tgVal[tid + stride];
+                uint ia = tgIdx[tid], ib = tgIdx[tid + stride];
+                if (b > a || (b == a && ib < ia)) {
+                    tgVal[tid] = b;
+                    tgIdx[tid] = ib;
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (tid == 0u) {
+            outIndices[row] = tgIdx[0];
+            outValues[row] = tgVal[0];
+        }
+        return;
+    }
+
     // Each of the 256 threads keeps its own sorted top-K (small K=16 fits cleanly in registers).
     float localVal[32];
     uint localIdx[32];

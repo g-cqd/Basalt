@@ -160,12 +160,13 @@ public struct LanguageModel: Sendable {
             captureLayerInputs: [], captured: &ignored)
     }
 
-    /// Runs a forward pass returning BOTH full-position logits AND the target-layer input hidden states
-    /// (`t_layer_inp[layer]` BEFORE logical `layer` runs, matching llama.cpp / DFlash2 exact semantics).
-    public func forwardWithLayerInputs(
+    /// Runs a forward pass returning `output_norm` (`[dim, tokens]`) AND requested target-layer input
+    /// hidden states (`t_layer_inp[layer]`) WITHOUT projecting the LM head — lets DFlash2 prefill
+    /// project only the final prompt token and lets Metal DFlash2 verify run GPU-fused greedy argmax.
+    public func normalisedStatesWithLayerInputs(
         tokens: [Int], positions: [Int], cache: any DecoderCache,
         captureLayerInputs: [Int], scratch: ScratchArena? = nil
-    ) throws(EngineError) -> (logits: MutableTensor, layerInputs: [Int: MutableTensor]) {
+    ) throws(EngineError) -> (normalised: MutableTensor, layerInputs: [Int: MutableTensor]) {
         guard tokens.count == positions.count, !tokens.isEmpty else {
             throw EngineError.shapeMismatch(expected: [positions.count], actual: [tokens.count])
         }
@@ -189,6 +190,40 @@ public struct LanguageModel: Sendable {
                 tokens: tokens, positions: positions, cache: cache, scratch: scratch,
                 captureLayerInputs: sortedTaps, captured: &captured)
         }
+        return (normalised, captured)
+    }
+
+    /// Projects a single final row (`[dim, 1]`) of `normalised` (`[dim, tokens]`) through the LM head.
+    public func projectLastRowAfterForward(
+        _ normalised: MutableTensor, cache: any DecoderCache, scratch: ScratchArena? = nil
+    ) throws(EngineError) -> [Float] {
+        let dim = architecture.embeddingDimension
+        let rows = normalised.shape.dimensions.count > 1 ? normalised.shape.dimensions[1] : 1
+        if rows <= 1 {
+            let logits = try projectAfterForward(
+                try normalised.view(named: "normalised"), cache: cache, scratch: scratch)
+            return try logits.toFloat32Array()
+        }
+        let all = try normalised.toFloat32Array()
+        var lastRow = MutableTensor(dataType: .float32, shape: try TensorShape([dim, 1]))
+        let offset = (rows - 1) * dim
+        lastRow.withMutableSpan(of: Float.self) { dst in
+            for i in 0 ..< dim { dst[i] = all[offset + i] }
+        }
+        let logits = try projectAfterForward(
+            try lastRow.view(named: "last_normalised"), cache: cache, scratch: scratch)
+        return try logits.toFloat32Array()
+    }
+
+    /// Runs a forward pass returning BOTH full-position logits AND the target-layer input hidden states
+    /// (`t_layer_inp[layer]` BEFORE logical `layer` runs, matching llama.cpp / DFlash2 exact semantics).
+    public func forwardWithLayerInputs(
+        tokens: [Int], positions: [Int], cache: any DecoderCache,
+        captureLayerInputs: [Int], scratch: ScratchArena? = nil
+    ) throws(EngineError) -> (logits: MutableTensor, layerInputs: [Int: MutableTensor]) {
+        let (normalised, captured) = try normalisedStatesWithLayerInputs(
+            tokens: tokens, positions: positions, cache: cache,
+            captureLayerInputs: captureLayerInputs, scratch: scratch)
         let logits = try projectAfterForward(
             try normalised.view(named: "normalised"), cache: cache, scratch: scratch)
         return (logits, captured)

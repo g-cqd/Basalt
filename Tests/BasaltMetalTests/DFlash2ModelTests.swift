@@ -208,6 +208,21 @@ struct DFlash2ModelTests {
             #expect(
                 draftCache.length(ofLayer: 0) == prompt.count + arTokens.count - 1
                     || draftCache.length(ofLayer: 0) <= prompt.count + arTokens.count)
+
+            // 3. Multi-turn prefix reuse: continue from prompt + turn1 + follow-up using resident target & draft caches!
+            let turn2Prompt = prompt + Array(arTokens.prefix(4)) + [17, 21]
+            let sharedPrefix = min(prompt.count + 4, draftCache.length(ofLayer: 0))
+            try specCache.truncate(toPosition: sharedPrefix)
+            let turn2Spec = try DFlash2SpeculativeRunner.generate(
+                prompt: turn2Prompt, options: opts, target: target, dflash: dflash,
+                targetCache: specCache, draftCache: draftCache, cachedPrefixCount: sharedPrefix)
+            arCache.reset()
+            let turn2AR =
+                try baseTarget.generate(
+                    prompt: turn2Prompt, maximumTokens: 12, cache: arCache, policy: .greedy, stopTokens: []
+                )
+                .tokens
+            #expect(turn2Spec.tokens == turn2AR, "DFlash2 multi-turn prefix reuse diverged at quant=\(quant)")
         }
     }
 

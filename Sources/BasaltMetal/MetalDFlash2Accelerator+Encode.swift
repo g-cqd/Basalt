@@ -103,6 +103,42 @@ extension MetalDFlash2Accelerator {
             sampling: sampling, generator: &generator)
     }
 
+    /// GPU-fused target LM-head projection + greedy `argmax` (`32 B` readback instead of `5.3 MiB` logits!).
+    public func greedyTargetArgmax(normalised: MutableTensor, rows: Int) throws(EngineError) -> [Int]? {
+        guard rows >= 1, rows <= Swift.max(model.metadata.blockSize, 8),
+            model.target.support.finalLogitSoftcap == nil
+        else { return nil }
+        let d = model.architecture.embeddingDimension
+        let vals = try normalised.toFloat32Array()
+        guard vals.count >= d * rows else { return nil }
+        let outcome: Result<[Int], EngineError> = state.withLock { s in
+            do throws(EngineError) {
+                vals.withUnsafeBytes { raw in
+                    _ = unsafe memcpy(s.normBuf.contents(), raw.baseAddress!, d * rows * MemoryLayout<Float>.stride)
+                }
+                guard let cmd = context.queue.makeCommandBuffer(),
+                    let enc = cmd.makeComputeCommandEncoder()
+                else {
+                    throw EngineError.noBackendAvailable(operation: "MetalDFlash2Accelerator: argmax cmd failed")
+                }
+                try encodeProject(
+                    enc, weight: targetOutput, input: (s.normBuf, 0), output: s.logitsBuf, batch: rows)
+                encodeTopK(enc, logits: s.logitsBuf, outIdx: s.topKIdxBuf, outVal: s.topKValBuf, rows: rows, topK: 1)
+                enc.endEncoding()
+                cmd.commit()
+                cmd.waitUntilCompleted()
+                guard cmd.status == .completed else {
+                    throw EngineError.noBackendAvailable(operation: "MetalDFlash2Accelerator: argmax GPU failure")
+                }
+                let idxPtr = unsafe s.topKIdxBuf.contents().assumingMemoryBound(to: UInt32.self)
+                return .success((0 ..< rows).map { Int(unsafe idxPtr[$0]) })
+            } catch {
+                return .failure(error)
+            }
+        }
+        return try outcome.get()
+    }
+
     private func readTopKAndGates(
         nDraft: Int, topK: Int, rank: Int, scratch s: ScratchState
     ) -> (topK: [[(token: Int, logit: Float)]], gates: [Float]?) {

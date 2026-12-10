@@ -16,7 +16,17 @@ public struct DFlash2GenerationResult: Sendable {
 /// Lossless DFlash / DFlash2 speculative decoding driver pairing a target ``LanguageModel`` (e.g.
 /// `Nanbeige4.3-3B` with `num_loops = 2`) with a ``DFlash2Model`` parallel drafter.
 public enum DFlash2SpeculativeRunner {
+    private struct VerifyContext {
+        let target: LanguageModel
+        let dflash: DFlash2Model
+        let targetCache: any DecoderCache
+        let policy: SamplingPolicy
+        let isGreedy: Bool
+    }
+
     /// Generates up to `options.maximumTokens` lossless tokens, streaming each accepted token to `onToken`.
+    /// When `cachedPrefixCount > 0`, reuses `[0 ..< cachedPrefixCount]` already resident in BOTH
+    /// `targetCache` and `draftCache` (multi-turn prefix reuse!).
     public static func generate(
         prompt: [Int],
         options: GenerationOptions,
@@ -24,19 +34,25 @@ public enum DFlash2SpeculativeRunner {
         dflash: DFlash2Model,
         targetCache: any DecoderCache,
         draftCache: any KeyValueCache,
+        cachedPrefixCount: Int = 0,
         onToken: (Int) -> Bool = { _ in true }
     ) throws(EngineError) -> DFlash2GenerationResult {
         guard !prompt.isEmpty, options.maximumTokens > 0 else {
             return DFlash2GenerationResult(
                 tokens: [], draftRounds: 0, proposedTokens: 0, acceptedDraftTokens: 0)
         }
-        let taps = dflash.metadata.targetLayers
-        let vocab = target.architecture.vocabularySize
         var targetRng = SeededGenerator(seed: options.seed)
         var draftRng = SeededGenerator(seed: options.seed ^ 0x85EB_CA6B_9E37_79B9)
+        let prefix = Swift.min(
+            Swift.max(cachedPrefixCount, 0),
+            Swift.min(prompt.count - 1, draftCache.length(ofLayer: 0)))
+        if draftCache.length(ofLayer: 0) > prefix {
+            try draftCache.truncate(toLength: prefix)
+        }
 
         let lastLogits = try prefillPrompt(
-            prompt, target: target, dflash: dflash, targetCache: targetCache, draftCache: draftCache)
+            prompt, startingAt: prefix, target: target, dflash: dflash,
+            targetCache: targetCache, draftCache: draftCache)
 
         var emitted: [Int] = []
         emitted.reserveCapacity(options.maximumTokens)
@@ -50,6 +66,10 @@ public enum DFlash2SpeculativeRunner {
         }
 
         let sampling = draftSampling(for: options.policy)
+        let isGreedy: Bool = if case .greedy = options.policy { true } else { false }
+        let verifyCtx = VerifyContext(
+            target: target, dflash: dflash, targetCache: targetCache,
+            policy: options.policy, isGreedy: isGreedy)
         var pos = prompt.count
         var rounds = 0
         var proposedTotal = 0
@@ -63,14 +83,9 @@ public enum DFlash2SpeculativeRunner {
 
             let verifyTokens = [current] + proposal.tokens
             let verifyPositions = (0 ..< verifyTokens.count).map { pos + $0 }
-            let (verifyLogitsTensor, verifyTaps) = try target.forwardWithLayerInputs(
+            let (accepted, nextToken, verifyTaps) = try runVerifyStep(
                 tokens: verifyTokens, positions: verifyPositions,
-                cache: targetCache, captureLayerInputs: taps)
-            let flatLogits = try verifyLogitsTensor.toFloat32Array()
-
-            let (accepted, nextToken) = verifyProposal(
-                proposal: proposal, flatLogits: flatLogits, vocab: vocab,
-                policy: options.policy, rng: &targetRng)
+                proposal: proposal, ctx: verifyCtx, rng: &targetRng)
             rounds += 1
             proposedTotal += proposal.tokens.count
             acceptedTotal += accepted
@@ -99,8 +114,39 @@ public enum DFlash2SpeculativeRunner {
             proposedTokens: proposedTotal, acceptedDraftTokens: acceptedTotal)
     }
 
+    private static func runVerifyStep(
+        tokens verifyTokens: [Int],
+        positions verifyPositions: [Int],
+        proposal: DFlash2Proposal,
+        ctx: VerifyContext,
+        rng: inout SeededGenerator
+    ) throws(EngineError) -> (accepted: Int, nextToken: Int, taps: [Int: MutableTensor]) {
+        let taps = ctx.dflash.metadata.targetLayers
+        if ctx.isGreedy, let accel = ctx.dflash.accelerator {
+            let (normalised, verifyTaps) = try ctx.target.normalisedStatesWithLayerInputs(
+                tokens: verifyTokens, positions: verifyPositions,
+                cache: ctx.targetCache, captureLayerInputs: taps)
+            if let picks = try accel.greedyTargetArgmax(normalised: normalised, rows: verifyTokens.count) {
+                let k = proposal.tokens.count
+                for i in 0 ..< k where picks[i] != proposal.tokens[i] {
+                    return (i, picks[i], verifyTaps)
+                }
+                return (k, picks[k], verifyTaps)
+            }
+        }
+        let (verifyLogitsTensor, verifyTaps) = try ctx.target.forwardWithLayerInputs(
+            tokens: verifyTokens, positions: verifyPositions,
+            cache: ctx.targetCache, captureLayerInputs: taps)
+        let flatLogits = try verifyLogitsTensor.toFloat32Array()
+        let (accepted, nextToken) = verifyProposal(
+            proposal: proposal, flatLogits: flatLogits,
+            vocab: ctx.target.architecture.vocabularySize, policy: ctx.policy, rng: &rng)
+        return (accepted, nextToken, verifyTaps)
+    }
+
     private static func prefillPrompt(
         _ prompt: [Int],
+        startingAt prefix: Int,
         target: LanguageModel,
         dflash: DFlash2Model,
         targetCache: any DecoderCache,
@@ -114,20 +160,19 @@ public enum DFlash2SpeculativeRunner {
             .map(\.key)
             .sorted(by: >)
         var lastLogits = [Float](repeating: 0, count: vocab)
-        var start = 0
+        var start = prefix
         while start < prompt.count {
             let remaining = prompt.count - start
             let step = compiledWidths.first(where: { $0 <= remaining }) ?? Swift.min(remaining, 256)
             let end = start + step
             let chunk = Array(prompt[start ..< end])
             let positions = Array(start ..< end)
-            let (logitsTensor, captured) = try target.forwardWithLayerInputs(
+            let (normalised, captured) = try target.normalisedStatesWithLayerInputs(
                 tokens: chunk, positions: positions, cache: targetCache, captureLayerInputs: taps)
             try dflash.inject(layerInputs: captured, positions: positions, into: draftCache)
             if end == prompt.count {
-                let all = try logitsTensor.toFloat32Array()
-                let lastOff = (chunk.count - 1) * vocab
-                lastLogits = Array(all[lastOff ..< (lastOff + vocab)])
+                // Project ONLY the final prompt row (saves up to 256x LM-head FLOPs & memory!).
+                lastLogits = try target.projectLastRowAfterForward(normalised, cache: targetCache)
             }
             start = end
         }

@@ -102,7 +102,8 @@ extension BasaltEngineSession {
             !options.penalties.isActive, !options.logitBias.isActive, !options.dry.isActive,
             model.architecture.hybrid == nil
         {
-            try await runDFlash2Speculation(dflash2: dflash2, ctx: ctx, cache: cache, state: &state)
+            reportedCached = try await runDFlash2Speculation(
+                dflash2: dflash2, ctx: ctx, cache: cache, state: &state)
         } else if var drafter = dflashDrafter, request.speculate, request.logprobs == nil, constraint == nil,
             isGreedyUnmodified(options),
             model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding)
@@ -147,7 +148,7 @@ extension BasaltEngineSession {
         ctx: StreamRunContext,
         cache: any KeyValueCache,
         state: inout StreamState
-    ) async throws {
+    ) async throws -> Int {
         let taps = dflash2.metadata.targetLayers
         let blockW = dflash2.metadata.blockSize
         let needsVerifyCompile =
@@ -158,12 +159,24 @@ extension BasaltEngineSession {
                 widths: [blockW], over: cache, captureLayerInputs: taps)
             model = prepared
         }
-        cache.reset()
         let draftCache: any KeyValueCache
+        var sharedPrefix = 0
         if let reusable = reusableDFlash2Cache {
-            reusable.reset()
+            let draftMatch = zip(dflash2ResidentTokens, ctx.prompt).prefix(while: ==).count
+            let bounded = Swift.min(
+                Swift.min(ctx.reusedPrefix, draftMatch),
+                Swift.min(reusable.length(ofLayer: 0), Swift.max(ctx.prompt.count - 1, 0)))
+            if bounded > 0 {
+                try cache.truncate(toPosition: bounded)
+                try reusable.truncate(toLength: bounded)
+                sharedPrefix = bounded
+            } else {
+                cache.reset()
+                reusable.reset()
+            }
             draftCache = reusable
         } else {
+            cache.reset()
             let dShape = try dflash2.cacheShape(capacity: contextCapacity, storage: .none(.float16))
             draftCache = try InMemoryKeyValueCache(shape: dShape)
         }
@@ -171,16 +184,20 @@ extension BasaltEngineSession {
         var localState = state
         _ = try DFlash2SpeculativeRunner.generate(
             prompt: ctx.prompt, options: ctx.options, target: model, dflash: dflash2,
-            targetCache: cache, draftCache: draftCache
+            targetCache: cache, draftCache: draftCache, cachedPrefixCount: sharedPrefix
         ) { token in
             if Task.isCancelled { return false }
             return Self.consumeToken(
-                token, tokenizer: tok, ctx: ctx, cachedCount: 0, state: &localState)
+                token, tokenizer: tok, ctx: ctx, cachedCount: sharedPrefix, state: &localState)
         }
         state = localState
         state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
+        let combined = ctx.prompt + state.emittedTokens
+        let draftResident = Swift.min(draftCache.length(ofLayer: 0), combined.count)
+        dflash2ResidentTokens = Array(combined.prefix(draftResident))
         recordResidentSequence(
             slotIndex: ctx.slotIndex, prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
+        return sharedPrefix
     }
 
     private func runDFlashSpeculation(
