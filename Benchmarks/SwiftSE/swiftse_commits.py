@@ -84,8 +84,11 @@ def candidates(args: argparse.Namespace) -> None:
                 if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
                     stats.append((int(parts[0]), int(parts[1]), parts[2]))
         consider()
-        # A stable sample that does not favour the newest commits.
-        found.sort(key=lambda c: hashlib.sha256(c["commit"].encode()).hexdigest())
+        # A stable sample; `--newest` favours recent commits whose dependencies are still live.
+        if getattr(args, "newest", False):
+            pass  # `git log` is already newest-first
+        else:
+            found.sort(key=lambda c: hashlib.sha256(c["commit"].encode()).hexdigest())
         out.extend(found[:args.per_repo])
         print(f"[candidates] {name}: {len(found)} eligible, {min(len(found), args.per_repo)} taken")
     with open(args.out, "w") as handle:
@@ -97,6 +100,30 @@ def candidates(args: argparse.Namespace) -> None:
 # MARK: - Scratch clones, builds and tests
 
 
+def write_local_mirrors(clone: Path, root: Path) -> None:
+    """Point SwiftPM at local sibling clones under `root` so validation avoids re-cloning family repos over GitHub."""
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    if root.is_dir():
+        for sibling in sorted(root.iterdir()):
+            if not (sibling / ".git").exists():
+                continue
+            url = git(sibling, "config", "--get", "remote.origin.url", check=False).strip()
+            if not url:
+                continue
+            mirror = sibling.resolve().as_uri()
+            variants = {url, url[:-4] if url.endswith(".git") else url + ".git"}
+            for orig in sorted(variants):
+                if orig not in seen:
+                    seen.add(orig)
+                    entries.append({"mirror": mirror, "original": orig})
+    if not entries:
+        return
+    cfg = clone / ".swiftpm" / "configuration"
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "mirrors.json").write_text(json.dumps({"object": entries, "version": 1}, indent=2) + "\n")
+
+
 def scratch(work: Path, root: Path, repo: str) -> Path:
     """A scratch clone of `repo`, made once; its working tree belongs to the harness. Each clone sits alone in its own
     directory: packages that prefer a sibling checkout when one exists (Loom) must not find another task's clone."""
@@ -104,6 +131,7 @@ def scratch(work: Path, root: Path, repo: str) -> Path:
     if not (path / ".git").exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "clone", "--quiet", str(root / repo), str(path)], check=True)
+    write_local_mirrors(path, root)
     return path
 
 
@@ -129,7 +157,7 @@ def checkout(clone: Path, commit: str, tests_from: str | None = None, tests: lis
 
     before = manifest_digest()
     git(clone, "checkout", "--quiet", "--force", "--detach", commit)
-    git(clone, "clean", "--quiet", "-fdx", "-e", ".build")
+    git(clone, "clean", "--quiet", "-fdx", "-e", ".build", "-e", ".swiftpm")
     if manifest_digest() != before:
         # Stale workspace-state.json / checkouts from another commit's Package.resolved poison SwiftPM resolution.
         (clone / ".build" / "workspace-state.json").unlink(missing_ok=True)
@@ -150,47 +178,89 @@ def test_targets(tests: list[str]) -> list[str]:
     return sorted({path.split("/")[1] for path in tests if path.count("/") >= 2})
 
 
-def build_and_test(clone: Path, targets: list[str], build_timeout: int, test_timeout: int) -> tuple[str, str, float]:
-    """(outcome, detail, seconds): `pass`, `compile_error`, `test_fail`, `build_timeout` or `timeout`."""
-    wait_for_room(label=f"building {clone.name}")
-    t0 = time.time()
-    try:
-        build = run_bounded(BUILD, clone, build_timeout)
-    except subprocess.TimeoutExpired:
-        return "build_timeout", "build", time.time() - t0
-    if build.returncode != 0:
-        combined = build.stdout + "\n" + build.stderr
-        if is_dep_error(combined):
-            # Retry once with a fresh dependency resolution (dropping a stale/rebased Package.resolved + workspace state).
-            (clone / "Package.resolved").unlink(missing_ok=True)
-            (clone / ".build" / "workspace-state.json").unlink(missing_ok=True)
-            try:
-                retry = run_bounded(BUILD, clone, build_timeout)
-            except subprocess.TimeoutExpired:
-                return "build_timeout", "build", time.time() - t0
-            if retry.returncode == 0:
-                build = retry
-            else:
-                retry_out = retry.stdout + "\n" + retry.stderr
-                kind = "dep_error" if is_dep_error(retry_out) else "compile_error"
-                return kind, diagnostics(retry_out) or retry_out[-600:], time.time() - t0
-        else:
-            return "compile_error", diagnostics(combined) or combined[-600:], time.time() - t0
+def build_commands(targets: list[str]) -> list[list[str]]:
+    """Build only the touched test targets so unrelated package dependencies (e.g. swift-syntax, BoringSSL) are skipped."""
+    if not targets:
+        return [BUILD]
+    base = [arg for arg in BUILD if arg != "--build-tests"]
+    return [[*base, "--target", target] for target in targets]
+
+
+def test_bundle_path(clone: Path, target: str) -> Path | None:
+    """Return `<bin>/<target>.xctest` when SwiftPM built a per-target test bundle on macOS."""
+    res = subprocess.run(["swift", "build", "--show-bin-path"], cwd=clone, capture_output=True, text=True)
+    if res.returncode != 0:
+        return None
+    bundle = Path(res.stdout.strip()) / f"{target}.xctest"
+    return bundle if bundle.exists() else None
+
+
+def run_test_targets(clone: Path, targets: list[str], test_timeout: int) -> tuple[str, str]:
+    """Run each touched test target directly via `xcrun xctest <target>.xctest` when available (avoiding
+    SwiftPM requiring unrelated test bundles to exist), falling back to `swift test --skip-build`."""
+    bundles = [(t, test_bundle_path(clone, t)) for t in targets] if targets else []
+    if bundles and all(b is not None for _, b in bundles):
+        t0 = time.time()
+        combined = []
+        for _, bundle in bundles:
+            remaining = max(10, int(test_timeout - (time.time() - t0)))
+            test = run_bounded([*POLITE, "xcrun", "xctest", str(bundle)], clone, remaining)
+            output = test.stdout + "\n" + test.stderr
+            combined.append(output)
+            if test.returncode != 0:
+                lines = [line for line in output.splitlines()
+                         if "recorded an issue" in line or "Fatal error" in line or " failed" in line or "error:" in line]
+                return "test_fail", "\n".join(lines[:8])
+        all_out = "\n".join(combined)
+        if "Test run with 0 tests" in all_out and "Executed 0 tests" in all_out:
+            return "no_tests", ""
+        return "pass", ""
+
     command = [*POLITE, "swift", "test", "--skip-build"] + [arg for target in targets for arg in ("--filter", target)]
-    try:
-        test = run_bounded(command, clone, test_timeout)
-    except subprocess.TimeoutExpired:
-        return "timeout", "tests", time.time() - t0
-    finally:
-        reap(clone)
+    test = run_bounded(command, clone, test_timeout)
     output = test.stdout + test.stderr
     if test.returncode != 0:
         lines = [line for line in output.splitlines()
                  if "recorded an issue" in line or "Fatal error" in line or " failed" in line or "error:" in line]
-        return "test_fail", "\n".join(lines[:8]), time.time() - t0
+        return "test_fail", "\n".join(lines[:8])
     if "No matching test cases were run" in output or "Test run with 0 tests" in output:
-        return "no_tests", "", time.time() - t0
-    return "pass", "", time.time() - t0
+        return "no_tests", ""
+    return "pass", ""
+
+
+def build_and_test(clone: Path, targets: list[str], build_timeout: int, test_timeout: int) -> tuple[str, str, float]:
+    """(outcome, detail, seconds): `pass`, `compile_error`, `test_fail`, `build_timeout` or `timeout`."""
+    wait_for_room(label=f"building {clone.name}")
+    t0 = time.time()
+    for cmd in build_commands(targets):
+        remaining = max(10, int(build_timeout - (time.time() - t0)))
+        try:
+            build = run_bounded(cmd, clone, remaining)
+        except subprocess.TimeoutExpired:
+            return "build_timeout", "build", time.time() - t0
+        if build.returncode != 0:
+            combined = build.stdout + "\n" + build.stderr
+            if is_dep_error(combined):
+                # Retry once with a fresh dependency resolution (dropping a stale/rebased Package.resolved + workspace state).
+                (clone / "Package.resolved").unlink(missing_ok=True)
+                (clone / ".build" / "workspace-state.json").unlink(missing_ok=True)
+                try:
+                    retry = run_bounded(cmd, clone, build_timeout)
+                except subprocess.TimeoutExpired:
+                    return "build_timeout", "build", time.time() - t0
+                if retry.returncode != 0:
+                    retry_out = retry.stdout + "\n" + retry.stderr
+                    kind = "dep_error" if is_dep_error(retry_out) else "compile_error"
+                    return kind, diagnostics(retry_out) or retry_out[-600:], time.time() - t0
+            else:
+                return "compile_error", diagnostics(combined) or combined[-600:], time.time() - t0
+    try:
+        outcome, detail = run_test_targets(clone, targets, test_timeout)
+    except subprocess.TimeoutExpired:
+        return "timeout", "tests", time.time() - t0
+    finally:
+        reap(clone)
+    return outcome, detail, time.time() - t0
 
 
 # MARK: - Validation
@@ -405,6 +475,7 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--root", required=True)
     c.add_argument("--repos", default="")
     c.add_argument("--per-repo", type=int, default=6)
+    c.add_argument("--newest", action="store_true", help="take newest eligible commits instead of a hash-shuffled sample")
     c.add_argument("--out", required=True)
     v = commands.add_parser("validate")
     v.add_argument("--root", default="~/Developer/family")

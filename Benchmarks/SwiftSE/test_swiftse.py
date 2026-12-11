@@ -213,3 +213,36 @@ class DiagnosticsFallbackTests(unittest.TestCase):
         self.assertIn("warnings-as-errors", v3)
         self.assertIn("Explicit integer conversions", v3)
         self.assertNotIn("strictMemorySafety", v2)
+
+    def test_commits_build_commands_target_only_touched_targets(self) -> None:
+        import swiftse_commits
+        cmds = swiftse_commits.build_commands(["AemiKernelTests", "AemiRuntimeTests"])
+        self.assertEqual(len(cmds), 2)
+        self.assertNotIn("--build-tests", cmds[0])
+        self.assertEqual(cmds[0][-2:], ["--target", "AemiKernelTests"])
+        self.assertEqual(cmds[1][-2:], ["--target", "AemiRuntimeTests"])
+        self.assertEqual(swiftse_commits.build_commands([]), [swiftse_commits.BUILD])
+
+    def test_commits_write_local_mirrors_generates_swiftpm_v1_schema(self) -> None:
+        import json
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        import swiftse_commits
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            sibling = root / "SamplePkg"
+            clone = Path(tmp) / "clone"
+            sibling.mkdir(parents=True)
+            clone.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(sibling)], check=True)
+            subprocess.run(["git", "-C", str(sibling), "remote", "add", "origin", "https://example.invalid/org/SamplePkg.git"], check=True)
+            swiftse_commits.write_local_mirrors(clone, root)
+            mirrors_file = clone / ".swiftpm" / "configuration" / "mirrors.json"
+            self.assertTrue(mirrors_file.is_file())
+            doc = json.loads(mirrors_file.read_text())
+            self.assertEqual(doc["version"], 1)
+            originals = {e["original"] for e in doc["object"]}
+            self.assertEqual(originals, {"https://example.invalid/org/SamplePkg.git", "https://example.invalid/org/SamplePkg"})
+            self.assertTrue(all(e["mirror"].startswith("file://") for e in doc["object"]))
+
