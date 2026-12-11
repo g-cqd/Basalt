@@ -246,3 +246,34 @@ class DiagnosticsFallbackTests(unittest.TestCase):
             self.assertEqual(originals, {"https://example.invalid/org/SamplePkg.git", "https://example.invalid/org/SamplePkg"})
             self.assertTrue(all(e["mirror"].startswith("file://") for e in doc["object"]))
 
+    def test_commits_apply_edits_handles_backticks_fenced_unclosed_and_new_file_comment(self) -> None:
+        import tempfile
+        from pathlib import Path
+        import swiftse_commits
+        with tempfile.TemporaryDirectory() as tmp:
+            clone = Path(tmp)
+            # Unclosed fenced ```swift block + comment-only SEARCH for a brand-new file
+            answer = (
+                "```swift\n"
+                "`Sources/M/New.swift`\n"
+                "<<<<<<< SEARCH\n"
+                "// File does not exist yet\n"
+                "=======\n"
+                "public let answer = 42\n"
+                "```\n"
+            )
+            count, err = swiftse_commits.apply_edits(clone, answer, {"Sources/M/New.swift"})
+            self.assertIsNone(err)
+            self.assertEqual(count, 1)
+            self.assertEqual((clone / "Sources/M/New.swift").read_text(), "public let answer = 42\n")
+
+    def test_repair_prompt_includes_diagnostics_and_v3_rules(self) -> None:
+        import swiftse
+        task = Task(id="M/A.swift::add#0", module="M", file="Sources/M/A.swift", name="add", occurrence=0,
+                    body_lines=1, body_sha="", split="dev")
+        text = swiftse.repair_prompt(task, "func add() -> Int { 1 }", "compile_error", "error: missing return")
+        self.assertIn("compilation error", text)
+        self.assertIn("error: missing return", text)
+        self.assertIn("strictMemorySafety", text)
+
+

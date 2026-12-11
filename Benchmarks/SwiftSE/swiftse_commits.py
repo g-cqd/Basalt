@@ -351,8 +351,23 @@ def link(args: argparse.Namespace) -> None:
 # MARK: - Running
 
 
-EDIT = re.compile(r"^(?P<path>[^\n`]+\.swift)\s*\n<<<<<<< SEARCH\n(?P<search>.*?)\n?=======\n(?P<replace>.*?)\n?>>>>>>> REPLACE",
-                  re.S | re.M)
+EDIT = re.compile(
+    r"^[`*\s]*(?P<path>[^\n`]+\.swift)[`*\s]*\n<<<<<<< SEARCH\n(?P<search>.*?)\n?=======\n(?P<replace>.*?)\n?>>>>>>> REPLACE",
+    re.S | re.M,
+)
+# Fallback when a model closes a fenced ``` block instead of writing `>>>>>>> REPLACE`.
+EDIT_FENCED_UNCLOSED = re.compile(
+    r"```[^\n]*\n[`*\s]*(?P<path>[^\n`]+\.swift)[`*\s]*\n<<<<<<< SEARCH\n(?P<search>.*?)\n?=======\n(?P<replace>.*?)\n```",
+    re.S | re.M,
+)
+
+
+def parse_edits(answer: str) -> list[tuple[str, str, str]]:
+    """Extract `(path, search, replace)` triples from `answer`, tolerating backticks and unclosed fenced blocks."""
+    matches = list(EDIT.finditer(answer))
+    if not matches:
+        matches = list(EDIT_FENCED_UNCLOSED.finditer(answer))
+    return [(m.group("path").strip().strip("`*"), m.group("search"), m.group("replace")) for m in matches]
 
 
 def prompt(task: dict, clone: Path, statement: str) -> str:
@@ -382,14 +397,16 @@ def prompt(task: dict, clone: Path, statement: str) -> str:
 def apply_edits(clone: Path, answer: str, allowed: set[str]) -> tuple[int, str | None]:
     """(edits applied, error)."""
     applied = 0
-    for match in EDIT.finditer(answer):
-        path = match.group("path").strip().strip("`*")
+    for path, search, replace in parse_edits(answer):
         if path not in allowed:
             return applied, f"edit to a file outside the task: {path}"
         file = clone / path
-        search, replace = match.group("search"), match.group("replace")
         text = file.read_text() if file.exists() else ""
-        if not search.strip():
+        is_new_file = not file.exists()
+        search_is_empty = not search.strip() or (
+            is_new_file and all(line.strip().startswith("//") or not line.strip() for line in search.splitlines())
+        )
+        if search_is_empty:
             if text.strip():
                 return applied, f"empty SEARCH for an existing file: {path}"
             file.parent.mkdir(parents=True, exist_ok=True)

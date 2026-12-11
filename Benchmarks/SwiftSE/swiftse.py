@@ -262,6 +262,18 @@ def prompt(task: Task, source: str, function: Function, context: str = "", whole
     )
 
 
+def repair_prompt(task: Task, previous_answer: str, outcome: str, detail: str, version: str = "v3") -> str:
+    """Follow-up prompt for one-shot compile/test diagnostic repair without re-sending the entire file."""
+    rules = f"\n\n{SWIFT_STRICT_RULES}" if version == "v3" else ""
+    kind = "compilation error" if outcome == "compile_error" else "test failure"
+    return (
+        f"Your previous implementation of `func {task.name}` in `{task.module}` hit a {kind}:{rules}\n\n"
+        f"```\n{detail.strip()}\n```\n\n"
+        f"Previous attempt:\n\n```swift\n{previous_answer.strip()}\n```\n\n"
+        f"Fix the issue and reply with the complete `func {task.name}` declaration in one ```swift code block."
+    )
+
+
 def answer_body(answer: str, name: str) -> str | None:
     """The body of the function named `name` in the last Swift code block of `answer`, else of any block."""
     blocks = re.findall(r"```(?:swift)?\s*\n(.*?)```", answer, flags=re.S)
