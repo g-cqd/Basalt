@@ -9,6 +9,7 @@ struct CLIOptions {
     var ssdCacheDir: String?
     var draftModelPath: String?
     var dflashModelPath: String?
+    var dflashANE = false
     var mmprojPath: String?
     var loraSpecs: [String] = []
     var imagePaths: [String] = []
@@ -112,6 +113,7 @@ struct CLIOptions {
             case "--ane-hybrid": aneHybrid = true
             case "--ane": anePure = true
             case "--ane-prefill": anePrefill = true
+            case "--dflash-ane": dflashANE = true
             case "--no-speculate": speculate = false
             case "--think": thinking = .enabled
             case "--no-think": thinking = .disabled

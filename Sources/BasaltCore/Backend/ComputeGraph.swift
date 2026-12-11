@@ -169,8 +169,10 @@ public struct GraphAttributes: Sendable, Hashable {
     /// On an `attention` node: Flash-Decoding split-K partition count (`> 1` partitions the KV ring across
     /// `flashDecodeSplits` threadgroups per `(head, token)` for long-context decode on float16/float32 caches).
     public var flashDecodeSplits: Int?
-    /// `true` when the target KV cache uses quantised KIVI storage (4-bit/2-bit) rather than float16/float32.
+    /// `true` when the target KV cache uses quantised KIVI/TurboQuant storage (4-bit/2-bit) rather than float16/float32.
     public var kvCacheIsQuantised: Bool?
+    /// `true` when the target KV cache uses TurboQuant (`.tq4`/`.tq2`) storage (enables tiled `attention_flash_tq{4,2}`).
+    public var kvCacheIsTurboQuant: Bool?
     public var topK: Int?
     public var inputIsPerPair: Bool?
 
@@ -182,7 +184,7 @@ public struct GraphAttributes: Sendable, Hashable {
         part: Int? = nil, recurrentSlot: Int? = nil, linearGeometry: LinearAttentionGeometry? = nil,
         isBidirectional: Bool? = nil, slidingWindow: Int? = nil, readsSharedCache: Bool? = nil,
         flashDecodeSplits: Int? = nil, kvCacheIsQuantised: Bool? = nil,
-        topK: Int? = nil, inputIsPerPair: Bool? = nil
+        kvCacheIsTurboQuant: Bool? = nil, topK: Int? = nil, inputIsPerPair: Bool? = nil
     ) {
         self.epsilon = epsilon
         self.axis = axis
@@ -202,7 +204,9 @@ public struct GraphAttributes: Sendable, Hashable {
         self.isBidirectional = isBidirectional
         self.slidingWindow = slidingWindow
         self.readsSharedCache = readsSharedCache
-        (self.flashDecodeSplits, self.kvCacheIsQuantised) = (flashDecodeSplits, kvCacheIsQuantised)
+        (self.flashDecodeSplits, self.kvCacheIsQuantised, self.kvCacheIsTurboQuant) = (
+            flashDecodeSplits, kvCacheIsQuantised, kvCacheIsTurboQuant
+        )
         (self.topK, self.inputIsPerPair) = (topK, inputIsPerPair)
     }
 }

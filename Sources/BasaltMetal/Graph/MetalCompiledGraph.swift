@@ -95,6 +95,11 @@ public final class MetalCompiledGraph: CompiledGraph {
             }
         }
         if disallowsKIVI, device.kiviOffsets != nil || device.tqOffsets != nil { return false }
+        let requiresTQ = program.steps.contains {
+            if case .attentionFlashTQ = $0.kernel { return true }
+            return false
+        }
+        if requiresTQ, device.tqOffsets == nil { return false }
         let headMatch =
             requirement.allowsMixedHeadDimension
             ? device.shape.headDimension >= requirement.headDimension

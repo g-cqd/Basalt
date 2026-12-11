@@ -14,6 +14,8 @@ struct MetalGraphStep: Sendable {
         /// Stage-1 fused split-K RoPE + KV-append + Flash-Decoding (`attention_fused_decode_split_{f16,f32}`).
         case attentionFusedDecodeSplit(headDimension: Int)
         case attentionFlash(headDimension: Int)
+        /// Tiled 8-query-per-TG TurboQuant FlashAttention (`attention_flash_tq4` / `attention_flash_tq2`).
+        case attentionFlashTQ(headDimension: Int)
     }
 
     enum Source: Sendable, Hashable {

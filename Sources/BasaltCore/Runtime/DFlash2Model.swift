@@ -96,8 +96,34 @@ public struct DFlash2Model: Sendable {
     public let selectorSuccessorName: String?
     public let maskTokenID: Int
     public let attentionScale: Float
+    public typealias FeatureEncoderHook = @Sendable ([[Float]], Int) throws(EngineError) -> [Float]
+    public typealias FeatureEncoderFactory =
+        @Sendable (
+            _ tapCount: Int, _ dim: Int, _ fcRowMajor: [Float], _ normGain: [Float], _ epsilon: Float
+        ) throws -> FeatureEncoderHook
+
     public var accelerator: (any DFlash2Accelerator)?
+    /// Optional external feature fusion encoder (e.g. `BasaltSilicon.ANEDFlash2FeatureEncoder`) used for
+    /// multi-token target feature fusion (`fc` + `enc.output_norm`) when `tokenCount >= 8`.
+    public var featureEncoderHook: FeatureEncoderHook?
     let dispatcher: BackendDispatcher
+
+    /// Materialises `fc.weight` and `enc.output_norm.weight` in FP32 and attaches a custom feature encoder
+    /// (such as Apple Neural Engine HWX offload via `ANEDFlash2FeatureEncoder`).
+    public mutating func attachFeatureEncoder(using factory: FeatureEncoderFactory) throws(EngineError) {
+        let fcVals = try weights.view(of: fcName).materialisedFloat32()
+        let normVals = try weights.view(of: encOutputNormName).materialisedFloat32()
+        do {
+            self.featureEncoderHook = try factory(
+                metadata.targetLayers.count, architecture.embeddingDimension,
+                fcVals, normVals, architecture.normEpsilon)
+        } catch let error as EngineError {
+            throw error
+        } catch {
+            throw EngineError.unsupportedArchitecture(
+                feature: "dflash2-feature-encoder", detail: String(describing: error))
+        }
+    }
 
     /// Initializes a DFlash / DFlash2 drafter paired with `target`.
     public init(dflashWeights: ModelWeights, target: LanguageModel) throws(EngineError) {

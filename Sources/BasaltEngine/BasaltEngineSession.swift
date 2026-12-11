@@ -116,6 +116,7 @@ public actor BasaltEngineSession {
         modelName: String? = nil,
         draftModelPath: String? = nil,
         dflashModelPath: String? = nil,
+        dflashFeatureEncoderFactory: DFlash2Model.FeatureEncoderFactory? = nil,
         mmprojPath: String? = nil,
         contextCapacity: Int = 4096,
         cacheBudgetBytes: Int = 2 * 1024 * 1024 * 1024,
@@ -134,6 +135,7 @@ public actor BasaltEngineSession {
             modelName: modelName,
             draftModelURL: draftModelPath.map { URL(fileURLWithPath: $0) },
             dflashModelURL: dflashModelPath.map { URL(fileURLWithPath: $0) },
+            dflashFeatureEncoderFactory: dflashFeatureEncoderFactory,
             mmprojURL: mmprojPath.map { URL(fileURLWithPath: $0) },
             contextCapacity: contextCapacity,
             cacheBudgetBytes: cacheBudgetBytes,
@@ -153,6 +155,7 @@ public actor BasaltEngineSession {
         modelName: String? = nil,
         draftModelURL: URL? = nil,
         dflashModelURL: URL? = nil,
+        dflashFeatureEncoderFactory: DFlash2Model.FeatureEncoderFactory? = nil,
         mmprojURL: URL? = nil,
         contextCapacity: Int = 4096,
         cacheBudgetBytes: Int = 2 * 1024 * 1024 * 1024,
@@ -220,7 +223,9 @@ public actor BasaltEngineSession {
                 loader: loader, targetModel: lm, dispatcher: dispatcher,
                 detectedMetal: detectedMetal, contextCapacity: contextCapacity,
                 cacheBudgetBytes: cacheBudgetBytes, draftModelURL: draftModelURL,
-                dflashModelURL: dflashModelURL, mmprojURL: mmprojURL, progress: progress))
+                dflashModelURL: dflashModelURL,
+                dflashFeatureEncoderFactory: dflashFeatureEncoderFactory,
+                mmprojURL: mmprojURL, progress: progress))
         (self.draftModel, self.draftModelName, self.reusableDraftCache) =
             (aux.draftModel, aux.draftModelName, aux.draftCache)
         (self.dflashDrafter, self.dflash2Model, self.reusableDFlash2Cache, self.dflashModelName) =

@@ -62,6 +62,7 @@ let package = Package(
                 .product(name: "BasaltEngine", package: "Basalt"),
                 .product(name: "BasaltCore", package: "Basalt"),
                 .product(name: "BasaltFoundationModels", package: "Basalt"),
+                .product(name: "BasaltSilicon", package: "Basalt"),
                 .product(name: "AemiJSON", package: "AemiJSON"),
                 .product(name: "AemiHTTP", package: "AemiHTTP"),
                 .product(name: "HTTPServer", package: "AemiHTTP"),

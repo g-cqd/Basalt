@@ -21,6 +21,7 @@ extension BasaltCLI {
                   --ssd-cache <dir>      Cold-SSD KV + RHT-INT8 hybrid boundary prefix cache directory
                   --draft-model <path>   Optional smaller draft GGUF for cross-model speculative decoding
                   --dflash-model <path>  Optional DFlash 2 block-parallel speculative draft model
+                  --dflash-ane           Offload DFlash 2 multi-tap feature fusion to Apple Neural Engine (INT8)
                   --mmproj <path.gguf>   Optional CLIP/SigLIP multimodal vision projector GGUF
                   --lora <path[:scale]>  GGUF LoRA adapter merged on load (repeatable; default scale 1.0)
                   --image <path|uri>     Attach an image to --prompt (repeatable, requires --mmproj)

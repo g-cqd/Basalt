@@ -171,23 +171,24 @@ extension LanguageModel {
             }
 
         let kvQ = cache.shape.storage.isQuantised
+        let kvTQ = cache.shape.storage == .tq4 || cache.shape.storage == .tq2
         let graph: ComputeGraph
         let tailGraph: ComputeGraph?
         do {
             if let splitLayer {
                 graph = try DecodeGraph.lower(
-                    of: weights, support: support, layerCount: layerCount,
-                    outputNorm: outputNormName, head: nil, tokenCount: width,
-                    layerRange: 0 ..< splitLayer, skipOutputNorm: true, kvCacheIsQuantised: kvQ)
+                    of: weights, support: support, layerCount: layerCount, outputNorm: outputNormName,
+                    head: nil, tokenCount: width, layerRange: 0 ..< splitLayer, skipOutputNorm: true,
+                    kvCacheIsQuantised: kvQ, kvCacheIsTurboQuant: kvTQ)
                 tailGraph = try DecodeGraph.lower(
-                    of: weights, support: support, layerCount: layerCount,
-                    outputNorm: outputNormName, head: nil, tokenCount: 1,
-                    layerRange: splitLayer ..< layerCount, skipOutputNorm: false, kvCacheIsQuantised: kvQ)
+                    of: weights, support: support, layerCount: layerCount, outputNorm: outputNormName,
+                    head: nil, tokenCount: 1, layerRange: splitLayer ..< layerCount, skipOutputNorm: false,
+                    kvCacheIsQuantised: kvQ, kvCacheIsTurboQuant: kvTQ)
             } else {
                 graph = try DecodeGraph.lower(
-                    of: weights, support: support, layerCount: layerCount,
-                    outputNorm: outputNormName, head: nil, tokenCount: width,
-                    kvCacheIsQuantised: kvQ, captureLayerInputs: captureLayerInputs)
+                    of: weights, support: support, layerCount: layerCount, outputNorm: outputNormName,
+                    head: nil, tokenCount: width, kvCacheIsQuantised: kvQ, kvCacheIsTurboQuant: kvTQ,
+                    captureLayerInputs: captureLayerInputs)
                 tailGraph = nil
             }
         } catch {

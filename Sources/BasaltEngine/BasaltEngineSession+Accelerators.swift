@@ -196,6 +196,7 @@ extension BasaltEngineSession {
         let cacheBudgetBytes: Int
         let draftModelURL: URL?
         let dflashModelURL: URL?
+        let dflashFeatureEncoderFactory: DFlash2Model.FeatureEncoderFactory?
         let mmprojURL: URL?
         let progress: (@Sendable (EngineLoadPhase) -> Void)?
     }
@@ -208,6 +209,7 @@ extension BasaltEngineSession {
         let (draftModelURL, dflashModelURL, mmprojURL, progress) = (
             ctx.draftModelURL, ctx.dflashModelURL, ctx.mmprojURL, ctx.progress
         )
+        let featureEncoderFactory = ctx.dflashFeatureEncoderFactory
         var draftModel: LanguageModel?
         var draftModelName: String?
         var draftCache: (any KeyValueCache)?
@@ -229,6 +231,9 @@ extension BasaltEngineSession {
                     df2.accelerator = try? MetalDFlash2Accelerator(model: df2, metal: detectedMetal)
                 } else {
                     dflash2Cache = try InMemoryKeyValueCache(shape: dShape)
+                }
+                if let featureEncoderFactory {
+                    try? df2.attachFeatureEncoder(using: featureEncoderFactory)
                 }
                 dflash2Model = df2
             } else {

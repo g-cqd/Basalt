@@ -9,6 +9,7 @@ public enum DecodeGraph {
         skipOutputNorm: Bool = false,
         flashDecodeSplits: Int? = nil,
         kvCacheIsQuantised: Bool = false,
+        kvCacheIsTurboQuant: Bool = false,
         captureLayerInputs: [Int] = []
     ) throws(EngineError) -> ComputeGraph {
         let architecture = weights.architecture
@@ -59,7 +60,8 @@ public enum DecodeGraph {
                 usesGemma4Attention: support.usesGemma4Attention,
                 perLayerInputName: pleByLayer[index],
                 flashDecodeSplits: flashDecodeSplits,
-                kvCacheIsQuantised: kvCacheIsQuantised)
+                kvCacheIsQuantised: kvCacheIsQuantised,
+                kvCacheIsTurboQuant: kvCacheIsTurboQuant)
             stream = try lowering.emit(
                 into: &builder, reading: stream,
                 rotary: rotarySpecs[layerRotaryIndex[index]].tables, of: weights)

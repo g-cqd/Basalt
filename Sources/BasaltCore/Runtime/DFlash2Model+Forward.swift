@@ -9,12 +9,12 @@ extension DFlash2Model {
         positions: [Int],
         into draftCache: any KeyValueCache
     ) throws(EngineError) {
-        if let accelerator {
+        let tokenCount = positions.count
+        guard tokenCount > 0 else { return }
+        if let accelerator, !(featureEncoderHook != nil && tokenCount >= 8) {
             try accelerator.inject(layerInputs: layerInputs, positions: positions, into: draftCache)
             return
         }
-        let tokenCount = positions.count
-        guard tokenCount > 0 else { return }
         let fused = try encodeTargetFeatures(layerInputs: layerInputs, tokenCount: tokenCount)
         let fusedView = try fused.view(named: "dflash.inp_g")
         let hd = architecture.headDimension
@@ -105,6 +105,11 @@ extension DFlash2Model {
         let fcNormVals: [Float]? =
             if let fcNormName { try weights.view(of: fcNormName).materialisedFloat32() } else { nil }
         let eps = architecture.normEpsilon
+        if let hook = featureEncoderHook, tokenCount >= 8 {
+            return try encodeViaFeatureHook(
+                hook, tapArrays: tapArrays, fcNormVals: fcNormVals,
+                dim: dim, tokenCount: tokenCount, eps: eps)
+        }
         concat.withMutableSpan(of: Float.self) { dst in
             for t in 0 ..< tokenCount {
                 let rowBase = t * concatDim
@@ -131,6 +136,40 @@ extension DFlash2Model {
         }
         let projected = try project(try concat.view(named: "dflash.taps"), weightName: fcName, biasName: nil)
         return try rmsNorm(projected, gainName: encOutputNormName)
+    }
+
+    private func encodeViaFeatureHook(
+        _ hook: FeatureEncoderHook,
+        tapArrays: [[Float]],
+        fcNormVals: [Float]?,
+        dim: Int,
+        tokenCount: Int,
+        eps: Float
+    ) throws(EngineError) -> MutableTensor {
+        var normedTaps = tapArrays
+        if let fcNorm = fcNormVals {
+            for k in 0 ..< tapArrays.count {
+                var arr = tapArrays[k]
+                let gBase = k * dim
+                for t in 0 ..< tokenCount {
+                    let base = t * dim
+                    var sumSq: Float = 0
+                    for c in 0 ..< dim { sumSq += arr[base + c] * arr[base + c] }
+                    let inv = 1.0 / (sumSq / Float(dim) + eps).squareRoot()
+                    for c in 0 ..< dim { arr[base + c] *= inv * fcNorm[gBase + c] }
+                }
+                normedTaps[k] = arr
+            }
+        }
+        let encoded = try hook(normedTaps, tokenCount)
+        guard encoded.count >= dim * tokenCount else {
+            throw EngineError.shapeMismatch(expected: [dim * tokenCount], actual: [encoded.count])
+        }
+        var out = MutableTensor(dataType: .float32, shape: try TensorShape([dim, tokenCount]))
+        out.withMutableSpan(of: Float.self) { dst in
+            for i in 0 ..< (dim * tokenCount) { dst[i] = encoded[i] }
+        }
+        return out
     }
 
     private func embedBlockTokens(_ tokens: [Int]) throws(EngineError) -> MutableTensor {

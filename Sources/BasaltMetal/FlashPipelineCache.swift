@@ -49,6 +49,14 @@ final class FlashPipelineCache: Sendable {
         return MetalStepEncoding.Pipeline(float32: float32, float16: float16)
     }
 
+    func flashTQPair(headDimension: Int) -> MetalStepEncoding.Pipeline? {
+        guard headDimension == 64 || headDimension == 128 || headDimension == 256,
+            let tq4 = pipeline(.attentionFlashTQ4, headDimension: headDimension),
+            let tq2 = pipeline(.attentionFlashTQ2, headDimension: headDimension)
+        else { return nil }
+        return MetalStepEncoding.Pipeline(float32: tq4, float16: tq4, tq4: tq4, tq2: tq2)
+    }
+
     /// Eight float2 slots per lane over 32 lanes — mirrors SPLIT_MAX_TRIPS (reaches headDimension = 512).
     static let widestSplitHead = 8 * 32 * 2
 

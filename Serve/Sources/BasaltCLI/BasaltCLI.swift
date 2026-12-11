@@ -5,6 +5,7 @@ import BasaltEngine
 import BasaltFormats
 import BasaltFoundationModels
 import BasaltServer
+import BasaltSilicon
 import Foundation
 import FoundationModels
 import HTTPServer
@@ -268,10 +269,13 @@ struct BasaltCLI {
                 "[basalt] --fit selected ctx=\(ctx) slots=\(slots) (kv~\(rec.estimatedKVBytesPerSlot >> 20) MiB/slot)\n"
             )
         }
+        let dflashFactory: DFlash2Model.FeatureEncoderFactory? =
+            opts.dflashANE ? makeANEDFlashFactory() : nil
         return try await BasaltEngineSession(
             modelPath: opts.modelPath,
             draftModelPath: opts.draftModelPath,
             dflashModelPath: opts.dflashModelPath,
+            dflashFeatureEncoderFactory: dflashFactory,
             mmprojPath: opts.mmprojPath,
             contextCapacity: ctx,
             kvCachePrecision: opts.kvCache,
@@ -282,6 +286,23 @@ struct BasaltCLI {
             precompilePrefill: precompilePrefill,
             lockWeights: opts.lockWeights,
             loraAdapters: opts.loraSpecs.map(GGUFLoRAAdapter.parseSpec))
+    }
+
+    private static func makeANEDFlashFactory() -> DFlash2Model.FeatureEncoderFactory {
+        { tapCount, dim, fcRowMajor, normGain, eps in
+            let encoder = try ANEDFlash2FeatureEncoder(
+                tapCount: tapCount, dimension: dim, spatialWidth: 16, precision: .int8,
+                fcWeightsRowMajor: fcRowMajor, encOutputNormGain: normGain, normEpsilon: eps)
+            let hook: DFlash2Model.FeatureEncoderHook = { taps, tokenCount throws(EngineError) in
+                do {
+                    return try encoder.encode(tapInputs: taps, tokenCount: tokenCount)
+                } catch {
+                    throw EngineError.unsupportedArchitecture(
+                        feature: "ane-dflash2", detail: String(describing: error))
+                }
+            }
+            return hook
+        }
     }
 
     /// `, weights locked 6.64 GB` when the session locked its weights, else nothing.

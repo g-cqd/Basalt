@@ -360,6 +360,125 @@ TQ_ENGINE_APPEND_KERNEL(kv_append_tq2, 2u)
 TQ_ENGINE_ATTENTION_KERNEL(attention_split_tq4, 4u)
 TQ_ENGINE_ATTENTION_KERNEL(attention_split_tq2, 2u)
 
+// MARK: - Tiled 8-query-per-TG FlashAttention for TurboQuant prefill (`attention_flash_tq4`, `attention_flash_tq2`)
+//
+// Each of the 8 simdgroups (`sg = 0..7`) owns one query row `token = tg.y * 8 + sg` while all 256 threads
+// cooperatively stage `tileKV` (32 for hd<=128, 16 for hd=256) packed K/V slots + half scales into 4.2 KiB
+// of threadgroup SRAM — cutting K/V DRAM reads by 8x during prefill and 16-token DFlash2 verify with zero
+// cross-simdgroup reduction barriers.
+
+#define TQ_ENGINE_FLASH_KERNEL(name, BITS)                                                          \
+    kernel void name(                                                                               \
+        device const float *queries [[buffer(0)]],                                                  \
+        device const uchar *keyArena [[buffer(1)]],                                                 \
+        device const uchar *valArena [[buffer(2)]],                                                 \
+        device float *out [[buffer(3)]],                                                            \
+        constant AttentionParams &p [[buffer(4)]],                                                  \
+        uint3 tg [[threadgroup_position_in_grid]],                                                  \
+        uint tid [[thread_index_in_threadgroup]],                                                   \
+        uint lane [[thread_index_in_simdgroup]],                                                    \
+        uint sg [[simdgroup_index_in_threadgroup]]) {                                               \
+        constexpr uint vpb = 8u / (BITS), mask = (1u << (BITS)) - 1u;                               \
+        const uint head = tg.x, qBase = tg.y * 8u, token = qBase + sg, cap = p.capacity;            \
+        const bool validQ = token < p.tokenCount;                                                   \
+        const uint hd = TQ_HEAD > 0u ? TQ_HEAD : p.headDimension;                                   \
+        const uint E = hd >> 5;                                                                     \
+        const uint kvHead = head / max(p.headCount / p.keyValueHeadCount, 1u);                      \
+        const uint totalPlanes = max(p.layerCount, p.layer + 1u) * p.keyValueHeadCount;             \
+        const uint plane = p.layer * p.keyValueHeadCount + kvHead;                                  \
+        const uint bytesPerSlot = hd / vpb;                                                         \
+        const ulong scalesOff = tq_align16((ulong)totalPlanes * cap * bytesPerSlot);                \
+                                                                                                    \
+        device const uchar *kPlane = keyArena + (ulong)plane * cap * bytesPerSlot;                  \
+        device const half *ksPlane = (device const half *)(keyArena + scalesOff) + (ulong)plane * cap; \
+        device const uchar *vPlane = valArena + (ulong)plane * cap * bytesPerSlot;                  \
+        device const half *vsPlane = (device const half *)(valArena + scalesOff) + (ulong)plane * cap; \
+                                                                                                    \
+        threadgroup uchar kTile[2048];                                                              \
+        threadgroup uchar vTile[2048];                                                              \
+        threadgroup half ksTile[32];                                                                \
+        threadgroup half vsTile[32];                                                                \
+        threadgroup float tgCents[16];                                                              \
+        constant float *cTbl = tq_centroids_table((BITS), hd);                                      \
+        constexpr uint nCents = 1u << (BITS);                                                       \
+        if (tid < nCents) { tgCents[tid] = cTbl[tid]; }                                             \
+        threadgroup_barrier(mem_flags::mem_threadgroup);                                            \
+                                                                                                    \
+        float qR[8], vAcc[8], sgn[8];                                                               \
+        const uint shift = ((BITS) == 4u) ? ((lane & 1u) << 2) : ((lane & 3u) << 1);                \
+        const uint laneByte = ((BITS) == 4u) ? (lane >> 1) : (lane >> 2);                           \
+        constexpr uint byteStride = ((BITS) == 4u) ? 16u : 8u;                                      \
+        if (validQ) {                                                                               \
+            device const float *qPtr = queries + (ulong)(token * p.headCount + head) * hd;          \
+            for (uint e = 0u; e < E; ++e) {                                                         \
+                const uint idx = lane + (e << 5);                                                   \
+                sgn[e] = tq_rademacher(idx);                                                        \
+                qR[e] = qPtr[idx] * sgn[e];                                                         \
+                vAcc[e] = 0.0f;                                                                     \
+            }                                                                                       \
+            tq_wht_simd32(qR, lane, E, hd);                                                         \
+        }                                                                                           \
+                                                                                                    \
+        const uint lastTok = min(p.tokenCount - 1u, qBase + 7u);                                    \
+        const uint maxVisible = p.bidirectional != 0u                                               \
+            ? p.length : min(p.length, lastTok + (p.length - p.tokenCount) + 1u);                   \
+        const uint visible = p.bidirectional != 0u                                                  \
+            ? p.length : min(p.length, token + (p.length - p.tokenCount) + 1u);                     \
+        const uint tileKV = min(32u, 2048u / bytesPerSlot);                                         \
+        float m = -INFINITY, l = 0.0f;                                                              \
+        for (uint kvBase = 0u; kvBase < maxVisible; kvBase += tileKV) {                             \
+            const uint tileLen = min(tileKV, maxVisible - kvBase);                                  \
+            const uint totalBytes = tileLen * bytesPerSlot;                                         \
+            for (uint b = tid; b < totalBytes; b += 256u) {                                         \
+                const uint j = b / bytesPerSlot;                                                    \
+                const uint off = b - j * bytesPerSlot;                                              \
+                uint slot = p.start + kvBase + j; if (slot >= cap) { slot -= cap; }                 \
+                kTile[b] = kPlane[(ulong)slot * bytesPerSlot + off];                                \
+                vTile[b] = vPlane[(ulong)slot * bytesPerSlot + off];                                \
+            }                                                                                       \
+            if (tid < tileLen) {                                                                    \
+                uint slot = p.start + kvBase + tid; if (slot >= cap) { slot -= cap; }               \
+                ksTile[tid] = ksPlane[slot];                                                        \
+                vsTile[tid] = vsPlane[slot];                                                        \
+            }                                                                                       \
+            threadgroup_barrier(mem_flags::mem_threadgroup);                                        \
+            if (validQ) {                                                                           \
+                const uint limitJ = (kvBase < visible) ? min(tileLen, visible - kvBase) : 0u;       \
+                for (uint j = 0u; j < limitJ; ++j) {                                                \
+                    threadgroup const uchar *kr = kTile + j * bytesPerSlot + laneByte;              \
+                    float partial = 0.0f;                                                           \
+                    _Pragma("unroll")                                                               \
+                    for (uint e = 0u; e < E; ++e) {                                                 \
+                        partial = fma(qR[e], tgCents[(kr[e * byteStride] >> shift) & mask], partial); \
+                    }                                                                               \
+                    const float score = simd_sum(partial) * float(ksTile[j]) * p.scale;             \
+                    const float mNew = max(m, score);                                               \
+                    const float alpha = (m == -INFINITY) ? 0.0f : exp(m - mNew);                    \
+                    const float beta = exp(score - mNew);                                           \
+                    l = fma(l, alpha, beta);                                                        \
+                    m = mNew;                                                                       \
+                    const float bv = beta * float(vsTile[j]);                                       \
+                    threadgroup const uchar *vr = vTile + j * bytesPerSlot + laneByte;              \
+                    _Pragma("unroll")                                                               \
+                    for (uint e = 0u; e < E; ++e) {                                                 \
+                        vAcc[e] = fma(vAcc[e], alpha, bv * tgCents[(vr[e * byteStride] >> shift) & mask]); \
+                    }                                                                               \
+                }                                                                                   \
+            }                                                                                       \
+            threadgroup_barrier(mem_flags::mem_threadgroup);                                        \
+        }                                                                                           \
+        if (validQ) {                                                                               \
+            const float invL = l > 0.0f ? (1.0f / l) : 0.0f;                                        \
+            for (uint e = 0u; e < E; ++e) { vAcc[e] *= invL; }                                      \
+            tq_wht_simd32(vAcc, lane, E, hd);                                                       \
+            device float *oPtr = out + (ulong)(token * p.headCount + head) * hd;                    \
+            for (uint e = 0u; e < E; ++e) { oPtr[lane + (e << 5)] = vAcc[e] * sgn[e]; }             \
+        }                                                                                           \
+    }
+
+TQ_ENGINE_FLASH_KERNEL(attention_flash_tq4, 4u)
+TQ_ENGINE_FLASH_KERNEL(attention_flash_tq2, 2u)
+
 // MARK: - Standalone MetalTurboQuantKV kernels (`tq_kv_append_*`, `tq_kv_attend_*`)
 
 kernel void tq_kv_append_4bit(
