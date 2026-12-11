@@ -101,8 +101,11 @@ def stream_chat(base: str, payload: dict) -> dict:
     }
 
 
-def launch_engine(engine: str, model: str, port: int, ctx: int, slots: int) -> subprocess.Popen | None:
-    if engine == "basalt":
+def launch_engine(
+    engine: str, model: str, port: int, ctx: int, slots: int,
+    dflash_model: str | None = None, kv_cache: str | None = None,
+) -> subprocess.Popen | None:
+    if engine in ("basalt", "basalt-dflash2", "basalt-tq4"):
         binary = REPO / "Serve/.build/release/basalt"
         if not binary.exists():
             raise FileNotFoundError(f"{binary} not built; run swift build -c release in Serve/")
@@ -111,6 +114,14 @@ def launch_engine(engine: str, model: str, port: int, ctx: int, slots: int) -> s
             "--model", model, "--serve", "--port", str(port),
             "--ctx", str(ctx), "--slots", str(slots),
         ]
+        if engine == "basalt-dflash2":
+            if not dflash_model:
+                return None
+            cmd += ["--dflash-model", dflash_model]
+        if engine == "basalt-tq4":
+            cmd += ["--kv-cache", "tq4"]
+        elif kv_cache:
+            cmd += ["--kv-cache", kv_cache]
     elif engine == "llama":
         binary = shutil.which("llama-server")
         if not binary:
@@ -228,7 +239,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True, help="Path to GGUF or model name (for --url / ollama)")
     parser.add_argument("--engines", default="basalt,llama",
-                        help="Comma-separated engines to auto-launch (basalt,llama,magnitude,ollama,mlx)")
+                        help="Comma-separated engines to auto-launch (basalt,basalt-dflash2,basalt-tq4,llama,magnitude,ollama,mlx)")
+    parser.add_argument("--dflash-model", help="Optional DFlash/DFlash2 draft GGUF path for basalt-dflash2")
+    parser.add_argument("--kv-cache", help="Optional Basalt --kv-cache precision (f16,f32,kivi4,kivi2,tq4,tq2)")
     parser.add_argument("--url", help="Benchmark an already-running OpenAI-compatible server instead of auto-launching")
     parser.add_argument("--label", default="custom", help="Label for --url server")
     parser.add_argument("--port", type=int, default=8770)
@@ -259,7 +272,11 @@ def main() -> None:
                     print(f"[skip] ollama daemon not reachable at {base}", flush=True)
                     continue
             else:
-                proc = launch_engine(engine, model_path, port, args.ctx, args.slots)
+                dflash_path = str(Path(args.dflash_model).expanduser()) if args.dflash_model else None
+                proc = launch_engine(
+                    engine, model_path, port, args.ctx, args.slots,
+                    dflash_model=dflash_path, kv_cache=args.kv_cache,
+                )
                 if proc is None:
                     print(f"[skip] {engine} binary not installed", flush=True)
                     continue

@@ -146,8 +146,8 @@ inline void tq_wht_simd32(thread float *x, uint lane, uint E, uint headDim) {
         device const float *cosine [[buffer(5)]],                                                   \
         device const float *sine [[buffer(6)]],                                                     \
         uint tg [[threadgroup_position_in_grid]],                                                   \
+        uint numTGs [[threadgroups_per_grid]],                                                      \
         uint tid [[thread_index_in_threadgroup]]) {                                                 \
-        if (tg != 0u) { return; }                                                                   \
         constexpr uint vpb = 8u / (BITS);                                                           \
         const uint D = p.headDimension, cap = p.capacity, width = p.headCount * D;                  \
         const uint totalPlanes = max(p.layerCount, p.layer + 1u) * p.headCount;                     \
@@ -170,82 +170,83 @@ inline void tq_wht_simd32(thread float *x, uint lane, uint E, uint headDim) {
         threadgroup_barrier(mem_flags::mem_threadgroup);                                            \
                                                                                                     \
         const float sgn = (tid < D) ? tq_rademacher(tid) : 1.0f;                                    \
-        for (uint head = 0u; head < p.headCount; ++head) {                                          \
+        const uint totalPairs = p.headCount * p.tokenCount;                                         \
+        for (uint pair = tg; pair < totalPairs; pair += numTGs) {                                   \
+            const uint tok = pair / p.headCount;                                                    \
+            const uint head = pair % p.headCount;                                                   \
             const uint plane = p.layer * p.headCount + head;                                        \
-            for (uint tok = 0u; tok < p.tokenCount; ++tok) {                                        \
-                const uint slot = (p.slot + tok) % cap;                                             \
-                const uint rowBase = tok * width + head * D;                                        \
-                const ulong slotIndex = (ulong)plane * cap + slot;                                  \
-                const ulong packedBase = slotIndex * bytesPerSlot;                                  \
+            const uint slot = (p.slot + tok) % cap;                                                 \
+            const uint rowBase = tok * width + head * D;                                            \
+            const ulong slotIndex = (ulong)plane * cap + slot;                                      \
+            const ulong packedBase = slotIndex * bytesPerSlot;                                      \
                                                                                                     \
-                float kRaw = 0.0f;                                                                  \
-                if (tid < D) {                                                                      \
-                    kRaw = keys[rowBase + tid];                                                     \
-                    if (p.hasRope != 0u) {                                                          \
-                        const uint table = p.tableOffset + rowBase;                                 \
-                        const RotaryPair pr = rotary_pair(tid, D, p.interleaved != 0u);             \
-                        const float2 turned = rotate_pair(                                          \
-                            keys[rowBase + pr.first], keys[rowBase + pr.second],                    \
-                            cosine[table + pr.angle], sine[table + pr.angle]);                      \
-                        kRaw = (tid == pr.first) ? turned.x : turned.y;                             \
-                    }                                                                               \
+            float kRaw = 0.0f;                                                                      \
+            if (tid < D) {                                                                          \
+                kRaw = keys[rowBase + tid];                                                         \
+                if (p.hasRope != 0u) {                                                              \
+                    const uint table = p.tableOffset + rowBase;                                     \
+                    const RotaryPair pr = rotary_pair(tid, D, p.interleaved != 0u);                 \
+                    const float2 turned = rotate_pair(                                              \
+                        keys[rowBase + pr.first], keys[rowBase + pr.second],                        \
+                        cosine[table + pr.angle], sine[table + pr.angle]);                          \
+                    kRaw = (tid == pr.first) ? turned.x : turned.y;                                 \
                 }                                                                                   \
-                const float kNorm = sqrt(tq_tg_sum(kRaw * kRaw, tid, D, reduceBuf));                \
-                float kRot = tq_wht((kNorm > 1e-12f && tid < D) ? ((kRaw / kNorm) * sgn) : 0.0f,    \
-                    tid, D, shared);                                                                \
-                uint kCode = 0u;                                                                    \
-                if (tid < D && kNorm > 1e-12f) {                                                    \
-                    kCode = ((BITS) == 4u) ? tq_encode_4bit(kRot, tgBounds)                         \
-                                           : tq_encode_2bit(kRot, tgBounds);                        \
-                }                                                                                   \
-                const float kAlign = tq_tg_sum(tid < D ? (kRot * tgCents[kCode]) : 0.0f,            \
-                    tid, D, reduceBuf);                                                             \
-                if (tid < D) { tgCode[tid] = uchar(kCode); }                                        \
-                threadgroup_barrier(mem_flags::mem_threadgroup);                                    \
-                if (tid < bytesPerSlot) {                                                           \
-                    if ((BITS) == 4u) {                                                             \
-                        keyArena[packedBase + tid] =                                                \
-                            (tgCode[tid * 2u] & 0x0Fu) | ((tgCode[tid * 2u + 1u] & 0x0Fu) << 4u);   \
-                    } else {                                                                        \
-                        const uint base4 = tid * 4u;                                                \
-                        keyArena[packedBase + tid] =                                                \
-                            (tgCode[base4] & 3u) | ((tgCode[base4 + 1u] & 3u) << 2u)                \
-                            | ((tgCode[base4 + 2u] & 3u) << 4u) | ((tgCode[base4 + 3u] & 3u) << 6u);\
-                    }                                                                               \
-                }                                                                                   \
-                if (tid == 0u) {                                                                    \
-                    kScales[slotIndex] = half(kNorm > 1e-12f ? (kNorm / max(kAlign, 1e-6f)) : 0.0f);\
-                }                                                                                   \
-                                                                                                    \
-                const float vRaw = (tid < D) ? values[rowBase + tid] : 0.0f;                        \
-                const float vNorm = sqrt(tq_tg_sum(vRaw * vRaw, tid, D, reduceBuf));                \
-                float vRot = tq_wht((vNorm > 1e-12f && tid < D) ? ((vRaw / vNorm) * sgn) : 0.0f,    \
-                    tid, D, shared);                                                                \
-                uint vCode = 0u;                                                                    \
-                if (tid < D && vNorm > 1e-12f) {                                                    \
-                    vCode = ((BITS) == 4u) ? tq_encode_4bit(vRot, tgBounds)                         \
-                                           : tq_encode_2bit(vRot, tgBounds);                        \
-                }                                                                                   \
-                const float vAlign = tq_tg_sum(tid < D ? (vRot * tgCents[vCode]) : 0.0f,            \
-                    tid, D, reduceBuf);                                                             \
-                if (tid < D) { tgCode[tid] = uchar(vCode); }                                        \
-                threadgroup_barrier(mem_flags::mem_threadgroup);                                    \
-                if (tid < bytesPerSlot) {                                                           \
-                    if ((BITS) == 4u) {                                                             \
-                        valArena[packedBase + tid] =                                                \
-                            (tgCode[tid * 2u] & 0x0Fu) | ((tgCode[tid * 2u + 1u] & 0x0Fu) << 4u);   \
-                    } else {                                                                        \
-                        const uint base4 = tid * 4u;                                                \
-                        valArena[packedBase + tid] =                                                \
-                            (tgCode[base4] & 3u) | ((tgCode[base4 + 1u] & 3u) << 2u)                \
-                            | ((tgCode[base4 + 2u] & 3u) << 4u) | ((tgCode[base4 + 3u] & 3u) << 6u);\
-                    }                                                                               \
-                }                                                                                   \
-                if (tid == 0u) {                                                                    \
-                    vScales[slotIndex] = half(vNorm > 1e-12f ? (vNorm / max(vAlign, 1e-6f)) : 0.0f);\
-                }                                                                                   \
-                threadgroup_barrier(mem_flags::mem_threadgroup);                                    \
             }                                                                                       \
+            const float kNorm = sqrt(tq_tg_sum(kRaw * kRaw, tid, D, reduceBuf));                    \
+            float kRot = tq_wht((kNorm > 1e-12f && tid < D) ? ((kRaw / kNorm) * sgn) : 0.0f,        \
+                tid, D, shared);                                                                    \
+            uint kCode = 0u;                                                                        \
+            if (tid < D && kNorm > 1e-12f) {                                                        \
+                kCode = ((BITS) == 4u) ? tq_encode_4bit(kRot, tgBounds)                             \
+                                       : tq_encode_2bit(kRot, tgBounds);                            \
+            }                                                                                       \
+            const float kAlign = tq_tg_sum(tid < D ? (kRot * tgCents[kCode]) : 0.0f,                \
+                tid, D, reduceBuf);                                                                 \
+            if (tid < D) { tgCode[tid] = uchar(kCode); }                                            \
+            threadgroup_barrier(mem_flags::mem_threadgroup);                                        \
+            if (tid < bytesPerSlot) {                                                               \
+                if ((BITS) == 4u) {                                                                 \
+                    keyArena[packedBase + tid] =                                                    \
+                        (tgCode[tid * 2u] & 0x0Fu) | ((tgCode[tid * 2u + 1u] & 0x0Fu) << 4u);       \
+                } else {                                                                            \
+                    const uint base4 = tid * 4u;                                                    \
+                    keyArena[packedBase + tid] =                                                    \
+                        (tgCode[base4] & 3u) | ((tgCode[base4 + 1u] & 3u) << 2u)                    \
+                        | ((tgCode[base4 + 2u] & 3u) << 4u) | ((tgCode[base4 + 3u] & 3u) << 6u);    \
+                }                                                                                   \
+            }                                                                                       \
+            if (tid == 0u) {                                                                        \
+                kScales[slotIndex] = half(kNorm > 1e-12f ? (kNorm / max(kAlign, 1e-6f)) : 0.0f);    \
+            }                                                                                       \
+                                                                                                    \
+            const float vRaw = (tid < D) ? values[rowBase + tid] : 0.0f;                            \
+            const float vNorm = sqrt(tq_tg_sum(vRaw * vRaw, tid, D, reduceBuf));                    \
+            float vRot = tq_wht((vNorm > 1e-12f && tid < D) ? ((vRaw / vNorm) * sgn) : 0.0f,        \
+                tid, D, shared);                                                                    \
+            uint vCode = 0u;                                                                        \
+            if (tid < D && vNorm > 1e-12f) {                                                        \
+                vCode = ((BITS) == 4u) ? tq_encode_4bit(vRot, tgBounds)                             \
+                                       : tq_encode_2bit(vRot, tgBounds);                            \
+            }                                                                                       \
+            const float vAlign = tq_tg_sum(tid < D ? (vRot * tgCents[vCode]) : 0.0f,                \
+                tid, D, reduceBuf);                                                                 \
+            if (tid < D) { tgCode[tid] = uchar(vCode); }                                            \
+            threadgroup_barrier(mem_flags::mem_threadgroup);                                        \
+            if (tid < bytesPerSlot) {                                                               \
+                if ((BITS) == 4u) {                                                                 \
+                    valArena[packedBase + tid] =                                                    \
+                        (tgCode[tid * 2u] & 0x0Fu) | ((tgCode[tid * 2u + 1u] & 0x0Fu) << 4u);       \
+                } else {                                                                            \
+                    const uint base4 = tid * 4u;                                                    \
+                    valArena[packedBase + tid] =                                                    \
+                        (tgCode[base4] & 3u) | ((tgCode[base4 + 1u] & 3u) << 2u)                    \
+                        | ((tgCode[base4 + 2u] & 3u) << 4u) | ((tgCode[base4 + 3u] & 3u) << 6u);    \
+                }                                                                                   \
+            }                                                                                       \
+            if (tid == 0u) {                                                                        \
+                vScales[slotIndex] = half(vNorm > 1e-12f ? (vNorm / max(vAlign, 1e-6f)) : 0.0f);    \
+            }                                                                                       \
+            threadgroup_barrier(mem_flags::mem_threadgroup);                                        \
         }                                                                                           \
     }
 

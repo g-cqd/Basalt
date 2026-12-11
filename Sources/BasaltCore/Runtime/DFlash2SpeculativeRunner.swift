@@ -66,7 +66,7 @@ public enum DFlash2SpeculativeRunner {
         }
 
         let sampling = draftSampling(for: options.policy)
-        let isGreedy: Bool = if case .greedy = options.policy { true } else { false }
+        let isGreedy = Self.isGreedyPolicy(options.policy)
         let verifyCtx = VerifyContext(
             target: target, dflash: dflash, targetCache: targetCache,
             policy: options.policy, isGreedy: isGreedy)
@@ -179,6 +179,14 @@ public enum DFlash2SpeculativeRunner {
         return lastLogits
     }
 
+    private static func isGreedyPolicy(_ policy: SamplingPolicy) -> Bool {
+        switch policy {
+            case .greedy: true
+            case .temperature(let t): t <= 0
+            case .configured(let cfg): cfg.temperature <= 0 || cfg.topK == 1
+        }
+    }
+
     private static func draftSampling(for policy: SamplingPolicy) -> DFlash2DraftSampling {
         switch policy {
             case .greedy: DFlash2DraftSampling(temperature: 0, pMin: 0, probabilistic: false)
@@ -220,7 +228,7 @@ public enum DFlash2SpeculativeRunner {
         rng: inout SeededGenerator
     ) -> (accepted: Int, nextToken: Int) {
         let k = proposal.tokens.count
-        if case .greedy = policy {
+        if isGreedyPolicy(policy) {
             for i in 0 ..< k {
                 let targetPick = argmaxSlice(flatLogits, offset: i * vocab, count: vocab)
                 if targetPick != proposal.tokens[i] { return (i, targetPick) }
@@ -258,10 +266,8 @@ public enum DFlash2SpeculativeRunner {
     private static func sampleTarget(
         logits: [Float], policy: SamplingPolicy, rng: inout SeededGenerator
     ) -> Int {
-        switch policy {
-            case .greedy: SamplingPolicy.argmax(logits)
-            default: SamplingPolicy.draw(from: policy.distribution(from: logits), using: &rng)
-        }
+        if isGreedyPolicy(policy) { return SamplingPolicy.argmax(logits) }
+        return SamplingPolicy.draw(from: policy.distribution(from: logits), using: &rng)
     }
 
     private static func argmaxSlice(_ flat: [Float], offset: Int, count: Int) -> Int {
