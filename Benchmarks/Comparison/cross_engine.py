@@ -105,7 +105,7 @@ def launch_engine(
     engine: str, model: str, port: int, ctx: int, slots: int,
     dflash_model: str | None = None, kv_cache: str | None = None,
 ) -> subprocess.Popen | None:
-    if engine in ("basalt", "basalt-dflash2", "basalt-tq4"):
+    if engine in ("basalt", "basalt-dflash2", "basalt-tq4", "basalt-dflash2-tq4"):
         binary = REPO / "Serve/.build/release/basalt"
         if not binary.exists():
             raise FileNotFoundError(f"{binary} not built; run swift build -c release in Serve/")
@@ -114,11 +114,11 @@ def launch_engine(
             "--model", model, "--serve", "--port", str(port),
             "--ctx", str(ctx), "--slots", str(slots),
         ]
-        if engine == "basalt-dflash2":
+        if engine in ("basalt-dflash2", "basalt-dflash2-tq4"):
             if not dflash_model:
                 return None
             cmd += ["--dflash-model", dflash_model]
-        if engine == "basalt-tq4":
+        if engine in ("basalt-tq4", "basalt-dflash2-tq4"):
             cmd += ["--kv-cache", "tq4"]
         elif kv_cache:
             cmd += ["--kv-cache", kv_cache]

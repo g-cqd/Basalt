@@ -306,15 +306,16 @@ TQ_ENGINE_APPEND_KERNEL(kv_append_tq2, 2u)
                                                                                                     \
         const uint visible = p.bidirectional != 0u                                                  \
             ? p.length : min(p.length, token + (p.length - p.tokenCount) + 1u);                     \
+        const uint laneByte = ((BITS) == 4u) ? (lane >> 1) : (lane >> 2);                           \
+        constexpr uint byteStride = ((BITS) == 4u) ? 16u : 8u;                                      \
         float m = -INFINITY, l = 0.0f;                                                              \
         for (uint at = sg; at < visible; at += TQ_SPLIT_SIMDGROUPS) {                               \
             uint slot = p.start + at; if (slot >= cap) { slot -= cap; }                             \
-            device const uchar *kr = kPlane + (ulong)slot * bytesPerSlot;                           \
+            device const uchar *kr = kPlane + (ulong)slot * bytesPerSlot + laneByte;                \
             float partial = 0.0f;                                                                   \
+            _Pragma("unroll")                                                                       \
             for (uint e = 0u; e < E; ++e) {                                                         \
-                const uint idx = lane + (e << 5);                                                   \
-                const uint bIdx = ((BITS) == 4u) ? (idx >> 1) : (idx >> 2);                         \
-                partial = fma(qR[e], tgCents[(kr[bIdx] >> shift) & mask], partial);                 \
+                partial = fma(qR[e], tgCents[(kr[e * byteStride] >> shift) & mask], partial);       \
             }                                                                                       \
             const float score = simd_sum(partial) * float(ksPlane[slot]) * p.scale;                 \
             const float mNew = max(m, score);                                                       \
@@ -323,11 +324,10 @@ TQ_ENGINE_APPEND_KERNEL(kv_append_tq2, 2u)
             l = fma(l, alpha, beta);                                                                \
             m = mNew;                                                                               \
             const float bv = beta * float(vsPlane[slot]);                                           \
-            device const uchar *vr = vPlane + (ulong)slot * bytesPerSlot;                           \
+            device const uchar *vr = vPlane + (ulong)slot * bytesPerSlot + laneByte;                \
+            _Pragma("unroll")                                                                       \
             for (uint e = 0u; e < E; ++e) {                                                         \
-                const uint idx = lane + (e << 5);                                                   \
-                const uint bIdx = ((BITS) == 4u) ? (idx >> 1) : (idx >> 2);                         \
-                vAcc[e] = fma(vAcc[e], alpha, bv * tgCents[(vr[bIdx] >> shift) & mask]);            \
+                vAcc[e] = fma(vAcc[e], alpha, bv * tgCents[(vr[e * byteStride] >> shift) & mask]);  \
             }                                                                                       \
         }                                                                                           \
         for (uint e = 0u; e < E; ++e) { accumulators[sg * hd + lane + (e << 5)] = vAcc[e]; }        \
