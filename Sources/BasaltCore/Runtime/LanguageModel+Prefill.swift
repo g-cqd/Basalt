@@ -170,6 +170,7 @@ extension LanguageModel {
                 nil
             }
 
+        let kvQ = cache.shape.storage.isQuantised
         let graph: ComputeGraph
         let tailGraph: ComputeGraph?
         do {
@@ -177,16 +178,16 @@ extension LanguageModel {
                 graph = try DecodeGraph.lower(
                     of: weights, support: support, layerCount: layerCount,
                     outputNorm: outputNormName, head: nil, tokenCount: width,
-                    layerRange: 0 ..< splitLayer, skipOutputNorm: true)
+                    layerRange: 0 ..< splitLayer, skipOutputNorm: true, kvCacheIsQuantised: kvQ)
                 tailGraph = try DecodeGraph.lower(
                     of: weights, support: support, layerCount: layerCount,
                     outputNorm: outputNormName, head: nil, tokenCount: 1,
-                    layerRange: splitLayer ..< layerCount, skipOutputNorm: false)
+                    layerRange: splitLayer ..< layerCount, skipOutputNorm: false, kvCacheIsQuantised: kvQ)
             } else {
                 graph = try DecodeGraph.lower(
                     of: weights, support: support, layerCount: layerCount,
                     outputNorm: outputNormName, head: nil, tokenCount: width,
-                    captureLayerInputs: captureLayerInputs)
+                    kvCacheIsQuantised: kvQ, captureLayerInputs: captureLayerInputs)
                 tailGraph = nil
             }
         } catch {

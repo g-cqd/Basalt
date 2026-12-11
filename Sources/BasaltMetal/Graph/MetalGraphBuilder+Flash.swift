@@ -8,7 +8,7 @@ extension MetalGraphBuilder {
         let tokens = geometry.tokens
         let heads = geometry.heads
         let headDimension = geometry.headDimension
-        guard tokens > 1 else { return false }
+        guard tokens > 1, node.attributes.kvCacheIsQuantised != true else { return false }
         // Sized for fp32 (the widest cache element): layout is fixed per region at compile time, but the cache type is chosen per call.
         let layout = FlashAttentionLayout(
             headDimension: headDimension, elementBytes: TensorDataType.float32.byteWidth)
