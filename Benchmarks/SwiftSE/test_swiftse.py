@@ -276,4 +276,39 @@ class DiagnosticsFallbackTests(unittest.TestCase):
         self.assertIn("error: missing return", text)
         self.assertIn("strictMemorySafety", text)
 
+    def test_check_with_repairs_feeds_compiler_error_and_recovers(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        import client
+        import swiftse
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp)
+            src = pkg / "Sources" / "M" / "A.swift"
+            src.parent.mkdir(parents=True)
+            original = "func add(_ a: Int, _ b: Int) -> Int {\n    a + b\n}\n"
+            src.write_text(original)
+            fn = functions(original)[0]
+            task = Task(id="M/A.swift::add#0", module="M", file="Sources/M/A.swift", name="add", occurrence=0,
+                        body_lines=1, body_sha="", split="dev")
+            calls = iter([("compile_error", "error: type mismatch", 1.0, 0.0), ("pass", "", 0.5, 0.2)])
+            repaired_reply = {
+                "choices": [{"finish_reason": "stop", "message": {"content": "```swift\nfunc add(_ a: Int, _ b: Int) -> Int {\n    a + b\n}\n```"}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 12},
+            }
+            with mock.patch.object(swiftse, "build_and_test", side_effect=lambda *_: next(calls)), \
+                 mock.patch.object(client, "complete", return_value=repaired_reply) as comp:
+                res = swiftse.check_with_repairs(
+                    pkg, task, original, fn,
+                    "```swift\nfunc add(_ a: Int, _ b: Int) -> Int { return \"bad\" }\n```",
+                    sample_seed=0, repair_turns=1, sampling=client.Sampling(temperature=0),
+                )
+            self.assertEqual(res["outcome"], "pass")
+            self.assertEqual(res["initial_outcome"], "compile_error")
+            self.assertEqual(res["repair_turns"], 1)
+            self.assertEqual(comp.call_count, 1)
+            self.assertIn("error: type mismatch", comp.call_args.args[1])
+            self.assertEqual(src.read_text(), original)
+
+
 

@@ -310,9 +310,51 @@ def generate(args: argparse.Namespace) -> None:
                      args.transcripts)
 
 
+def check_with_repairs(
+    package: Path,
+    task: Task,
+    source: str,
+    function: Function,
+    initial_answer: str,
+    sample_seed: int,
+    repair_turns: int = 0,
+    sampling: Sampling | None = None,
+    server: str = "http://127.0.0.1:8765",
+    prompt_version: str = "v3",
+) -> dict:
+    """Splice, build and test `initial_answer`, optionally feeding diagnostics back for up to `repair_turns`."""
+    from client import complete, summarise
+    path = package / task.file
+    answer = initial_answer
+    turns_used = 0
+    initial_outcome: str | None = None
+    while True:
+        body = answer_body(answer, task.name)
+        if body is None:
+            outcome, detail, built, tested = "no_answer", answer[-300:], 0.0, 0.0
+        else:
+            path.write_text(replace_body(source, function, body))
+            try:
+                outcome, detail, built, tested = build_and_test(package, task.module)
+            finally:
+                path.write_text(source)
+        if initial_outcome is None:
+            initial_outcome = outcome
+        if outcome not in ("compile_error", "test_fail") or turns_used >= repair_turns or sampling is None:
+            result = {"outcome": outcome, "detail": detail, "build_s": round(built, 1), "test_s": round(tested, 1)}
+            if repair_turns > 0:
+                result["repair_turns"] = turns_used
+                result["initial_outcome"] = initial_outcome
+            return result
+        turns_used += 1
+        followup = repair_prompt(task, answer, outcome, detail, version=prompt_version)
+        reply = complete(server, followup, sampling, sample_seed + turns_used * 1000)
+        answer, _ = summarise(reply)
+
+
 def check(args: argparse.Namespace) -> None:
-    """Splices, builds and tests every answer in `<out>.answers.jsonl` into `<out>`. Needs no server: stop it first,
-    so no build competes with a loaded model for memory."""
+    """Splices, builds and tests every answer in `<out>.answers.jsonl` into `<out>`. Needs no server unless
+    `--repair-turns > 0`: stop the server first for normal checks so builds don't compete for memory."""
     package = Path(args.package).resolve()
     tasks = {task.id: task for task in selected(args)}
     out = Path(args.out)
@@ -324,6 +366,9 @@ def check(args: argparse.Namespace) -> None:
     done = {(row["id"], row["sample"]) for row in rows}
     pending = [row for row in answered(Path(args.out + ".answers.jsonl"))
                if row["id"] in tasks and (row["id"], row["sample"]) not in done]
+    repair_turns = getattr(args, "repair_turns", 0)
+    sampling = Sampling.from_arguments(args) if repair_turns > 0 else None
+    version = getattr(args, "prompt_version", "v3")
     with out.open("a") as handle:
         for index, row in enumerate(pending):
             task = tasks[row["id"]]
@@ -331,16 +376,11 @@ def check(args: argparse.Namespace) -> None:
             source = path.read_text()
             function = locate(source, task)
             record = {key: value for key, value in row.items() if key != "answer"}
-            body = answer_body(row["answer"], task.name)
-            if body is None:
-                record.update(outcome="no_answer", detail=row["answer"][-300:])
-            else:
-                path.write_text(replace_body(source, function, body))
-                try:
-                    outcome, detail, built, tested = build_and_test(package, task.module)
-                finally:
-                    path.write_text(source)
-                record.update(outcome=outcome, detail=detail, build_s=round(built, 1), test_s=round(tested, 1))
+            res = check_with_repairs(
+                package, task, source, function, row["answer"], row["sample"],
+                repair_turns=repair_turns, sampling=sampling, server=args.server, prompt_version=version,
+            )
+            record.update(res)
             handle.write(json.dumps(record) + "\n")
             handle.flush()
             print(f"[check] {index + 1}/{len(pending)} {task.id} s{row['sample']}: {record['outcome']}", flush=True)
@@ -494,6 +534,9 @@ def main(argv: list[str] | None = None) -> None:
         r.add_argument("--prompt-version", choices=["v2", "v3"], default="v3",
                        help="v3 appends Swift 6.2+/6.4 strict compiler rules (strictMemorySafety, warnings-as-errors)")
         Sampling.add_arguments(r)
+        if name == "check":
+            r.add_argument("--repair-turns", type=int, default=0,
+                           help="follow-up diagnostic repair turns via --server on compile_error / test_fail")
         if name == "likelihood":
             r.add_argument("--style", choices=["file", "window", "completion"], default="file",
                            help="file: the generation prompt; window: the same asking prompt with only --window lines "
