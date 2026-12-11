@@ -200,3 +200,16 @@ class DiagnosticsFallbackTests(unittest.TestCase):
         self.assertIn("Undefined symbols", swiftse.diagnostics("Undefined symbols for architecture arm64:\n  _foo"))
         self.assertEqual(swiftse.diagnostics("some unexpected tool failure without marker\n"),
                          "some unexpected tool failure without marker")
+
+    def test_v3_prompt_states_strict_swift6_rules_and_v2_omits_them(self) -> None:
+        import swiftse
+        source = "func add(_ a: Int, _ b: Int) -> Int {\n    a + b\n}\n"
+        fn = functions(source)[0]
+        task = Task(id="M/A.swift::add#0", module="M", file="Sources/M/A.swift", name="add", occurrence=0,
+                    body_lines=1, body_sha="", split="dev")
+        v3 = prompt(task, source, fn)
+        v2 = prompt(task, source, fn, version="v2")
+        self.assertIn("strictMemorySafety", v3)
+        self.assertIn("warnings-as-errors", v3)
+        self.assertIn("Explicit integer conversions", v3)
+        self.assertNotIn("strictMemorySafety", v2)

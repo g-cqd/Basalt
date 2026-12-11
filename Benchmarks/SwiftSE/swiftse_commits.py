@@ -287,9 +287,11 @@ EDIT = re.compile(r"^(?P<path>[^\n`]+\.swift)\s*\n<<<<<<< SEARCH\n(?P<search>.*?
 
 def prompt(task: dict, clone: Path, statement: str) -> str:
     """Read from git at the parent, not from the working tree: prompts are built while other tasks are being checked."""
+    from swiftse import SWIFT_STRICT_RULES
     parts = [
-        "You are changing a Swift 6 package (strict concurrency). Make the change below so the package builds and "
-        f"the tests shown pass.\n\n## Request\n\n{statement}\n\n## Source files, as they are now\n"
+        "You are changing a Swift 6 package. Make the change below so the package builds and "
+        f"the tests shown pass.\n\n{SWIFT_STRICT_RULES}\n\n## Request\n\n{statement}\n\n"
+        "## Source files, as they are now\n"
     ]
     for path in task["sources"]:
         if exists(clone, task["parent"], path):

@@ -223,8 +223,21 @@ WHOLE_FILE_LINES = 900
 WINDOW_LINES = 220
 
 
+#: Swift 6.2+/6.4 strict package compiler rules stated explicitly in SwiftSE v3 prompts (t62).
+SWIFT_STRICT_RULES = (
+    "Compiler rules enforced on this package (build fails on any violation):\n"
+    "- Swift 6 strict concurrency and warnings-as-errors (no unused variables, no unreachable code).\n"
+    "- Strict memory safety (`.strictMemorySafety()`): avoid unsafe pointers/buffers when safe Swift suffices; "
+    "if an unsafe construct is unavoidable, mark it explicitly with `unsafe`; never use `!`, `try!`, or `as!`.\n"
+    "- Explicit integer conversions: never mix `Int`, `UInt`, `Int32`, `UInt32`, `Int64`, or `UInt8` implicitly; "
+    "convert explicitly (e.g. `Int(x)`, `UInt32(truncatingIfNeeded: y)`).\n"
+    "- `ExistentialAny` (`any Protocol` required) and strict import visibility (`InternalImportsByDefault`, "
+    "`MemberImportVisibility`)."
+)
+
+
 def prompt(task: Task, source: str, function: Function, context: str = "", whole: int = WHOLE_FILE_LINES,
-           window: int = WINDOW_LINES) -> str:
+           window: int = WINDOW_LINES, version: str = "v3") -> str:
     """The whole file with the body replaced by the marker; a file over `whole` lines is cut to `window` lines either
     side of the function, imports kept."""
     masked = replace_body(source, function, f"\n        {MARKER}\n    ")
@@ -239,10 +252,11 @@ def prompt(task: Task, source: str, function: Function, context: str = "", whole
     declared = (
         "\n\nDeclarations this file uses from elsewhere in the module (function bodies left out):\n\n"
         f"```swift\n{context}\n```" if context else "")
+    rules = f"\n\n{SWIFT_STRICT_RULES}" if version == "v3" else ""
     return (
         f"This Swift 6 file is from the `{task.module}` module of a Swift package. The body of `func {task.name}` was "
         f"removed; it is marked `{MARKER}`. Write that function so it compiles under strict concurrency and the "
-        "module's existing tests pass. Keep its signature exactly as declared.\n\n"
+        f"module's existing tests pass. Keep its signature exactly as declared.{rules}\n\n"
         f"```swift\n{chr(10).join(excerpt)}\n```{declared}\n\n"
         f"Reply with the complete `func {task.name}` declaration in one ```swift code block."
     )
@@ -276,7 +290,8 @@ def generate(args: argparse.Namespace) -> None:
         if args.context == "declarations":
             index = indexes.setdefault(task.module, ModuleIndex(package / "Sources" / task.module))
             context = index.context(path, source)
-        text = prompt(task, source, locate(source, task), context)
+        text = prompt(task, source, locate(source, task), context,
+                      version=getattr(args, "prompt_version", "v3"))
         for sample in range(args.samples):
             jobs.append(({"id": task.id, "sample": sample, "split": task.split, "module": task.module}, text))
     generate_answers(jobs, Path(args.out + ".answers.jsonl"), Sampling.from_arguments(args), args.server,
@@ -464,6 +479,8 @@ def main(argv: list[str] | None = None) -> None:
         r.add_argument("--limit", type=int, default=0)
         r.add_argument("--context", choices=["none", "declarations"], default="declarations",
                        help="declarations: add the outlines of types the file uses from the rest of its module")
+        r.add_argument("--prompt-version", choices=["v2", "v3"], default="v3",
+                       help="v3 appends Swift 6.2+/6.4 strict compiler rules (strictMemorySafety, warnings-as-errors)")
         Sampling.add_arguments(r)
         if name == "likelihood":
             r.add_argument("--style", choices=["file", "window", "completion"], default="file",
