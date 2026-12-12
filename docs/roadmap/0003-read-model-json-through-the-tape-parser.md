@@ -8,7 +8,7 @@ date: 2026-10-22
 
 **Closed without a change: measured, and not worth a dependency.**
 
-`BasaltText` reads `tokenizer.json` through ADJSON's tape because that file is 17 MB, where the cascading
+`BasaltText` reads `tokenizer.json` through AemiJSON's tape because that file is 17 MB, where the cascading
 `JSONDecoder` took 6.87 s against 0.32 s. `BasaltFormats` reads three much smaller files through the same
 cascade (`config.json`, `tokenizer_config.json`, the safetensors header).
 
@@ -24,8 +24,8 @@ machine at load 47 to 76 (so an upper bound):
 
 A 70B 4-bit MLX model has about 2,000 tensors: roughly 35 ms of a load that takes seconds.
 
-**The first version of this entry also argued that the tape would make ADJSON a dependency of every format
-client.** ADJSON is g-cqd's, and the white paper's dependency rule makes that no cost, so the argument is
+**The first version of this entry also argued that the tape would make AemiJSON a dependency of every format
+client.** AemiJSON is g-cqd's, and the white paper's dependency rule makes that no cost, so the argument is
 withdrawn. The measurement stands alone: there is no time to save at these sizes.
 
 Reopen if a header past 10,000 tensors becomes common, or if `BasaltFormats` gains a reader of a file in the

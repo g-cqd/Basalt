@@ -22,7 +22,7 @@ of the repository it lives in.
 | BasaltCore | 63 | 7,760 | none | |
 | BasaltMetal | 56 | 8,123 | Core | Metal; a `default.metallib` resource bundle |
 | BasaltANE (+ CBasaltANE) | 16 | 2,194 | Core | AppleNeuralEngine, private |
-| BasaltText | 17 | 1,337 | Core | swift-transformers, swift-jinja, ADJSONCore |
+| BasaltText | 17 | 1,337 | Core | swift-transformers, swift-jinja, AemiJSONCore |
 | BasaltFormats | 10 | 1,098 | Core | |
 | BasaltMPS / BasaltMPSGraph | 7 | 740 | Core (Graph also MPS) | MetalPerformanceShaders(Graph); one private key |
 | BasaltAMX (+ CBasaltAMX) | 7 | 748 | Core | reserved instructions |

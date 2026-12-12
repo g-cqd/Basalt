@@ -34,7 +34,7 @@
         }
 
         /// Kinds are checked explicitly, booleans before Int: Config's own Any-based initializer asks "as Int" before "as Bool" and turns every bridged boolean into 1, which would make added_tokens[].special false for all 256 of Llama 3.2's control tokens, leaving generation with nothing to stop on.
-        /// Integers are taken before floats to match Config's own decoder — model_max_length must stay Int, rms_norm_eps must stay Float — using ADJSON's tape, which records which lexeme a number was written as so 1 and 1.0 stay distinguishable without re-reading the digits.
+        /// Integers are taken before floats to match Config's own decoder — model_max_length must stay Int, rms_norm_eps must stay Float — using AemiJSON's tape, which records which lexeme a number was written as so 1 and 1.0 stay distinguishable without re-reading the digits.
         static func configuration(from json: JSON) -> Config {
             if json.isObject {
                 var fields: [BinaryDistinctString: Config] = [:]
