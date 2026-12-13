@@ -80,4 +80,18 @@ struct AGXRevCDAndANELineageTests {
         #expect(ANEArchitecture.named("h18g")?.hwxSubtype == 0x0b)
         #expect(ANEArchitecture.named("h19")?.hwxSubtype == 0x0b)
     }
+
+    @Test("AGXDirectAIRGEMM emits zero-MSL 64x64 TG-staged GEMM & in-register <64 x float> SiLU/ReLU/GELU AIR")
+    func verifiesDirectAIRGEMMEmitter() {
+        let gemm = AGXDirectAIRGEMM.emitBlocked64x64(epilogue: .silu)
+        #expect(!gemm.contains("#include"))
+        #expect(gemm.contains("air64_v29-apple-macosx27.2.0"))
+        #expect(gemm.contains("@sA = internal addrspace(3) global [2560 x half]"))
+        #expect(gemm.contains("@air.simdgroup_matrix_8x8_multiply_accumulate"))
+        #expect(gemm.contains("@llvm.exp.v64f32"))
+
+        let tile = AGXDirectAIRGEMM.emitSingleTile8x8(epilogue: .relu, platform: .iOS)
+        #expect(tile.contains("air64_v29-apple-ios27.2.0"))
+        #expect(tile.contains("select fast <64 x i1>"))
+    }
 }
