@@ -131,11 +131,11 @@ struct MILEmitter {
     }
 
     /// The shorter of two verified-to-compile buildInfo dictionaries; the published examples' longer one also compiles but carries nothing the compiler reads.
-    func program(signature: [String], returns: [String]) -> String {
+    func program(signature: [String], returns: [String], opset: String = "ios18") -> String {
         var text = "program(1.3)\n"
         text += "[buildInfo = dict<string, string>({{\"coremltools-version\", \"9.0\"}})]\n"
         text += "{\n"
-        text += "  func main<ios18>(\(signature.joined(separator: ", "))) {\n"
+        text += "  func main<\(opset)>(\(signature.joined(separator: ", "))) {\n"
         for statement in statements { text += "    \(statement)\n" }
         text += "  } -> (\(returns.joined(separator: ", ")));\n"
         text += "}\n"

@@ -243,7 +243,7 @@ let package = Package(
         .target(
             name: "BasaltANE",
             dependencies: [
-                "BasaltCore", "CBasaltANE", .product(name: "Abysm", package: "Abysm")
+                "BasaltCore", "BasaltSilicon", "CBasaltANE", .product(name: "Abysm", package: "Abysm")
             ],
             swiftSettings: .strict,
             linkerSettings: [.linkedFramework("Metal")]),
@@ -358,7 +358,7 @@ let package = Package(
             // gate checks every compiled region against `ReferenceBackend`, and
             // the oracle belongs in the tests rather than shipped alongside the
             // thing it judges.
-            dependencies: ["BasaltANE", "BasaltCore", "BasaltBackends", "BasaltFormats"],
+            dependencies: ["BasaltANE", "BasaltCore", "BasaltSilicon", "BasaltBackends", "BasaltFormats"],
             swiftSettings: .strict),
         // Reads `docs/` from disk and checks the documentation law's shape. Depends on nothing in the
         // engine on purpose: it must keep passing while the engine does not build.

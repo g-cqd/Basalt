@@ -1,23 +1,29 @@
 public import BasaltCore
+public import BasaltSilicon
 
 import struct Foundation.Data
 
 public struct MILLowering {
     let graph: ComputeGraph
+    let target: BasaltSilicon.ANEArchitecture?
     var emitter = MILEmitter()
 
     private var layouts: [String: ANETensorLayout] = [:]
 
     private var constantIdentifiers: [String: String] = [:]
 
-    public static func lower(_ graph: ComputeGraph) throws(EngineError) -> MILProgram {
+    public static func lower(
+        _ graph: ComputeGraph,
+        target: BasaltSilicon.ANEArchitecture? = nil
+    ) throws(EngineError) -> MILProgram {
         try graph.validate()
-        var lowering = MILLowering(graph: graph)
+        var lowering = MILLowering(graph: graph, target: target)
         return try lowering.run()
     }
 
-    private init(graph: ComputeGraph) {
+    private init(graph: ComputeGraph, target: BasaltSilicon.ANEArchitecture?) {
         self.graph = graph
+        self.target = target
     }
 
     private mutating func run() throws(EngineError) -> MILProgram {
@@ -53,8 +59,9 @@ public struct MILLowering {
                     name: value.name, milIdentifier: identifier,
                     layout: try layout(of: value.name)))
         }
+        let opset = target?.recommendedOpset.rawValue ?? "ios18"
         return MILProgram(
-            text: emitter.program(signature: signature, returns: returns),
+            text: emitter.program(signature: signature, returns: returns, opset: opset),
             weights: blob.bytes,
             inputs: inputs.sorted(by: MILBinding.precedes),
             outputs: outputs.sorted(by: MILBinding.precedes))

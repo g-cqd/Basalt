@@ -1,4 +1,5 @@
 import BasaltCore
+import BasaltSilicon
 import Testing
 
 @testable import BasaltANE
@@ -356,5 +357,21 @@ struct MILLoweringTests {
         let program = try MILLowering.lower(graph)
         #expect(program.text.contains("x_out = identity(x=x)"))
         #expect(program.text.hasSuffix("} -> (x_out);\n}\n"))
+    }
+
+    @Test func `target architecture selects MIL opset from legacy A11 ios15 through M6 ios19`() throws {
+        let shape = try GraphFixtures.channelSequence(channels: 8, sequence: 4)
+        let graph = ComputeGraph(
+            name: "silu_target", inputs: [GraphFixtures.value("x", shape)],
+            outputs: [GraphFixtures.value("y", shape)],
+            nodes: [
+                GraphNode(operation: .silu, inputs: ["x"], output: GraphFixtures.value("y", shape))
+            ])
+        let a11 = try MILLowering.lower(graph, target: BasaltSilicon.ANEArchitecture.named("h10"))
+        #expect(a11.text.contains("func main<ios15>("))
+        let m3 = try MILLowering.lower(graph, target: BasaltSilicon.ANEArchitecture.named("h15g"))
+        #expect(m3.text.contains("func main<ios18>("))
+        let m6 = try MILLowering.lower(graph, target: BasaltSilicon.ANEArchitecture.named("h18g"))
+        #expect(m6.text.contains("func main<ios19>("))
     }
 }
