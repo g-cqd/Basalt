@@ -19,6 +19,15 @@ public enum AGXDirectAIRGEMM {
         case iOS = "ios"
     }
 
+    /// Exact hardware-verified AGX3 `simdgroup_float8x8` per-lane ownership map (`docs/domain/agx/0021`):
+    /// returns `(row, evenCol)` for `lane` in `0..<32` where vector elements `[0]` and `[1]` map to
+    /// `(row, evenCol)` and `(row, evenCol + 1)`.
+    public static func simdgroupLaneCoords(lane: UInt32) -> (row: Int, evenCol: Int) {
+        let row = Int(((lane >> 1) & 3) | ((lane & 16) >> 2))
+        let col0 = Int(((lane & 1) << 1) | ((lane & 8) >> 1))
+        return (row, col0)
+    }
+
     /// Emits a zero-MSL `64x64` TG-staged, `4x4` register-blocked K-loop FP16->FP32 GEMM in Apple AIR.
     public static func emitBlocked64x64(
         name: String = "basalt_air_gemm_64x64",

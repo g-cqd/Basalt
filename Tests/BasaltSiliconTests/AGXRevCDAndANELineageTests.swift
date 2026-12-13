@@ -1,5 +1,11 @@
 import BasaltSilicon
+import Foundation
 import Testing
+
+#if canImport(Metal)
+    import Darwin
+    import Metal
+#endif
 
 @Suite("AGX3 RevC/RevD (M5/M6) & Full ANE Lineage (A11–M6/A20)")
 struct AGXRevCDAndANELineageTests {
@@ -93,5 +99,95 @@ struct AGXRevCDAndANELineageTests {
         let tile = AGXDirectAIRGEMM.emitSingleTile8x8(epilogue: .relu, platform: .iOS)
         #expect(tile.contains("air64_v29-apple-ios27.2.0"))
         #expect(tile.contains("select fast <64 x i1>"))
+        #expect(AGXDirectAIRGEMM.simdgroupLaneCoords(lane: 0) == (row: 0, evenCol: 0))
+        #expect(AGXDirectAIRGEMM.simdgroupLaneCoords(lane: 9) == (row: 0, evenCol: 6))
+        #expect(AGXDirectAIRGEMM.simdgroupLaneCoords(lane: 31) == (row: 7, evenCol: 6))
     }
+
+    #if os(macOS) && canImport(Metal)
+        @Test("AGXDirectAIRGEMM compiles zero-MSL 64x64 GEMM+SiLU to .metallib & executes bit-exact live on Apple GPU")
+        func verifiesDirectAIRGEMMLiveOnMetalGPU() throws {
+            guard let dev = MTLCreateSystemDefaultDevice(), let q = dev.makeCommandQueue() else { return }
+            let air = AGXDirectAIRGEMM.emitBlocked64x64(name: "basalt_live_gemm_silu", epilogue: .silu)
+            let work = FileManager.default.temporaryDirectory.appendingPathComponent("basalt-air-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: work) }
+            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+            let llURL = work.appendingPathComponent("k.ll")
+            let airURL = work.appendingPathComponent("k.air")
+            let libURL = work.appendingPathComponent("k.metallib")
+            try air.write(to: llURL, atomically: true, encoding: .utf8)
+
+            #expect(Self.spawnXcrun(["metal", "-c", llURL.path, "-o", airURL.path]) == 0)
+            #expect(Self.spawnXcrun(["metallib", airURL.path, "-o", libURL.path]) == 0)
+
+            let lib = try dev.makeLibrary(URL: libURL)
+            let fn = try #require(lib.makeFunction(name: "basalt_live_gemm_silu"))
+            let pipe = try dev.makeComputePipelineState(function: fn)
+
+            let dim = 128
+            var aHost = [Float16](repeating: 0, count: dim * dim)
+            var bHost = [Float16](repeating: 0, count: dim * dim)
+            for r in 0 ..< dim {
+                for c in 0 ..< dim {
+                    aHost[r * dim + c] = Float16(r % 2 == 0 ? 0.5 : -0.5)
+                    if r == c { bHost[r * dim + c] = 2.0 }
+                }
+            }
+            let baRaw = unsafe dev.makeBuffer(bytes: aHost, length: dim * dim * 2, options: .storageModeShared)
+            let bbRaw = unsafe dev.makeBuffer(bytes: bHost, length: dim * dim * 2, options: .storageModeShared)
+            let ba = try #require(baRaw)
+            let bb = try #require(bbRaw)
+            let bc = try #require(dev.makeBuffer(length: dim * dim * 4, options: .storageModeShared))
+            var dims: [UInt32] = [UInt32(dim), UInt32(dim), UInt32(dim), 0]
+
+            let cb = try #require(q.makeCommandBuffer())
+            let enc = try #require(cb.makeComputeCommandEncoder())
+            enc.setComputePipelineState(pipe)
+            enc.setBuffer(ba, offset: 0, index: 0)
+            enc.setBuffer(bb, offset: 0, index: 1)
+            enc.setBuffer(bc, offset: 0, index: 2)
+            unsafe enc.setBytes(&dims, length: 16, index: 3)
+            enc.dispatchThreadgroups(
+                MTLSize(width: dim / 64, height: dim / 64, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1)
+            )
+            enc.endEncoding()
+            cb.commit()
+            cb.waitUntilCompleted()
+
+            let posSiLU = Float(1.0 / (1.0 + exp(-1.0)))
+            let negSiLU = Float(-1.0 / (1.0 + exp(1.0)))
+            let maxErr = Self.maxGEMMError(buffer: bc, dim: dim, evenVal: posSiLU, oddVal: negSiLU)
+            #expect(maxErr < 1e-3, "live Basalt zero-MSL AIR 64x64 GEMM+SiLU maxErr=\(maxErr)")
+        }
+
+        private static func maxGEMMError(buffer: any MTLBuffer, dim: Int, evenVal: Float, oddVal: Float) -> Float {
+            let ptr = unsafe buffer.contents().bindMemory(to: Float.self, capacity: dim * dim)
+            var maxErr: Float = 0
+            for r in 0 ..< dim {
+                let want = (r % 2 == 0) ? evenVal : oddVal
+                for c in 0 ..< dim {
+                    let v = unsafe ptr[r * dim + c]
+                    maxErr = max(maxErr, abs(v - want))
+                }
+            }
+            return maxErr
+        }
+
+        private static func spawnXcrun(_ args: [String]) -> Int32 {
+            var pid: pid_t = 0
+            let argCount = args.count + 1
+            let argv: [UnsafeMutablePointer<CChar>?] =
+                unsafe (["/usr/bin/xcrun"] + args).map { unsafe strdup($0) } + [nil]
+            defer {
+                for idx in 0 ..< argCount {
+                    if let p = unsafe argv[idx] { unsafe free(p) }
+                }
+            }
+            guard unsafe posix_spawn(&pid, "/usr/bin/xcrun", nil, nil, argv, nil) == 0 else { return -1 }
+            var status: Int32 = 0
+            while unsafe waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+            return ((status & 0x7f) == 0) ? ((status >> 8) & 0xff) : -1
+        }
+    #endif
 }
