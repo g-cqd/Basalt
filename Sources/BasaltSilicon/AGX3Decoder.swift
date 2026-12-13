@@ -38,11 +38,14 @@ public struct AGX3DisassemblySummary: Sendable, Equatable {
 public enum AGX3Decoder: Sendable {
     /// Disassembles a raw AGX3 instruction byte stream from start to end, advancing by 2 bytes on
     /// unrecognised halfwords so every byte is accounted for without ever stalling.
-    public static func disassemble(_ bytes: [UInt8]) -> [AGX3DecodedInstruction] {
+    public static func disassemble(
+        _ bytes: [UInt8],
+        revision: AGXRevision = .agx3RevA
+    ) -> [AGX3DecodedInstruction] {
         var result: [AGX3DecodedInstruction] = []
         var offset = 0
         while offset < bytes.count {
-            if let (inst, len) = AGX3Instruction.decode(bytes, at: offset),
+            if let (inst, len) = AGX3Instruction.decode(bytes, at: offset, revision: revision),
                 len > 0, offset + len <= bytes.count
             {
                 let slice = Array(bytes[offset ..< (offset + len)])
@@ -86,9 +89,9 @@ public enum AGX3Decoder: Sendable {
                 continue
             }
             switch inst {
-                case .barrier: barriers += 1
-                case .simdReduce, .simdShuffle: simd += 1
-                case .simdgroupMma: matrix += 1
+                case .barrier, .barrierCompact: barriers += 1
+                case .simdReduce, .simdShuffle, .simdReduceRevC, .simdReduceRevD, .simdShuffleRevCD: simd += 1
+                case .simdgroupMma, .simdgroupMmaRevCD: matrix += 1
                 case .deviceLoad, .deviceStore: memory += 1
                 case .rayTrace: hwRT = true
                 default: break
@@ -138,21 +141,43 @@ public enum AGX3Decoder: Sendable {
                     case .quadXor: "quad_shuffle_xor"
                     case .broadcast: "simd_broadcast"
                 }
-            case .barrier(let scope):
+            case .barrier(let scope), .barrierCompact(let scope):
                 scope == .threadgroup ? "barrier.tg" : "barrier.dev"
             case .deviceLoad(let words, _): "ld.dev.w\(words)"
             case .deviceStore(let words, _): "st.dev.w\(words)"
             case .rayTrace: "ray_trace"
-            case .wait: "wait"
-            case .stop: "stop"
+            case .wait, .memoryWaitRevC, .memoryWaitRevD: "wait"
+            case .nopRevD: "nop"
+            case .stop, .stopRevD: "stop"
+            case .binaryFloatRevD(let op, _, _, let neg):
+                op == .mul ? "fmul32.d" : (neg ? "fsub32.d" : "fadd32.d")
+            case .binaryFloatImmRevD: "fadd32.imm.d"
+            case .fma32RevD: "fma32.d"
+            case .minMaxFloatRevD(let op): op == .min ? "fmin32.d" : "fmax32.d"
+            case .bitwiseRevD(let op, _):
+                switch op {
+                    case .xor: "ixor32.d"
+                    case .and: "iand32.d"
+                    case .or: "ior32.d"
+                }
+            case .simdReduceRevC(let op, _), .simdReduceRevD(let op, _):
+                switch op {
+                    case .sum: "simd_sum"
+                    case .product: "simd_product"
+                    case .min: "simd_min"
+                    case .max: "simd_max"
+                }
+            case .simdShuffleRevCD: "simd_shuffle_xor"
+            case .simdgroupMmaRevCD: "hmma.f16_f32"
         }
     }
 
     public static func operandDetail(of instruction: AGX3Instruction) -> AGX3OperandDetail? {
         switch instruction {
-            case .binaryFloatReg(let op, let a, let b, let neg):
+            case .binaryFloatReg(let op, let a, let b, let neg),
+                .binaryFloatRevD(let op, let a, let b, let neg):
                 .binaryFloatReg(op: op, srcA: a, srcB: b, negateSrcB: neg)
-            case .binaryFloatImm(_, let lit, _):
+            case .binaryFloatImm(_, let lit, _), .binaryFloatImmRevD(let lit, _):
                 AGX3Instruction.floatLiteralValue(lit).map { .floatImmediate($0) }
             case .minMaxFloat(let op, let a, let b):
                 .binaryFloatReg(op: op, srcA: a, srcB: b, negateSrcB: false)
@@ -160,11 +185,13 @@ public enum AGX3Decoder: Sendable {
                 .bitwise(op: op, srcA: a, srcB: b)
             case .simdgroupMma(let dtype, _):
                 .simdgroupMma(dtype: dtype)
-            case .simdReduce(let op, _):
+            case .simdgroupMmaRevCD:
+                .simdgroupMma(dtype: .halfToFloat)
+            case .simdReduce(let op, _), .simdReduceRevC(let op, _), .simdReduceRevD(let op, _):
                 .simdReduce(op: op)
             case .simdShuffle(let mode, _, let lane):
                 .simdShuffle(mode: mode, lane: lane)
-            case .barrier(let scope):
+            case .barrier(let scope), .barrierCompact(let scope):
                 .barrier(scope: scope)
             case .deviceLoad(let words, _):
                 .deviceMemory(isStore: false, words: words)
@@ -174,7 +201,8 @@ public enum AGX3Decoder: Sendable {
                 .rayTrace(subop: raw.count > 2 ? raw[2] : 0)
             case .wait(let mask):
                 .wait(mask: mask)
-            case .fma32, .stop:
+            case .fma32, .fma32RevD, .minMaxFloatRevD, .bitwiseRevD, .simdShuffleRevCD,
+                .memoryWaitRevC, .memoryWaitRevD, .nopRevD, .stop, .stopRevD:
                 nil
         }
     }

@@ -15,12 +15,14 @@ public import Metal
 public enum AGXBinaryArchive {
     /// One GPU Mach-O slice located inside a serialized `MTLBinaryArchive` or thin `metal-tt` output.
     public struct Slice: Sendable, Equatable {
-        /// Mach-O `cpusubtype` (e.g. `0x142` M1, `0x1b2` M2 Pro, `0x113` M3).
+        /// Mach-O `cpusubtype` (e.g. `0x142` M1, `0x1b2` M2 Pro, `0x113` M3, `0x1b3` A17 Pro, `0x1c3` M6).
         public let subtype: UInt32
         /// Toolchain architecture name when known (`applegpu_g15g`, etc.).
         public let architectureName: String?
-        /// GPU instruction-set generation (`agx2` on M1/M2, `agx3` on M3+).
+        /// GPU instruction-set generation (`agx2` on M1/M2/A13–A16, `agx3` on M3–M6/A17–A20).
         public let isa: AGXISA
+        /// Empirically verified machine-code equivalence class (`agx2-legacy`..`agx3-revD`).
+        public let revision: AGXRevision
         /// Byte range of `__TEXT,__text` inside the original archive `Data`.
         public let textRange: Range<Int>
         /// Copy of the `__TEXT,__text` machine-code bytes.
@@ -71,6 +73,7 @@ public enum AGXBinaryArchive {
                         subtype: subtype,
                         architectureName: AGXArchitecture.named(subtype: subtype)?.name,
                         isa: AGXISA(cpuSubtype: subtype),
+                        revision: AGXRevision.classify(subtype: subtype),
                         textRange: range,
                         textBytes: Array(bytes[range])
                     ))
@@ -99,11 +102,14 @@ public enum AGXBinaryArchive {
     }
 
     /// Disassembles all recognised AGX3 instructions inside an AGX3 `__TEXT,__text` byte stream.
-    public static func disassembleAGX3(_ textBytes: [UInt8]) -> [DecodedEntry] {
+    public static func disassembleAGX3(
+        _ textBytes: [UInt8],
+        revision: AGXRevision = .agx3RevA
+    ) -> [DecodedEntry] {
         var entries: [DecodedEntry] = []
         var i = 0
         while i + 2 <= textBytes.count {
-            if let (inst, len) = AGX3Instruction.decode(textBytes, at: i) {
+            if let (inst, len) = AGX3Instruction.decode(textBytes, at: i, revision: revision) {
                 entries.append(DecodedEntry(offset: i, length: len, instruction: inst))
                 i += max(len, 2)
             } else {
@@ -121,14 +127,16 @@ public enum AGXBinaryArchive {
         var barriers = 0
         var waits = 0
         var nops = 0
-        for entry in disassembleAGX3(slice.textBytes) {
+        for entry in disassembleAGX3(slice.textBytes, revision: slice.revision) {
             switch entry.instruction {
-                case .simdgroupMma: hmma += 1
+                case .simdgroupMma, .simdgroupMmaRevCD: hmma += 1
                 case .rayTrace: rt += 1
-                case .simdReduce, .simdShuffle: simd += 1
-                case .barrier: barriers += 1
-                case .wait(let mask) where mask == 0x80: waits += 1
+                case .simdReduce, .simdShuffle, .simdReduceRevC, .simdReduceRevD, .simdShuffleRevCD: simd += 1
+                case .barrier, .barrierCompact: barriers += 1
+                case .wait(let mask) where mask == 0x80 || mask == 0x04: waits += 1
+                case .memoryWaitRevC, .memoryWaitRevD: waits += 1
                 case .wait(let mask) where mask == 0x00: nops += 1
+                case .nopRevD: nops += 1
                 default: break
             }
         }

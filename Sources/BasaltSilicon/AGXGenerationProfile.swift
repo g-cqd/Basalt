@@ -78,17 +78,33 @@ public struct AGXGenerationProfile: Sendable, Equatable {
         hasDynamicCaching: true,
         hasHardwareRaytracing: true,
         hasNeuralAccelerator: true,
-        matrixUnitSummary: "16×16 Neural Accelerator tensor MMA (mpp::tensor_ops::matmul2d) + AGX3",
+        matrixUnitSummary:
+            "16×16 Neural Accelerator tensor MMA (mpp::tensor_ops::matmul2d) + AGX3-RevC (8B ld/st, 27 51 barrier)",
         instructionByteRange: 2 ... 22,
         binaryIdenticalToM1: false)
 
-    /// Resolves a profile from an `AGXArchitecture` name (e.g. `applegpu_g13g`, `applegpu_g14s`, `applegpu_g15g`).
+    public static let m6 = AGXGenerationProfile(
+        generation: "M6 (G18 / G19p)",
+        isa: .agx3,
+        simdWidth: 32,
+        maxGPR32: 144,
+        hasDynamicCaching: true,
+        hasHardwareRaytracing: true,
+        hasNeuralAccelerator: true,
+        matrixUnitSummary:
+            "Neural Accelerator tensor MMA + AGX3-RevD (fixed-8B e5/ed/a5/f5 FP32 ALU, 08 00 nop, 08 04 stop)",
+        instructionByteRange: 2 ... 22,
+        binaryIdenticalToM1: false)
+
+    /// Resolves a profile from an `AGXArchitecture` (handling `g15p` A16 = AGX2 and `g18`/`g19p` = M6).
     public static func forArchitecture(_ architecture: AGXArchitecture) -> AGXGenerationProfile? {
+        if architecture.name == "applegpu_g15p" { return .m2 }
         if architecture.name.contains("g13") { return .m1 }
         if architecture.name.contains("g14") { return .m2 }
         if architecture.name.contains("g15") { return .m3 }
         if architecture.name.contains("g16") { return .m4 }
-        if architecture.name.contains("g17") { return .m5 }
+        if architecture.name.contains("g17") || architecture.name == "applegpu_g18p" { return .m5 }
+        if architecture.name.contains("g18") || architecture.name.contains("g19") { return .m6 }
         return nil
     }
 }
