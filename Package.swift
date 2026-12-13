@@ -255,7 +255,7 @@ let package = Package(
         // would copy a header into a shipped bundle.
         .target(
             name: "BasaltMetal",
-            dependencies: ["BasaltCore", .product(name: "AemiVector", package: "AemiSearch")],
+            dependencies: ["BasaltCore", "BasaltSilicon", .product(name: "AemiVector", package: "AemiSearch")],
             exclude: [
                 "QuantisedDecoders.h", "AttentionParams.h", "TiledStaging.h",
                 "TiledEpilogue.h", "Activation.h", "Normalisation.h",

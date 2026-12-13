@@ -94,7 +94,7 @@ public enum AGXDirectAIRGEMM {
         return wrapModule(platform: platform, osVersion: osVersion, body: body, kernelMD: md)
     }
 
-    private static func appendInRegEpilogue(
+    static func appendInRegEpilogue(
         _ epilogue: Epilogue,
         input: String,
         tag: String,
@@ -196,7 +196,7 @@ public enum AGXDirectAIRGEMM {
         """
     }
 
-    private static func appendZeroInits(into lines: inout [String]) {
+    static func appendZeroInits(into lines: inout [String]) {
         for r in 0 ..< 4 {
             for c in 0 ..< 4 {
                 lines.append(
@@ -212,7 +212,7 @@ public enum AGXDirectAIRGEMM {
         }
     }
 
-    private static func blockedStage() -> String {
+    static func blockedStage() -> String {
         """
           %ga0_i = add nuw nsw i64 %gABase0, %k
           %ga1_i = add nuw nsw i64 %gABase1, %k
@@ -239,7 +239,7 @@ public enum AGXDirectAIRGEMM {
         """
     }
 
-    private static func appendInnerUnroll(into lines: inout [String]) {
+    static func appendInnerUnroll(into lines: inout [String]) {
         for step in 0 ..< 4 {
             let ks = step * 8
             for r in 0 ..< 4 {
@@ -274,7 +274,7 @@ public enum AGXDirectAIRGEMM {
         )
     }
 
-    private static func appendBlockedStore(epilogue: Epilogue, into lines: inout [String]) {
+    static func appendBlockedStore(epilogue: Epilogue, into lines: inout [String]) {
         lines.append("store:")
         lines.append("  %strideC = insertelement <2 x i64> <i64 1, i64 poison>, i64 %N, i64 1")
         lines.append("  %outRowBase = add nuw nsw i64 %tgRow64, %sgRow")

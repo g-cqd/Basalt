@@ -177,6 +177,10 @@ public enum AGX3Instruction: Sendable, Equatable {
     case fma32RevD(srcA: UInt8, srcB: UInt8, tail: [UInt8])
     case minMaxFloatRevD(op: FloatOp)
     case bitwiseRevD(op: BitwiseOp, raw: [UInt8])
+    case deviceLoadRevC(words: UInt8, raw: [UInt8])
+    case deviceStoreRevC(words: UInt8, raw: [UInt8])
+    case deviceLoadRevD(words: UInt8, raw: [UInt8])
+    case deviceStoreRevD(words: UInt8, raw: [UInt8])
     case memoryWaitRevC
     case memoryWaitRevD
     case nopRevD

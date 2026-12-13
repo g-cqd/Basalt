@@ -143,8 +143,10 @@ public enum AGX3Decoder: Sendable {
                 }
             case .barrier(let scope), .barrierCompact(let scope):
                 scope == .threadgroup ? "barrier.tg" : "barrier.dev"
-            case .deviceLoad(let words, _): "ld.dev.w\(words)"
-            case .deviceStore(let words, _): "st.dev.w\(words)"
+            case .deviceLoad(let words, _), .deviceLoadRevC(let words, _), .deviceLoadRevD(let words, _):
+                "ld.dev.w\(words)"
+            case .deviceStore(let words, _), .deviceStoreRevC(let words, _), .deviceStoreRevD(let words, _):
+                "st.dev.w\(words)"
             case .rayTrace: "ray_trace"
             case .wait, .memoryWaitRevC, .memoryWaitRevD: "wait"
             case .nopRevD: "nop"
@@ -193,9 +195,9 @@ public enum AGX3Decoder: Sendable {
                 .simdShuffle(mode: mode, lane: lane)
             case .barrier(let scope), .barrierCompact(let scope):
                 .barrier(scope: scope)
-            case .deviceLoad(let words, _):
+            case .deviceLoad(let words, _), .deviceLoadRevC(let words, _), .deviceLoadRevD(let words, _):
                 .deviceMemory(isStore: false, words: words)
-            case .deviceStore(let words, _):
+            case .deviceStore(let words, _), .deviceStoreRevC(let words, _), .deviceStoreRevD(let words, _):
                 .deviceMemory(isStore: true, words: words)
             case .rayTrace(let raw):
                 .rayTrace(subop: raw.count > 2 ? raw[2] : 0)

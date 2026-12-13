@@ -81,6 +81,17 @@ extension AGX3Instruction {
         if rem >= 10, b[i] == 0x2f, b[i + 1] == 0x00, b[i + 2] == 0x21, b[i + 3] == 0x1a, b[i + 6] == 0xa9 {
             return (.simdShuffleRevCD(raw: Array(b[i ..< (i + 10)])), 10)
         }
+        // RevC (M5) 8-byte device load (b1=0x00) / store (b1=0x04): b2=0x03, b3 = words << 1 (0x02/0x04/0x08).
+        if rem >= 8, b[i] == 0x0f || b[i] == 0x2f, b[i + 1] == 0x00 || b[i + 1] == 0x04,
+            b[i + 2] == 0x03, b[i + 3] == 0x02 || b[i + 3] == 0x04 || b[i + 3] == 0x08
+        {
+            let words = b[i + 3] >> 1
+            let raw = Array(b[i ..< (i + 8)])
+            return (
+                b[i + 1] == 0x04 ? .deviceStoreRevC(words: words, raw: raw) : .deviceLoadRevC(words: words, raw: raw),
+                8
+            )
+        }
         return nil
     }
 
@@ -107,6 +118,16 @@ extension AGX3Instruction {
             let op = decodeRevDSimdReduceOp(b[i + 5])
         {
             return (.simdReduceRevD(op: op, routing: [b[i + 2], b[i + 3]]), 6)
+        }
+        // RevD (M6) 10-byte device load (b0=0x29,b2=0x00) / store (b0=0xa9|0x89,b2=0x04): b3 = (words << 1) | 1.
+        if rem >= 10, b[i + 1] == 0x01, b[i + 3] == 0x03 || b[i + 3] == 0x05 || b[i + 3] == 0x09 {
+            let words = (b[i + 3] - 1) >> 1
+            if b[i] == 0x29, b[i + 2] == 0x00 {
+                return (.deviceLoadRevD(words: words, raw: Array(b[i ..< (i + 10)])), 10)
+            }
+            if b[i] == 0xa9 || b[i] == 0x89, b[i + 2] == 0x04 {
+                return (.deviceStoreRevD(words: words, raw: Array(b[i ..< (i + 10)])), 10)
+            }
         }
         return nil
     }
@@ -152,7 +173,9 @@ extension AGX3Instruction {
                     ? [0x27, 0x51, 0x00, 0x06, 0x00, 0x00]
                     : [0x0f, 0x69, 0x00, 0x06, 0x00, 0x00]
             case .simdReduceRevC(_, let raw), .simdShuffleRevCD(let raw),
-                .simdgroupMmaRevCD(let raw), .bitwiseRevD(_, let raw):
+                .simdgroupMmaRevCD(let raw), .bitwiseRevD(_, let raw),
+                .deviceLoadRevC(_, let raw), .deviceStoreRevC(_, let raw),
+                .deviceLoadRevD(_, let raw), .deviceStoreRevD(_, let raw):
                 return raw
             case .simdReduceRevD(let op, let routing):
                 let tag: UInt8 =
