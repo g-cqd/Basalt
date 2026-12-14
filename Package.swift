@@ -162,30 +162,30 @@ let package = Package(
         // two revisions below are the ones AemiJSON's `main` names together.
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
-            from: "0.2.5"),
+            from: "0.2.9"),
         // Shared low-level primitives (`AemiKernel`'s UTF-8 validation, which
         // defines what a well-formed string is), and the `lint` and `format`
         // command plugins `Scripts/quality.sh` and the reusable workflow run.
         .package(
             url: "https://github.com/g-cqd/Aemi.git",
-            from: "0.1.5"),
+            from: "0.1.8"),
         // Vector quantization foundation (`BetaLloydMaxCodebook`, `BlockHadamardRotation`) shared with `AemiSearch`.
         .package(
             url: "https://github.com/g-cqd/AemiSearch.git",
-            from: "0.2.1"),
+            from: "0.2.4"),
         // Linear-time RE# symbolic derivative DFA engine (Varatalu, Veanes & Ernits, POPL 2025)
         // for regex-constrained decoding and JSON Schema `pattern` enforcement in `BasaltStructured`.
         // Already in the resolved graph beneath `AemiJSON`; pinned to the exact same revision.
         .package(
             url: "https://github.com/g-cqd/AemiRegex.git",
-            from: "0.1.1"),
+            from: "0.1.2"),
         // Runtime-verified Objective-C interop for the isolated private-API targets (`BasaltMPSGraph`,
         // `BasaltANE`): checks selector existence and type encodings once against the live ObjC runtime,
         // records every resolution for ADR-0002 drift canaries, and uses direct IMP fast paths with
         // `@try/@catch` containment so missing or renamed selectors fail cleanly instead of crashing.
         .package(
             url: "https://github.com/g-cqd/Abysm.git",
-            from: "0.1.1")
+            from: "0.1.2")
     ],
     targets: [
         .target(
