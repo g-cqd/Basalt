@@ -33,9 +33,18 @@ extension TemplateValue {
     }
 
     init(foundation value: Any) {
-        switch value {
-            case let number as NSNumber where CFGetTypeID(number as CFTypeRef) == CFBooleanGetTypeID():
+        #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
+            if let number = value as? NSNumber, CFGetTypeID(number as CFTypeRef) == CFBooleanGetTypeID() {
                 self = .boolean(number.boolValue)
+                return
+            }
+        #else
+            if let bool = value as? Bool {
+                self = .boolean(bool)
+                return
+            }
+        #endif
+        switch value {
             case let number as NSNumber:
                 let double = number.doubleValue
                 self = double.rounded() == double && abs(double) < 1e15 ? .integer(number.intValue) : .number(double)

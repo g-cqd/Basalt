@@ -21,7 +21,7 @@ import PackageDescription
 /// the engine never resolves the benchmark framework.
 let package = Package(
     name: "Basalt",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v15), .iOS(.v18), .tvOS(.v18), .visionOS(.v2)],
     products: [
         .library(name: "BasaltCore", targets: ["BasaltCore"]),
         .library(name: "BasaltFormats", targets: ["BasaltFormats"]),
@@ -335,11 +335,14 @@ let package = Package(
         .target(
             name: "BasaltEngine",
             dependencies: [
-                "BasaltCore", "BasaltFormats", "BasaltBackends", "BasaltMetal", "BasaltStructured",
-                .target(name: "BasaltAMX", condition: .when(traits: ["AMX"])),
-                "BasaltAccelerate",
-                .target(name: "BasaltANE", condition: .when(traits: ["ANE"])),
+                "BasaltCore", "BasaltFormats", "BasaltBackends",
+                .target(name: "BasaltMetal", condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS])),
+                "BasaltStructured",
+                .target(name: "BasaltAMX", condition: .when(platforms: [.macOS], traits: ["AMX"])),
+                .target(name: "BasaltAccelerate", condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS])),
+                .target(name: "BasaltANE", condition: .when(platforms: [.macOS], traits: ["ANE"])),
                 "BasaltText",
+                .product(name: "AemiDigest", package: "Aemi"),
                 .product(name: "AemiJSON", package: "AemiJSON")
             ],
             swiftSettings: .strict),

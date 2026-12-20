@@ -1,6 +1,13 @@
 public import AemiIO
-import Darwin
 public import Foundation
+
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(Musl)
+    import Musl
+#endif
 
 /// A model file mapped into the address space, never read into it: mapped pages stay clean and the kernel can drop and re-fault them for free, unlike anonymous memory, which is what keeps a partly-active model within a 16 GiB machine.
 ///

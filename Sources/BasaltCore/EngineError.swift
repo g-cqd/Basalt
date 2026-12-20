@@ -1,5 +1,12 @@
-import Darwin
 public import Foundation
+
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(Musl)
+    import Musl
+#endif
 
 public enum EngineError: Error, LocalizedError, Sendable, Hashable {
     case misalignedTensor(elements: Int, blockSize: Int)

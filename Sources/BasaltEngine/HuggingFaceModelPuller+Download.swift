@@ -1,4 +1,4 @@
-import CryptoKit
+import AemiDigest
 public import Foundation
 
 extension HuggingFaceModelPuller {
@@ -159,9 +159,9 @@ extension HuggingFaceModelPuller {
     public static func computeSHA256(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        var hasher = SHA256()
+        var hasher = ContentDigest.SHA256()
         while let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty {
-            hasher.update(data: data)
+            hasher.update(Array(data))
         }
         let hexChars = Array("0123456789abcdef".utf8)
         var out: [UInt8] = []

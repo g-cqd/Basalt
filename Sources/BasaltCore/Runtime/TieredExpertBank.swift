@@ -1,6 +1,13 @@
-import Darwin
 public import Foundation
 import Synchronization
+
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(Musl)
+    import Musl
+#endif
 
 /// Bounded LRU expert bank backed by `F_NOCACHE` direct-I/O `pread` for sparse Mixture-of-Experts models whose
 /// full expert weights exceed physical RAM.
@@ -87,7 +94,9 @@ public final class TieredExpertBank: Sendable {
             throw EngineError.unreadableFile(path: url.path, errno: err)
         }
         // Best-effort F_NOCACHE so cold expert reads bypass the OS page cache without failing on filesystems that ignore it.
-        _ = fcntl(descriptor, F_NOCACHE, 1)
+        #if canImport(Darwin)
+            _ = fcntl(descriptor, F_NOCACHE, 1)
+        #endif
         self.fd = descriptor
         self.fileByteCount = Int(st.st_size)
         self.locations = locations

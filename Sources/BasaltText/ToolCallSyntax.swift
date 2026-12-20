@@ -127,7 +127,11 @@ public enum ToolCallSyntax {
         }
         guard let parsed = try? JSONSerialization.jsonObject(with: Data(trimmed.utf8), options: .fragmentsAllowed)
         else { return string }
-        let isNumber = parsed is NSNumber && CFGetTypeID(parsed as CFTypeRef) != CFBooleanGetTypeID()
+        #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
+            let isNumber = parsed is NSNumber && CFGetTypeID(parsed as CFTypeRef) != CFBooleanGetTypeID()
+        #else
+            let isNumber = parsed is NSNumber && !(parsed is Bool)
+        #endif
         let matches =
             switch type {
                 case "integer": isNumber && !trimmed.contains(where: { ".eE".contains($0) })
