@@ -6,7 +6,7 @@ import Synchronization
 
 /// `Sendable` by holding everything behind a `Mutex`; `MPSGraphExecutable` is not `Sendable`, so the lock is what makes storing one across calls legitimate.
 final class MPSGraphExecutableCache: Sendable {
-    /// `@unchecked`: an executable is immutable once compiled and only ever encoded to a command buffer here — holding the mutex across encode-and-wait instead would serialise every caller behind the GPU.
+    /// SAFETY: `MPSGraphExecutable` is immutable once compiled and only encoded to command buffers afterwards.
     struct Compiled: @unchecked Sendable {
         let executable: MPSGraphExecutable
     }

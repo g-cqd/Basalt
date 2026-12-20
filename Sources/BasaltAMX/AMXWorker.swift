@@ -6,7 +6,7 @@ struct AMXThreadToken: ~Copyable {
     fileprivate init() {}
 }
 
-// @unchecked Sendable: exactly one thread touches `work` at a time; `ready`/`finished` semaphores are the happens-before edges in both directions.
+// SAFETY: exactly one thread touches `work` at a time; `ready`/`finished` semaphores are the happens-before edges in both directions.
 private final class JobSlot: @unchecked Sendable {
     var work: ((borrowing AMXThreadToken) -> Void)?
 }
@@ -72,7 +72,7 @@ final class AMXWorker: Sendable {
     }
 }
 
-// @unchecked Sendable for the same handshake as JobSlot: written on the worker thread before `finished` is signalled, read after.
+// SAFETY: same semaphore handshake as JobSlot — written on the worker thread before `finished` is signalled, read only after.
 private final class Outcome<R>: @unchecked Sendable {
     var value: R?
     var failure: EngineError?

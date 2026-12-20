@@ -7,6 +7,7 @@ public import Metal
 /// Uses exact finite-`D` `Beta((D-1)/2, (D-1)/2)` Lloyd-Max centroids (`AemiVector.BetaLloydMaxCodebook`),
 /// in-register `simd_shuffle_xor` Walsh-Hadamard preconditioning, and single-FP16 RaBitQ length-renormalization
 /// (`D/2 + 2` B/slot at 4-bit = 3.88× smaller than FP16; `D/4 + 2` B/slot at 2-bit = 7.53× smaller).
+/// SAFETY: Metal pipelines and buffer allocations are immutable after `init`; GPU writes occur exclusively through serialized command buffers on the owning cache.
 public final class MetalTurboQuantKV: @unchecked Sendable {
     private struct Params {
         var headDim: UInt32

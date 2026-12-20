@@ -208,25 +208,41 @@ public actor BasaltModelRegistry {
     }
 
     /// Scans `directory` for `.gguf` files and MLX directories (containing `config.json` + `.safetensors`).
+    /// Canonicalizes symlinks and rejects any entry whose resolved target escapes `directory`.
     public static func discoverModels(in directory: URL) -> [String: (url: URL, byteSize: Int64)] {
+        let canonicalRoot = directory.resolvingSymlinksInPath().standardizedFileURL
+        let rootPrefix = canonicalRoot.path.hasSuffix("/") ? canonicalRoot.path : canonicalRoot.path + "/"
         guard
             let items = try? FileManager.default.contentsOfDirectory(
-                at: directory, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+                at: canonicalRoot, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
                 options: .skipsHiddenFiles)
         else { return [:] }
         var found: [String: (url: URL, byteSize: Int64)] = [:]
         for item in items {
+            let resolved = item.resolvingSymlinksInPath().standardizedFileURL
+            guard resolved.path.hasPrefix(rootPrefix) else { continue }
             if item.pathExtension.lowercased() == "gguf" {
                 let id = item.deletingPathExtension().lastPathComponent
-                found[id] = (item, fileSize(of: item))
-            } else if (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                let cfg = item.appendingPathComponent("config.json")
-                if FileManager.default.fileExists(atPath: cfg.path) {
-                    found[item.lastPathComponent] = (item, fileSize(of: item))
+                guard isSafeModelID(id) else { continue }
+                found[id] = (resolved, fileSize(of: resolved))
+            } else if (try? resolved.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                let cfg = resolved.appendingPathComponent("config.json").resolvingSymlinksInPath().standardizedFileURL
+                guard cfg.path.hasPrefix(rootPrefix), FileManager.default.fileExists(atPath: cfg.path) else {
+                    continue
                 }
+                let id = item.lastPathComponent
+                guard isSafeModelID(id) else { continue }
+                found[id] = (resolved, fileSize(of: resolved))
             }
         }
         return found
+    }
+
+    private static func isSafeModelID(_ value: String) -> Bool {
+        guard !value.isEmpty, value.utf8.count <= 160, !value.hasPrefix("."), !value.contains(".."),
+            !value.contains("/"), !value.contains("\\")
+        else { return false }
+        return value.utf8.allSatisfy { $0 >= 0x20 && $0 != 0x7F }
     }
 
     private static func fileSize(of url: URL) -> Int64 {

@@ -15,6 +15,7 @@ import Synchronization
 /// Important: GPU signal and wait command buffers must live on separate `MTLCommandQueue` instances
 /// because Metal executes buffers within a single serial queue in FIFO order.
 /// Verified on Apple M3 (`h15g`), macOS 27.2.1 (`26B131`).
+/// SAFETY: `handle`, `waitEvent`, and `signalEvent` are immutable after `init`; hardware `MTLSharedEvent` values are monotonically signalled across GPU/ANE queues and destroyed only in `deinit`.
 @safe
 public final class ANESharedEventPair: @unchecked Sendable {
     private let handle: OpaquePointer

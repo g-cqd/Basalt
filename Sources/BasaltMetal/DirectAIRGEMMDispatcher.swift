@@ -1,4 +1,4 @@
-#if canImport(Metal) && os(macOS)
+#if canImport(Metal) && ANE && os(macOS)
     public import BasaltSilicon
     import Foundation
     public import Metal
@@ -20,6 +20,7 @@
             }
         }
 
+        /// SAFETY: holds read-only weight `MTLBuffer` handles created before dispatch; callers never mutate them concurrently.
         public struct W4A16Weights: @unchecked Sendable {
             public let packedQ4: any MTLBuffer
             public let scales: any MTLBuffer
@@ -120,6 +121,7 @@
             )
         }
 
+        /// SAFETY: carries caller-owned `MTLBuffer` references for a single synchronous command-buffer encoding; no concurrent mutation occurs during encode.
         public struct BiasGEMMBuffers: @unchecked Sendable {
             public let a: any MTLBuffer
             public let b: any MTLBuffer

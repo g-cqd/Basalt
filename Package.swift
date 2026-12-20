@@ -21,7 +21,7 @@ import PackageDescription
 /// the engine never resolves the benchmark framework.
 let package = Package(
     name: "Basalt",
-    platforms: [.macOS(.v27)],
+    platforms: [.macOS(.v15)],
     products: [
         .library(name: "BasaltCore", targets: ["BasaltCore"]),
         .library(name: "BasaltFormats", targets: ["BasaltFormats"]),
@@ -94,6 +94,17 @@ let package = Package(
     // Re-enable as a default trait once `huggingface/swift-transformers` and `swift-huggingface` accept
     // `swift-crypto` 5.x.
     traits: [
+        .default(enabledTraits: ["ANE", "AMX"]),
+        .trait(
+            name: "ANE",
+            description:
+                "Enable Apple Neural Engine (`BasaltANE`) and `BasaltSilicon` / direct-AIR acceleration inside `BasaltEngine` and `BasaltMetal`. Disable (`traits: []`) for 100% public Apple APIs."
+        ),
+        .trait(
+            name: "AMX",
+            description:
+                "Enable CPU AMX coprocessor kernels (`BasaltAMX`) inside `BasaltEngine`. Disable (`traits: []`) for 100% public Apple APIs."
+        ),
         .trait(
             name: "HuggingFaceTokenizers",
             description:
@@ -255,7 +266,11 @@ let package = Package(
         // would copy a header into a shipped bundle.
         .target(
             name: "BasaltMetal",
-            dependencies: ["BasaltCore", "BasaltSilicon", .product(name: "AemiVector", package: "AemiSearch")],
+            dependencies: [
+                "BasaltCore",
+                .target(name: "BasaltSilicon", condition: .when(traits: ["ANE"])),
+                .product(name: "AemiVector", package: "AemiSearch")
+            ],
             exclude: [
                 "QuantisedDecoders.h", "AttentionParams.h", "TiledStaging.h",
                 "TiledEpilogue.h", "Activation.h", "Normalisation.h",
@@ -321,7 +336,10 @@ let package = Package(
             name: "BasaltEngine",
             dependencies: [
                 "BasaltCore", "BasaltFormats", "BasaltBackends", "BasaltMetal", "BasaltStructured",
-                "BasaltAMX", "BasaltAccelerate", "BasaltANE", "BasaltText",
+                .target(name: "BasaltAMX", condition: .when(traits: ["AMX"])),
+                "BasaltAccelerate",
+                .target(name: "BasaltANE", condition: .when(traits: ["ANE"])),
+                "BasaltText",
                 .product(name: "AemiJSON", package: "AemiJSON")
             ],
             swiftSettings: .strict),

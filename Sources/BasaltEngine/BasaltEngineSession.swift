@@ -1,4 +1,3 @@
-import BasaltANE
 import BasaltAccelerate
 import BasaltBackends
 public import BasaltCore
@@ -8,6 +7,10 @@ import BasaltStructured
 import BasaltText
 public import Foundation
 import Synchronization
+
+#if ANE
+    import BasaltANE
+#endif
 
 /// KV-cache precision / quantization mode selectable by CLI (`--kv-cache`) or API callers.
 public enum KVCachePrecision: String, Sendable, CaseIterable {
@@ -80,7 +83,7 @@ public actor BasaltEngineSession {
     var reusableDFlash2Cache: (any KeyValueCache)?
     var dflash2ResidentTokens: [Int] = []
     var visionEncoder: VisionEncoder?
-    var fullANE: ANEFullTransformer?
+    var fullANE: FullANEHandle?
     let dispatcher: BackendDispatcher
     let embeddingModel: EmbeddingModel
     let metal: MetalBackend?
@@ -204,9 +207,9 @@ public actor BasaltEngineSession {
         var lm = try LanguageModel(
             weights: weights, dispatcher: dispatcher, allowLayerVariation: true,
             expertBank: Self.autoExpertBank(for: weights, fileSizeBytes: Int(info.fileSizeBytes)))
-        let aneConfig = await Self.configureANEAcceleration(
-            on: &lm, weights: weights, contextCapacity: contextCapacity, mode: acceleratorMode,
-            ane: discovered.ane, metal: detectedMetal)
+        let aneConfig = await Self.installANE(
+            on: &lm, weights: weights, contextCapacity: contextCapacity,
+            mode: acceleratorMode, discovered: discovered)
         self.fullANE = aneConfig.fullANE
         self.effectiveAcceleratorMode = Self.resolveEffectiveAccelerator(
             aneNote: aneConfig.note, hasMetal: detectedMetal != nil)
@@ -300,7 +303,9 @@ public actor BasaltEngineSession {
         reusableDFlash2Cache = nil
         dflash2ResidentTokens = []
         visionEncoder = nil
-        fullANE = nil
+        #if ANE
+            fullANE = nil
+        #endif
         cachedAlphabet = nil
         let pending = slotWaiters
         slotWaiters.removeAll(keepingCapacity: false)

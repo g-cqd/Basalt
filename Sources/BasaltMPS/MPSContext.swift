@@ -89,7 +89,7 @@ package struct MPSContext: Sendable {
 /// Keyed by page address, not tensor name: this layer never sees a tensor, and two tensors sharing a page range legitimately share one buffer (the distinguishing byte offset travels separately).
 /// `Sendable` by holding the store behind a `Mutex` — `MTLBuffer` is one of the few Metal types the macOS 27 SDK does not itself annotate `Sendable`.
 package final class WeightBuffers: Sendable {
-    /// `@unchecked` on a narrow argument: these buffers wrap weights, which are only ever read, and Metal permits encoding a buffer from any thread as long as nothing mutates its contents concurrently — nothing here does.
+    /// SAFETY: wraps immutable weight buffers read only by GPU encoders; Metal permits concurrent reads from any thread.
     package struct Wrapped: @unchecked Sendable {
         package let buffer: any MTLBuffer
         package init(buffer: any MTLBuffer) { self.buffer = buffer }

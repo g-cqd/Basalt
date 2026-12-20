@@ -1,8 +1,11 @@
-import BasaltANE
 import BasaltCore
 import BasaltMetal
 import BasaltStructured
 import Foundation
+
+#if ANE
+    import BasaltANE
+#endif
 
 extension BasaltEngineSession {
     struct StreamRunContext {
@@ -93,11 +96,10 @@ extension BasaltEngineSession {
             state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
             recordResidentSequence(
                 slotIndex: ctx.slotIndex, prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
-        } else if let aneEngine = fullANE, constraint == nil, request.logprobs == nil,
-            ctx.prompt.count <= aneEngine.pastCapacity
+        } else if let handled = try maybeRunFullANE(
+            ctx: ctx, request: request, constraint: constraint, cache: cache, state: &state)
         {
-            reportedCached = 0
-            try runFullANEStream(aneEngine: aneEngine, ctx: ctx, cache: cache, state: &state)
+            reportedCached = handled
         } else if let dflash2 = dflash2Model, request.speculate, request.logprobs == nil, constraint == nil,
             !options.penalties.isActive, !options.logitBias.isActive, !options.dry.isActive,
             model.architecture.hybrid == nil

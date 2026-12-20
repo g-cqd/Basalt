@@ -21,7 +21,7 @@ enum RecurrentAuthority: Sendable, Equatable {
 /// `[layer][valueHead][valueRow][keyColumn]`, fp32), so a copy between the two is a `memcpy` and a comparison is
 /// bit for bit.
 ///
-/// @unchecked Sendable: only the contents change, and only under the cache's authority lock or one command buffer at a time.
+/// SAFETY: buffer references are immutable after `init`; contents change only under the cache's lock or one command buffer at a time.
 struct RecurrentPlanes: @unchecked Sendable {
     let convolution: any MTLBuffer
     let delta: any MTLBuffer
@@ -229,6 +229,7 @@ extension MetalKeyValueCache {
 }
 
 /// The state as the newest chained submission found it, so that a stop token in the middle of a batch can be undone.
+/// SAFETY: accessed solely inside `MetalKeyValueCache`'s `Mutex<RecurrentSnapshot>`.
 struct RecurrentSnapshot: @unchecked Sendable {
     var convolution: (any MTLBuffer)?
     var delta: (any MTLBuffer)?

@@ -28,6 +28,7 @@ public enum ANEDenseActivation: Int32, Sendable, Equatable {
 /// Designed for game shaders, real-time path-tracing denoisers, neural radiance caches (NRC),
 /// neural materials, and custom compute pipelines that need direct ANE + Metal interoperability
 /// without importing LLM inference or tokenizer code.
+/// SAFETY: `handle` and byte-count metadata are immutable after `init` and released only in `deinit`; callers synchronize surface access via `MetalANEEventBridge` or a lock.
 @safe public final class ANEShader: @unchecked Sendable {
     private let handle: OpaquePointer
     private let inputByteCounts: [Int]

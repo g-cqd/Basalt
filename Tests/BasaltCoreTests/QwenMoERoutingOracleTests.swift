@@ -56,7 +56,9 @@ struct QwenMoERoutingOracleTests {
     @Test func `every selected expert matches the official router exactly`() throws {
         var mismatches: [Int] = []
         for (index, row) in Self.parsed.enumerated() {
-            let selection = try QwenMoERouting.route(logits: row.logits.span, topK: row.topK)
+            let selection = try row.logits.withUnsafeBufferPointer { buf in
+                try QwenMoERouting.route(logits: unsafe buf.span, topK: row.topK)
+            }
             if selection.experts != row.experts { mismatches.append(index) }
         }
         #expect(mismatches.isEmpty, "rows with a different selection: \(mismatches.prefix(10))")
@@ -90,7 +92,9 @@ struct QwenMoERoutingOracleTests {
     private func replay(_ rows: [Row]) throws -> Report {
         var report = Report()
         for (index, row) in rows.enumerated() {
-            let selection = try QwenMoERouting.route(logits: row.logits.span, topK: row.topK)
+            let selection = try row.logits.withUnsafeBufferPointer { buf in
+                try QwenMoERouting.route(logits: unsafe buf.span, topK: row.topK)
+            }
             guard selection.experts == row.experts else {
                 report.selectionMismatches.append(index)
                 continue

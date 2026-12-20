@@ -1,5 +1,3 @@
-import BasaltAMX
-import BasaltANE
 import BasaltAccelerate
 import BasaltBackends
 import BasaltCore
@@ -7,6 +5,13 @@ import BasaltFormats
 import BasaltMetal
 import Foundation
 import Metal
+
+#if AMX
+    import BasaltAMX
+#endif
+#if ANE
+    import BasaltANE
+#endif
 
 /// Accelerator mode controlling how prefill & decode execute across Apple Silicon's compute fabrics
 /// (Metal GPU, Apple Neural Engine, and CPU AMX).
@@ -46,7 +51,9 @@ extension BasaltEngineSession {
     struct DiscoveredBackends {
         let backends: [any ComputeBackend]
         let metal: MetalBackend?
-        let ane: ANEGraphBackend?
+        #if ANE
+            let ane: ANEGraphBackend?
+        #endif
         let summary: String
     }
 
@@ -62,112 +69,147 @@ extension BasaltEngineSession {
             }()
         let metal: MetalBackend? =
             skipMetal ? nil : (MetalBackend.probe(calibration: .appleM1).backend as? MetalBackend)
-        let amx = AMXBackend.probe(calibration: .appleM1).backend as? AMXBackend
+        #if AMX
+            let amx = AMXBackend.probe(calibration: .appleM1).backend as? AMXBackend
+        #endif
         let acc = AccelerateBackend.probe(calibration: .appleM1).backend
-        let ane: ANEGraphBackend? =
-            if mode != .cpu, case .available(let b) = ANEGraphBackend.probe(calibration: .appleM1),
-                let g = b as? ANEGraphBackend
-            {
-                g
-            } else {
-                nil
-            }
+        #if ANE
+            let ane: ANEGraphBackend? =
+                if mode != .cpu, case .available(let b) = ANEGraphBackend.probe(calibration: .appleM1),
+                    let g = b as? ANEGraphBackend
+                {
+                    g
+                } else {
+                    nil
+                }
+        #endif
 
         if let metal {
             backends.append(metal)
             names.append("metal(\(metal.identifier.rawValue))")
         }
-        if let amx {
-            backends.append(amx)
-            names.append("amx")
-        }
+        #if AMX
+            if let amx {
+                backends.append(amx)
+                names.append("amx")
+            }
+        #endif
         if let acc {
             backends.append(acc)
             names.append("accelerate")
         }
-        if ane != nil {
-            names.append("ane")
-        }
-        return DiscoveredBackends(
-            backends: backends, metal: metal, ane: ane, summary: names.joined(separator: ", "))
+        #if ANE
+            if ane != nil {
+                names.append("ane")
+            }
+            return DiscoveredBackends(
+                backends: backends, metal: metal, ane: ane, summary: names.joined(separator: ", "))
+        #else
+            return DiscoveredBackends(
+                backends: backends, metal: metal, summary: names.joined(separator: ", "))
+        #endif
     }
 
-    /// Compiles the full fused ANE transformer engine (`--ane-hybrid` or `--ane`), or installs
-    /// per-layer ANE FFN prefill offloads (`--ane-prefill` / `--ane-split`).
-    static func configureANEAcceleration(
+    #if ANE
+        /// Compiles the full fused ANE transformer engine (`--ane-hybrid` or `--ane`), or installs
+        /// per-layer ANE FFN prefill offloads (`--ane-prefill` / `--ane-split`).
+        static func configureANEAcceleration(
+            on model: inout LanguageModel,
+            weights: ModelWeights,
+            contextCapacity: Int,
+            mode: AcceleratorMode,
+            ane: ANEGraphBackend?,
+            metal: MetalBackend?
+        ) async -> (fullANE: ANEFullTransformer?, note: String?) {
+            switch mode {
+                case .aneHybrid(let chunkWidth):
+                    let width = Swift.max(16, chunkWidth)
+                    let cap = Swift.min(Swift.max(contextCapacity, width), 2048)
+                    do {
+                        let engine = try await ANEFullTransformer.compile(
+                            weights: weights, prefillChunkWidth: width, pastCapacity: cap,
+                            compileDecode: false)
+                        return (engine, "ane-hybrid(\(engine.stageCount)stage@\(width)+metal-decode)")
+                    } catch {
+                        return (nil, "ane-hybrid-fallback(\(error))")
+                    }
+
+                case .ane(let chunkWidth):
+                    let width = Swift.max(16, chunkWidth)
+                    let cap = Swift.min(Swift.max(contextCapacity, width), 2048)
+                    do {
+                        let engine = try await ANEFullTransformer.compile(
+                            weights: weights, prefillChunkWidth: width, pastCapacity: cap,
+                            compileDecode: true)
+                        let path = engine.usesE5ChainedDecode ? "e5rt-chained" : "staged"
+                        return (engine, "ane-full(\(engine.stageCount)stage@\(width),\(path),0%-gpu)")
+                    } catch {
+                        return (nil, "ane-full-fallback(\(error))")
+                    }
+
+                case .anePrefill(let chunkWidth):
+                    guard let ane, let dev = MTLCreateSystemDefaultDevice(),
+                        weights.architecture.sparsity == nil
+                    else { return (nil, nil) }
+                    let width = Swift.max(8, chunkWidth)
+                    do {
+                        model.prefillOffloads[width] = try await ANEMultiLayerPrefillOffload.compile(
+                            weights: weights, layerRange: 0 ..< model.layerCount, tokens: width,
+                            ane: ane, device: dev)
+                        return (nil, "ane-prefill(\(model.layerCount)L@\(width))")
+                    } catch {
+                        return (nil, "ane-prefill-fallback(\(error))")
+                    }
+
+                case .aneChannelSplit(let share, let chunkWidth):
+                    guard let ane, let dev = MTLCreateSystemDefaultDevice(),
+                        weights.architecture.sparsity == nil
+                    else { return (nil, nil) }
+                    let width = Swift.max(8, chunkWidth)
+                    let gpuPeer: any ComputeBackend = metal ?? ReferenceBackend()
+                    do {
+                        model.prefillOffloads[width] =
+                            try await ChannelSplitMultiLayerPrefillOffload.compile(
+                                weights: weights, layerRange: 0 ..< model.layerCount, tokens: width,
+                                aneShare: share, ane: ane, gpuBackend: gpuPeer, device: dev)
+                        return (
+                            nil,
+                            "ane-split(\(model.layerCount)L@\(width),ane=\(Int((share * 100).rounded()))%)"
+                        )
+                    } catch {
+                        return (nil, "ane-split-fallback(\(error))")
+                    }
+
+                case .metal, .cpu:
+                    return (nil, nil)
+            }
+        }
+    #endif
+}
+
+#if ANE
+    typealias FullANEHandle = ANEFullTransformer
+#else
+    typealias FullANEHandle = Never
+#endif
+
+extension BasaltEngineSession {
+    static func installANE(
         on model: inout LanguageModel,
         weights: ModelWeights,
         contextCapacity: Int,
         mode: AcceleratorMode,
-        ane: ANEGraphBackend?,
-        metal: MetalBackend?
-    ) async -> (fullANE: ANEFullTransformer?, note: String?) {
-        switch mode {
-            case .aneHybrid(let chunkWidth):
-                let width = Swift.max(16, chunkWidth)
-                let cap = Swift.min(Swift.max(contextCapacity, width), 2048)
-                do {
-                    let engine = try await ANEFullTransformer.compile(
-                        weights: weights, prefillChunkWidth: width, pastCapacity: cap,
-                        compileDecode: false)
-                    return (engine, "ane-hybrid(\(engine.stageCount)stage@\(width)+metal-decode)")
-                } catch {
-                    return (nil, "ane-hybrid-fallback(\(error))")
-                }
-
-            case .ane(let chunkWidth):
-                let width = Swift.max(16, chunkWidth)
-                let cap = Swift.min(Swift.max(contextCapacity, width), 2048)
-                do {
-                    let engine = try await ANEFullTransformer.compile(
-                        weights: weights, prefillChunkWidth: width, pastCapacity: cap,
-                        compileDecode: true)
-                    let path = engine.usesE5ChainedDecode ? "e5rt-chained" : "staged"
-                    return (engine, "ane-full(\(engine.stageCount)stage@\(width),\(path),0%-gpu)")
-                } catch {
-                    return (nil, "ane-full-fallback(\(error))")
-                }
-
-            case .anePrefill(let chunkWidth):
-                guard let ane, let dev = MTLCreateSystemDefaultDevice(),
-                    weights.architecture.sparsity == nil
-                else { return (nil, nil) }
-                let width = Swift.max(8, chunkWidth)
-                do {
-                    model.prefillOffloads[width] = try await ANEMultiLayerPrefillOffload.compile(
-                        weights: weights, layerRange: 0 ..< model.layerCount, tokens: width,
-                        ane: ane, device: dev)
-                    return (nil, "ane-prefill(\(model.layerCount)L@\(width))")
-                } catch {
-                    return (nil, "ane-prefill-fallback(\(error))")
-                }
-
-            case .aneChannelSplit(let share, let chunkWidth):
-                guard let ane, let dev = MTLCreateSystemDefaultDevice(),
-                    weights.architecture.sparsity == nil
-                else { return (nil, nil) }
-                let width = Swift.max(8, chunkWidth)
-                let gpuPeer: any ComputeBackend = metal ?? ReferenceBackend()
-                do {
-                    model.prefillOffloads[width] =
-                        try await ChannelSplitMultiLayerPrefillOffload.compile(
-                            weights: weights, layerRange: 0 ..< model.layerCount, tokens: width,
-                            aneShare: share, ane: ane, gpuBackend: gpuPeer, device: dev)
-                    return (
-                        nil,
-                        "ane-split(\(model.layerCount)L@\(width),ane=\(Int((share * 100).rounded()))%)"
-                    )
-                } catch {
-                    return (nil, "ane-split-fallback(\(error))")
-                }
-
-            case .metal, .cpu:
-                return (nil, nil)
-        }
+        discovered: DiscoveredBackends
+    ) async -> (fullANE: FullANEHandle?, note: String?) {
+        #if ANE
+            return await configureANEAcceleration(
+                on: &model, weights: weights, contextCapacity: contextCapacity,
+                mode: mode, ane: discovered.ane, metal: discovered.metal)
+        #else
+            return (nil, nil)
+        #endif
     }
-}
 
-extension BasaltEngineSession {
     static func resolveEffectiveAccelerator(aneNote: String?, hasMetal: Bool) -> String {
         if let aneNote, !aneNote.contains("fallback") { return aneNote }
         return hasMetal ? "metal" : "cpu"

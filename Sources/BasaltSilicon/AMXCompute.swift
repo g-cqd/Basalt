@@ -9,6 +9,7 @@ public import Foundation
 /// an `await` point (per Apple Silicon per-thread AMX state rules).
 @safe public enum AMXCompute {
     /// Packed 128-byte-aligned weight matrix buffer for repeated AMX GEMM calls.
+    /// SAFETY: aligned buffer is populated once during packing before returning and is read-only thereafter until `deinit`.
     @safe public final class PackedMatrix: @unchecked Sendable {
         let base: UnsafeMutableRawPointer
         public let rows: Int

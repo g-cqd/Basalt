@@ -20,13 +20,13 @@ let strictSettings: [SwiftSetting] = [
 
 let package = Package(
     name: "basalt-cli",
-    platforms: [.macOS(.v27)],
+    platforms: [.macOS("15.6")],
     products: [
         .library(name: "BasaltServer", targets: ["BasaltServer"]),
         .executable(name: "basalt", targets: ["BasaltCLI"])
     ],
     dependencies: [
-        .package(path: "..", traits: []),
+        .package(path: "..", traits: ["ANE", "AMX"]),
         .package(
             url: "https://github.com/g-cqd/Aemi.git",
             from: "0.1.10"),

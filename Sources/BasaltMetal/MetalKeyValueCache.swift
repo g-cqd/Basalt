@@ -16,7 +16,7 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
     let recurrentCheckpoint = Mutex(RecurrentCheckpoint())
     let prefixCheckpoint = Mutex(RecurrentCheckpoint())
 
-    /// The two device planes, allocated once and never replaced; @unchecked Sendable because only their contents change, under this cache's lock or one command buffer at a time.
+    /// SAFETY: the two device planes are allocated once and never replaced; contents mutate only under this cache's lock or one command buffer at a time.
     struct Planes: @unchecked Sendable {
         let keys: any MTLBuffer
         let values: any MTLBuffer

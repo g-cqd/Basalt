@@ -14,6 +14,7 @@ import simd
 ///    re-modulation & ACES filmic tone mapping**.
 /// 4. **ANE 3×3 Spatial Finishing Pass**: runs on ANE (`DeviceMask.ane`) over demodulated irradiance to keep the
 ///    end-to-end GPU↔ANE pipeline verified live.
+/// SAFETY: Metal pipelines and ANE shader resources are immutable after `init`; render passes are serialized by the caller on one command queue.
 public final class HybridRaytracingEngine: @unchecked Sendable {
     public struct RenderResult: Sendable {
         public let width: Int

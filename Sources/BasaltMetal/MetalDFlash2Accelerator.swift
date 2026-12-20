@@ -10,6 +10,7 @@ import Synchronization
 /// bidirectional Metal FlashAttention + LM head (positions `1 ..< blockSize` only) + GPU Top-K extraction
 /// inside ONE Metal command buffer per round, and copies back only `7 × 16 × 8 = 896` bytes for the
 /// `< 20 µs` CPU bilinear path selector.
+/// SAFETY: all GPU pipelines and weight buffers are immutable after `init`; scratch buffers are used exclusively on one command buffer at a time by the owning serialized session.
 public final class MetalDFlash2Accelerator: DFlash2Accelerator, @unchecked Sendable {
     struct WrappedTensor {
         let buffer: any MTLBuffer

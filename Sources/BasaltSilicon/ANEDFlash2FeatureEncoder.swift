@@ -5,6 +5,7 @@ import Synchronization
 /// (`y = RMSNorm(sum_{k=0}^{T-1} W_k · x_k) * gain`), mapping `T` target layer-input hidden states
 /// of width `dim` (`dim >= 64`, `dim % 64 == 0`, `dim != 128`) into a single `[dim, tokens]` fused
 /// representation directly on ANE (`spatialWidth = 16` tokens per dispatch).
+/// SAFETY: all shader execution and shared-surface access is serialized by the internal `gate` `Mutex`.
 public final class ANEDFlash2FeatureEncoder: @unchecked Sendable {
     public let tapCount: Int
     public let dimension: Int

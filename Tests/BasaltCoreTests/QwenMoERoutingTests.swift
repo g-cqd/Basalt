@@ -8,7 +8,9 @@ import Testing
 @Suite("Qwen MoE routing")
 struct QwenMoERoutingTests {
     private func route(_ logits: [Float], topK: Int) throws -> MoERoutingSelection {
-        try QwenMoERouting.route(logits: logits.span, topK: topK)
+        try logits.withUnsafeBufferPointer { buf in
+            try QwenMoERouting.route(logits: unsafe buf.span, topK: topK)
+        }
     }
 
     private func close(_ actual: Float, _ expected: Float, relative: Float = 2e-7) -> Bool {

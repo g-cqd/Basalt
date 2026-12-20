@@ -3,13 +3,16 @@ import AemiMCP
 import BasaltCore
 import BasaltEngine
 import BasaltFormats
-import BasaltFoundationModels
 import BasaltServer
 import BasaltSilicon
 import Foundation
-import FoundationModels
 import HTTPServer
 import HTTPTransport
+
+#if canImport(FoundationModels, _version: 2)
+    import BasaltFoundationModels
+    import FoundationModels
+#endif
 
 /// Unified Basalt command-line interface for Apple Silicon local inference:
 /// - `basalt pull <hf-repo>[:file.gguf]` — pull & cache a GGUF checkpoint from Hugging Face Hub
@@ -171,74 +174,83 @@ struct BasaltCLI {
     }
 
     private static func runPrompt(_ opts: CLIOptions, prompt: String) async throws {
-        let needsSessionRoute =
-            opts.requiresEngineSession
+        var useFoundationModels =
+            !opts.requiresEngineSession
             // A reasoning model streams its thinking only through the session.
-            || (try? ModelInfo.read(url: URL(fileURLWithPath: opts.modelPath)))?.reasoningFormat != nil
-
-        if needsSessionRoute {
-            let schema = try opts.schemaPath.map {
-                try String(contentsOfFile: $0, encoding: .utf8)
+            && (try? ModelInfo.read(url: URL(fileURLWithPath: opts.modelPath)))?.reasoningFormat == nil
+        #if canImport(FoundationModels, _version: 2)
+            if useFoundationModels, #available(macOS 27.0, *) {
+                try await runFoundationModelsPrompt(opts, prompt: prompt)
+                return
             }
-            let gbnf = try opts.grammarPath.map {
-                try String(contentsOfFile: $0, encoding: .utf8)
-            }
-            let session = try await makeSession(opts)
-            var messages: [(String, String)] = []
-            if let sys = opts.system { messages.append(("system", sys)) }
-            messages.append(("user", prompt))
-            let req = BasaltEngineSession.GenerationRequest(
-                messages: messages,
-                maxTokens: opts.maxTokens ?? session.defaultMaxTokens(thinking: opts.thinking, fallback: 256),
-                temperature: opts.temperature
-                    ?? session.defaultTemperature(thinking: opts.thinking, fallback: 0.0),
-                topP: opts.topP,
-                topK: opts.topK,
-                minP: opts.minP,
-                typicalP: opts.typicalP,
-                topNSigma: opts.topNSigma,
-                presencePenalty: opts.presencePenalty,
-                frequencyPenalty: opts.frequencyPenalty,
-                repetitionPenalty: opts.repetitionPenalty,
-                dryMultiplier: opts.dryMultiplier,
-                dryBase: opts.dryBase,
-                dryAllowedLength: opts.dryAllowedLength,
-                seed: opts.seed,
-                stopStrings: opts.stopStrings,
-                jsonSchema: schema,
-                regexPattern: opts.regexPattern,
-                gbnfGrammar: gbnf,
-                imageSources: opts.imagePaths,
-                speculate: opts.speculate,
-                thinking: opts.thinking,
-                thinkingBudget: opts.thinkingBudget,
-                logprobs: opts.logprobs)
-            try await streamToTerminal(session: session, request: req, hideThinking: opts.hideThinking)
-            return
+        #endif
+        useFoundationModels = false
+        _ = useFoundationModels
+        let schema = try opts.schemaPath.map {
+            try String(contentsOfFile: $0, encoding: .utf8)
         }
-
-        let fmModel = BasaltLanguageModel(path: opts.modelPath, contextCapacity: opts.ctx)
-        let fmSession: LanguageModelSession =
-            if let sys = opts.system {
-                LanguageModelSession(model: fmModel, instructions: sys)
-            } else {
-                LanguageModelSession(model: fmModel)
-            }
-        let temperature = opts.temperature ?? 0
-        let fmOptions = FoundationModels.GenerationOptions(
-            samplingMode: temperature <= 0 ? .greedy : nil,
-            temperature: temperature > 0 ? Double(temperature) : nil,
-            maximumResponseTokens: opts.maxTokens ?? 256)
-        var printedCount = 0
-        for try await snapshot in fmSession.streamResponse(to: prompt, options: fmOptions) {
-            let content = snapshot.content
-            if content.count > printedCount {
-                writeStdout(String(content.dropFirst(printedCount)))
-                printedCount = content.count
-            }
+        let gbnf = try opts.grammarPath.map {
+            try String(contentsOfFile: $0, encoding: .utf8)
         }
-        writeStdout("\n")
+        let session = try await makeSession(opts)
+        var messages: [(String, String)] = []
+        if let sys = opts.system { messages.append(("system", sys)) }
+        messages.append(("user", prompt))
+        let req = BasaltEngineSession.GenerationRequest(
+            messages: messages,
+            maxTokens: opts.maxTokens ?? session.defaultMaxTokens(thinking: opts.thinking, fallback: 256),
+            temperature: opts.temperature
+                ?? session.defaultTemperature(thinking: opts.thinking, fallback: 0.0),
+            topP: opts.topP,
+            topK: opts.topK,
+            minP: opts.minP,
+            typicalP: opts.typicalP,
+            topNSigma: opts.topNSigma,
+            presencePenalty: opts.presencePenalty,
+            frequencyPenalty: opts.frequencyPenalty,
+            repetitionPenalty: opts.repetitionPenalty,
+            dryMultiplier: opts.dryMultiplier,
+            dryBase: opts.dryBase,
+            dryAllowedLength: opts.dryAllowedLength,
+            seed: opts.seed,
+            stopStrings: opts.stopStrings,
+            jsonSchema: schema,
+            regexPattern: opts.regexPattern,
+            gbnfGrammar: gbnf,
+            imageSources: opts.imagePaths,
+            speculate: opts.speculate,
+            thinking: opts.thinking,
+            thinkingBudget: opts.thinkingBudget,
+            logprobs: opts.logprobs)
+        try await streamToTerminal(session: session, request: req, hideThinking: opts.hideThinking)
     }
+
+    #if canImport(FoundationModels, _version: 2)
+        @available(macOS 27.0, *)
+        private static func runFoundationModelsPrompt(_ opts: CLIOptions, prompt: String) async throws {
+            let fmModel = BasaltLanguageModel(path: opts.modelPath, contextCapacity: opts.ctx)
+            let fmSession: LanguageModelSession =
+                if let sys = opts.system {
+                    LanguageModelSession(model: fmModel, instructions: sys)
+                } else {
+                    LanguageModelSession(model: fmModel)
+                }
+            let temperature = opts.temperature ?? 0
+            let fmOptions = FoundationModels.GenerationOptions(
+                samplingMode: temperature <= 0 ? .greedy : nil,
+                temperature: temperature > 0 ? Double(temperature) : nil,
+                maximumResponseTokens: opts.maxTokens ?? 256)
+            var printedCount = 0
+            for try await snapshot in fmSession.streamResponse(to: prompt, options: fmOptions) {
+                let content = snapshot.content
+                if content.count > printedCount {
+                    writeStdout(String(content.dropFirst(printedCount)))
+                    printedCount = content.count
+                }
+            }
+            writeStdout("\n")
+        }
+    #endif
 
     private static func makeSamplingDefaults(_ opts: CLIOptions) -> SamplingDefaults? {
         guard

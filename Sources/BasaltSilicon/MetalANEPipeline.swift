@@ -12,6 +12,7 @@ import Synchronization
 /// - `waitUntilIdle()` and `deinit` drain every ring slot before releasing Metal buffers or
 ///   unmapping ANE `IOSurface`s, preventing IOGPU/ANE use-after-free teardown races.
 public final class MetalANEPipeline: Sendable {
+    /// SAFETY: all mutable slot state is guarded by `submitGate` `Mutex`, and slot teardown drains in-flight work before deallocation.
     private final class Slot: @unchecked Sendable {
         let shader: ANEShader
         let input: SharedIOSurfaceBuffer
@@ -19,6 +20,7 @@ public final class MetalANEPipeline: Sendable {
         let bridge: MetalANEEventBridge
         let submitGate = Mutex<SlotState>(SlotState())
 
+        /// SAFETY: accessed solely while holding `Slot.submitGate`.
         struct SlotState: @unchecked Sendable {
             var ticket: UInt64 = 0
             var lastConsumer: (any MTLCommandBuffer)?

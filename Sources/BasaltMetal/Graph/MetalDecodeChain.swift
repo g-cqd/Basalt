@@ -3,7 +3,7 @@ import Foundation
 import Metal
 
 /// N decode steps encoded into one command buffer, joined on the device.
-/// @unchecked Sendable: buffer/pipeline references are written once when the chain is prepared and only read after, and buffer contents are written under `MetalCompiledGraph`'s submission lock.
+/// SAFETY: buffer/pipeline references are written once at chain preparation and read-only thereafter; buffer contents mutate only under `MetalCompiledGraph`'s submission lock.
 struct MetalDecodeChain: @unchecked Sendable {
     /// Max steps a submission may chain; running fewer is sound because the encoding is a prefix.
     let steps: Int

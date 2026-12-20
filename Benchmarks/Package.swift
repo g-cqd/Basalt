@@ -21,7 +21,7 @@ let strictSettings: [SwiftSetting] = [
 
 let package = Package(
     name: "basalt-benchmarks",
-    platforms: [.macOS(.v27)],
+    platforms: [.macOS(.v15)],
     dependencies: [
         .package(path: ".."),
         // Exact, like every other benchmark pin in the ecosystem: a harness that moves under the numbers changes

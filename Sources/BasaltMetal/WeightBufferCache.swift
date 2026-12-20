@@ -4,7 +4,7 @@ import Synchronization
 
 /// Sendable by holding everything behind a Mutex — MTLBuffer is one of the few Metal types the SDK does not annotate Sendable, so the lock is what makes storing one across calls legitimate.
 final class WeightBufferCache: Sendable {
-    /// @unchecked Sendable: these buffers wrap weights this backend only reads, and Metal permits encoding from any thread as long as nobody mutates concurrently — nothing here writes.
+    /// SAFETY: wraps immutable read-only weight buffers; Metal permits concurrent reads from any thread.
     struct Wrapped: @unchecked Sendable {
         let buffer: any MTLBuffer
     }

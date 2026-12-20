@@ -16,6 +16,7 @@ public enum SiliconError: Error, Sendable, Equatable {
 
 /// Zero-copy shared-memory surface bridging Metal (`MTLBuffer`) and the Apple Neural Engine
 /// (`IOSurface`) with zero CPU copies between GPU shaders and ANE kernels.
+/// SAFETY: `metalBuffer`, `baseAddress`, and `owner` are immutable value handles keeping the aliased `IOSurface` alive; GPU/ANE ordering is coordinated via `MetalANEEventBridge`.
 @safe public struct SharedIOSurfaceBuffer: @unchecked Sendable {
     /// Zero-copy `MTLBuffer` (`.storageModeShared`) directly aliasing the ANE `IOSurface` pages.
     public let metalBuffer: any MTLBuffer
@@ -58,6 +59,7 @@ public enum SiliconError: Error, Sendable, Equatable {
 ///    and signals `bridge.aneToGPUEvent = step` in firmware upon completion.
 /// 3. Next Metal command buffer calls `commandBuffer.encodeWaitForEvent(bridge.aneToGPUEvent, value: step)`
 ///    before reading `ANEShader.outputBuffer(at:)` in a GPU shader — with zero CPU round-trips.
+/// SAFETY: `handle` and `MTLSharedEvent` handles are immutable after `init`, ticket allocation uses `Atomic<UInt64>`, and teardown occurs only in `deinit`.
 @safe public final class MetalANEEventBridge: @unchecked Sendable {
     let handle: OpaquePointer
 

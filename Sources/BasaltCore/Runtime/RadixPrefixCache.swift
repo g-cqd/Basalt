@@ -7,6 +7,7 @@ import Foundation
 ///
 /// Tracks per-node LRU timestamps so evicting pages frees the oldest unreferenced leaf suffixes first,
 /// while preserving shared hot prefixes (e.g. system prompt + repository context).
+/// SAFETY: every mutable radix-tree node, tick counter, and free list is guarded by the internal `Mutex`.
 public final class RadixPrefixCache: @unchecked Sendable {
     public struct Match: Sendable, Equatable {
         /// Number of leading prompt tokens matched in the radix tree.

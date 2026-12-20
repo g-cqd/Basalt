@@ -183,7 +183,7 @@ struct MetalGraphStep: Sendable {
     }
 }
 
-/// `@unchecked Sendable`: `MTLBuffer` isn't SDK-annotated, allocations here never change after compilation, and their contents are written by one command buffer at a time under the region's submission lock.
+/// SAFETY: `MTLBuffer` allocations are immutable after compilation and written by one command buffer at a time under the region's submission lock.
 struct MetalBufferBox: @unchecked Sendable {
     let buffer: any MTLBuffer
 

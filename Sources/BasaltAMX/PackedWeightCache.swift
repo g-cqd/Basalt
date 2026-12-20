@@ -5,7 +5,7 @@ import Synchronization
 
 // Layout is `ceil(n/32)` panels, each `roundUp(k, 8)` rows of 32 fp16 lanes — the exact shape the microkernel's `ldx` sequence walks.
 //
-// @unchecked Sendable and @safe: the buffer is written once, in `init`, before any reference escapes, then read-only; the pointer comes from one allocation, is freed only by `deinit`, and its length is fixed at construction to what the kernel reads.
+// SAFETY: the 128-byte-aligned buffer is written once in `init` before any reference escapes, read-only thereafter, and freed only in `deinit`.
 @safe final class PackedPanels: @unchecked Sendable {
     // 128-byte aligned: the alignment the kernel's self-checks were verified against (the ISA states no hard requirement on load words, but this is the only configuration measured).
     let base: UnsafeMutableRawPointer

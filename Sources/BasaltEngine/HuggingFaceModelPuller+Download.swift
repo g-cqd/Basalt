@@ -2,11 +2,54 @@ import CryptoKit
 public import Foundation
 
 extension HuggingFaceModelPuller {
+    /// Redirect-safe delegate that refuses HTTPS→HTTP downgrades and strips `Authorization` / `Cookie`
+    /// whenever a redirect crosses origins (e.g. `huggingface.co` → S3/CDN), preventing token leakage.
+    final class SafeRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+        static let strippedHeaders: Set<String> = ["authorization", "cookie", "proxy-authorization"]
+
+        static func sanitizedRedirect(from source: URL?, to targetRequest: URLRequest) -> URLRequest? {
+            guard let target = targetRequest.url,
+                let targetScheme = target.scheme?.lowercased(),
+                targetScheme == "https"
+            else { return nil }
+            let sameOrigin =
+                source?.scheme?.lowercased() == targetScheme
+                && source?.host?.lowercased() == target.host?.lowercased()
+                && (source?.port ?? 443) == (target.port ?? 443)
+            if sameOrigin { return targetRequest }
+            var stripped = targetRequest
+            for name in targetRequest.allHTTPHeaderFields?.keys ?? [:].keys
+            where strippedHeaders.contains(name.lowercased()) {
+                stripped.setValue(nil, forHTTPHeaderField: name)
+            }
+            return stripped
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(Self.sanitizedRedirect(from: task.currentRequest?.url, to: request))
+        }
+    }
+
+    static let safeSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        return URLSession(configuration: config, delegate: SafeRedirectDelegate(), delegateQueue: nil)
+    }()
+
     /// Downloads a specific `.gguf` file into a caller-chosen `destinationDirectory` with:
+    /// - Strict path canonicalization inside `destinationDirectory` (no traversal or symlink escape)
+    /// - Cross-origin redirect token stripping (`SafeRedirectDelegate`) and HTTPS-only enforcement
     /// - Automatic HTTP `Range` resume via a sibling `.part` file inside `destinationDirectory`
     /// - Byte-level progress callbacks (`DownloadProgress`)
     /// - Native Swift `Task` cancellation (preserves `.part` for subsequent resume)
-    /// - Optional SHA-256 integrity verification before atomic rename to final destination.
+    /// - SHA-256 integrity verification before atomic rename to final destination.
     public static func download(
         repo: String,
         filePath: String,
@@ -14,15 +57,17 @@ extension HuggingFaceModelPuller {
         token: String? = nil,
         expectedSHA256: String? = nil,
         verifyChecksum: Bool = true,
-        session: URLSession = .shared,
+        session: URLSession? = nil,
         onProgress: (@Sendable (DownloadProgress) -> Void)? = nil
     ) async throws -> PullResult {
         let (cleanRepo, _) = try parseSpec(repo)
+        guard isSafeRelativeFilePath(filePath) else {
+            throw PullError.invalidSpec("\(repo):\(filePath)")
+        }
         try FileManager.default.createDirectory(
             at: destinationDirectory, withIntermediateDirectories: true)
-        let localName = URL(fileURLWithPath: filePath).lastPathComponent
-        let destURL = destinationDirectory.appendingPathComponent(localName)
-        let partURL = destinationDirectory.appendingPathComponent(localName + ".part")
+        let (destURL, partURL) = try validatedDestinationURLs(
+            filePath: filePath, directory: destinationDirectory)
 
         if let cached = try checkCachedFile(
             destURL: destURL, repo: cleanRepo, filePath: filePath,
@@ -34,7 +79,8 @@ extension HuggingFaceModelPuller {
         let downloadURL = try makeResolveURL(repo: cleanRepo, filePath: filePath)
         let existingPart = fileByteSize(at: partURL)
         let request = makeDownloadRequest(url: downloadURL, token: token, resumeOffset: existingPart)
-        let (bytes, response) = try await session.bytes(for: request)
+        let activeSession = session ?? safeSession
+        let (bytes, response) = try await activeSession.bytes(for: request)
         let (resumed, expectedTotal) = try validateDownloadResponse(
             response, url: downloadURL, existingPart: existingPart, partURL: partURL)
         let written = try await streamBytesToDisk(
@@ -50,6 +96,25 @@ extension HuggingFaceModelPuller {
         return PullResult(
             repoID: cleanRepo, fileName: filePath, localURL: destURL,
             wasCached: false, byteCount: written, sha256Verified: shaVerified)
+    }
+
+    /// Resolves and canonicalizes destination and `.part` paths, ensuring neither escapes `directory`.
+    static func validatedDestinationURLs(filePath: String, directory: URL) throws -> (dest: URL, part: URL) {
+        let localName = URL(fileURLWithPath: filePath).lastPathComponent
+        guard !localName.isEmpty, localName != ".", localName != "..", !localName.hasPrefix("."),
+            !localName.contains("/"), !localName.contains("\\")
+        else {
+            throw PullError.unsafeDestination(filePath)
+        }
+        let canonicalDir = directory.resolvingSymlinksInPath().standardizedFileURL
+        let prefix = canonicalDir.path.hasSuffix("/") ? canonicalDir.path : canonicalDir.path + "/"
+        let dest = canonicalDir.appendingPathComponent(localName).resolvingSymlinksInPath().standardizedFileURL
+        let part = canonicalDir.appendingPathComponent(localName + ".part").resolvingSymlinksInPath()
+            .standardizedFileURL
+        guard dest.path.hasPrefix(prefix), part.path.hasPrefix(prefix) else {
+            throw PullError.unsafeDestination(filePath)
+        }
+        return (dest, part)
     }
 
     /// Convenience CLI pull helper: resolves `spec` (auto-selecting a preferred quant when omitted)
@@ -117,8 +182,12 @@ extension HuggingFaceModelPuller {
         guard size > 0 else { return nil }
         var verified = false
         if verifyChecksum, let expectedSHA256, !expectedSHA256.isEmpty {
+            guard isValidSHA256Hex(expectedSHA256) else {
+                throw PullError.checksumMismatch(expected: expectedSHA256, actual: "invalid-expected-digest")
+            }
             let actual = try computeSHA256(of: destURL)
             guard actual.lowercased() == expectedSHA256.lowercased() else {
+                // try?: evicting a corrupt cached file before re-downloading; failure is overwritten on move
                 try? FileManager.default.removeItem(at: destURL)
                 return nil
             }
@@ -162,6 +231,7 @@ extension HuggingFaceModelPuller {
         } else if (200 ..< 300).contains(http.statusCode) {
             resumed = false
             if FileManager.default.fileExists(atPath: partURL.path) {
+                // try?: discarding stale .part when server ignores Range; file is truncated immediately after
                 try? FileManager.default.removeItem(at: partURL)
             }
         } else {
@@ -222,8 +292,14 @@ extension HuggingFaceModelPuller {
         partURL: URL, expectedSHA256: String?, verifyChecksum: Bool
     ) throws -> Bool {
         guard verifyChecksum, let expectedSHA256, !expectedSHA256.isEmpty else { return false }
+        guard isValidSHA256Hex(expectedSHA256) else {
+            // try?: removing unverified partial download before failing
+            try? FileManager.default.removeItem(at: partURL)
+            throw PullError.checksumMismatch(expected: expectedSHA256, actual: "invalid-expected-digest")
+        }
         let actual = try computeSHA256(of: partURL)
         guard actual.lowercased() == expectedSHA256.lowercased() else {
+            // try?: removing corrupt partial download before failing
             try? FileManager.default.removeItem(at: partURL)
             throw PullError.checksumMismatch(expected: expectedSHA256, actual: actual)
         }

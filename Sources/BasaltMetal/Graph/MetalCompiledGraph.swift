@@ -27,7 +27,7 @@ public final class MetalCompiledGraph: CompiledGraph {
     let chained = Mutex<MetalDecodeChain?>(nil)
 
     /// The cache is held `weak`: an unretained command buffer does not retain the resources it binds, so a buffer stashed against a since-deallocated cache would otherwise hold dangling references.
-    /// `@unchecked Sendable`: `MTLCommandBuffer` has no `Sendable` annotation, but this struct is only ever encoded, stashed, taken and committed under ``submissions``' lock.
+    /// SAFETY: `MTLCommandBuffer` lacks a `Sendable` annotation, but `PendingChain` is only encoded, stashed, taken, and committed under `pendingChain`/`submissions` locks.
     struct PendingChain: @unchecked Sendable {
         let commands: any MTLCommandBuffer
         let steps: Int

@@ -2,7 +2,7 @@ import BasaltCore
 import Metal
 
 /// Everything one step says to the encoder, resolved as far as a compiled region can resolve it.
-/// @unchecked Sendable: `MTLBuffer`/`MTLComputePipelineState` are not Sendable-annotated by the SDK, and these references are written once at compilation and only ever read afterwards.
+/// SAFETY: `MTLBuffer`/`MTLComputePipelineState` references are written once at compilation and read-only afterwards.
 struct MetalStepEncoding: @unchecked Sendable {
     /// A buffer binding with its device buffer already found.
     struct Binding {

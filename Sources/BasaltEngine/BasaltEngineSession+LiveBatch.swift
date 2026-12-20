@@ -22,7 +22,7 @@ extension BasaltEngineSession {
             hasConstraint && reasoningFormat != nil
             && (request.thinking == .enabled || request.thinking == .automatic)
         return slotCount > 1 && metal != nil && request.imageSources.isEmpty
-            && !steers && request.thinkingBudget == nil && fullANE == nil
+            && !steers && request.thinkingBudget == nil && !hasFullANE
             && draftModel == nil && dflashDrafter == nil && dflash2Model == nil
     }
 
