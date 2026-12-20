@@ -38,7 +38,7 @@ let package = Package(
             from: "0.1.11"),
         .package(
             url: "https://github.com/g-cqd/AemiMCP.git",
-            from: "0.1.2")
+            from: "0.1.3")
     ],
     targets: [
         .target(
