@@ -179,7 +179,7 @@ let package = Package(
         // command plugins `Scripts/quality.sh` and the reusable workflow run.
         .package(
             url: "https://github.com/g-cqd/Aemi.git",
-            from: "0.1.12"),
+            from: "0.1.13"),
         // Vector quantization foundation (`BetaLloydMaxCodebook`, `BlockHadamardRotation`) shared with `AemiSearch`.
         .package(
             url: "https://github.com/g-cqd/AemiSearch.git",
