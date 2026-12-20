@@ -35,7 +35,7 @@ let package = Package(
             from: "0.2.9"),
         .package(
             url: "https://github.com/g-cqd/AemiHTTP.git",
-            from: "0.1.11"),
+            from: "0.1.12"),
         .package(
             url: "https://github.com/g-cqd/AemiMCP.git",
             from: "0.1.3")
