@@ -29,7 +29,7 @@ let package = Package(
         .package(path: "..", traits: []),
         .package(
             url: "https://github.com/g-cqd/Aemi.git",
-            from: "0.1.9"),
+            from: "0.1.10"),
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
             from: "0.2.9"),
