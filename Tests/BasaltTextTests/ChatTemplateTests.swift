@@ -66,6 +66,30 @@ struct ChatTemplateTests {
         }
     }
 
+    @Test func `hostile templates with recursive macros, huge ranges, or deep nesting are refused`() throws {
+        // Direct macro recursion (CWE-674)
+        #expect(throws: TokenizerError.self) {
+            try ChatTemplate(source: "{% macro boom() %}{{ boom() }}{% endmacro %}{{ boom() }}")
+        }
+        // Mutual macro recursion (CWE-674)
+        #expect(throws: TokenizerError.self) {
+            try ChatTemplate(
+                source: "{% macro a() %}{{ b() }}{% endmacro %}{% macro b() %}{{ a() }}{% endmacro %}{{ a() }}")
+        }
+        // Unbounded range() allocation (CWE-770)
+        #expect(throws: TokenizerError.self) {
+            try ChatTemplate(source: "{% for i in range(100000000) %}{{ i }}{% endfor %}")
+        }
+        // Small range() still works normally
+        let okRange = try ChatTemplate(source: "{% for i in range(3) %}{{ i }}{% endfor %}")
+        #expect(try okRange.render([.user("hi")]) == "012")
+        // Excessive nesting depth (CWE-400)
+        let deep = String(repeating: "{% if true %}", count: 40) + "x" + String(repeating: "{% endif %}", count: 40)
+        #expect(throws: TokenizerError.self) {
+            try ChatTemplate(source: deep)
+        }
+    }
+
     @Test func `every role a conversation can hold renders`() throws {
         // A role a template does not branch on drops the message silently, so
         // this asserts each one's content reaches the output rather than that

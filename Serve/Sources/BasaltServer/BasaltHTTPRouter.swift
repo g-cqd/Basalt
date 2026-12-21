@@ -20,6 +20,10 @@ public enum BasaltHTTPRouter {
 
     /// Builds the full `AemiHTTP` responder stack (middleware chain wrapping the route table),
     /// supporting single-model or `--model-dir` multi-model registry serving.
+    ///
+    /// When `allowedOrigins` is empty, cross-origin access is restricted to loopback origins (or explicit
+    /// `allowedOrigins`) rather than wildcard `*`, preventing malicious web pages from calling a local
+    /// inference server cross-origin (CWE-942).
     public static func makeResponder(
         session: BasaltEngineSession,
         mcpServer: MCPServer,
@@ -29,12 +33,23 @@ public enum BasaltHTTPRouter {
         allowedOrigins: [String] = []
     ) -> MiddlewareChain {
         let effectiveRegistry = registry ?? BasaltModelRegistry(primarySession: session)
+        let allowedOriginSet = Set(allowedOrigins)
         let router = makeRouter(
-            session: session, mcpServer: mcpServer, registry: effectiveRegistry)
+            session: session,
+            mcpServer: mcpServer,
+            registry: effectiveRegistry,
+            allowedOrigins: allowedOriginSet)
+        let corsOrigin: CORSMiddleware.AllowedOrigin =
+            allowedOrigins.isEmpty
+            ? .predicate { origin in MCPHTTPResponder.isAllowedOrigin(origin, allowlist: []) }
+            : .allowList(allowedOrigins)
         let cors = CORSMiddleware(
-            allowedOrigin: allowedOrigins.isEmpty ? .any : .allowList(allowedOrigins),
-            allowedHeaders: ["content-type", "authorization", "x-api-key", "anthropic-version"],
-            exposedHeaders: ["X-Basalt-Seed", "X-Request-ID"])
+            allowedOrigin: corsOrigin,
+            allowedHeaders: [
+                "content-type", "authorization", "x-api-key", "anthropic-version",
+                "mcp-session-id", "mcp-protocol-version", "last-event-id"
+            ],
+            exposedHeaders: ["X-Basalt-Seed", "X-Request-ID", "mcp-session-id"])
         var middlewares: [any HTTPMiddleware] = [
             RequestIDMiddleware(),
             SecurityHeadersMiddleware(),
@@ -58,11 +73,16 @@ public enum BasaltHTTPRouter {
     public static func makeRouter(
         session: BasaltEngineSession,
         mcpServer: MCPServer,
-        registry: BasaltModelRegistry? = nil
+        registry: BasaltModelRegistry? = nil,
+        allowedOrigins: Set<String> = []
     ) -> Router {
         let effectiveRegistry = registry ?? BasaltModelRegistry(primarySession: session)
         let responsesStore = ResponsesStore()
-        let mcpHTTP = MCPHTTPResponder(server: mcpServer, endpointPath: "/mcp", healthPath: nil)
+        let mcpHTTP = MCPHTTPResponder(
+            server: mcpServer,
+            endpointPath: "/mcp",
+            healthPath: nil,
+            allowedOrigins: allowedOrigins)
         return Router {
             Route.get("/health") { _, _, _ in
                 encodeJSON(
