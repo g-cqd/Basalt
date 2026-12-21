@@ -1,7 +1,7 @@
+import AemiKernel
 public import BasaltCore
 import Foundation
 public import Metal
-import Synchronization
 
 /// Zero-copy, hardware-synchronized **Metal GPU ↔ ANE** bridge for transformer prefill layers.
 ///
@@ -24,7 +24,7 @@ public final class HeterogeneousLayerBridge: Sendable {
     private let f32ToAneF16PSO: any MTLComputePipelineState
     private let aneF16ToF32PSO: any MTLComputePipelineState
     private let pair: ANESharedEventPair
-    private let counter: Mutex<UInt64>
+    private let counter: Lock<UInt64>
 
     public init?(device: any MTLDevice) {
         guard let q1 = device.makeCommandQueue(),
@@ -66,7 +66,7 @@ public final class HeterogeneousLayerBridge: Sendable {
         self.f32ToAneF16PSO = pso1
         self.aneF16ToF32PSO = pso2
         self.pair = pair
-        self.counter = Mutex(0)
+        self.counter = Lock(0)
     }
 
     private struct LayoutParams {

@@ -1,7 +1,7 @@
+import AemiKernel
 public import BasaltCore
 import Foundation
 import Metal
-import Synchronization
 
 /// Encoded onto one concurrent `MTLComputeCommandEncoder` rather than one per step: the default dispatch type serialises with an implicit barrier between every dispatch, so barriers are reinserted only per ``MetalGraphProgram/groups`` entry.
 /// `Sendable` via a `Mutex` held across the whole submission: the region's intermediate buffers and key/value cache appends are shared, so concurrent executions would race.
@@ -22,9 +22,9 @@ public final class MetalCompiledGraph: CompiledGraph {
     let program: MetalGraphProgram
     let context: MetalContext
 
-    let submissions = Mutex(Accounting())
+    let submissions = Lock(Accounting())
 
-    let chained = Mutex<MetalDecodeChain?>(nil)
+    let chained = Lock<MetalDecodeChain?>(nil)
 
     /// The cache is held `weak`: an unretained command buffer does not retain the resources it binds, so a buffer stashed against a since-deallocated cache would otherwise hold dangling references.
     /// SAFETY: `MTLCommandBuffer` lacks a `Sendable` annotation, but `PendingChain` is only encoded, stashed, taken, and committed under `pendingChain`/`submissions` locks.
@@ -37,7 +37,7 @@ public final class MetalCompiledGraph: CompiledGraph {
     }
 
     /// Guarded by its own lock rather than folded into ``submissions``: ``prepareChain(steps:residualInput:embedding:embeddingScale:)`` must discard this while holding ``chained`` instead of the accounting lock.
-    let pendingChain = Mutex<PendingChain?>(nil)
+    let pendingChain = Lock<PendingChain?>(nil)
 
     struct Accounting {
         var count = 0

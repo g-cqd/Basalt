@@ -1,4 +1,4 @@
-import Synchronization
+import AemiKernel
 
 /// Caller-owned host sequence state with independent K/V widths, capacities and retention per slot.
 /// This implements storage/lifecycle, not model attention masks. Host forward/reference generation
@@ -16,7 +16,7 @@ public final class HostKeyValueCache: DecoderCache {
         var evicted: [Int]
         var intact = true
     }
-    private let state: Mutex<Storage>
+    private let state: Lock<Storage>
 
     /// Defaults to refusing eviction in every slot. The recurrent shape must exactly fill the plan's
     /// reservation; byte equality is not a claim that a model's recurrent geometry has been validated.
@@ -54,7 +54,7 @@ public final class HostKeyValueCache: DecoderCache {
             try RecurrentStateStore(shape: shape)
         }
         let zeroes = Array(repeating: 0, count: plan.layers.count)
-        self.state = Mutex(Storage(planes: planes, nextSlot: zeroes, length: zeroes, evicted: zeroes))
+        self.state = Lock(Storage(planes: planes, nextSlot: zeroes, length: zeroes, evicted: zeroes))
     }
 
     public var layerCount: Int { plan.layers.count }

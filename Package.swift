@@ -173,13 +173,13 @@ let package = Package(
         // two revisions below are the ones AemiJSON's `main` names together.
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
-            from: "0.2.9"),
+            from: "0.2.12"),
         // Shared low-level primitives (`AemiKernel`'s UTF-8 validation, which
         // defines what a well-formed string is), and the `lint` and `format`
         // command plugins `Scripts/quality.sh` and the reusable workflow run.
         .package(
             url: "https://github.com/g-cqd/Aemi.git",
-            from: "0.1.13"),
+            from: "0.1.14"),
         // Vector quantization foundation (`BetaLloydMaxCodebook`, `BlockHadamardRotation`) shared with `AemiSearch`.
         .package(
             url: "https://github.com/g-cqd/AemiSearch.git",
@@ -485,5 +485,21 @@ extension [SwiftSetting] {
             .enableUpcomingFeature("MemberImportVisibility"),
             .treatAllWarnings(as: .error)
         ]
+    }
+}
+
+for t in package.targets
+where [
+    "BasaltAMX", "BasaltANE", "BasaltANETests", "BasaltBackendsTests", "BasaltCore", "BasaltEngine",
+    "BasaltEngineTests", "BasaltFoundationModelsTests", "BasaltMPS", "BasaltMPSGraph", "BasaltMetal",
+    "BasaltMetalTests", "BasaltSilicon", "BasaltStructured", "BasaltStructuredTests"
+]
+.contains(t.name) {
+    if !t.dependencies.contains(where: {
+        if case .productItem(name: "AemiKernel", _, _, _) = $0 { return true }
+        if case .productItem(name: "Aemi", _, _, _) = $0 { return true }
+        return false
+    }) {
+        t.dependencies.append(.product(name: "AemiKernel", package: "Aemi"))
     }
 }

@@ -1,6 +1,6 @@
+import AemiKernel
 import BasaltCore
 import Foundation
-import Synchronization
 
 /// Live serving counters and per-slot residency snapshots for `GET /metrics` and `GET /slots`.
 extension BasaltEngineSession {

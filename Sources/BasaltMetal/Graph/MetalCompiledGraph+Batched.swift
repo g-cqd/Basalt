@@ -1,7 +1,7 @@
+import AemiKernel
 public import BasaltCore
 import Foundation
 import Metal
-import Synchronization
 
 /// Multi-sequence weight-sharing decode execution (`BatchedCompiledGraph`): binds `B` independent
 /// `MetalKeyValueCache`s into one compiled region, patching each sequence's KV/recurrent offsets and committing all

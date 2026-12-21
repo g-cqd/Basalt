@@ -1,6 +1,6 @@
+import AemiKernel
 import CBasaltANE
 public import Foundation
-import Synchronization
 
 /// Multi-stage chained Apple Neural Engine stream backed by Espresso's `e5rt_execution_stream`:
 /// compiles 1..N MIL stages onto one stream with ping-pong `x` <-> `out` hidden buffers, shared
@@ -36,7 +36,7 @@ public final class ANEShaderChain: Sendable {
 
     public let stageCount: Int
     public let stateBufferCount: Int
-    private let state: Mutex<HandleBox>
+    private let state: Lock<HandleBox>
 
     /// `true` when Espresso's `e5rt_*` runtime is available on this macOS build.
     public static var isAvailable: Bool { basalt_e5rt_probe() == 0 }
@@ -59,7 +59,7 @@ public final class ANEShaderChain: Sendable {
         }
         self.stageCount = stages.count
         self.stateBufferCount = Int(unsafe basalt_e5rt_pipeline_state_count(created))
-        self.state = unsafe Mutex(HandleBox(created))
+        self.state = unsafe Lock(HandleBox(created))
     }
 
     /// Writes `inputs`, executes every stage, and reads `outputFP16Count` output elements as one

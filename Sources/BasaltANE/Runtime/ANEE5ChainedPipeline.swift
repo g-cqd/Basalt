@@ -1,7 +1,7 @@
+import AemiKernel
 public import BasaltCore
 import CBasaltANE
 public import Foundation
-import Synchronization
 
 /// Chained multi-stage ANE execution stream backed by Espresso's `e5rt_execution_stream`
 /// (inspired by Coyote's `mil_infer/src/ane_pipeline.rs`):
@@ -31,7 +31,7 @@ public final class ANEE5ChainedPipeline: Sendable {
 
     public let stageCount: Int
     public let stateBufferCount: Int
-    private let state: Mutex<HandleBox>
+    private let state: Lock<HandleBox>
 
     public static var isAvailable: Bool {
         basalt_e5rt_probe() == 0
@@ -59,7 +59,7 @@ public final class ANEE5ChainedPipeline: Sendable {
         }
         self.stageCount = programs.count
         self.stateBufferCount = Int(unsafe basalt_e5rt_pipeline_state_count(created))
-        self.state = unsafe Mutex(HandleBox(created))
+        self.state = unsafe Lock(HandleBox(created))
     }
 
     public func writeInput(_ name: String, data: Data) throws(EngineError) {

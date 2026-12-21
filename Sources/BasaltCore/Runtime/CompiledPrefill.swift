@@ -1,4 +1,4 @@
-import Synchronization
+import AemiKernel
 
 /// A whole prompt chunk compiled into one region: `n` embedding rows in, `n` normalised residual rows out. `Sendable` via a `Mutex` for the reason `CompiledDecoder` gives: shared staging buffers, and `execute` is synchronous so an actor would add a hop and no safety.
 public final class CompiledPrefill: Sendable {
@@ -24,7 +24,7 @@ public final class CompiledPrefill: Sendable {
     private let embeddingName: String
     private let architecture: ArchitectureMetadata
     private let support: ArchitectureSupport
-    private let state: Mutex<Staging>
+    private let state: Lock<Staging>
 
     private struct Staging: ~Copyable {
         var hidden: MutableTensor
@@ -105,7 +105,7 @@ public final class CompiledPrefill: Sendable {
         for layer in capturedLayers {
             outputsMap[DecodeGraph.layerInputName(layer)] = try buffer(architecture.embeddingDimension)
         }
-        self.state = Mutex(
+        self.state = Lock(
             Staging(
                 hidden: try buffer(architecture.embeddingDimension),
                 row: MutableTensor(

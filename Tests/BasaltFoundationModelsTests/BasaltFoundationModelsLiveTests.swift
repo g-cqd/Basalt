@@ -1,8 +1,8 @@
 #if canImport(FoundationModels, _version: 2)
+    import AemiKernel
     import BasaltFoundationModels
     import Foundation
     import FoundationModels
-    import Synchronization
     import Testing
 
     @available(macOS 27.0, *)
@@ -14,7 +14,7 @@
 
     /// What a tool was called with, shared between the tool and the test.
     private final class CallLog: Sendable {
-        let calls = Mutex<[String]>([])
+        let calls = Lock<[String]>([])
     }
 
     /// A FoundationModels tool recording what it was called with.

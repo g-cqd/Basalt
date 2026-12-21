@@ -1,5 +1,5 @@
+import AemiKernel
 import BasaltCore
-import Synchronization
 import Testing
 
 @testable import BasaltMetal

@@ -1,7 +1,7 @@
+import AemiKernel
 public import BasaltCore
 import CBasaltANE
 public import Metal
-import Synchronization
 
 /// Hardware-synchronized Metal↔ANE shared event pair (`IOSurfaceSharedEvent` bridged into `MTLSharedEvent`).
 ///

@@ -1,8 +1,8 @@
+import AemiKernel
 import BasaltCore
 import BasaltMPS
 import Foundation
 import MetalPerformanceShadersGraph
-import Synchronization
 
 /// `Sendable` by holding everything behind a `Mutex`; `MPSGraphExecutable` is not `Sendable`, so the lock is what makes storing one across calls legitimate.
 final class MPSGraphExecutableCache: Sendable {
@@ -19,7 +19,7 @@ final class MPSGraphExecutableCache: Sendable {
         let activationElement: TensorDataType
     }
 
-    private let store = Mutex([Key: Compiled]())
+    private let store = Lock([Key: Compiled]())
 
     /// `build` runs under the lock, so two threads hitting the same shape at once compile it only once — a compile is slow enough that this is still cheaper than compiling twice.
     func executable(for key: Key, build: () -> Compiled?) -> Compiled? {

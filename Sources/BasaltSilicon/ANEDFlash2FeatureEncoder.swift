@@ -1,5 +1,5 @@
+import AemiKernel
 import Foundation
-import Synchronization
 
 /// Native Apple Neural Engine (HWX) multi-tap feature fusion encoder for DFlash / DFlash2 checkpoints
 /// (`y = RMSNorm(sum_{k=0}^{T-1} W_k · x_k) * gain`), mapping `T` target layer-input hidden states
@@ -15,7 +15,7 @@ public final class ANEDFlash2FeatureEncoder: @unchecked Sendable {
     private let shaders: [ANEShader]
     private let normGain: [Float]
     private let normEpsilon: Float
-    private let gate = Mutex<Void>(())
+    private let gate = Lock<Void>(())
 
     public init(
         tapCount: Int,

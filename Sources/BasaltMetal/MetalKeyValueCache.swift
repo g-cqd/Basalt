@@ -1,7 +1,7 @@
+import AemiKernel
 public import BasaltCore
 import Foundation
 import Metal
-import Synchronization
 
 /// A key/value cache resident in device memory so a compiled region can attend over it without crossing the host boundary. Both keys and values are stored position-major (unlike the host cache, which stores values element-major) to match how Flash.metal's simdgroups distribute the attention contraction — a mismatch would decode plausible-looking garbage rather than fail.
 public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
@@ -11,10 +11,10 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
     /// Which of the two is current is ``recurrentAuthority``; see `MetalKeyValueCache+Recurrent.swift`.
     let recurrentStore: RecurrentStateStore?
     let recurrentPlanes: RecurrentPlanes?
-    let recurrentAuthority = Mutex(RecurrentAuthority.coherent)
-    let recurrentSnapshot = Mutex(RecurrentSnapshot())
-    let recurrentCheckpoint = Mutex(RecurrentCheckpoint())
-    let prefixCheckpoint = Mutex(RecurrentCheckpoint())
+    let recurrentAuthority = Lock(RecurrentAuthority.coherent)
+    let recurrentSnapshot = Lock(RecurrentSnapshot())
+    let recurrentCheckpoint = Lock(RecurrentCheckpoint())
+    let prefixCheckpoint = Lock(RecurrentCheckpoint())
 
     /// SAFETY: the two device planes are allocated once and never replaced; contents mutate only under this cache's lock or one command buffer at a time.
     struct Planes: @unchecked Sendable {
@@ -35,7 +35,7 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
         var intact = true
     }
 
-    private let state: Mutex<Bookkeeping>
+    private let state: Lock<Bookkeeping>
 
     /// Throws unsupportedQuantisation for anything other than fp16, fp32, kivi4, kivi2, tq4, or tq2.
     public init(shape: KeyValueCacheShape, on backend: MetalBackend) throws(EngineError) {
@@ -103,7 +103,7 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
         self.tqOffsets = tq
         self.planes = Planes(keys: keys, values: values)
         let zeroes = [Int](repeating: 0, count: shape.layerCount)
-        self.state = Mutex(Bookkeeping(nextSlot: zeroes, length: zeroes, evicted: zeroes))
+        self.state = Lock(Bookkeeping(nextSlot: zeroes, length: zeroes, evicted: zeroes))
     }
 
     /// Elements allocated past the last plane: Flash.metal always reads a full keysPerBlock-sized fragment block regardless of the causal count, so a block at the ring's last slot overruns by keysPerBlock - 1 positions unless the allocation covers it.

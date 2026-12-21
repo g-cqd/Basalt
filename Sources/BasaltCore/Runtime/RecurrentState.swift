@@ -1,4 +1,4 @@
-import Synchronization
+import AemiKernel
 
 /// What a hybrid model's linear-attention blocks carry between tokens, sized before anything is allocated.
 public struct RecurrentStateShape: Sendable, Hashable {
@@ -32,13 +32,13 @@ public final class RecurrentStateStore: Sendable {
         var intact = true
     }
 
-    private let storage: Mutex<Storage>
+    private let storage: Lock<Storage>
 
     public init(shape: RecurrentStateShape) throws(EngineError) {
         self.shape = shape
         let convolution = try TensorShape([shape.geometry.convolutionStateCount])
         let delta = try TensorShape([shape.geometry.deltaStateCount])
-        self.storage = Mutex(
+        self.storage = Lock(
             Storage(
                 convolution: (0 ..< shape.layerCount)
                     .map { _ in

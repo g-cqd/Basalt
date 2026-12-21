@@ -1,6 +1,6 @@
+import AemiKernel
 public import BasaltCore
 public import Metal
-import Synchronization
 
 import struct Foundation.Data
 
@@ -14,7 +14,7 @@ public final class ANECompiledGraph: CompiledGraph {
 
     public let program: MILProgram
 
-    let state: Mutex<State>
+    let state: Lock<State>
 
     struct State: ~Copyable {
         var model: ANEModel
@@ -39,7 +39,7 @@ public final class ANECompiledGraph: CompiledGraph {
         } else {
             model = try ANEModel(program: program)
         }
-        state = Mutex(
+        state = Lock(
             State(
                 model: consume model,
                 inputStaging: try Self.makeStaging(program.inputs),
@@ -59,7 +59,7 @@ public final class ANECompiledGraph: CompiledGraph {
         self.dispatchOverheadSeconds = dispatchOverheadSeconds
         let model = try ANEModel(
             precompiledHWX: hwx, inputs: program.inputs, outputs: program.outputs)
-        state = Mutex(
+        state = Lock(
             State(
                 model: consume model,
                 inputStaging: try Self.makeStaging(program.inputs),

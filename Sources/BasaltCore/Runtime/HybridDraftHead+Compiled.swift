@@ -1,4 +1,4 @@
-import Synchronization
+import AemiKernel
 
 /// The draft head as one compiled region: `eh_proj`, the head's block, the shared normalisation and the output projection,
 /// written by the trunk's own `TransformerBlockLowering`. The two normalisations in front of `eh_proj` and the concatenation
@@ -7,7 +7,7 @@ public final class CompiledDraftHead: Sendable {
     let compiled: any CompiledGraph
     let head: HybridDraftHead
     let model: LanguageModel
-    let staging: Mutex<Staging>
+    let staging: Lock<Staging>
 
     struct Staging: ~Copyable {
         var joined: MutableTensor
@@ -22,7 +22,7 @@ public final class CompiledDraftHead: Sendable {
         self.head = head
         self.model = model
         let architecture = model.architecture
-        staging = Mutex(
+        staging = Lock(
             Staging(
                 joined: MutableTensor(
                     dataType: .float32, shape: try TensorShape([2 * architecture.embeddingDimension, 1])),

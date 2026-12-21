@@ -1,6 +1,6 @@
+import AemiKernel
 import BasaltCore
 import Foundation
-import Synchronization
 import Testing
 
 @testable import BasaltEngine
@@ -217,7 +217,7 @@ struct BasaltEngineTests {
 }
 
 private final class PhaseRecorder: Sendable {
-    private let state = Mutex<[EngineLoadPhase]>([])
+    private let state = Lock<[EngineLoadPhase]>([])
 
     func append(_ phase: EngineLoadPhase) {
         state.withLock { $0.append(phase) }

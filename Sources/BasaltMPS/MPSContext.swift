@@ -1,8 +1,8 @@
+import AemiKernel
 import BasaltCore
 import Darwin
 public import Foundation
 public import Metal
-import Synchronization
 
 /// `Sendable`: the macOS 27 SDK annotates `MTLDevice`/`MTLCommandQueue` as such, but not `MTLBuffer` — which is why buffers that outlive a call live in ``WeightBuffers`` behind a lock.
 package struct MPSContext: Sendable {
@@ -112,7 +112,7 @@ package final class WeightBuffers: Sendable {
         var residentBytes = 0
     }
 
-    private let store = Mutex(Store())
+    private let store = Lock(Store())
     private let budgetBytes: Int
 
     package init(budgetBytes: Int) { self.budgetBytes = Swift.max(budgetBytes, 0) }

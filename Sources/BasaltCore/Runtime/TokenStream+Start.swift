@@ -1,8 +1,8 @@
-import Synchronization
+import AemiKernel
 
 /// Why a generation ended, readable once it has — a reference type (not a value) so the stream holder and the iterator holder observe the same answer; `Mutex` not an actor because reading it is a load, and an actor hop would be the most expensive thing in the loop.
 public final class GenerationOutcome: Sendable {
-    private let state = Mutex<FinishReason?>(nil)
+    private let state = Lock<FinishReason?>(nil)
 
     init() {}
 

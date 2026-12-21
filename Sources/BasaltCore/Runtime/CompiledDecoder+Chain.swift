@@ -1,4 +1,4 @@
-import Synchronization
+import AemiKernel
 
 import func Foundation.cosf
 import func Foundation.sinf

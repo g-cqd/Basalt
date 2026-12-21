@@ -1,6 +1,6 @@
+import AemiKernel
 import Foundation
 import Metal
-import Synchronization
 
 /// Sendable by holding everything behind a Mutex — MTLBuffer is one of the few Metal types the SDK does not annotate Sendable, so the lock is what makes storing one across calls legitimate.
 final class WeightBufferCache: Sendable {
@@ -26,7 +26,7 @@ final class WeightBufferCache: Sendable {
         var residentBytes = 0
     }
 
-    private let store = Mutex(Store())
+    private let store = Lock(Store())
 
     /// Wired pages can't be evicted by the OS, so an unbounded cache risks running out of memory that looks like someone else's fault.
     private let budgetBytes: Int

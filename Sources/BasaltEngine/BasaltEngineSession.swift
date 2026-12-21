@@ -1,3 +1,4 @@
+import AemiKernel
 import BasaltAccelerate
 import BasaltBackends
 public import BasaltCore
@@ -6,7 +7,6 @@ import BasaltMetal
 import BasaltStructured
 import BasaltText
 public import Foundation
-import Synchronization
 
 #if ANE
     import BasaltANE
@@ -108,7 +108,7 @@ public actor BasaltEngineSession {
     var savedSSDBoundaries: Set<Int> = []
     /// `unsharedChatSuffix(for:)`'s measurements, by thinking mode; -1 where the two renderings shared nothing.
     var unsharedSuffixByThinking: [String: Int] = [:]
-    let telemetryCounters = Mutex(TelemetryCounters())
+    let telemetryCounters = Lock(TelemetryCounters())
     var liveBatch = LiveBatchState()
     var memoryPressureMonitor: MemoryPressureMonitor?
     let baseWeights: ModelWeights

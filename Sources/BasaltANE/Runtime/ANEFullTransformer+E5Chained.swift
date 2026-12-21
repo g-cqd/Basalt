@@ -1,6 +1,6 @@
+import AemiKernel
 import BasaltCore
 import Foundation
-import Synchronization
 
 extension ANEFullTransformer {
     static func compileE5ChainedDecode(

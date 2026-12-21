@@ -1,4 +1,4 @@
-import Synchronization
+import AemiKernel
 
 import struct Foundation.Data
 
@@ -11,7 +11,7 @@ public final class ScratchArena: Sendable {
         var returned = 0
     }
 
-    private let storage = Mutex(Storage())
+    private let storage = Lock(Storage())
 
     private let depth: Int
 

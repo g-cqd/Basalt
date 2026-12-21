@@ -1,7 +1,7 @@
+import AemiKernel
 import BasaltCore
 import Foundation
 import Metal
-import Synchronization
 
 /// The per-step encoding, and the two copies at the region's boundary.
 extension MetalCompiledGraph {

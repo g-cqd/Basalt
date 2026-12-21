@@ -1,3 +1,4 @@
+import AemiKernel
 public import Metal
 import Synchronization
 
@@ -18,7 +19,7 @@ public final class MetalANEPipeline: Sendable {
         let input: SharedIOSurfaceBuffer
         let output: SharedIOSurfaceBuffer
         let bridge: MetalANEEventBridge
-        let submitGate = Mutex<SlotState>(SlotState())
+        let submitGate = Lock<SlotState>(SlotState())
 
         /// SAFETY: accessed solely while holding `Slot.submitGate`.
         struct SlotState: @unchecked Sendable {

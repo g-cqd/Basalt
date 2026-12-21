@@ -1,4 +1,4 @@
-import Synchronization
+import AemiKernel
 
 import func Foundation.tanhf
 
@@ -10,7 +10,7 @@ public final class CompiledHybridVerify: Sendable {
 
     let compiled: any CompiledGraph
     let model: LanguageModel
-    let staging: Mutex<Staging>
+    let staging: Lock<Staging>
 
     struct Staging: ~Copyable {
         var hidden: MutableTensor
@@ -23,7 +23,7 @@ public final class CompiledHybridVerify: Sendable {
         self.model = model
         let architecture = model.architecture
         let width = architecture.embeddingDimension
-        staging = Mutex(
+        staging = Lock(
             Staging(
                 hidden: MutableTensor(dataType: .float32, shape: try TensorShape([width, Self.width])),
                 rotary: try RotaryStaging(architecture, tokens: Self.width),

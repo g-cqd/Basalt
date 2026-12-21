@@ -1,6 +1,6 @@
+import AemiKernel
 import Foundation
 public import Metal
-import Synchronization
 import simd
 
 /// Hybrid Metal GPU + Apple Neural Engine path-tracing engine built on `BasaltSilicon`:
@@ -71,7 +71,7 @@ public final class HybridRaytracingEngine: @unchecked Sendable {
     private let noisyRGBBuffer: any MTLBuffer
     private let resolvedRGBBuffer: any MTLBuffer
     private let denoiserChain: ANEShaderChain
-    private let renderGate = Mutex<UInt64>(0)
+    private let renderGate = Lock<UInt64>(0)
 
     public init(
         device: any MTLDevice,

@@ -1,4 +1,4 @@
-import Synchronization
+import AemiKernel
 
 /// A grammar read one byte at a time, with a value-type state so asking "would this byte be legal" is a copy
 /// and a discard.
@@ -79,7 +79,7 @@ final class MaskCache<State: Hashable & Sendable>: Sendable {
         var tokenCount = 0
     }
 
-    private let storage = Mutex(Storage())
+    private let storage = Lock(Storage())
 
     @usableFromInline init() {}
 

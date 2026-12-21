@@ -1,7 +1,7 @@
+import AemiKernel
 import BasaltCore
 import CBasaltAMX
 import Foundation
-import Synchronization
 
 // Layout is `ceil(n/32)` panels, each `roundUp(k, 8)` rows of 32 fp16 lanes — the exact shape the microkernel's `ldx` sequence walks.
 //
@@ -108,7 +108,7 @@ final class PackedWeightCache: Sendable {
         var residentBytes = 0
     }
 
-    private let store = Mutex(Store())
+    private let store = Lock(Store())
     private let budgetBytes: Int
 
     init(budgetBytes: Int) {

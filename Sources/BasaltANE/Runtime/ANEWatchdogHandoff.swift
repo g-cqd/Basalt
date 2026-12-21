@@ -1,8 +1,8 @@
+import AemiKernel
 import BasaltCore
 import Dispatch
 import Foundation
 public import Metal
-import Synchronization
 
 /// Fail-open hardware `MTLSharedEvent` handoff controller between the Metal GPU and the Apple Neural Engine
 /// (inspired by `incoai/splash`'s `runtime/ane/Handoff.hpp`).
@@ -34,7 +34,7 @@ public final class ANEWatchdogHandoff: Sendable {
 
     public let pair: ANESharedEventPair
     public let deadlineSeconds: Double
-    private let state = Mutex(State())
+    private let state = Lock(State())
     private let timerQueue = DispatchQueue(label: "basalt.ane.watchdog", qos: .userInitiated)
 
     public init?(device: any MTLDevice, deadlineSeconds: Double = 1.5) {

@@ -1,6 +1,6 @@
+import AemiKernel
 import BasaltCore
 import Metal
-import Synchronization
 
 /// Sendable via a Mutex around the map; MTLLibrary/MTLComputePipelineState are SDK-annotated Sendable already, so no unchecked conformance is needed — the lock also dedupes concurrent builds of the same shape.
 final class FlashPipelineCache: Sendable {
@@ -11,7 +11,7 @@ final class FlashPipelineCache: Sendable {
 
     private let library: any MTLLibrary
     private let device: any MTLDevice
-    private let entries = Mutex<[Key: any MTLComputePipelineState]>([:])
+    private let entries = Lock<[Key: any MTLComputePipelineState]>([:])
 
     init(library: any MTLLibrary, device: any MTLDevice) {
         self.library = library

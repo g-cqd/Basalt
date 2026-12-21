@@ -1,6 +1,6 @@
+import AemiKernel
 import BasaltBackends
 import BasaltCore
-import Synchronization
 
 /// A real scalar backend that fails once at a named projection, after preceding operators have run normally.
 final class FailingReferenceBackend: ComputeBackend {
@@ -11,10 +11,10 @@ final class FailingReferenceBackend: ComputeBackend {
         var matrixCalls = 0
     }
 
-    private let state: Mutex<State>
+    private let state: Lock<State>
     private let reference = ReferenceBackend()
 
-    init(at tensor: String) { state = Mutex(State(tensor: tensor)) }
+    init(at tensor: String) { state = Lock(State(tensor: tensor)) }
 
     var matrixCalls: Int { state.withLock { $0.matrixCalls } }
     var identifier: BackendIdentifier { reference.identifier }

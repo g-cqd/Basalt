@@ -1,7 +1,7 @@
+import AemiKernel
 public import BasaltCore
 import Foundation
 import Metal
-import Synchronization
 
 /// A copy of the whole sequence state, taken on request: what a speculative step returns to when its draft is rejected.
 /// SAFETY: accessed solely inside `MetalKeyValueCache`'s `Mutex<RecurrentCheckpoint>` (`recurrentCheckpoint` / `prefixCheckpoint`).

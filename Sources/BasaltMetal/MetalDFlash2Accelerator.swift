@@ -1,7 +1,7 @@
+import AemiKernel
 public import BasaltCore
 import Foundation
 import Metal
-import Synchronization
 
 /// Single-command-buffer Metal GPU accelerator for ``DFlash2Model``.
 ///
@@ -79,7 +79,7 @@ public final class MetalDFlash2Accelerator: DFlash2Accelerator, @unchecked Senda
     let multiF32PSO: any MTLComputePipelineState
     let attnSplitPair: MetalStepEncoding.Pipeline
 
-    let state: Mutex<ScratchState>
+    let state: Lock<ScratchState>
 
     public init(model: DFlash2Model, metal: MetalBackend) throws(EngineError) {
         self.model = model
@@ -121,7 +121,7 @@ public final class MetalDFlash2Accelerator: DFlash2Accelerator, @unchecked Senda
         self.convBaseBufs = bundle.convBaseBufs
         self.targetOutput = bundle.targetOutput
         self.fcNormValues = bundle.fcNormValues
-        self.state = Mutex(try Self.allocateScratch(model: model, device: device))
+        self.state = Lock(try Self.allocateScratch(model: model, device: device))
     }
 
     private static func wrapWeights(model: DFlash2Model, context: MetalContext) throws(EngineError) -> WrappedBundle {

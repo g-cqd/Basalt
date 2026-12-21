@@ -1,4 +1,4 @@
-import Synchronization
+import AemiKernel
 
 import func Foundation.tanhf
 
@@ -24,7 +24,7 @@ public final class CompiledDecoder: Sendable {
     let embeddingName: String
     let architecture: ArchitectureMetadata
     let support: ArchitectureSupport
-    let state: Mutex<Staging>
+    let state: Lock<Staging>
 
     struct Staging: ~Copyable {
         var hidden: MutableTensor
@@ -84,7 +84,7 @@ public final class CompiledDecoder: Sendable {
             kSin.append(try buffer(spec.keyWidth))
         }
         let pleTotalWidth = (support.perLayerEmbedding?.width ?? 0) * architecture.layerCount
-        self.state = Mutex(
+        self.state = Lock(
             Staging(
                 hidden: try buffer(architecture.embeddingDimension),
                 row: MutableTensor(

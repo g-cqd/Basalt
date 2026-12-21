@@ -1,6 +1,6 @@
+import AemiKernel
 public import BasaltCore
 import Foundation
-import Synchronization
 
 /// **Full Fused ANE Transformer Engine** — compiles an entire multi-layer LLM (all attention +
 /// RoPE + multi-head GQA causal attention + FFN + final norm) into 1–3 fused Apple Neural Engine
@@ -26,7 +26,7 @@ public final class ANEFullTransformer: Sendable {
     let prefillStages: [CompiledStage]
     let decodeStages: [CompiledStage]?
     let e5DecodePipeline: ANEE5ChainedPipeline?
-    let kvState: Mutex<ANEKVState>
+    let kvState: Lock<ANEKVState>
 
     /// `true` when Pure-ANE decode runs on an Espresso `e5rt` chained execution stream with
     /// ping-pong hidden buffers and resident `state<>` KV buffers (one host submission per token).
@@ -72,7 +72,7 @@ public final class ANEFullTransformer: Sendable {
 
         let kvDim = weights.architecture.keyValueHeadCount * weights.architecture.headDimension
         let emptyPlane = [Float16](repeating: 0, count: kvDim * Swift.max(1, pastCapacity))
-        self.kvState = Mutex(
+        self.kvState = Lock(
             ANEKVState(
                 kPlanes: Array(repeating: emptyPlane, count: weights.architecture.layerCount),
                 vPlanes: Array(repeating: emptyPlane, count: weights.architecture.layerCount)))

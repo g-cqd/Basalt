@@ -1,8 +1,8 @@
 #if canImport(Metal) && ANE && os(macOS)
+    import AemiKernel
     public import BasaltSilicon
     import Foundation
     public import Metal
-    import Synchronization
 
     /// Compiles, caches, and dispatches zero-MSL direct textual Apple AIR (`air64_v29`)
     /// `simdgroup_matrix` GEMM, in-register bias-add, Group-wise Asymmetric W4A16, and fused
@@ -67,7 +67,7 @@
         }
 
         private let device: any MTLDevice
-        private let cache: Mutex<[String: any MTLComputePipelineState]> = Mutex([:])
+        private let cache: Lock<[String: any MTLComputePipelineState]> = Lock([:])
 
         public init(device: any MTLDevice) {
             self.device = device

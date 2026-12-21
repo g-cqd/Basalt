@@ -1,5 +1,5 @@
+import AemiKernel
 public import Foundation
-import Synchronization
 
 #if canImport(Darwin)
     import Darwin
@@ -74,7 +74,7 @@ public final class TieredExpertBank: Sendable {
     public let fileByteCount: Int
     private let fd: Int32
     private let locations: [ExpertKey: ExpertLocation]
-    private let state: Mutex<State>
+    private let state: Lock<State>
 
     /// Opens `url` read-only with `O_CLOEXEC` and `F_NOCACHE` (bypassing macOS's unified file cache).
     public init(
@@ -100,7 +100,7 @@ public final class TieredExpertBank: Sendable {
         self.fd = descriptor
         self.fileByteCount = Int(st.st_size)
         self.locations = locations
-        self.state = Mutex(State(budgetBytes: Swift.max(0, budgetBytes)))
+        self.state = Lock(State(budgetBytes: Swift.max(0, budgetBytes)))
     }
 
     deinit {

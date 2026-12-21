@@ -1,7 +1,7 @@
+import AemiKernel
 public import BasaltCore
 import Foundation
 import Metal
-import Synchronization
 
 /// Which copy of a hybrid model's recurrent state is the current one.
 enum RecurrentAuthority: Sendable, Equatable {

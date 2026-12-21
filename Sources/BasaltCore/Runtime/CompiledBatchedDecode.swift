@@ -1,4 +1,4 @@
-import Synchronization
+import AemiKernel
 
 /// Multi-sequence batched decode compiled into one region: `B` independent sequences' embedding rows in, `B`
 /// vocabulary logit rows out, reading every model weight tensor once across all `B` sequences (`SkinnyGEMV` /
@@ -16,7 +16,7 @@ public final class CompiledBatchedDecode: Sendable {
     private let architecture: ArchitectureMetadata
     private let support: ArchitectureSupport
     private let rotarySpecs: [RotaryTableSpec]
-    private let state: Mutex<Staging>
+    private let state: Lock<Staging>
 
     private struct Staging: ~Copyable {
         var hidden: MutableTensor
@@ -61,7 +61,7 @@ public final class CompiledBatchedDecode: Sendable {
             kSin.append(try buffer(spec.keyWidth))
         }
         let pleWidth = support.perLayerEmbedding?.width ?? 0
-        self.state = Mutex(
+        self.state = Lock(
             Staging(
                 hidden: try buffer(architecture.embeddingDimension),
                 row: MutableTensor(

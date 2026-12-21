@@ -1,7 +1,7 @@
+import AemiKernel
 public import BasaltCore
 import CBasaltAMX
 import Foundation
-import Synchronization
 
 /// Selectable exact-accumulation `ComputeBackend` implementing Ozaki-II RNS GEMM emulation
 /// (Mazumder, Calotoiu & Hoefler, arXiv:2609.37693, 2026) over Apple Silicon's hardware-verified
@@ -52,7 +52,7 @@ public struct OzakiAMXBackend: ComputeBackend, ProbeableBackend {
             let colScales: [Double]
             let panels: [PackedPanels]
         }
-        let store = Mutex<[Key: Entry]>([:])
+        let store = Lock<[Key: Entry]>([:])
     }
 
     private let cache = CachedModulusPanels()

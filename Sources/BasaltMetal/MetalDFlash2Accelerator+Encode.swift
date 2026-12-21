@@ -1,7 +1,7 @@
+import AemiKernel
 public import BasaltCore
 import Foundation
 import Metal
-import Synchronization
 
 extension MetalDFlash2Accelerator {
     struct DraftLayerContext {

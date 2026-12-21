@@ -1,6 +1,6 @@
+import AemiKernel
 import BasaltBackends
 import BasaltCore
-import Synchronization
 import Testing
 
 @testable import BasaltMetal
@@ -10,7 +10,7 @@ struct MetalChainCancellationTests {
     private let prompt = [3, 17, 5, 11, 2, 23, 7]
 
     private final class TrackingConstraint: DecodingConstraint {
-        let advanced = Mutex<[Int]>([])
+        let advanced = Lock<[Int]>([])
         var isComplete: Bool { false }
         var invariantlyForbidden: Set<Int>? { [] }
         func mask(_ logits: inout [Float]) {}

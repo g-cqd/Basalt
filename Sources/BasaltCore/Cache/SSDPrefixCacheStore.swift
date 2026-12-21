@@ -1,5 +1,5 @@
+import AemiKernel
 public import Foundation
-import Synchronization
 
 /// Content-addressed Cold-SSD KV-cache & Hybrid Boundary Snapshot Store (inspired by `oMLX`'s
 /// `paged_ssd_cache.py` + `boundary_snapshot_store.py` and `Splash`'s `CacheDirectory`).
@@ -84,7 +84,7 @@ public final class SSDPrefixCacheStore: Sendable {
 
     public let directory: URL
     public let maxBytes: Int64
-    private let lock = Mutex<Void>(())
+    private let lock = Lock<Void>(())
 
     public init(directory: URL, maxBytes: Int64 = 8 * 1024 * 1024 * 1024) throws {
         self.directory = directory

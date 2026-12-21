@@ -1,7 +1,7 @@
+import AemiKernel
 public import BasaltCore
 import Foundation
 public import Metal
-import Synchronization
 
 /// Channel-split GPU + Apple Neural Engine FFN prefill executor (inspired by `incoai/splash`'s
 /// `runtime/ops/AneFfn.hpp` & `oMLX`'s `ane_hybrid.mm`).
@@ -361,7 +361,7 @@ extension ChannelSplitANEFFN {
 }
 
 private final class ANEResultBox: Sendable {
-    private let state = Mutex<Result<[Float], EngineError>?>(nil)
+    private let state = Lock<Result<[Float], EngineError>?>(nil)
     func set(_ value: Result<[Float], EngineError>) { state.withLock { $0 = value } }
     func get() -> Result<[Float], EngineError>? { state.withLock { $0 } }
 }
