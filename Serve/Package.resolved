@@ -1,5 +1,5 @@
 {
-  "originHash" : "6a44eba8d51826308b4ff04f00f865bf14d216e477e2c672807bf68d26aa3916",
+  "originHash" : "044edbaf236f290ec629d53440253aaeb6477c5e0f981cbef660436cefac0ae7",
   "pins" : [
     {
       "identity" : "abysm",
@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiMCP.git",
       "state" : {
-        "revision" : "7470808a7336b9471cb75845dc94ad0045cb407a",
-        "version" : "0.1.4"
+        "revision" : "14e82b4f51b8dd6b19a600e6b205362d7af8c97b",
+        "version" : "0.1.5"
       }
     },
     {
