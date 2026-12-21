@@ -1,5 +1,5 @@
 {
-  "originHash" : "1bf252a75774dbd7cbc616d97e5cee428b42661c42206f6222723e046189dc82",
+  "originHash" : "6a44eba8d51826308b4ff04f00f865bf14d216e477e2c672807bf68d26aa3916",
   "pins" : [
     {
       "identity" : "abysm",
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiHTTP.git",
       "state" : {
-        "revision" : "8642c1a5a7de207578eeff74602b77bee6a00efd",
-        "version" : "0.1.16"
+        "revision" : "d6fccdbd631c1ad83e9584cbd9965ffc2eec637f",
+        "version" : "0.1.17"
       }
     },
     {
@@ -60,8 +60,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiSearch.git",
       "state" : {
-        "revision" : "22a034ab0a3b13cc8d3fcee4039c7fd5aa1d962d",
-        "version" : "0.2.5"
+        "revision" : "b7c33acf9698b3eea2b02e0600a51ef2e8c941f2",
+        "version" : "0.2.6"
       }
     },
     {

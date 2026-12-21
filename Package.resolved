@@ -1,5 +1,5 @@
 {
-  "originHash" : "54b0b4a567fad947fe1d6c4e6aca718a0abb7fe9be3ffedae9e13b5c4678791f",
+  "originHash" : "8985247924c3dee0702ea7e3276d231a588f5ed9883c09b41de3ae5e4935a47e",
   "pins" : [
     {
       "identity" : "abysm",
@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiSearch.git",
       "state" : {
-        "revision" : "22a034ab0a3b13cc8d3fcee4039c7fd5aa1d962d",
-        "version" : "0.2.5"
+        "revision" : "b7c33acf9698b3eea2b02e0600a51ef2e8c941f2",
+        "version" : "0.2.6"
       }
     },
     {
