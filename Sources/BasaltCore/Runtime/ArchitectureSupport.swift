@@ -1,3 +1,5 @@
+import func Foundation.tanhf
+
 /// What this runtime can honour about a checkpoint, decided once at load; every architectural feature is either implemented or refused by name (see `refusableFeatures`).
 public struct ArchitectureSupport: Sendable, Hashable {
     public let scaling: RotaryScaling
@@ -13,7 +15,10 @@ public struct ArchitectureSupport: Sendable, Hashable {
     /// `sqrtf` computed in fp32 to match llama.cpp bit-for-bit (the reference impl rounds through bf16 first and differs in the last few bits).
     public let embeddingScale: Float
 
-    /// Applied as `cap · tanh(logits / cap)` once, after the output projection.
+    /// Final logit multiplier applied before `finalLogitSoftcap` (`<family>.logit_scale`, e.g. `0.196116` on Muse-Glimmer / Command-R; `1` when absent).
+    public let logitScale: Float
+
+    /// Applied as `cap · tanh(logits / cap)` once, after the output projection (and after `logitScale`).
     public let finalLogitSoftcap: Float?
 
     /// Applied inside the softmax reduction via `SoftmaxRequest.softcap`, not by the block — no point in the block's own code holds raw scores before the softmax runs.
@@ -61,6 +66,41 @@ public struct ArchitectureSupport: Sendable, Hashable {
     /// `true` when `layer` computes and appends its own K/V tensors (false for shared-KV consumer layers).
     public func ownsKV(atLayer layer: Int) -> Bool {
         layer >= 0 && layer < sharedKVSourceLayer.count ? sharedKVSourceLayer[layer] == nil : true
+    }
+
+    /// Applies `<family>.logit_scale` followed by `final_logit_softcapping` in fp32 across `values`,
+    /// shared across `LanguageModel.project`, `CompiledDecoder`, and `HybridVerifyRegion` for bit-exact parity.
+    public func postprocessLogits(_ values: inout MutableSpan<Float>) {
+        let scale = logitScale
+        let cap = finalLogitSoftcap ?? 0
+        if scale != 1 {
+            for index in 0 ..< values.count {
+                values[index] *= scale
+            }
+        }
+        if cap != 0 {
+            let reciprocal = 1 / cap
+            for index in 0 ..< values.count {
+                values[index] = cap * tanhf(values[index] * reciprocal)
+            }
+        }
+    }
+
+    /// Array overload of ``postprocessLogits(_:)`` for compiled/verified host logit buffers.
+    public func postprocessLogits(_ values: inout [Float]) {
+        let scale = logitScale
+        let cap = finalLogitSoftcap ?? 0
+        if scale != 1 {
+            for index in values.indices {
+                values[index] *= scale
+            }
+        }
+        if cap != 0 {
+            let reciprocal = 1 / cap
+            for index in values.indices {
+                values[index] = cap * tanhf(values[index] * reciprocal)
+            }
+        }
     }
 
     /// Every feature this runtime refuses, in the wording its refusals use; kept in sync with the actual throw sites by a set-equality test.
@@ -147,19 +187,15 @@ public struct ArchitectureSupport: Sendable, Hashable {
         self.embeddingScale =
             family.lowercased().hasPrefix("gemma")
             ? Float(architecture.embeddingDimension).squareRoot() : 1
+        self.logitScale = try Self.resolveLogitScale(metadata: metadata, key: key)
         self.finalLogitSoftcap =
             metadata.first(of: [key("final_logit_softcapping"), "final_logit_softcapping"])?
             .floatValue
         self.attentionLogitSoftcap =
             metadata.first(of: [key("attn_logit_softcapping"), "attn_logit_softcapping"])?
             .floatValue
-        let rawWin = metadata.first(of: [key("attention.sliding_window"), "sliding_window"])?.intValue
-        let swEnabled = metadata.first(of: ["use_sliding_window"])?.boolValue != false
-        if let rawWin, rawWin > 0, rawWin < architecture.contextLength, swEnabled {
-            self.slidingWindow = rawWin
-        } else {
-            self.slidingWindow = nil
-        }
+        self.slidingWindow = Self.resolveSlidingWindow(
+            metadata: metadata, key: key, contextLength: architecture.contextLength)
         self.localWindowLayers = localFlags
         self.sharedKVSourceLayer = kvSources
         self.kvOwnerLayerCount = sharedCount > 0 ? ownerCount : architecture.attentionLayerCount()
@@ -167,12 +203,38 @@ public struct ArchitectureSupport: Sendable, Hashable {
         self.usesGemma4Attention = lowerFamily == "gemma4" || lowerFamily == "gemma4-assistant"
         self.perLayerEmbedding =
             allowLayerVariation ? try PerLayerEmbeddingConfig.resolve(in: weights) : nil
+        self.layerGeometries = try Self.resolveLayerGeometries(for: architecture)
+    }
+
+    private static func resolveLayerGeometries(
+        for architecture: ArchitectureMetadata
+    ) throws(EngineError) -> [AttentionLayerGeometry?] {
         var geoms: [AttentionLayerGeometry?] = []
         geoms.reserveCapacity(architecture.layerCount)
-        for l in 0 ..< architecture.layerCount {
-            geoms.append(try architecture.attentionGeometry(atLayer: l))
+        for layer in 0 ..< architecture.layerCount {
+            geoms.append(try architecture.attentionGeometry(atLayer: layer))
         }
-        self.layerGeometries = geoms
+        return geoms
+    }
+
+    private static func resolveLogitScale(
+        metadata: ModelMetadata, key: (String) -> String
+    ) throws(EngineError) -> Float {
+        guard let raw = metadata.first(of: [key("logit_scale"), "logit_scale"])?.floatValue else { return 1 }
+        guard raw.isFinite, raw > 0 else {
+            throw EngineError.malformedField("\(key("logit_scale")) = \(raw) must be finite and positive")
+        }
+        return raw
+    }
+
+    private static func resolveSlidingWindow(
+        metadata: ModelMetadata, key: (String) -> String, contextLength: Int
+    ) -> Int? {
+        guard let rawWin = metadata.first(of: [key("attention.sliding_window"), "sliding_window"])?.intValue,
+            rawWin > 0, rawWin < contextLength,
+            metadata.first(of: ["use_sliding_window"])?.boolValue != false
+        else { return nil }
+        return rawWin
     }
 
     private static func applyPrecomputedMultipliers(

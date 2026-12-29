@@ -169,6 +169,21 @@ extension BasaltEngineSession {
         return created
     }
 
+    /// Resolves the effective KV storage scheme for `architecture` and `support`.
+    /// Uniform-attention hybrid models (`qwen35`, `qwen35moe`) keep quantized KV caches (`kivi4`/`tq4`), saving
+    /// 3.5× KV RAM, while heterogeneous per-layer attention geometry or shared-KV layers fall back to FP16.
+    static func effectiveKVStorage(
+        architecture: ArchitectureMetadata,
+        support: ArchitectureSupport,
+        precision: KVCachePrecision
+    ) -> QuantisationScheme {
+        let hasSharedKV = support.sharedKVSourceLayer.contains { $0 != nil }
+        let requiresFloatingKV = architecture.layerAttention != nil || hasSharedKV
+        let isQuantised =
+            precision == .kivi4 || precision == .kivi2 || precision == .tq4 || precision == .tq2
+        return (requiresFloatingKV && isQuantised) ? .none(.float16) : precision.storage
+    }
+
     static func makeShape(
         architecture: ArchitectureMetadata,
         support: ArchitectureSupport,
@@ -176,13 +191,8 @@ extension BasaltEngineSession {
         precision: KVCachePrecision,
         budgetBytes: Int
     ) throws(EngineError) -> KeyValueCacheShape {
-        let hasLayerVariation =
-            architecture.hybrid != nil
-            || support.kvOwnerLayerCount != architecture.layerCount
-            || architecture.layerAttention != nil
-        let effectiveStorage: QuantisationScheme =
-            hasLayerVariation && (precision == .kivi4 || precision == .kivi2 || precision == .tq4 || precision == .tq2)
-            ? .none(.float16) : precision.storage
+        let effectiveStorage = Self.effectiveKVStorage(
+            architecture: architecture, support: support, precision: precision)
         return try KeyValueCacheShape(
             architecture: architecture,
             capacity: capacity,

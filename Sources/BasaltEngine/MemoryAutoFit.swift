@@ -8,9 +8,31 @@ public enum MemoryAutoFit {
         public let slotCount: Int
         public let estimatedKVBytesPerSlot: Int
         public let safeBudgetBytes: Int
+
+        /// Recommended per-slot `cacheBudgetBytes` to pass to `BasaltEngineSession` so the engine
+        /// never rejects the auto-fitted context with `cacheBudgetExceeded`.
+        public var recommendedCacheBudgetBytes: Int {
+            Swift.max(estimatedKVBytesPerSlot, 256 << 20)
+        }
     }
 
     private static let contextLadder = [2048, 4096, 8192, 16384, 32768]
+
+    /// Effective resident bytes for auto-fit: sparse MoE models exceeding `safeBudget` run via
+    /// `TieredExpertBank` (`safeBudget / 2` hot LRU bank + dense non-expert overhead) rather than pinning
+    /// all cold experts in RAM.
+    private static func residentBytes(
+        for info: ModelInfo,
+        estimate: ModelInfo.MemoryEstimate,
+        safeBudget: Int
+    ) -> Int64 {
+        if info.isSparseMoE, estimate.weightBytes > Int64(safeBudget) {
+            let bankBudget = Int64(Swift.max(256 << 20, safeBudget / 2))
+            let denseShare = Swift.min(estimate.weightBytes / 5, Int64(safeBudget / 4))
+            return bankBudget + denseShare + estimate.kvCacheBytesTotal + estimate.overheadBytes
+        }
+        return estimate.totalBytes
+    }
 
     /// Recommends `(contextCapacity, slotCount)` for `info` given `physicalMemoryBytes`, honoring explicit pins.
     public static func recommend(
@@ -44,7 +66,7 @@ public enum MemoryAutoFit {
                 for slots in [4, 3, 2, 1] {
                     let est = info.estimatedMemory(
                         contextCapacity: ctx, kvCachePrecision: kvPrecision, slotCount: slots)
-                    if Int(est.totalBytes) <= safeBudget {
+                    if Self.residentBytes(for: info, estimate: est, safeBudget: safeBudget) <= Int64(safeBudget) {
                         chosenSlots = slots
                         break
                     }
@@ -65,7 +87,7 @@ public enum MemoryAutoFit {
             if let fitSlots = slotsToTry.first(where: { slots in
                 guard slots >= 1 else { return false }
                 let est = info.estimatedMemory(contextCapacity: ctx, kvCachePrecision: kvPrecision, slotCount: slots)
-                return Int(est.totalBytes) <= safeBudget
+                return Self.residentBytes(for: info, estimate: est, safeBudget: safeBudget) <= Int64(safeBudget)
             }) {
                 bestCtx = ctx
                 bestSlots = fitSlots

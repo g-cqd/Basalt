@@ -21,6 +21,17 @@ public struct ByteReader: Sendable {
 
     public var isAtEnd: Bool { remaining == 0 }
 
+    /// Advances the cursor by `count` bytes without copying or allocating.
+    public mutating func skip(_ count: Int) throws(EngineError) {
+        guard count >= 0 else { throw EngineError.malformedField("negative skip \(count)") }
+        let (target, overflow) = offset.addingReportingOverflow(count)
+        guard !overflow, target <= bytes.count else {
+            throw EngineError.truncatedFile(
+                path: path, needed: overflow ? Int.max : target, available: bytes.count)
+        }
+        offset = target
+    }
+
     /// Moves the cursor to an absolute offset.
     public mutating func seek(to newOffset: Int) throws(EngineError) {
         guard newOffset >= 0, newOffset <= bytes.count else {

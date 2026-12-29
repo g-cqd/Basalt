@@ -333,14 +333,11 @@ public struct LanguageModel: Sendable {
         return output
     }
 
-    /// Host-side, not a backend op, so it can't be a term some backend forgets; multiplies the reciprocal rather than dividing, matching llama.cpp's `ggml_scale(cur, 1/cap)` bit-for-bit at fp32.
+    /// Host-side logit post-processing (`logit_scale` then `final_logit_softcapping`), shared across all backends.
     private func softcap(_ logits: inout MutableTensor) {
-        guard let cap = support.finalLogitSoftcap, cap != 0 else { return }
-        let reciprocal = 1 / cap
+        guard support.logitScale != 1 || (support.finalLogitSoftcap ?? 0) != 0 else { return }
         logits.withMutableSpan(of: Float.self) { values in
-            for index in 0 ..< values.count {
-                values[index] = cap * tanhf(values[index] * reciprocal)
-            }
+            support.postprocessLogits(&values)
         }
     }
 }

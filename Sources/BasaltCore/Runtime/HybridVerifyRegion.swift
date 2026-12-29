@@ -89,11 +89,12 @@ public final class CompiledHybridVerify: Sendable {
         return try outcome.get()
     }
 
-    /// `LanguageModel.project`'s final softcap, the same expression: the reciprocal multiplied, as llama.cpp's `ggml_scale`.
+    /// `LanguageModel.project`'s logit post-processing (`logit_scale` then `final_logit_softcapping`).
     private func softcapped(_ row: [Float]) -> [Float] {
-        guard let cap = model.support.finalLogitSoftcap, cap != 0 else { return row }
-        let reciprocal = 1 / cap
-        return row.map { cap * tanhf($0 * reciprocal) }
+        guard model.support.logitScale != 1 || (model.support.finalLogitSoftcap ?? 0) != 0 else { return row }
+        var copy = row
+        model.support.postprocessLogits(&copy)
+        return copy
     }
 
     /// The verify region compiled by whichever backend takes the whole of it, or the reason none did.

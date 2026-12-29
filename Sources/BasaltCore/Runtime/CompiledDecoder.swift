@@ -174,16 +174,7 @@ public final class CompiledDecoder: Sendable {
             }
         }
         var values = try outcome.get()
-        softcap(&values)
+        support.postprocessLogits(&values)
         return values
-    }
-
-    // Applied here, not in the region, so it happens for every backend — including ones whose kernels this package doesn't own.
-    private func softcap(_ logits: inout [Float]) {
-        guard let cap = support.finalLogitSoftcap, cap != 0 else { return }
-        let reciprocal = 1 / cap
-        for index in logits.indices {
-            logits[index] = cap * tanhf(logits[index] * reciprocal)
-        }
     }
 }
