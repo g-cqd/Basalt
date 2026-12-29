@@ -424,4 +424,136 @@ inline void decodeIQ4_XS(device const uchar *row, uint unit, thread Sink &sink) 
     sink.emit4(out + 16, hi * scale);
 }
 
+/// E2M1 FP4 doubled magnitudes (`kvalues_fp4` in `ggml-common.h`), shared by `MXFP4` and `NVFP4`.
+constant float kvalues_fp4[16] = {
+    0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f, 12.0f,
+    0.0f, -1.0f, -2.0f, -3.0f, -4.0f, -6.0f, -8.0f, -12.0f
+};
+
+/// `ggml_e8m0_to_fp32_half`: returns `0.5 * 2^(x - 127)` matching `BlockDequantiser.e8m0ToFloatHalf`.
+inline float e8m0ToFloatHalf(uchar x) {
+    uint bits = (x < 2u) ? (0x00200000u << (uint)x) : ((uint)(x - 1u) << 23u);
+    return as_type<float>(bits);
+}
+
+/// `ggml_ue4m3_to_fp32` scaled by 0.5, matching `BlockDequantiser.ue4m3ToFloatHalf`.
+inline float ue4m3ToFloatHalf(uchar x) {
+    if (x == 0u || x == 0x7Fu) { return 0.0f; }
+    int exp = (int)((x >> 3u) & 0x0Fu);
+    int man = (int)(x & 0x07u);
+    float raw = (exp == 0) ? ldexp((float)man, -9) : ldexp(1.0f + (float)man * 0.125f, exp - 7);
+    return raw * 0.5f;
+}
+
+/// `block_mxfp4`: `{ uchar e; uchar qs[16]; }`, 17 bytes (32 weights). 1 unit = 4 nibble bytes = 8 weights.
+template <typename Sink>
+inline void decodeMXFP4(device const uchar *row, uint unit, thread Sink &sink) {
+    const uint block = unit >> 2;
+    const uint part = unit & 3;
+    device const uchar *b = row + (ulong)block * 17;
+    const float d = e8m0ToFloatHalf(b[0]);
+    const uchar4 packed = load4(b + 1 + part * 4);
+    const uint out = block * 32 + part * 4;
+    const float4 lo = float4(
+        kvalues_fp4[packed.x & 0x0F], kvalues_fp4[packed.y & 0x0F],
+        kvalues_fp4[packed.z & 0x0F], kvalues_fp4[packed.w & 0x0F]);
+    const float4 hi = float4(
+        kvalues_fp4[packed.x >> 4], kvalues_fp4[packed.y >> 4],
+        kvalues_fp4[packed.z >> 4], kvalues_fp4[packed.w >> 4]);
+    sink.emit4(out, lo * d);
+    sink.emit4(out + 16, hi * d);
+}
+
+/// `block_nvfp4`: `{ uchar d[4]; uchar qs[32]; }`, 36 bytes (64 weights = four 16-weight sub-blocks).
+/// 1 unit = 4 nibble bytes = 8 weights (4 low + 4 high 8 apart within a 16-weight sub-block).
+template <typename Sink>
+inline void decodeNVFP4(device const uchar *row, uint unit, thread Sink &sink) {
+    const uint block = unit >> 3;
+    const uint sub = (unit >> 1) & 3;
+    const uint part = unit & 1;
+    device const uchar *b = row + (ulong)block * 36;
+    const float d = ue4m3ToFloatHalf(b[sub]);
+    const uchar4 packed = load4(b + 4 + sub * 8 + part * 4);
+    const uint out = block * 64 + sub * 16 + part * 4;
+    const float4 lo = float4(
+        kvalues_fp4[packed.x & 0x0F], kvalues_fp4[packed.y & 0x0F],
+        kvalues_fp4[packed.z & 0x0F], kvalues_fp4[packed.w & 0x0F]);
+    const float4 hi = float4(
+        kvalues_fp4[packed.x >> 4], kvalues_fp4[packed.y >> 4],
+        kvalues_fp4[packed.z >> 4], kvalues_fp4[packed.w >> 4]);
+    sink.emit4(out, lo * d);
+    sink.emit4(out + 8, hi * d);
+}
+
+constant uchar kpow3_tq1[5] = { 1, 3, 9, 27, 81 };
+
+/// `block_tq1_0`: `{ uchar qs[48]; uchar qh[4]; half d; }`, 54 bytes (256 ternary weights).
+/// 1 unit = 16 contiguous weights (16 units per 256-weight block), matching `BlockDequantiser.dequantiseTQ1_0`.
+template <typename Sink>
+inline void decodeTQ1_0(device const uchar *row, uint unit, thread Sink &sink) {
+    const uint block = unit >> 4;
+    const uint u = unit & 15;
+    device const uchar *b = row + (ulong)block * 54;
+    const float d = loadHalf(b + 52);
+    const uint outBase = block * 256 + u * 16;
+    if (u < 10u) {
+        const uchar mult = kpow3_tq1[u >> 1];
+        const uint m0 = (u & 1u) * 16u;
+        for (uint g = 0u; g < 4u; ++g) {
+            const uchar4 qs = load4(b + m0 + g * 4u);
+            const uchar4 p = qs * mult;
+            const float4 v = float4(
+                (float)((int)(((ushort)p.x * 3u) >> 8u) - 1),
+                (float)((int)(((ushort)p.y * 3u) >> 8u) - 1),
+                (float)((int)(((ushort)p.z * 3u) >> 8u) - 1),
+                (float)((int)(((ushort)p.w * 3u) >> 8u) - 1));
+            sink.emit4(outBase + g * 4u, v * d);
+        }
+    } else if (u < 15u) {
+        const uchar mult = kpow3_tq1[u - 10u];
+        for (uint g = 0u; g < 4u; ++g) {
+            const uchar4 qs = load4(b + 32u + g * 4u);
+            const uchar4 p = qs * mult;
+            const float4 v = float4(
+                (float)((int)(((ushort)p.x * 3u) >> 8u) - 1),
+                (float)((int)(((ushort)p.y * 3u) >> 8u) - 1),
+                (float)((int)(((ushort)p.z * 3u) >> 8u) - 1),
+                (float)((int)(((ushort)p.w * 3u) >> 8u) - 1));
+            sink.emit4(outBase + g * 4u, v * d);
+        }
+    } else {
+        const uchar4 qh = load4(b + 48u);
+        for (uint n = 0u; n < 4u; ++n) {
+            const uchar mult = kpow3_tq1[n];
+            const uchar4 p = qh * mult;
+            const float4 v = float4(
+                (float)((int)(((ushort)p.x * 3u) >> 8u) - 1),
+                (float)((int)(((ushort)p.y * 3u) >> 8u) - 1),
+                (float)((int)(((ushort)p.z * 3u) >> 8u) - 1),
+                (float)((int)(((ushort)p.w * 3u) >> 8u) - 1));
+            sink.emit4(outBase + n * 4u, v * d);
+        }
+    }
+}
+
+/// `block_tq2_0`: `{ uchar qs[64]; half d; }`, 66 bytes (256 ternary weights).
+/// 1 unit = 4 contiguous weights (64 units per 256-weight block), matching `BlockDequantiser.dequantiseTQ2_0`.
+template <typename Sink>
+inline void decodeTQ2_0(device const uchar *row, uint unit, thread Sink &sink) {
+    const uint block = unit >> 6;
+    const uint u = unit & 63;
+    const uint chunk = (u >> 5) * 32u;
+    const uint shift = ((u >> 3) & 3u) * 2u;
+    const uint m0 = (u & 7u) * 4u;
+    device const uchar *b = row + (ulong)block * 66;
+    const float d = loadHalf(b + 64);
+    const uchar4 qs = load4(b + chunk + m0);
+    const float4 v = float4(
+        (float)((int)((qs.x >> shift) & 3u) - 1),
+        (float)((int)((qs.y >> shift) & 3u) - 1),
+        (float)((int)((qs.z >> shift) & 3u) - 1),
+        (float)((int)((qs.w >> shift) & 3u) - 1));
+    sink.emit4(block * 256 + u * 4, v * d);
+}
+
 #endif  // BASALT_QUANTISED_DECODERS_H

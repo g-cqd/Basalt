@@ -88,8 +88,12 @@ constant bool FLASH_IN_REGISTERS =
                                                                                     \
         const uint kvHead = head / (p.headCount / p.keyValueHeadCount);             \
         const uint kvStride = p.cacheHeadStride != 0u ? p.cacheHeadStride : hd;     \
+        const ulong layerBase =                                                     \
+            p.layerSlotOffset != 0u ? (ulong)p.layerSlotOffset                      \
+                                    : (ulong)p.layer * p.capacity;                  \
         const ulong plane =                                                         \
-            (ulong)(p.layer * p.keyValueHeadCount + kvHead) * p.capacity * kvStride;\
+            (layerBase * p.keyValueHeadCount + (ulong)kvHead * p.capacity)          \
+                * kvStride;                                                         \
         const uint base = p.length - p.tokenCount;                                  \
         const uint upto = p.bidirectional != 0u                                     \
             ? p.length : min(p.length, base + row0 + FLASH_ROWS);                   \

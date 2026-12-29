@@ -68,8 +68,7 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
                     "a device-resident cache stores f16, f32, kivi4, kivi2, tq4 or tq2, not \(shape.storage)")
         }
         let elements =
-            shape.layerCount * shape.keyValueHeadCount * shape.headDimension
-            * shape.capacity
+            shape.totalLayerSlots * shape.keyValueHeadCount * shape.headDimension
         let keyBytes =
             kivi?.keyArenaBytes ?? tq?.arenaBytes
             ?? element.byteCount(forElements: elements + Self.slack(of: shape))
@@ -156,8 +155,25 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
         }
     }
 
+    /// Builds a device-resident per-layer SWA ring cache matching `HostKeyValueCache.makeSWA` so local layers
+    /// allocate only `slidingWindow` slots with ring eviction while global layers keep full `capacity`.
+    public static func makeSWA(
+        architecture: ArchitectureMetadata,
+        capacity: Int,
+        storage: QuantisationScheme = .none(.float16),
+        budgetBytes: Int,
+        support: ArchitectureSupport,
+        on backend: MetalBackend
+    ) throws(EngineError) -> MetalKeyValueCache {
+        let shape = try KeyValueCacheShape.swa(
+            architecture: architecture, capacity: capacity, storage: storage,
+            budgetBytes: budgetBytes, support: support)
+        return try MetalKeyValueCache(shape: shape, on: backend)
+    }
+
     public func truncate(toLength length: Int, layer: Int) throws(EngineError) {
         try validate(layer: layer, head: 0)
+        let cap = shape.capacity(ofLayer: layer)
         let position = recurrentStore?.consumedTokenCount
         try state.withLock { (book) throws(EngineError) in
             let resident = book.length[layer]
@@ -166,8 +182,8 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
             guard length != resident else { return }
             let dropped = resident - length
             book.nextSlot[layer] =
-                (book.nextSlot[layer] + shape.capacity - dropped)
-                % shape.capacity
+                (book.nextSlot[layer] + cap - dropped)
+                % cap
             book.length[layer] = length
         }
     }
@@ -179,42 +195,50 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
         let start: Int
         /// Positions resident after the append.
         let length: Int
+        /// Ring capacity of this layer (`shape.capacity(ofLayer: layer)`).
+        let layerCapacity: Int
+        /// Cumulative slot base `sum_{j < layer} cap[j]` for this layer's plane.
+        let layerSlotOffset: Int
     }
 
     /// prior: positions this submission already planned into the ring but not yet committed — a chained decode encodes N steps before any of them runs.
     func plan(layer: Int, tokenCount: Int, after prior: Int = 0) throws(EngineError) -> AppendPlan {
         try validate(layer: layer, head: 0)
         try requireRecurrentStateIntact()
-        guard tokenCount >= 0, tokenCount <= shape.capacity, prior >= 0 else {
+        let cap = shape.capacity(ofLayer: layer)
+        let evict = shape.eviction(ofLayer: layer)
+        let slotOffset = shape.slotOffset(ofLayer: layer)
+        guard tokenCount >= 0, tokenCount <= cap, prior >= 0 else {
             throw EngineError.cacheCapacityExceeded(
-                requested: tokenCount + Swift.max(prior, 0), capacity: shape.capacity)
+                requested: tokenCount + Swift.max(prior, 0), capacity: cap)
         }
         let outcome: Result<AppendPlan, EngineError> = state.withLock { book in
             let written = book.length[layer] + prior
-            if shape.eviction == .refuse, written + tokenCount > shape.capacity {
+            if evict == .refuse, written + tokenCount > cap {
                 return .failure(
                     .cacheCapacityExceeded(
-                        requested: written + tokenCount, capacity: shape.capacity))
+                        requested: written + tokenCount, capacity: cap))
             }
-            let resident = Swift.min(written, shape.capacity)
-            let slot = (book.nextSlot[layer] + prior) % shape.capacity
-            let after = (slot + tokenCount) % shape.capacity
-            let length = Swift.min(resident + tokenCount, shape.capacity)
+            let resident = Swift.min(written, cap)
+            let slot = (book.nextSlot[layer] + prior) % cap
+            let after = (slot + tokenCount) % cap
+            let length = Swift.min(resident + tokenCount, cap)
             return .success(
                 AppendPlan(
-                    slot: slot, start: (after + shape.capacity - length) % shape.capacity,
-                    length: length))
+                    slot: slot, start: (after + cap - length) % cap,
+                    length: length, layerCapacity: cap, layerSlotOffset: slotOffset))
         }
         return try outcome.get()
     }
 
     /// Call only after the submission that wrote the bytes has completed; plan() itself does not mutate.
     func commit(layer: Int, tokenCount: Int) {
+        let cap = shape.capacity(ofLayer: layer)
         state.withLock { book in
             let total = book.length[layer] + tokenCount
-            book.nextSlot[layer] = (book.nextSlot[layer] + tokenCount) % shape.capacity
-            book.length[layer] = Swift.min(total, shape.capacity)
-            book.evicted[layer] += Swift.max(total - shape.capacity, 0)
+            book.nextSlot[layer] = (book.nextSlot[layer] + tokenCount) % cap
+            book.length[layer] = Swift.min(total, cap)
+            book.evicted[layer] += Swift.max(total - cap, 0)
         }
     }
 
@@ -230,6 +254,8 @@ public final class MetalKeyValueCache: KeyValueCache, RecurrentStateRewinding {
 
     /// Element offset of `(layer, head, slot, 0)` in either plane.
     func offset(layer: Int, head: Int, slot: Int) -> Int {
-        ((layer * shape.keyValueHeadCount + head) * shape.capacity + slot) * shape.headDimension
+        let cap = shape.capacity(ofLayer: layer)
+        let base = shape.slotOffset(ofLayer: layer) * shape.keyValueHeadCount + head * cap
+        return (base + slot) * shape.headDimension
     }
 }

@@ -133,7 +133,8 @@ extension MetalCompiledGraph: BatchedCompiledGraph {
             let cache = caches[seq]
             let plans = plansBySequence[seq]
             let plan = dynamic.layer < plans.count ? plans[dynamic.layer] : nil
-            let capacity = UInt32(cache.shape.capacity)
+            let capacity = UInt32(plan?.layerCapacity ?? cache.shape.capacity(ofLayer: dynamic.layer))
+            let layerSlotOffset = UInt32(plan?.layerSlotOffset ?? cache.shape.slotOffset(ofLayer: dynamic.layer))
             let layerCount = UInt32(cache.shape.layerCount)
             let headStride = UInt32(cache.shape.headDimension)
             switch dynamic.payload {
@@ -142,6 +143,7 @@ extension MetalCompiledGraph: BatchedCompiledGraph {
                     parameters.slot = UInt32(plan?.slot ?? 0)
                     parameters.layerCount = layerCount
                     parameters.cacheHeadStride = headStride
+                    parameters.layerSlotOffset = layerSlotOffset
                     unsafe write(parameters, to: table, at: dynamic.offset)
                 case .attention(var parameters):
                     parameters.capacity = capacity
@@ -149,6 +151,7 @@ extension MetalCompiledGraph: BatchedCompiledGraph {
                     parameters.start = UInt32(plan?.start ?? 0)
                     parameters.layerCount = layerCount
                     parameters.cacheHeadStride = headStride
+                    parameters.layerSlotOffset = layerSlotOffset
                     unsafe write(parameters, to: table, at: dynamic.offset)
                 default: continue
             }

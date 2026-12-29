@@ -67,8 +67,12 @@ constant uint FD_HEAD [[function_constant(3)]];
                                                                                     \
         const uint stridePairs =                                                    \
             (p.cacheHeadStride != 0u ? p.cacheHeadStride : hd) / 2u;                \
+        const ulong layerBase =                                                     \
+            p.layerSlotOffset != 0u ? (ulong)p.layerSlotOffset                      \
+                                    : (ulong)p.layer * p.capacity;                  \
         const ulong plane =                                                         \
-            (ulong)(p.layer * p.keyValueHeadCount + kvHead) * p.capacity * stridePairs; \
+            (layerBase * p.keyValueHeadCount + (ulong)kvHead * p.capacity)          \
+                * stridePairs;                                                      \
         device const type2 *keys2 = (device const type2 *)keyStore + plane;         \
         device const type2 *values2 = (device const type2 *)valueStore + plane;     \
         float runningMax = -INFINITY, runningSum = 0.0f;                            \
@@ -228,8 +232,12 @@ FLASH_DECODE_SPLIT_KERNEL(flash_decode_f32, float, float2)
                                                                                     \
         const uint stridePairs =                                                    \
             (p.cacheHeadStride != 0u ? p.cacheHeadStride : hd) / 2u;                \
+        const ulong layerBase =                                                     \
+            p.layerSlotOffset != 0u ? (ulong)p.layerSlotOffset                      \
+                                    : (ulong)p.layer * p.capacity;                  \
         const ulong plane =                                                         \
-            (ulong)(p.layer * p.keyValueHeadCount + kvHead) * p.capacity * stridePairs; \
+            (layerBase * p.keyValueHeadCount + (ulong)kvHead * p.capacity)          \
+                * stridePairs;                                                      \
         device type2 *keys2 = (device type2 *)keyStore + plane;                     \
         device type2 *values2 = (device type2 *)valueStore + plane;                 \
                                                                                     \

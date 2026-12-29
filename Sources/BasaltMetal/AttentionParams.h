@@ -15,6 +15,7 @@ struct CacheParams {
     uint tableOffset;   // element offset at which this step's tables begin
     uint layerCount;    // total cache layers (patched per cache; used by KIVI arena layout)
     uint cacheHeadStride; // stride per cached position in elements (0 == headDimension; > headDimension when cache is padded for mixed-width layers like Gemma 4 256/512)
+    uint layerSlotOffset; // cumulative slot offset sum_{j < layer} cap[j] (0 for layer 0 or uniform legacy callers)
 };
 
 struct AttentionParams {
@@ -32,6 +33,7 @@ struct AttentionParams {
     uint bidirectional; // 1 when encoder attention sees all `p.length` keys without causal mask
     uint slidingWindow; // > 0 limits each query row to the last `slidingWindow` visible positions
     uint cacheHeadStride; // stride per cached position in elements (0 == headDimension; patched from cache.shape.headDimension)
+    uint layerSlotOffset; // cumulative slot offset sum_{j < layer} cap[j] (0 for layer 0 or uniform legacy callers)
 };
 
 /// Single-dispatch decode attention fusing Q RoPE + K RoPE + KV cache append + online-softmax split-K
@@ -55,6 +57,7 @@ struct FusedDecodeAttentionParams {
     uint queryTableOffset;  // chained decode step offset into queryCos/querySin
     uint keyTableOffset;    // chained decode step offset into keyCos/keySin
     uint splitCount;        // > 1 partitions visible KV ring across tg.z splits (fused split-K stage 1)
+    uint layerSlotOffset;   // cumulative slot offset sum_{j < layer} cap[j] (0 for layer 0 or uniform legacy callers)
 };
 
 #endif

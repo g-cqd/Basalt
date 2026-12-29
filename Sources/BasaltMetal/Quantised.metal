@@ -304,6 +304,10 @@ GEMV_KERNEL(gemv_q3_K, decodeQ3_K)
 GEMV_KERNEL(gemv_q6_K, decodeQ6_K)
 GEMV_KERNEL(gemv_iq4_NL, decodeIQ4_NL)
 GEMV_KERNEL(gemv_iq4_XS, decodeIQ4_XS)
+GEMV_KERNEL(gemv_mxfp4, decodeMXFP4)
+GEMV_KERNEL(gemv_nvfp4, decodeNVFP4)
+GEMV_KERNEL(gemv_tq1_0, decodeTQ1_0)
+GEMV_KERNEL(gemv_tq2_0, decodeTQ2_0)
 
 /// `q8_0` in the super-block form `gemv_q4_K_blk` takes for `q4_K`: the per-unit kernel above decodes four weights a lane and
 /// reads the block's two scale bytes again for every unit, eight times a block. Here four lanes cover a 32-weight block, eight
@@ -623,6 +627,10 @@ GEMV_NORM_KERNEL(gemv_q3_K_norm, decodeQ3_K)
 GEMV_NORM_KERNEL(gemv_q6_K_norm, decodeQ6_K)
 GEMV_NORM_KERNEL(gemv_iq4_NL_norm, decodeIQ4_NL)
 GEMV_NORM_KERNEL(gemv_iq4_XS_norm, decodeIQ4_XS)
+GEMV_NORM_KERNEL(gemv_mxfp4_norm, decodeMXFP4)
+GEMV_NORM_KERNEL(gemv_nvfp4_norm, decodeNVFP4)
+GEMV_NORM_KERNEL(gemv_tq1_0_norm, decodeTQ1_0)
+GEMV_NORM_KERNEL(gemv_tq2_0_norm, decodeTQ2_0)
 
 GEMV_NORM_STAGED_KERNEL(gemv_q4_0_norm_staged, decodeQ4_0)
 GEMV_NORM_STAGED_KERNEL(gemv_q4_1_norm_staged, decodeQ4_1)
@@ -644,6 +652,10 @@ DEQUANTISE_KERNEL(dequantise_q3_K, decodeQ3_K)
 DEQUANTISE_KERNEL(dequantise_q6_K, decodeQ6_K)
 DEQUANTISE_KERNEL(dequantise_iq4_NL, decodeIQ4_NL)
 DEQUANTISE_KERNEL(dequantise_iq4_XS, decodeIQ4_XS)
+DEQUANTISE_KERNEL(dequantise_mxfp4, decodeMXFP4)
+DEQUANTISE_KERNEL(dequantise_nvfp4, decodeNVFP4)
+DEQUANTISE_KERNEL(dequantise_tq1_0, decodeTQ1_0)
+DEQUANTISE_KERNEL(dequantise_tq2_0, decodeTQ2_0)
 
 DEQUANTISE_HALF_KERNEL(dequantise_half_q4_0, decodeQ4_0)
 DEQUANTISE_HALF_KERNEL(dequantise_half_q4_1, decodeQ4_1)
@@ -657,6 +669,10 @@ DEQUANTISE_HALF_KERNEL(dequantise_half_q3_K, decodeQ3_K)
 DEQUANTISE_HALF_KERNEL(dequantise_half_q6_K, decodeQ6_K)
 DEQUANTISE_HALF_KERNEL(dequantise_half_iq4_NL, decodeIQ4_NL)
 DEQUANTISE_HALF_KERNEL(dequantise_half_iq4_XS, decodeIQ4_XS)
+DEQUANTISE_HALF_KERNEL(dequantise_half_mxfp4, decodeMXFP4)
+DEQUANTISE_HALF_KERNEL(dequantise_half_nvfp4, decodeNVFP4)
+DEQUANTISE_HALF_KERNEL(dequantise_half_tq1_0, decodeTQ1_0)
+DEQUANTISE_HALF_KERNEL(dequantise_half_tq2_0, decodeTQ2_0)
 
 /// 4 rows at 4-bit, 1 at 8-bit (measured, not reasoned): 4 rows takes 4-bit MLX decode from 38.0 to 62.8 GB/s (the M1's ~62.9 GB/s roof); at 8-bit it's a loss, 64.3 to 63.6. See `GPURoof mlx`.
 #define MLX4_ROWS_PER_SIMDGROUP 4

@@ -18,6 +18,7 @@ public struct GGUFTokenizer: Sendable {
     let isByteLevel: Bool
     let addSpacePrefix: Bool
     let addBOSToken: Bool
+    let preTokenizerName: String?
     let byteEncoder: [UInt8: Character]
     let byteDecoder: [Character: UInt8]
 
@@ -49,6 +50,7 @@ public struct GGUFTokenizer: Sendable {
         let byteLevel = (modelKind == "gpt2")
         let addSpace = metadata["tokenizer.ggml.add_space_prefix"]?.boolValue ?? !byteLevel
         let addBOS = metadata["tokenizer.ggml.add_bos_token"]?.boolValue ?? !byteLevel
+        let preName = metadata["tokenizer.ggml.pre"]?.stringValue
         let bos = metadata["tokenizer.ggml.bos_token_id"]?.intValue
         let eos = metadata["tokenizer.ggml.eos_token_id"]?.intValue
         var extraStops: Set<Int> = []
@@ -61,7 +63,8 @@ public struct GGUFTokenizer: Sendable {
             addBOSToken: addBOS,
             bosToken: bos,
             eosToken: eos,
-            extraStopTokens: extraStops)
+            extraStopTokens: extraStops,
+            preTokenizerName: preName)
     }
 
     init(
@@ -72,7 +75,8 @@ public struct GGUFTokenizer: Sendable {
         addBOSToken: Bool,
         bosToken: Int?,
         eosToken: Int?,
-        extraStopTokens: Set<Int>
+        extraStopTokens: Set<Int>,
+        preTokenizerName: String? = nil
     ) {
         self.tokens = list
         self.vocabularySize = list.count
@@ -84,6 +88,7 @@ public struct GGUFTokenizer: Sendable {
         self.isByteLevel = isByteLevel
         self.addSpacePrefix = addSpacePrefix
         self.addBOSToken = addBOSToken
+        self.preTokenizerName = preTokenizerName
         self.bosToken = bosToken
         self.eosToken = eosToken
 
@@ -115,14 +120,61 @@ public struct GGUFTokenizer: Sendable {
         if addBOS, let bos = bosToken { result.append(bos) }
         guard !text.isEmpty else { return result }
         if isByteLevel {
-            let mapped = String(text.utf8.compactMap { byteEncoder[$0] })
-            result.append(contentsOf: bpeEncode(mapped))
+            var chunkCache: [String: [Int]] = [:]
+            chunkCache.reserveCapacity(256)
+            for piece in Self.preTokenize(text, style: preTokenizerName) {
+                if let cached = chunkCache[piece] {
+                    result.append(contentsOf: cached)
+                    continue
+                }
+                let mapped = String(piece.utf8.compactMap { byteEncoder[$0] })
+                let encoded = bpeEncode(mapped)
+                if piece.utf8.count <= 64 { chunkCache[piece] = encoded }
+                result.append(contentsOf: encoded)
+            }
         } else {
             let prefix = addSpacePrefix ? "▁" : ""
             let sp = prefix + text.replacingOccurrences(of: " ", with: "▁")
             result.append(contentsOf: sentencePieceEncode(sp))
         }
         return result
+    }
+
+    /// Splits byte-level BPE input into llama.cpp-compatible pre-tokenizer chunks so `bpeEncode` runs in
+    /// O(N) over short word/digit/punctuation/whitespace runs instead of O(N²) over an entire prompt.
+    static func preTokenize(_ text: String, style: String?) -> [String] {
+        let pattern: String =
+            switch style {
+                case "qwen35", "qwen4":
+                    #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#
+                case "qwen2":
+                    #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#
+                case "llama4", "inkling2", "gpt-4o":
+                    #"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"#
+                default:
+                    // Llama 3 / GPT-2 / generic BPE word-digit-punctuation split (keeps chunks tiny & accurate).
+                    #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#
+            }
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [text] }
+        let nsText = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+        guard !matches.isEmpty else { return [text] }
+        var pieces: [String] = []
+        pieces.reserveCapacity(matches.count)
+        var cursor = 0
+        for match in matches {
+            if match.range.location > cursor {
+                pieces.append(nsText.substring(with: NSRange(location: cursor, length: match.range.location - cursor)))
+            }
+            if match.range.length > 0 {
+                pieces.append(nsText.substring(with: match.range))
+            }
+            cursor = match.range.location + match.range.length
+        }
+        if cursor < nsText.length {
+            pieces.append(nsText.substring(from: cursor))
+        }
+        return pieces
     }
 
     public func decode(_ ids: [Int], skipSpecial: Bool = true) -> String {

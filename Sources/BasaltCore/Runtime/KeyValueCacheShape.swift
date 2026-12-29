@@ -9,11 +9,24 @@ public struct KeyValueCacheShape: Sendable, Hashable {
     /// Preallocated in full so nothing reallocates mid-generation.
     public let capacity: Int
 
+    /// Optional per-layer capacities for heterogeneous sliding-window attention (SWA) caches.
+    /// `nil` means every layer uses uniform `capacity` and `eviction`.
+    public let layerCapacities: [Int]?
+
+    /// Optional per-layer eviction policies paired with `layerCapacities`.
+    public let layerEvictions: [KeyValueCacheEviction]?
+
+    /// Cumulative slot base per layer (`sum_{j < layer} capacity(ofLayer: j)`).
+    public let layerSlotOffsets: [Int]
+
+    /// Sum of capacities across all layers (`layerCount * capacity` for uniform caches).
+    public let totalLayerSlots: Int
+
     public let storage: QuantisationScheme
 
     public let eviction: KeyValueCacheEviction
 
-    /// Bytes the cache occupies for its whole life: `2 · layers · kvHeads · headDim · capacity` at the packing's size — separate key/value planes so each reduction streams contiguously.
+    /// Bytes the cache occupies for its whole life: `2 · totalLayerSlots · kvHeads · headDim` at the packing's size — separate key/value planes so each reduction streams contiguously.
     public let byteCount: Int
 
     public let bytesPerToken: Int
@@ -30,22 +43,42 @@ public struct KeyValueCacheShape: Sendable, Hashable {
         storage: QuantisationScheme = .none(.float16),
         eviction: KeyValueCacheEviction = .refuse,
         recurrent: RecurrentStateShape? = nil,
-        budgetBytes: Int
+        budgetBytes: Int,
+        layerCapacities: [Int]? = nil,
+        layerEvictions: [KeyValueCacheEviction]? = nil
     ) throws(EngineError) {
         let extents = [layerCount, keyValueHeadCount, headDimension, capacity]
         guard extents.allSatisfy({ $0 > 0 }) else {
             throw EngineError.invalidShape(dimensions: extents)
         }
+        if let layerCapacities {
+            guard layerCapacities.count == layerCount, layerCapacities.allSatisfy({ $0 > 0 }) else {
+                throw EngineError.invalidShape(dimensions: [layerCapacities.count, layerCount])
+            }
+        }
+        if let layerEvictions {
+            guard layerEvictions.count == layerCount else {
+                throw EngineError.invalidShape(dimensions: [layerEvictions.count, layerCount])
+            }
+        }
         let block = Swift.max(storage.blockElementCount, 1)
         guard headDimension % block == 0 else {
             throw EngineError.misalignedTensor(elements: headDimension, blockSize: block)
         }
+        var offsets: [Int] = []
+        offsets.reserveCapacity(layerCount)
+        var runningSlots = 0
+        for layer in 0 ..< layerCount {
+            offsets.append(runningSlots)
+            runningSlots += layerCapacities?[layer] ?? capacity
+        }
         // Both figures go through the packing rather than a byte width, so a quantised cache costs what its blocks cost (headers included), not its nominal bit rate.
-        let elements = try CacheSizeArithmetic.product([2, layerCount, keyValueHeadCount, headDimension])
+        let oneLayerOneTokenElements = try CacheSizeArithmetic.product([2, keyValueHeadCount, headDimension])
+        let perLayerTokenBytes = try storage.byteCount(forElements: oneLayerOneTokenElements)
+        let perToken = try CacheSizeArithmetic.product([perLayerTokenBytes, layerCount])
         // The public logical count must fit even if a sub-byte packing's stored bytes would fit.
-        _ = try CacheSizeArithmetic.product([elements, capacity])
-        let perToken = try storage.byteCount(forElements: elements)
-        let total = try CacheSizeArithmetic.product([perToken, capacity])
+        _ = try CacheSizeArithmetic.product([oneLayerOneTokenElements, runningSlots])
+        let total = try CacheSizeArithmetic.product([perLayerTokenBytes, runningSlots])
         let allocated = try CacheSizeArithmetic.sum(total, CacheSizeArithmetic.recurrentBytes(recurrent))
         try CacheSizeArithmetic.requireBudget(allocated, limit: budgetBytes)
         self.recurrent = recurrent
@@ -53,10 +86,87 @@ public struct KeyValueCacheShape: Sendable, Hashable {
         self.keyValueHeadCount = keyValueHeadCount
         self.headDimension = headDimension
         self.capacity = capacity
+        self.layerCapacities = layerCapacities
+        self.layerEvictions = layerEvictions
+        self.layerSlotOffsets = offsets
+        self.totalLayerSlots = runningSlots
         self.storage = storage
         self.eviction = eviction
         self.byteCount = total
         self.bytesPerToken = perToken
+    }
+
+    /// Capacity (ring slots) allocated for `layer`.
+    public func capacity(ofLayer layer: Int) -> Int {
+        guard let layerCapacities, layer >= 0, layer < layerCapacities.count else { return capacity }
+        return layerCapacities[layer]
+    }
+
+    /// Eviction policy for `layer`.
+    public func eviction(ofLayer layer: Int) -> KeyValueCacheEviction {
+        guard let layerEvictions, layer >= 0, layer < layerEvictions.count else { return eviction }
+        return layerEvictions[layer]
+    }
+
+    /// Cumulative slot offset for `layer` (`sum_{j < layer} capacity(ofLayer: j)`).
+    public func slotOffset(ofLayer layer: Int) -> Int {
+        guard layer >= 0, layer < layerSlotOffsets.count else { return layer * capacity }
+        return layerSlotOffsets[layer]
+    }
+
+    /// Whether any layer has a distinct capacity or eviction policy from the global uniform default.
+    public var hasHeterogeneousLayers: Bool { layerCapacities != nil || layerEvictions != nil }
+
+    /// Builds a per-layer SWA cache shape matching `HostKeyValueCache.makeSWA`: local sliding-window layers
+    /// allocate `min(capacity, slidingWindow)` slots with `.slidingWindow` eviction while global layers retain
+    /// full `capacity` with `.refuse`.
+    public static func swa(
+        architecture: ArchitectureMetadata,
+        capacity: Int,
+        storage: QuantisationScheme = .none(.float16),
+        budgetBytes: Int,
+        support: ArchitectureSupport
+    ) throws(EngineError) -> KeyValueCacheShape {
+        let plan = try KeyValueCachePlan(
+            architecture: architecture,
+            capacities: Array(repeating: capacity, count: architecture.layerCount),
+            storage: storage,
+            budgetBytes: budgetBytes,
+            support: support)
+        var caps: [Int] = []
+        var evicts: [KeyValueCacheEviction] = []
+        var maxDim = architecture.headDimension
+        caps.reserveCapacity(plan.layers.count)
+        evicts.reserveCapacity(plan.layers.count)
+        var kvIndex = 0
+        for layer in 0 ..< architecture.layerCount {
+            if architecture.isLinearAttention(layer: layer) || !support.ownsKV(atLayer: layer) { continue }
+            let layerPlan = plan.layers[kvIndex].shape
+            kvIndex += 1
+            maxDim = Swift.max(maxDim, Swift.max(layerPlan.keyDimension, layerPlan.valueDimension))
+            caps.append(layerPlan.capacity)
+            let isLocal =
+                support.slidingWindow != nil
+                && support.localWindowLayers.indices.contains(layer)
+                && support.localWindowLayers[layer]
+            evicts.append(isLocal ? .slidingWindow : .refuse)
+        }
+        let linearBlocks = architecture.layerCount - architecture.attentionLayerCount()
+        let recurrent =
+            try architecture.hybrid.map { (hybrid) throws(EngineError) in
+                RecurrentStateShape(geometry: hybrid.linearAttention, layerCount: linearBlocks)
+            }
+        return try KeyValueCacheShape(
+            layerCount: caps.count,
+            keyValueHeadCount: architecture.keyValueHeadCount,
+            headDimension: maxDim,
+            capacity: capacity,
+            storage: storage,
+            eviction: .refuse,
+            recurrent: recurrent,
+            budgetBytes: budgetBytes,
+            layerCapacities: caps,
+            layerEvictions: evicts)
     }
 
     public init(

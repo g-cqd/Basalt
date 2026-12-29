@@ -31,6 +31,10 @@ extension MetalKernel {
             case .gemvQ6_KBlock: .gemvQ6_KBlockNormalising
             case .gemvIQ4_NL: .gemvIQ4_NLNormalising
             case .gemvIQ4_XS: .gemvIQ4_XSNormalising
+            case .gemvMXFP4: .gemvMXFP4Normalising
+            case .gemvNVFP4: .gemvNVFP4Normalising
+            case .gemvTQ1_0: .gemvTQ1_0Normalising
+            case .gemvTQ2_0: .gemvTQ2_0Normalising
             case .gemvMLX4: .gemvMLX4Normalising
             case .gemvMLX4OneRow: .gemvMLX4OneRowNormalising
             case .gemvMLX8: .gemvMLX8Normalising

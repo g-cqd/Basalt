@@ -89,28 +89,60 @@ struct MetalPacking: Sendable {
                     gemv: .gemvIQ4_XS, dequantise: .dequantiseIQ4_XS,
                     dequantiseHalf: .dequantiseHalfIQ4_XS, gather: .gatherIQ4_XS, weightsPerUnit: 8,
                     hasSiblingPlanes: false)
+            case .mxfp4, .nvfp4, .tq1_0, .tq2_0:
+                Self.microscalingPacking(of: scheme)
             case .mlxAffine(let bits, let groupSize):
-                switch bits {
-                    case 4 where groupSize % 8 == 0:
-                        MetalPacking(
-                            gemv: .gemvMLX4, dequantise: .dequantiseMLX4,
-                            dequantiseHalf: .dequantiseHalfMLX4, gather: .gatherMLX4, weightsPerUnit: 8,
-                            hasSiblingPlanes: true)
-                    case 8 where groupSize % 4 == 0:
-                        MetalPacking(
-                            gemv: .gemvMLX8, dequantise: .dequantiseMLX8,
-                            dequantiseHalf: .dequantiseHalfMLX8, gather: .gatherMLX8, weightsPerUnit: 4,
-                            hasSiblingPlanes: true)
-                    default: nil
-                }
-            case .iq2_S, .iq3_XXS, .iq3_S, .mxfp4, .nvfp4, .tq1_0, .tq2_0, .kivi4, .kivi2, .tq4, .tq2: nil
+                Self.mlxPacking(bits: bits, groupSize: groupSize)
+            case .iq2_S, .iq3_XXS, .iq3_S, .kivi4, .kivi2, .tq4, .tq2: nil
             case .none, .opaque: nil
+        }
+    }
+
+    private static func microscalingPacking(of scheme: QuantisationScheme) -> MetalPacking? {
+        switch scheme {
+            case .mxfp4:
+                MetalPacking(
+                    gemv: .gemvMXFP4, dequantise: .dequantiseMXFP4,
+                    dequantiseHalf: .dequantiseHalfMXFP4, gather: .gatherMXFP4, weightsPerUnit: 8,
+                    hasSiblingPlanes: false)
+            case .nvfp4:
+                MetalPacking(
+                    gemv: .gemvNVFP4, dequantise: .dequantiseNVFP4,
+                    dequantiseHalf: .dequantiseHalfNVFP4, gather: .gatherNVFP4, weightsPerUnit: 8,
+                    hasSiblingPlanes: false)
+            case .tq1_0:
+                MetalPacking(
+                    gemv: .gemvTQ1_0, dequantise: .dequantiseTQ1_0,
+                    dequantiseHalf: .dequantiseHalfTQ1_0, gather: .gatherTQ1_0, weightsPerUnit: 16,
+                    hasSiblingPlanes: false)
+            case .tq2_0:
+                MetalPacking(
+                    gemv: .gemvTQ2_0, dequantise: .dequantiseTQ2_0,
+                    dequantiseHalf: .dequantiseHalfTQ2_0, gather: .gatherTQ2_0, weightsPerUnit: 4,
+                    hasSiblingPlanes: false)
+            default: nil
+        }
+    }
+
+    private static func mlxPacking(bits: Int, groupSize: Int) -> MetalPacking? {
+        switch bits {
+            case 4 where groupSize % 8 == 0:
+                MetalPacking(
+                    gemv: .gemvMLX4, dequantise: .dequantiseMLX4,
+                    dequantiseHalf: .dequantiseHalfMLX4, gather: .gatherMLX4, weightsPerUnit: 8,
+                    hasSiblingPlanes: true)
+            case 8 where groupSize % 4 == 0:
+                MetalPacking(
+                    gemv: .gemvMLX8, dequantise: .dequantiseMLX8,
+                    dequantiseHalf: .dequantiseHalfMLX8, gather: .gatherMLX8, weightsPerUnit: 4,
+                    hasSiblingPlanes: true)
+            default: nil
         }
     }
 
     static let supported: Set<QuantisationScheme> = [
         .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .q2_K, .q3_K, .q4_K, .q5_K, .q6_K,
-        .iq4_NL, .iq4_XS,
+        .iq4_NL, .iq4_XS, .mxfp4, .nvfp4, .tq1_0, .tq2_0,
         .mlxAffine(bits: 4, groupSize: 32),
         .mlxAffine(bits: 4, groupSize: 64),
         .mlxAffine(bits: 4, groupSize: 128),

@@ -29,6 +29,15 @@ public struct LanguageModel: Sendable {
     /// Optional `F_NOCACHE` direct-I/O MoE expert bank when the model's expert weights exceed safe RAM.
     public let expertBank: TieredExpertBank?
 
+    /// Optional `qwen4exp` Manifold-Constrained Hyper-Connections configuration parsed from metadata.
+    public let hyperConnectionConfig: HyperConnectionConfig?
+
+    /// Optional `qwen4exp` QSA / NSA sparse attention indexer configuration parsed from metadata.
+    public let sparseAttentionConfig: SparseAttentionIndexerConfig?
+
+    /// Optional `qwen4exp` Engram N-gram Hash PLE configuration parsed from metadata.
+    public let engramConfig: EngramConfig?
+
     /// Optional heterogeneous prefill offload (e.g., `ANEMultiLayerPrefillOffload` using `ANESharedEventPair`
     /// zero-copy hardware events or `ChannelSplitANEFFN`), keyed by chunk token count.
     public var prefillOffloads: [Int: any PrefillFeedForwardOffload] = [:]
@@ -81,6 +90,12 @@ public struct LanguageModel: Sendable {
 
         self.cacheRequirements = try DecoderCacheRequirements(
             architecture: weights.architecture, depth: depth, support: support)
+        let family = weights.architecture.architecture
+        self.hyperConnectionConfig = try HyperConnectionConfig.resolve(
+            from: weights.metadata, family: family)
+        self.sparseAttentionConfig = try SparseAttentionIndexerConfig.resolve(
+            from: weights.metadata, family: family)
+        self.engramConfig = try EngramConfig.resolve(from: weights.metadata, family: family)
         self.architecture = weights.architecture
         self.support = support
         self.weights = weights

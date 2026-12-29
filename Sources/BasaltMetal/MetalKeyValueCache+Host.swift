@@ -112,9 +112,10 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
                     shape: shape, offsets: tqOffsets, keys: planes.keys, values: planes.values),
                 span: KeyValueRingSpan(layer: layer, start: plan.slot, count: tokenCount))
         } else if elementType == .float16 {
+            let cap = shape.capacity(ofLayer: layer)
             unsafe withPlanes(as: Float16.self) { keyStore, valueStore in
                 for t in 0 ..< tokenCount {
-                    let slot = (plan.slot + t) % shape.capacity
+                    let slot = (plan.slot + t) % cap
                     for h in 0 ..< heads {
                         let base = offset(layer: layer, head: h, slot: slot)
                         let cBase = h * dim
@@ -127,9 +128,10 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
                 }
             }
         } else {
+            let cap = shape.capacity(ofLayer: layer)
             unsafe withPlanes(as: Float.self) { keyStore, valueStore in
                 for t in 0 ..< tokenCount {
-                    let slot = (plan.slot + t) % shape.capacity
+                    let slot = (plan.slot + t) % cap
                     for h in 0 ..< heads {
                         let base = offset(layer: layer, head: h, slot: slot)
                         let cBase = h * dim
@@ -200,7 +202,8 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
     }
 
     private func oldestSlot(ofLayer layer: Int, resident: Int) -> Int {
-        (nextSlot(ofLayer: layer) + shape.capacity - resident) % shape.capacity
+        let cap = shape.capacity(ofLayer: layer)
+        return (nextSlot(ofLayer: layer) + cap - resident) % cap
     }
 
     /// Both planes share one offset — the benefit of storing values position-major: one index expression, two stores.
@@ -210,9 +213,10 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
     ) {
         let heads = shape.keyValueHeadCount
         let width = heads * layerDimension
+        let cap = shape.capacity(ofLayer: span.layer)
         unsafe withPlanes(as: Element.self) { keyStore, valueStore in
             for token in 0 ..< span.count {
-                let slot = (span.start + token) % shape.capacity
+                let slot = (span.start + token) % cap
                 for head in 0 ..< heads {
                     let base = offset(layer: span.layer, head: head, slot: slot)
                     let source = token * width + head * layerDimension
@@ -230,7 +234,7 @@ extension MetalKeyValueCache: ChannelMajorFP16KeyValueSink {
         layerDimension: Int, into destination: inout MutableTensor
     ) {
         let (layer, head, start, length) = (window.layer, window.head, window.start, window.length)
-        let capacity = shape.capacity
+        let capacity = shape.capacity(ofLayer: layer)
         unsafe withPlanes(as: Element.self) { keyStore, valueStore in
             let source = unsafe plane == .keys ? keyStore : valueStore
             destination.withMutableSpan(of: Float.self) { out in

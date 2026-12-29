@@ -132,6 +132,9 @@ struct CacheParams: Sendable {
 
     /// Stride per cached position in elements (0 means `headDimension`; patched from cache.shape.headDimension).
     var cacheHeadStride: UInt32 = 0
+
+    /// Cumulative slot offset `sum_{j < layer} cap[j]` for per-layer SWA rings (0 for layer 0 or uniform legacy).
+    var layerSlotOffset: UInt32 = 0
 }
 
 /// length, start, capacity and layerCount are patched per token; the rest is fixed when the region is compiled.
@@ -150,6 +153,7 @@ struct AttentionParams: Sendable {
     var bidirectional: UInt32 = 0
     var slidingWindow: UInt32 = 0
     var cacheHeadStride: UInt32 = 0
+    var layerSlotOffset: UInt32 = 0
 }
 
 /// Parameters for single-dispatch fused decode attention (`attention_fused_decode_{f16,f32}`).
@@ -172,6 +176,7 @@ struct FusedDecodeAttentionParams: Sendable {
     var queryTableOffset: UInt32 = 0
     var keyTableOffset: UInt32 = 0
     var splitCount: UInt32 = 1
+    var layerSlotOffset: UInt32 = 0
 }
 
 /// The hybrid kernels' parameters, each the C twin of a struct in `Hybrid.metal`, field for field.

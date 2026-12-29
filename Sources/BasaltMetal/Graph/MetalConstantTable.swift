@@ -113,26 +113,31 @@ extension MetalCompiledGraph {
         let table = unsafe buffer.contents()
         for dynamic in payloads {
             let plan = dynamic.layer < plans.count ? plans[dynamic.layer] : nil
+            let layerCap = UInt32(plan?.layerCapacity ?? Int(capacity))
+            let layerSlotOffset = UInt32(plan?.layerSlotOffset ?? (dynamic.layer * Int(capacity)))
             switch dynamic.payload {
                 case .append(var parameters):
-                    parameters.capacity = capacity
+                    parameters.capacity = layerCap
                     parameters.slot = UInt32(plan?.slot ?? 0)
                     parameters.layerCount = layerCount
                     parameters.cacheHeadStride = headStride
+                    parameters.layerSlotOffset = layerSlotOffset
                     unsafe write(parameters, to: table, at: dynamic.offset)
                 case .attention(var parameters):
-                    parameters.capacity = capacity
+                    parameters.capacity = layerCap
                     parameters.length = UInt32(plan?.length ?? 0)
                     parameters.start = UInt32(plan?.start ?? 0)
                     parameters.layerCount = layerCount
                     parameters.cacheHeadStride = headStride
+                    parameters.layerSlotOffset = layerSlotOffset
                     unsafe write(parameters, to: table, at: dynamic.offset)
                 case .fusedDecodeAttention(var parameters):
-                    parameters.capacity = capacity
+                    parameters.capacity = layerCap
                     parameters.length = UInt32(plan?.length ?? 0)
                     parameters.start = UInt32(plan?.start ?? 0)
                     parameters.appendSlot = UInt32(plan?.slot ?? 0)
                     parameters.cacheHeadStride = headStride
+                    parameters.layerSlotOffset = layerSlotOffset
                     unsafe write(parameters, to: table, at: dynamic.offset)
                 default: continue
             }

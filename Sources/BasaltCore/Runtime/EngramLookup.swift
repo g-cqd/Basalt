@@ -142,7 +142,7 @@ public final class EngramTableReader: Sendable {
     private let fileByteCount: Int
     private let baseOffset: Int
     private let rowByteCount: Int
-    private let rowElements: Int
+    public let rowElements: Int
     private let quantisation: QuantisationScheme
     public let rowCount: Int
 
