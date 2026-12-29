@@ -13,6 +13,17 @@ import Foundation
 /// 2. **Pure ANE End-to-End (`decodeNormalisedState`)**: compiles `S = 1` fused ANE decode stages
 ///    executing 100% of transformer compute on ANE with **0% GPU utilization** and minimum power draw.
 public final class ANEFullTransformer: Sendable {
+    /// Minimum decode sequence width padded on ANE to avoid fatal IOKit `0xe00002c2`
+    /// (`ANE_ProgramSendRequest`) on M5 / macOS 27 when decoding with `S = 1` or `S = 2`.
+    public static let minimumDecodeSequenceWidth = 4
+
+    /// Pads any requested decode sequence width to at least `4` (and a multiple of `4`),
+    /// preventing M5 / macOS 27 `0xe00002c2` crashes while keeping valid token extraction exact.
+    public static func paddedDecodeSequenceWidth(_ sequenceLength: Int) -> Int {
+        let floored = Swift.max(minimumDecodeSequenceWidth, sequenceLength)
+        return (floored + 3) & ~3
+    }
+
     public let architecture: ArchitectureMetadata
     public let stageCount: Int
     public let prefillChunkWidth: Int
@@ -120,7 +131,7 @@ public final class ANEFullTransformer: Sendable {
             if compileDecode, e5Decode == nil {
                 try await compileStageRanges(
                     weights: weights, support: support, ranges: ranges,
-                    sequenceLength: 1, pastCapacity: decodePast)
+                    sequenceLength: Self.minimumDecodeSequenceWidth, pastCapacity: decodePast)
             } else {
                 nil
             }
@@ -200,10 +211,12 @@ public final class ANEFullTransformer: Sendable {
             throw EngineError.unsupportedOperation(
                 backend: "ane.full", operation: "decodeNormalisedState requires compileDecode: true")
         }
+        let decodeS = decodeStages[0].sequenceLength
         let outFP16 = try runStages(
             stages: decodeStages, tokens: [token], startPosition: position, validCount: 1,
             mirrorTo: nil)
-        return try RHTStateCodec.makeFloatTensor((0 ..< dim).map { Float(outFP16[$0]) }, shape: [dim, 1])
+        return try RHTStateCodec.makeFloatTensor(
+            (0 ..< dim).map { Float(outFP16[$0 * decodeS]) }, shape: [dim, 1])
     }
 
     /// Projects a normalised hidden state `[D, 1]` through the LM head via `dispatcher`.

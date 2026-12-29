@@ -13,10 +13,21 @@ public struct SiliconCapabilities: Sendable, Equatable {
         case unknown
     }
 
-    /// Host Apple Neural Engine generation probed via `_ANEDeviceInfo`.
+    /// Host Apple Neural Engine generation probed via `_ANEDeviceInfo` (`h13g..h18g`).
     public enum ANEArchitecture: Int32, Sendable, Equatable {
+        case h13g = 4
         case h14g = 5
         case h15g = 6
+        case h16g = 7
+        case h17g = 9
+        case h18 = 10
+        case h18g = 11
+
+        /// Whether Basalt's in-process NEON dense HWX compiler emits binaries directly for this generation.
+        public var supportsNativeDenseNEONEmit: Bool { self == .h14g || self == .h15g }
+
+        /// Whether this generation uses the `0x0b` dual-page `__TEXT,__text` + `__RUNTIME` HWX layout (M6/A20).
+        public var isDualPageHWX: Bool { self == .h18g }
     }
 
     /// Metal device name (e.g. `"Apple M2 Pro"`, `"Apple M3"`), or `nil` if no Metal device exists.

@@ -146,7 +146,8 @@ struct MetalHybridAttributionTests {
                 case .fixed(let kernel): label = kernel.rawValue
                 case .cacheAppend: label = "kv_append"
                 case .attentionSplit, .attentionFlashDecode, .attentionFusedDecode,
-                    .attentionFusedDecodeSplit, .attentionFlash, .attentionFlashTQ:
+                    .attentionFusedDecodeSplit, .attentionFlash, .attentionFlashTQ,
+                    .attentionFlashKIVI:
                     label = "attention"
             }
             let alone = try compiled.probeStepsSeconds([index], cache: cache, iterations: 6)

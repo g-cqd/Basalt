@@ -73,7 +73,7 @@ public enum ANEDenseActivation: Int32, Sendable, Equatable {
     ) throws(SiliconError) -> ANEShader {
         let caps = SiliconCapabilities.probe()
         guard caps.hasANE else { throw .aneUnavailable }
-        guard caps.supportsPrecompiledHWX, let arch = caps.aneArchitecture else {
+        guard caps.supportsPrecompiledHWX, let arch = caps.aneArchitecture, arch.supportsNativeDenseNEONEmit else {
             throw .unsupportedANEArchitecture
         }
         guard inputChannels >= 64, inputChannels.isMultiple(of: 64),

@@ -9,12 +9,13 @@ extension ANEFullTransformer {
         ranges: [Range<Int>],
         pastCapacity: Int
     ) async throws(EngineError) -> ANEE5ChainedPipeline {
+        let decodeS = Self.minimumDecodeSequenceWidth
         var built: [MILProgram] = []
         built.reserveCapacity(ranges.count)
         for (i, range) in ranges.enumerated() {
             let spec = ANEFullTransformerProgram.StageSpec(
                 layerRange: range,
-                sequenceLength: 1,
+                sequenceLength: decodeS,
                 pastCapacity: pastCapacity,
                 includeFinalNorm: i == ranges.count - 1,
                 useResidentStateKV: true)
@@ -61,18 +62,21 @@ extension ANEFullTransformer {
         let nKV = architecture.keyValueHeadCount
         let hd = architecture.headDimension
         let decodePast = Swift.max(pastCapacity, prefillChunkWidth)
+        let decodeS = Self.minimumDecodeSequenceWidth
 
-        let x = try gatherEmbeddingsChannelMajorFP16(tokens: [token], paddedS: 1)
+        let x = try gatherEmbeddingsChannelMajorFP16(tokens: [token], paddedS: decodeS)
         let (qCos, qSin) = buildRoPETables(
-            startPos: position, validCount: 1, paddedS: 1, heads: nH, headDim: hd)
+            startPos: position, validCount: 1, paddedS: decodeS, heads: nH, headDim: hd)
         let (kCos, kSin) =
             (nKV == nH)
             ? (qCos, qSin)
             : buildRoPETables(
-                startPos: position, validCount: 1, paddedS: 1, heads: nKV, headDim: hd)
+                startPos: position, validCount: 1, paddedS: decodeS, heads: nKV, headDim: hd)
 
-        var mask = [Float16](repeating: Float16(-65_504.0), count: decodePast)
+        var mask = [Float16](repeating: Float16(-65_504.0), count: decodeS * decodePast)
         for col in 0 ... position where col < decodePast { mask[col] = 0 }
+        // Padding query rows attend to slot 0 so softmax never produces NaN on all--inf rows.
+        for qi in 1 ..< decodeS { mask[qi * decodePast] = 0 }
 
         let kvDim = nKV * hd
         let kvBeg: [Int32] = [0, 0, 0, Int32(position)]
@@ -91,9 +95,13 @@ extension ANEFullTransformer {
 
         try pipeline.execute()
 
-        let outBytes = try pipeline.readOutput(byteCount: dim * MemoryLayout<Float16>.stride)
-        return unsafe outBytes.withUnsafeBytes { raw in
+        let outBytes = try pipeline.readOutput(byteCount: dim * decodeS * MemoryLayout<Float16>.stride)
+        let full: [Float16] = unsafe outBytes.withUnsafeBytes { raw in
             unsafe Array(raw.bindMemory(to: Float16.self))
         }
+        // Extract column 0 (the single valid decode token) from the `[1, dim, 1, decodeS]` output.
+        var tokenOut = [Float16](repeating: 0, count: dim)
+        for c in 0 ..< dim { tokenOut[c] = full[c * decodeS] }
+        return tokenOut
     }
 }

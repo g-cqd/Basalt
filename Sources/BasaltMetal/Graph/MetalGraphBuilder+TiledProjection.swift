@@ -13,8 +13,9 @@ extension MetalGraphBuilder {
         let scheme = weights.quantisation
         let blockAlign: Int =
             switch scheme {
-                case .q4_K, .q5_K, .q6_K: 256
-                case .q8_0, .q4_0: 32
+                case .q4_K, .q5_K, .q6_K, .tq1_0, .tq2_0: 256
+                case .nvfp4: 64
+                case .q8_0, .q4_0, .mxfp4: 32
                 default: 0
             }
         // Prefer direct on-the-fly packed GEMM for q4_K / q6_K / q8_0 / q4_0 whenever inner aligns:

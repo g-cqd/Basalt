@@ -692,6 +692,46 @@ void basalt_ane_model_destroy(BasaltANEModel *model) {
     pthread_mutex_unlock(&lifecycleLock);
 }
 
+int32_t basalt_ane_hwx_parse_arch(const char *subtype) {
+    if (!subtype || !subtype[0]) return BASALT_ANE_ARCH_UNKNOWN;
+    char lower[32];
+    size_t n = 0;
+    while (subtype[n] && n < sizeof(lower) - 1) {
+        char c = subtype[n];
+        lower[n] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+        n++;
+    }
+    lower[n] = '\0';
+    if (strncmp(lower, "h19", 3) == 0) return BASALT_ANE_ARCH_H18G;
+    if (strncmp(lower, "h18g", 4) == 0 || strncmp(lower, "h18s", 4) == 0
+        || strncmp(lower, "h18d", 4) == 0 || strncmp(lower, "h18c", 4) == 0) {
+        return BASALT_ANE_ARCH_H18G;
+    }
+    if (strncmp(lower, "h18", 3) == 0) return BASALT_ANE_ARCH_H18;
+    if (strncmp(lower, "h17", 3) == 0) return BASALT_ANE_ARCH_H17G;
+    if (strncmp(lower, "h16", 3) == 0) return BASALT_ANE_ARCH_H16G;
+    if (strncmp(lower, "h15", 3) == 0) return BASALT_ANE_ARCH_H15G;
+    if (strncmp(lower, "h14", 3) == 0) return BASALT_ANE_ARCH_H14G;
+    if (strncmp(lower, "h13", 3) == 0) return BASALT_ANE_ARCH_H13G;
+    return BASALT_ANE_ARCH_UNKNOWN;
+}
+
+int32_t basalt_ane_hwx_is_dual_page(int32_t arch) {
+    return arch == BASALT_ANE_ARCH_H18G ? 1 : 0;
+}
+
+static NSString *anecTargetStringForArch(int32_t arch) {
+    switch (arch) {
+        case BASALT_ANE_ARCH_H14G: return @"h14g";
+        case BASALT_ANE_ARCH_H15G: return @"h15g";
+        case BASALT_ANE_ARCH_H16G: return @"h16g";
+        case BASALT_ANE_ARCH_H17G: return @"h17g";
+        case BASALT_ANE_ARCH_H18:  return @"h18";
+        case BASALT_ANE_ARCH_H18G: return @"h18g";
+        default: return nil;
+    }
+}
+
 int32_t basalt_ane_hwx_host_arch(void) {
     if (basalt_ane_probe() != 0) return BASALT_ANE_ARCH_UNKNOWN;
     @autoreleasepool {
@@ -701,10 +741,7 @@ int32_t basalt_ane_hwx_host_arch(void) {
         }
         NSString *sub = ((id(*)(Class, SEL))objc_msgSend)(devCls, @selector(aneSubTypeAndVariant));
         if (!sub) return BASALT_ANE_ARCH_UNKNOWN;
-        NSString *lower = [sub lowercaseString];
-        if ([lower hasPrefix:@"h14"]) return BASALT_ANE_ARCH_H14G;
-        if ([lower hasPrefix:@"h15"]) return BASALT_ANE_ARCH_H15G;
-        return BASALT_ANE_ARCH_UNKNOWN;
+        return basalt_ane_hwx_parse_arch(sub.UTF8String);
     }
 }
 
@@ -712,33 +749,54 @@ static int32_t gPrecompiledSupported = -1;
 
 static void probePrecompiledHWX(void) {
     int32_t arch = basalt_ane_hwx_host_arch();
-    if (arch != BASALT_ANE_ARCH_H14G && arch != BASALT_ANE_ARCH_H15G) {
+    if (arch != BASALT_ANE_ARCH_H14G && arch != BASALT_ANE_ARCH_H15G
+        && arch != BASALT_ANE_ARCH_H16G && arch != BASALT_ANE_ARCH_H17G
+        && arch != BASALT_ANE_ARCH_H18G) {
         gPrecompiledSupported = 0;
         return;
     }
-    /* Synthesize the smallest valid 64×64 S=16 FP16 HWX in NEON and actually load it through
-       `_ANEClient` to verify that this OS build permits precompiled loads without code-57 refusal. */
-    const int32_t cin = 64, cout = 64, seq = 16;
-    uint16_t *w = calloc((size_t)cin * (size_t)cout, sizeof(uint16_t));
-    size_t cap = basalt_ane_hwx_estimate_bytes(cin, cout, seq, BASALT_ANE_WEIGHT_FP16, BASALT_ANE_ACT_NONE);
-    uint8_t *hwx = malloc(cap);
+    /* On M2/M3 (`h14g`/`h15g`), synthesize a minimal 64×64 S=16 FP16 HWX via our NEON compiler;
+       on M4/M5/M6 (`h16g`/`h17g`/`h18g` dual-page HWX), compile a tiny add MIL via `ANECCompile`
+       and verify live `_ANEClient` acceptance without code-57 refusal. */
+    uint8_t *hwx = NULL;
     size_t hwxLen = 0;
-    if (!w || !hwx) {
-        free(w);
-        free(hwx);
-        gPrecompiledSupported = 0;
-        return;
-    }
-    int32_t rc = basalt_ane_hwx_compile_dense(
-        arch, cin, cout, seq, BASALT_ANE_WEIGHT_FP16, BASALT_ANE_ACT_NONE,
-        w, NULL, NULL, hwx, cap, &hwxLen);
-    free(w);
-    if (rc != 0) {
-        free(hwx);
-        gPrecompiledSupported = 0;
-        return;
-    }
     size_t surfBytes = 64 * 64; /* stride64=64 for S=16, 64 channels */
+    if (arch == BASALT_ANE_ARCH_H14G || arch == BASALT_ANE_ARCH_H15G) {
+        const int32_t cin = 64, cout = 64, seq = 16;
+        uint16_t *w = calloc((size_t)cin * (size_t)cout, sizeof(uint16_t));
+        size_t cap = basalt_ane_hwx_estimate_bytes(cin, cout, seq, BASALT_ANE_WEIGHT_FP16, BASALT_ANE_ACT_NONE);
+        hwx = malloc(cap);
+        if (!w || !hwx) {
+            free(w);
+            free(hwx);
+            gPrecompiledSupported = 0;
+            return;
+        }
+        int32_t rc = basalt_ane_hwx_compile_dense(
+            arch, cin, cout, seq, BASALT_ANE_WEIGHT_FP16, BASALT_ANE_ACT_NONE,
+            w, NULL, NULL, hwx, cap, &hwxLen);
+        free(w);
+        if (rc != 0) {
+            free(hwx);
+            gPrecompiledSupported = 0;
+            return;
+        }
+    } else {
+        static const char kProbeMIL[] =
+            "program(1.3)\n"
+            "[buildInfo = dict<string, string>({{\"coremltools-version\", \"9.0\"}})]\n"
+            "{\n"
+            "  func main<ios18>(tensor<fp16, [1, 64, 1, 16]> x) {\n"
+            "    tensor<fp16, [1, 64, 1, 16]> y = add(x=x, y=x)[name=string(\"y\")];\n"
+            "  } -> (y);\n"
+            "}\n";
+        char compErr[256] = {0};
+        if (basalt_ane_compile_mil_to_hwx(
+                kProbeMIL, sizeof(kProbeMIL) - 1, NULL, 0, &hwx, &hwxLen, compErr, sizeof compErr) != 0) {
+            gPrecompiledSupported = 0;
+            return;
+        }
+    }
     char err[256] = {0};
     BasaltANEModel *probeModel = basalt_ane_model_create_hwx(
         hwx, hwxLen, &surfBytes, 1, &surfBytes, 1, err, sizeof err);
@@ -772,7 +830,8 @@ int32_t basalt_ane_compile_mil_to_hwx(
     *out_hwx = NULL;
     *out_hwx_length = 0;
     int32_t arch = basalt_ane_hwx_host_arch();
-    if (arch != BASALT_ANE_ARCH_H14G && arch != BASALT_ANE_ARCH_H15G) {
+    NSString *target = anecTargetStringForArch(arch);
+    if (!target) {
         copyError(error, error_capacity, @"anec-unsupported-arch", nil);
         return 2;
     }
@@ -819,7 +878,6 @@ int32_t basalt_ane_compile_mil_to_hwx(
                 return 6;
             }
         }
-        NSString *target = (arch == BASALT_ANE_ARCH_H14G) ? @"h14g" : @"h15g";
         NSDictionary *params = @{
             @"InputNetworks": @[@{@"NetworkPlistName": @"model.mil", @"NetworkPlistPath": inDir}],
             @"OutputFilePath": outDir,

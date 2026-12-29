@@ -57,6 +57,14 @@ final class FlashPipelineCache: Sendable {
         return MetalStepEncoding.Pipeline(float32: tq4, float16: tq4, tq4: tq4, tq2: tq2)
     }
 
+    func flashKIVIPair(headDimension: Int) -> MetalStepEncoding.Pipeline? {
+        guard headDimension > 0, headDimension % 32 == 0, headDimension <= 256,
+            let kivi4 = pipeline(.attentionFlashKIVI4, headDimension: headDimension),
+            let kivi2 = pipeline(.attentionFlashKIVI2, headDimension: headDimension)
+        else { return nil }
+        return MetalStepEncoding.Pipeline(float32: kivi4, float16: kivi4, kivi4: kivi4, kivi2: kivi2)
+    }
+
     /// Eight float2 slots per lane over 32 lanes — mirrors SPLIT_MAX_TRIPS (reaches headDimension = 512).
     static let widestSplitHead = 8 * 32 * 2
 

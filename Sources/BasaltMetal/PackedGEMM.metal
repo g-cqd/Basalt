@@ -104,9 +104,9 @@ struct Q6KSlice {
         const uint odd = (k0 >> 5u) & 1u;
         const uint qShift = 2u * (2u * upper + odd);
         device const uchar *b = row + (ulong)blk * 210ul;
-        const float d = loadHalf(b + 208u);
+        const half d = loadHalfFast(b + 208u);
         const uint scaleIdx = part * 8u + 2u * (2u * upper + odd) + (sub4 >> 1u);
-        const float scaled = d * (float)signedByte(b[192u + scaleIdx]);
+        const half scaled = (half)((float)d * (float)signedByte(b[192u + scaleIdx]));
         device const uchar *lo = b + part * 64u + odd * 32u + sub4 * 8u;
         device const uchar *hi = b + 128u + part * 32u + sub4 * 8u;
         const uchar4 l0 = load4(lo);
@@ -115,10 +115,11 @@ struct Q6KSlice {
         const uchar4 h1 = load4(hi + 4u);
         const uchar4 n0 = upper == 0u ? (l0 & 0x0Fu) : (l0 >> 4u);
         const uchar4 n1 = upper == 0u ? (l1 & 0x0Fu) : (l1 >> 4u);
-        const int4 q0 = int4(n0) | (int4((h0 >> qShift) & 3u) << 4);
-        const int4 q1 = int4(n1) | (int4((h1 >> qShift) & 3u) << 4);
-        *(threadgroup half4 *)(dst) = half4(scaled * float4(q0 - 32));
-        *(threadgroup half4 *)(dst + 4u) = half4(scaled * float4(q1 - 32));
+        // Subtract 32 in exact integer arithmetic (-32..31) before casting to half4 to avoid FP16 cancellation.
+        const half4 q0 = half4(int4(n0 | (((h0 >> qShift) & 3u) << 4u)) - 32);
+        const half4 q1 = half4(int4(n1 | (((h1 >> qShift) & 3u) << 4u)) - 32);
+        *(threadgroup half4 *)(dst) = q0 * scaled;
+        *(threadgroup half4 *)(dst + 4u) = q1 * scaled;
     }
 };
 
@@ -157,6 +158,130 @@ struct Q4_0Slice {
     }
 };
 
+/// `block_mxfp4`: `{ uchar e; uchar qs[16]; }`, 17 bytes (32 weights).
+struct MXFP4Slice {
+    static inline ulong rowStride(uint inner) { return (ulong)(inner / 32u) * 17ul; }
+    static inline void decode8(
+        device const uchar *row, uint k0, uint sub4, threadgroup half *dst
+    ) {
+        device const uchar *b = row + (ulong)(k0 >> 5u) * 17ul;
+        const half d = (half)e8m0ToFloatHalf(b[0]);
+        const uint hi = sub4 >> 1u;
+        const uint off = (sub4 & 1u) * 8u;
+        device const uchar *q = b + 1u + off;
+        const uchar4 p0 = load4(q);
+        const uchar4 p1 = load4(q + 4u);
+        const uchar4 n0 = hi == 0u ? (p0 & 0x0Fu) : (p0 >> 4u);
+        const uchar4 n1 = hi == 0u ? (p1 & 0x0Fu) : (p1 >> 4u);
+        const half4 v0 = half4(kvalues_fp4[n0.x], kvalues_fp4[n0.y], kvalues_fp4[n0.z], kvalues_fp4[n0.w]);
+        const half4 v1 = half4(kvalues_fp4[n1.x], kvalues_fp4[n1.y], kvalues_fp4[n1.z], kvalues_fp4[n1.w]);
+        *(threadgroup half4 *)(dst) = v0 * d;
+        *(threadgroup half4 *)(dst + 4u) = v1 * d;
+    }
+};
+
+/// `block_nvfp4`: `{ uchar d[4]; uchar qs[32]; }`, 36 bytes (64 weights = four 16-weight sub-blocks).
+struct NVFP4Slice {
+    static inline ulong rowStride(uint inner) { return (ulong)(inner / 64u) * 36ul; }
+    static inline void decode8(
+        device const uchar *row, uint k0, uint sub4, threadgroup half *dst
+    ) {
+        device const uchar *b = row + (ulong)(k0 >> 6u) * 36ul;
+        const uint half64 = (k0 >> 5u) & 1u;
+        const uint sub = half64 * 2u + (sub4 >> 1u);
+        const uint hi = sub4 & 1u;
+        const half d = (half)ue4m3ToFloatHalf(b[sub]);
+        device const uchar *q = b + 4u + sub * 8u;
+        const uchar4 p0 = load4(q);
+        const uchar4 p1 = load4(q + 4u);
+        const uchar4 n0 = hi == 0u ? (p0 & 0x0Fu) : (p0 >> 4u);
+        const uchar4 n1 = hi == 0u ? (p1 & 0x0Fu) : (p1 >> 4u);
+        const half4 v0 = half4(kvalues_fp4[n0.x], kvalues_fp4[n0.y], kvalues_fp4[n0.z], kvalues_fp4[n0.w]);
+        const half4 v1 = half4(kvalues_fp4[n1.x], kvalues_fp4[n1.y], kvalues_fp4[n1.z], kvalues_fp4[n1.w]);
+        *(threadgroup half4 *)(dst) = v0 * d;
+        *(threadgroup half4 *)(dst + 4u) = v1 * d;
+    }
+};
+
+/// `block_tq1_0`: `{ uchar qs[48]; uchar qh[4]; half d; }`, 54 bytes (256 ternary weights).
+struct TQ1_0Slice {
+    static inline ulong rowStride(uint inner) { return (ulong)(inner / 256u) * 54ul; }
+    static inline void decode8(
+        device const uchar *row, uint k0, uint sub4, threadgroup half *dst
+    ) {
+        device const uchar *b = row + (ulong)(k0 >> 8u) * 54ul;
+        const half d = loadHalfFast(b + 52u);
+        const uint in256 = (k0 & 255u) + sub4 * 8u;
+        const uint u = in256 >> 4u;
+        const uint halfU = (in256 >> 3u) & 1u;
+        if (u < 15u) {
+            const uchar mult = u < 10u ? kpow3_tq1[u >> 1u] : kpow3_tq1[u - 10u];
+            const uint m0 = (u < 10u ? ((u & 1u) * 16u) : 32u) + halfU * 8u;
+            const uchar4 p0 = load4(b + m0) * mult;
+            const uchar4 p1 = load4(b + m0 + 4u) * mult;
+            const half4 v0 = half4(
+                (half)((int)(((ushort)p0.x * 3u) >> 8u) - 1),
+                (half)((int)(((ushort)p0.y * 3u) >> 8u) - 1),
+                (half)((int)(((ushort)p0.z * 3u) >> 8u) - 1),
+                (half)((int)(((ushort)p0.w * 3u) >> 8u) - 1));
+            const half4 v1 = half4(
+                (half)((int)(((ushort)p1.x * 3u) >> 8u) - 1),
+                (half)((int)(((ushort)p1.y * 3u) >> 8u) - 1),
+                (half)((int)(((ushort)p1.z * 3u) >> 8u) - 1),
+                (half)((int)(((ushort)p1.w * 3u) >> 8u) - 1));
+            *(threadgroup half4 *)(dst) = v0 * d;
+            *(threadgroup half4 *)(dst + 4u) = v1 * d;
+        } else {
+            const uchar4 qh = load4(b + 48u);
+            const uchar mA = kpow3_tq1[halfU * 2u];
+            const uchar mB = kpow3_tq1[halfU * 2u + 1u];
+            const uchar4 p0 = qh * mA;
+            const uchar4 p1 = qh * mB;
+            const half4 v0 = half4(
+                (half)((int)(((ushort)p0.x * 3u) >> 8u) - 1),
+                (half)((int)(((ushort)p0.y * 3u) >> 8u) - 1),
+                (half)((int)(((ushort)p0.z * 3u) >> 8u) - 1),
+                (half)((int)(((ushort)p0.w * 3u) >> 8u) - 1));
+            const half4 v1 = half4(
+                (half)((int)(((ushort)p1.x * 3u) >> 8u) - 1),
+                (half)((int)(((ushort)p1.y * 3u) >> 8u) - 1),
+                (half)((int)(((ushort)p1.z * 3u) >> 8u) - 1),
+                (half)((int)(((ushort)p1.w * 3u) >> 8u) - 1));
+            *(threadgroup half4 *)(dst) = v0 * d;
+            *(threadgroup half4 *)(dst + 4u) = v1 * d;
+        }
+    }
+};
+
+/// `block_tq2_0`: `{ uchar qs[64]; half d; }`, 66 bytes (256 ternary weights).
+struct TQ2_0Slice {
+    static inline ulong rowStride(uint inner) { return (ulong)(inner / 256u) * 66ul; }
+    static inline void decode8(
+        device const uchar *row, uint k0, uint sub4, threadgroup half *dst
+    ) {
+        device const uchar *b = row + (ulong)(k0 >> 8u) * 66ul;
+        const half d = loadHalfFast(b + 64u);
+        const uint in256 = (k0 & 255u) + sub4 * 8u;
+        const uint chunk = (in256 >> 7u) * 32u;
+        const uint shift = ((in256 >> 5u) & 3u) * 2u;
+        const uint m0 = in256 & 31u;
+        const uchar4 q0 = load4(b + chunk + m0);
+        const uchar4 q1 = load4(b + chunk + m0 + 4u);
+        const half4 v0 = half4(
+            (half)((int)((q0.x >> shift) & 3u) - 1),
+            (half)((int)((q0.y >> shift) & 3u) - 1),
+            (half)((int)((q0.z >> shift) & 3u) - 1),
+            (half)((int)((q0.w >> shift) & 3u) - 1));
+        const half4 v1 = half4(
+            (half)((int)((q1.x >> shift) & 3u) - 1),
+            (half)((int)((q1.y >> shift) & 3u) - 1),
+            (half)((int)((q1.z >> shift) & 3u) - 1),
+            (half)((int)((q1.w >> shift) & 3u) - 1));
+        *(threadgroup half4 *)(dst) = v0 * d;
+        *(threadgroup half4 *)(dst + 4u) = v1 * d;
+    }
+};
+
 #define PACKED_GEMM(name, source, slice, gate, PACKED_BM)                         \
     kernel void name(                                                             \
         device const source *A [[buffer(0)]],                                     \
@@ -172,9 +297,10 @@ struct Q4_0Slice {
         constexpr uint PACKED_THREADS = (PACKED_BM) / 32u * 2u * 32u;             \
         constexpr uint rowFragments = 4u;                                         \
         constexpr uint columnFragments = 4u;                                      \
-        alignas(16) threadgroup half As[(PACKED_BM) * PACKED_LD];                 \
-        threadgroup half Bs[PACKED_BN * PACKED_LD];                               \
-        threadgroup float *stage = (threadgroup float *)As;                       \
+        constexpr uint STAGES = ((PACKED_BM) == 64u) ? 2u : 1u;                   \
+        alignas(16) threadgroup half As[STAGES][(PACKED_BM) * PACKED_LD];         \
+        threadgroup half Bs[STAGES][PACKED_BN * PACKED_LD];                       \
+        threadgroup float *stage = (threadgroup float *)As[0];                    \
         device const uchar *W = weightBytes + weightOffset;                       \
         const ulong strideW = slice::rowStride(p.inner);                          \
                                                                                   \
@@ -194,13 +320,16 @@ struct Q4_0Slice {
         constexpr uint bPasses = PACKED_BN / bRowsPerPass;                        \
         const uint bRow0 = tid / 4u, bSub = tid % 4u;                             \
                                                                                   \
+        uint buf = 0u;                                                            \
         for (uint k0 = 0u; k0 < p.inner; k0 += PACKED_BK) {                       \
+            threadgroup half *AsCur = As[buf];                                    \
+            threadgroup half *BsCur = Bs[buf];                                    \
             _Pragma("clang loop unroll(full)")                                    \
             for (uint s = 0u; s < aSteps; ++s) {                                  \
                 const uint r = aRow0 + s * aRowsPerStep;                          \
                 const uint gr = row0 + r;                                         \
                 const bool ok = (gr < p.rows) && (k0 + aCol4 < p.inner);          \
-                *(threadgroup half4 *)(As + r * PACKED_LD + aCol4) = ok           \
+                *(threadgroup half4 *)(AsCur + r * PACKED_LD + aCol4) = ok        \
                     ? half4(*(device const source##4 *)(A + (ulong)gr * p.inner + k0 + aCol4)) \
                     : half4(0.0h);                                                \
             }                                                                     \
@@ -210,28 +339,26 @@ struct Q4_0Slice {
                 const uint gn = min(col0 + r, p.columns - 1u);                    \
                 slice::decode8(                                                   \
                     W + (ulong)gn * strideW, k0, bSub,                            \
-                    Bs + r * PACKED_LD + bSub * 8u);                              \
+                    BsCur + r * PACKED_LD + bSub * 8u);                           \
             }                                                                     \
             threadgroup_barrier(mem_flags::mem_threadgroup);                      \
             _Pragma("clang loop unroll(full)")                                    \
-            for (uint k = 0u; k < PACKED_BK; k += 8u) {              \
+            for (uint k = 0u; k < PACKED_BK; k += 8u) {                           \
                 simdgroup_half8x8 af[rowFragments], bf[columnFragments];          \
                 _Pragma("clang loop unroll(full)")                                \
                 for (uint i = 0u; i < rowFragments; ++i) {                        \
-                                                         \
                     simdgroup_load(                                               \
-                        af[i], As + (mine * 32u + i * 8u) * PACKED_LD + k,        \
+                        af[i], AsCur + (mine * 32u + i * 8u) * PACKED_LD + k,     \
                         PACKED_LD, ulong2(0, 0), false);                          \
                 }                                                                 \
                 _Pragma("clang loop unroll(full)")                                \
                 for (uint j = 0u; j < columnFragments; ++j) {                     \
                     simdgroup_load(                                               \
-                        bf[j], Bs + (minc * 32u + j * 8u) * PACKED_LD + k,        \
+                        bf[j], BsCur + (minc * 32u + j * 8u) * PACKED_LD + k,     \
                         PACKED_LD, ulong2(0, 0), true);                           \
                 }                                                                 \
                 _Pragma("clang loop unroll(full)")                                \
                 for (uint i = 0u; i < rowFragments; ++i) {                        \
-                                                         \
                     _Pragma("clang loop unroll(full)")                            \
                     for (uint j = 0u; j < columnFragments; ++j) {                 \
                         simdgroup_multiply_accumulate(                            \
@@ -239,6 +366,13 @@ struct Q4_0Slice {
                     }                                                             \
                 }                                                                 \
             }                                                                     \
+            if (STAGES == 1u) {                                                   \
+                threadgroup_barrier(mem_flags::mem_threadgroup);                  \
+            } else {                                                              \
+                buf ^= 1u;                                                        \
+            }                                                                     \
+        }                                                                         \
+        if (STAGES > 1u) {                                                        \
             threadgroup_barrier(mem_flags::mem_threadgroup);                      \
         }                                                                         \
                                                                                   \
@@ -309,3 +443,19 @@ PACKED_GEMM(gemm_q4_0_f32a, float, Q4_0Slice, 0, 64)
 PACKED_GEMM(gemm_q4_0_f16a, half, Q4_0Slice, 0, 64)
 PACKED_GEMM(gemm_q4_0_f32a_gated, float, Q4_0Slice, 1, 64)
 PACKED_GEMM(gemm_q4_0_f16a_gated, half, Q4_0Slice, 1, 64)
+PACKED_GEMM(gemm_mxfp4_f32a, float, MXFP4Slice, 0, 64)
+PACKED_GEMM(gemm_mxfp4_f16a, half, MXFP4Slice, 0, 64)
+PACKED_GEMM(gemm_mxfp4_f32a_gated, float, MXFP4Slice, 1, 64)
+PACKED_GEMM(gemm_mxfp4_f16a_gated, half, MXFP4Slice, 1, 64)
+PACKED_GEMM(gemm_nvfp4_f32a, float, NVFP4Slice, 0, 64)
+PACKED_GEMM(gemm_nvfp4_f16a, half, NVFP4Slice, 0, 64)
+PACKED_GEMM(gemm_nvfp4_f32a_gated, float, NVFP4Slice, 1, 64)
+PACKED_GEMM(gemm_nvfp4_f16a_gated, half, NVFP4Slice, 1, 64)
+PACKED_GEMM(gemm_tq1_0_f32a, float, TQ1_0Slice, 0, 64)
+PACKED_GEMM(gemm_tq1_0_f16a, half, TQ1_0Slice, 0, 64)
+PACKED_GEMM(gemm_tq1_0_f32a_gated, float, TQ1_0Slice, 1, 64)
+PACKED_GEMM(gemm_tq1_0_f16a_gated, half, TQ1_0Slice, 1, 64)
+PACKED_GEMM(gemm_tq2_0_f32a, float, TQ2_0Slice, 0, 64)
+PACKED_GEMM(gemm_tq2_0_f16a, half, TQ2_0Slice, 0, 64)
+PACKED_GEMM(gemm_tq2_0_f32a_gated, float, TQ2_0Slice, 1, 64)
+PACKED_GEMM(gemm_tq2_0_f16a_gated, half, TQ2_0Slice, 1, 64)

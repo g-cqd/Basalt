@@ -200,7 +200,9 @@ public struct ArchitectureSupport: Sendable, Hashable {
         self.sharedKVSourceLayer = kvSources
         self.kvOwnerLayerCount = sharedCount > 0 ? ownerCount : architecture.attentionLayerCount()
         let lowerFamily = family.lowercased()
-        self.usesGemma4Attention = lowerFamily == "gemma4" || lowerFamily == "gemma4-assistant"
+        self.usesGemma4Attention =
+            lowerFamily == "gemma4" || lowerFamily == "gemma4-assistant"
+            || lowerFamily == "gemma4_text" || lowerFamily == "gemma4_moe"
         self.perLayerEmbedding =
             allowLayerVariation ? try PerLayerEmbeddingConfig.resolve(in: weights) : nil
         self.layerGeometries = try Self.resolveLayerGeometries(for: architecture)

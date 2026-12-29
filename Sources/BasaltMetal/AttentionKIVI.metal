@@ -273,3 +273,136 @@ KIVI_APPEND_KERNEL(kv_append_kivi2, 2u)
 
 ATTENTION_SPLIT_KIVI_KERNEL(attention_split_kivi4, 4u)
 ATTENTION_SPLIT_KIVI_KERNEL(attention_split_kivi2, 2u)
+
+// MARK: - Tiled 8-query-per-TG FlashAttention for KIVI prefill (`attention_flash_kivi4`, `attention_flash_kivi2`)
+//
+// Each of the 8 simdgroups (`sg = 0..7`, 256 threads total) owns one query row `token = tg.y * 8 + sg` while
+// all 256 threads cooperatively dequantise `tileKV` (32 for hd<=128, 16 for hd=256) K/V slots into 16 KiB of
+// threadgroup SRAM — cutting KIVI4/KIVI2 DRAM reads by 8x during prefill with zero cross-simdgroup barriers.
+
+#define ATTENTION_FLASH_KIVI_KERNEL(name, BITS)                                             \
+    kernel void name(                                                                       \
+        device const float *queries [[buffer(0)]],                                          \
+        device const uchar *keyArena [[buffer(1)]],                                         \
+        device const uchar *valArena [[buffer(2)]],                                         \
+        device float *out [[buffer(3)]],                                                    \
+        constant AttentionParams &p [[buffer(4)]],                                          \
+        uint3 tg [[threadgroup_position_in_grid]],                                          \
+        uint tid [[thread_index_in_threadgroup]],                                           \
+        uint lane [[thread_index_in_simdgroup]],                                            \
+        uint sg [[simdgroup_index_in_threadgroup]]) {                                       \
+        constexpr uint vpb = 8u / (BITS), mask = (1u << (BITS)) - 1u;                       \
+        const uint head = tg.x, qBase = tg.y * 8u, token = qBase + sg, cap = p.capacity;    \
+        const bool validQ = token < p.tokenCount;                                           \
+        const uint hd = KIVI_HEAD > 0u ? KIVI_HEAD : p.headDimension;                       \
+        const uint pairs = hd / 2u, trips = (pairs + 31u) / 32u;                            \
+        const uint kvHead = head / max(p.headCount / p.keyValueHeadCount, 1u);              \
+        const uint headGroups = hd / KIVI_GROUP, slotBlocks = (cap + KIVI_GROUP - 1u) / KIVI_GROUP; \
+        const uint totalPlanes = max(p.layerCount, p.layer + 1u) * p.keyValueHeadCount;     \
+        const uint plane = p.layer * p.keyValueHeadCount + kvHead;                          \
+        const uint bytesPerChan = KIVI_GROUP / vpb, bytesPerValHead = hd / vpb;             \
+                                                                                            \
+        const KIVIKeyPlaneConst kp = KIVIKeyPlaneConst::resolve(keyArena, totalPlanes, slotBlocks, hd, bytesPerChan, plane); \
+        device const uchar *kPacked = kp.packed; device const half2 *kParams = kp.params;   \
+        device const half *kRes = (device const half *)kp.res2; device const int *kOwn = kp.owners; \
+        const KIVIValPlaneConst vp0 = KIVIValPlaneConst::resolve(valArena, totalPlanes, cap, bytesPerValHead, headGroups, plane); \
+        device const uchar *vPacked = vp0.packed; device const half2 *vParams = vp0.params; \
+                                                                                            \
+        threadgroup half kTile[4096];                                                       \
+        threadgroup half vTile[4096];                                                       \
+                                                                                            \
+        float2 q[KIVI_MAX_TRIPS], acc[KIVI_MAX_TRIPS];                                      \
+        if (validQ) {                                                                       \
+            device const float2 *query2 = (device const float2 *)(queries + (ulong)(token * p.headCount + head) * hd); \
+            for (uint k = 0u; k < trips; ++k) {                                             \
+                const uint pair = lane + 32u * k;                                           \
+                q[k] = pair < pairs ? query2[pair] : float2(0.0f);                          \
+                acc[k] = float2(0.0f);                                                      \
+            }                                                                               \
+        }                                                                                   \
+                                                                                            \
+        const uint basePast = p.length - p.tokenCount;                                      \
+        const uint firstVisible = p.bidirectional != 0u                                     \
+            ? p.length : min(p.length, qBase + basePast + 1u);                              \
+        const uint lastTok = min(p.tokenCount - 1u, qBase + 7u);                            \
+        const uint maxVisible = p.bidirectional != 0u                                       \
+            ? p.length : min(p.length, lastTok + basePast + 1u);                            \
+        const uint visible = p.bidirectional != 0u                                          \
+            ? p.length : min(p.length, token + basePast + 1u);                              \
+        const uint minStart = (p.slidingWindow > 0u && firstVisible > p.slidingWindow)      \
+            ? (firstVisible - p.slidingWindow) : 0u;                                        \
+        const uint winStart = (p.slidingWindow > 0u && visible > p.slidingWindow)           \
+            ? (visible - p.slidingWindow) : 0u;                                             \
+        const uint tileKV = min(32u, 4096u / hd);                                           \
+                                                                                            \
+        float m = -INFINITY, l = 0.0f;                                                      \
+        for (uint kvBase = minStart; kvBase < maxVisible; kvBase += tileKV) {               \
+            const uint tileLen = min(tileKV, maxVisible - kvBase);                          \
+            const uint totalElems = tileLen * hd;                                           \
+            for (uint idx = tid; idx < totalElems; idx += 256u) {                           \
+                const uint j = idx / hd;                                                    \
+                const uint c = idx - j * hd;                                                \
+                uint slot = p.start + kvBase + j; if (slot >= cap) { slot -= cap; }         \
+                const uint inBlk = slot % KIVI_GROUP;                                       \
+                half kVal;                                                                  \
+                if (kOwn[inBlk] == (int)slot) {                                             \
+                    kVal = kRes[(ulong)inBlk * hd + c];                                     \
+                } else {                                                                    \
+                    const uint blk = slot / KIVI_GROUP;                                     \
+                    const uint byteIdx = inBlk / vpb, shift = (inBlk % vpb) * (BITS);       \
+                    const half2 pm = kParams[(ulong)blk * hd + c];                          \
+                    const uchar qb = kPacked[((ulong)blk * hd + c) * bytesPerChan + byteIdx]; \
+                    kVal = (half)((float)((qb >> shift) & mask) * (float)pm.x + (float)pm.y); \
+                }                                                                           \
+                kTile[idx] = kVal;                                                          \
+                const uint g = c / KIVI_GROUP;                                              \
+                const half2 vpm = vParams[(ulong)slot * headGroups + g];                    \
+                const uint vByte = c / vpb, vShift = (c % vpb) * (BITS);                    \
+                const uchar vqb = vPacked[(ulong)slot * bytesPerValHead + vByte];           \
+                vTile[idx] = (half)((float)((vqb >> vShift) & mask) * (float)vpm.x + (float)vpm.y); \
+            }                                                                               \
+            threadgroup_barrier(mem_flags::mem_threadgroup);                                \
+            if (validQ) {                                                                   \
+                const uint jStart = (winStart > kvBase) ? min(tileLen, winStart - kvBase) : 0u; \
+                const uint jEnd = (visible > kvBase) ? min(tileLen, visible - kvBase) : 0u; \
+                for (uint j = jStart; j < jEnd; ++j) {                                      \
+                    threadgroup const half2 *kRow = (threadgroup const half2 *)(kTile + j * hd); \
+                    float partial = 0.0f;                                                   \
+                    _Pragma("unroll")                                                       \
+                    for (uint k = 0u; k < trips; ++k) {                                     \
+                        const uint pair = lane + 32u * k;                                   \
+                        if (pair < pairs) {                                                 \
+                            const float2 kv = float2(kRow[pair]);                           \
+                            partial = fma(q[k].x, kv.x, fma(q[k].y, kv.y, partial));        \
+                        }                                                                   \
+                    }                                                                       \
+                    const float score = simd_sum(partial) * p.scale;                        \
+                    const float mNew = max(m, score);                                       \
+                    const float alpha = (m == -INFINITY) ? 0.0f : exp(m - mNew);            \
+                    const float beta = exp(score - mNew);                                   \
+                    l = fma(l, alpha, beta);                                                \
+                    m = mNew;                                                               \
+                    threadgroup const half2 *vRow = (threadgroup const half2 *)(vTile + j * hd); \
+                    _Pragma("unroll")                                                       \
+                    for (uint k = 0u; k < trips; ++k) {                                     \
+                        const uint pair = lane + 32u * k;                                   \
+                        if (pair < pairs) {                                                 \
+                            acc[k] = fma(acc[k], alpha, float2(beta) * float2(vRow[pair])); \
+                        }                                                                   \
+                    }                                                                       \
+                }                                                                           \
+            }                                                                               \
+            threadgroup_barrier(mem_flags::mem_threadgroup);                                \
+        }                                                                                   \
+        if (validQ) {                                                                       \
+            const float invL = l > 0.0f ? (1.0f / l) : 0.0f;                                \
+            device float2 *oPtr = (device float2 *)(out + (ulong)(token * p.headCount + head) * hd); \
+            for (uint k = 0u; k < trips; ++k) {                                             \
+                const uint pair = lane + 32u * k;                                           \
+                if (pair < pairs) { oPtr[pair] = acc[k] * invL; }                           \
+            }                                                                               \
+        }                                                                                   \
+    }
+
+ATTENTION_FLASH_KIVI_KERNEL(attention_flash_kivi4, 4u)
+ATTENTION_FLASH_KIVI_KERNEL(attention_flash_kivi2, 2u)

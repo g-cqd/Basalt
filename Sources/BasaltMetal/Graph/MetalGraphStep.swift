@@ -16,6 +16,8 @@ struct MetalGraphStep: Sendable {
         case attentionFlash(headDimension: Int)
         /// Tiled 8-query-per-TG TurboQuant FlashAttention (`attention_flash_tq4` / `attention_flash_tq2`).
         case attentionFlashTQ(headDimension: Int)
+        /// Tiled 8-query-per-TG KIVI FlashAttention (`attention_flash_kivi4` / `attention_flash_kivi2`).
+        case attentionFlashKIVI(headDimension: Int)
     }
 
     enum Source: Sendable, Hashable {

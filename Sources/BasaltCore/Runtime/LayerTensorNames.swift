@@ -226,11 +226,16 @@ public struct LayerTensorNames: Sendable, Hashable {
         } else if sharesKV {
             kvList = [query, attentionOutput]
         } else {
+            let arch = weights.architecture.architecture.lowercased()
+            let isGemma4 =
+                arch == "gemma4" || arch == "gemma4-assistant"
+                || arch == "gemma4_text" || arch == "gemma4_moe"
             let kEqV =
-                (weights.metadata["attention_k_eq_v"]?.boolValue == true
+                (isGemma4
+                    || weights.metadata["attention_k_eq_v"]?.boolValue == true
                     || weights.metadata["\(weights.architecture.architecture).attention.k_eq_v"]?
                         .boolValue == true)
-                && !weights.contains(value)
+                && !weights.contains(value) && weights.contains(key)
             kvList = kEqV ? [query, key, attentionOutput] : [query, key, value, attentionOutput]
         }
         let ffn = moe?.required ?? [gate, up, down]

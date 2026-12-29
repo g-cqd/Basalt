@@ -84,7 +84,12 @@ extension ANEFullTransformerProgram {
         let rmsScaleDown: String
         let rmsScaledEps: String
         let attnScale: String
-        let geluMode: String
+        let pvPrescale: String
+        let pvUnscale: String
+        let geluHalf: String
+        let geluOne: String
+        let geluCoeff: String
+        let geluSqrt2OverPi: String
     }
 
     struct Builder {
@@ -299,7 +304,12 @@ extension ANEFullTransformerProgram.Builder {
             attnScale: try emitter.floatConstant(
                 support.attentionScale / Float(arch.headDimension).squareRoot(),
                 type: "fp16", stem: "ascale"),
-            geluMode: emitter.stringConstant("TANH_APPROXIMATION", stem: "gm"))
+            pvPrescale: try emitter.floatConstant(64.0, type: "fp16", stem: "pv_up"),
+            pvUnscale: try emitter.floatConstant(1.0 / 64.0, type: "fp16", stem: "pv_dn"),
+            geluHalf: try emitter.floatConstant(0.5, type: "fp16", stem: "g_half"),
+            geluOne: try emitter.floatConstant(1.0, type: "fp16", stem: "g_one"),
+            geluCoeff: try emitter.floatConstant(0.044715, type: "fp16", stem: "g_c"),
+            geluSqrt2OverPi: try emitter.floatConstant(0.79788456, type: "fp16", stem: "g_k"))
     }
 
     mutating func emitInputs() throws(EngineError) -> ([String], [MILBinding]) {
@@ -429,7 +439,12 @@ extension ANEFullTransformerProgram.Builder {
             "add", scaled, emitter.symbols.identifier(for: "mask"), dims: [seq, totalK], stem: "\(p)_sm")
         let probs = emitOp(
             "softmax", dims: [seq, totalK], args: [("axis", scalars.smAxis), ("x", masked)], stem: "\(p)_pr")
-        let c2d = emitMatmul(v2d, probs, trX: scalars.trFalse, trY: scalars.trTrue, dims: [hd, seq], stem: "\(p)_c2")
+        // Prescale attention probabilities by 64 before FP16 `V @ P^T` and undo by `1/64` after:
+        // avoids ANE FP16 small-product underflow over long contexts (cuts 4K-key L2 error from ~5.4% to ~0.06%).
+        let probsUp = emitBinary("mul", probs, scalars.pvPrescale, dims: [seq, totalK], stem: "\(p)_pu")
+        let c2dScaled = emitMatmul(
+            v2d, probsUp, trX: scalars.trFalse, trY: scalars.trTrue, dims: [hd, seq], stem: "\(p)_c2s")
+        let c2d = emitBinary("mul", c2dScaled, scalars.pvUnscale, dims: [hd, seq], stem: "\(p)_c2")
         return emitOp(
             "expand_dims", dims: [1, hd, 1, seq], args: [("axes", scalars.sqAxes), ("x", c2d)], stem: "\(p)_c4")
     }
@@ -444,8 +459,17 @@ extension ANEFullTransformerProgram.Builder {
                 let sig = emitOp("sigmoid", dims: [1, ffn, 1, seq], args: [("x", gate)], stem: "\(p)_sig")
                 act = emitBinary("mul", gate, sig, dims: [1, ffn, 1, seq], stem: "\(p)_silu")
             case .gelu, .geluTanh:
-                act = emitOp(
-                    "gelu", dims: [1, ffn, 1, seq], args: [("mode", scalars.geluMode), ("x", gate)], stem: "\(p)_gelu")
+                // Explicit FP16 tanh-GELU polynomial: avoids the macOS 27 ANE raw `gelu` bug where `gelu(0) == -0.000754`.
+                let ffnDims = [1, ffn, 1, seq]
+                let gSq = emitBinary("mul", gate, gate, dims: ffnDims, stem: "\(p)_g2")
+                let gCube = emitBinary("mul", gSq, gate, dims: ffnDims, stem: "\(p)_g3")
+                let gTerm = emitBinary("mul", gCube, scalars.geluCoeff, dims: ffnDims, stem: "\(p)_gc")
+                let gSum = emitBinary("add", gate, gTerm, dims: ffnDims, stem: "\(p)_gs")
+                let gArg = emitBinary("mul", gSum, scalars.geluSqrt2OverPi, dims: ffnDims, stem: "\(p)_ga")
+                let gTanh = emitOp("tanh", dims: ffnDims, args: [("x", gArg)], stem: "\(p)_gtanh")
+                let gOnePlus = emitBinary("add", scalars.geluOne, gTanh, dims: ffnDims, stem: "\(p)_g1p")
+                let gHalfX = emitBinary("mul", gate, scalars.geluHalf, dims: ffnDims, stem: "\(p)_ghx")
+                act = emitBinary("mul", gHalfX, gOnePlus, dims: ffnDims, stem: "\(p)_gelu")
         }
         let gated = emitBinary("mul", act, up, dims: [1, ffn, 1, seq], stem: "\(p)_gt")
         let down = emitConv(gated, w: constID["\(p)_wd"]!, outC: dim, groups: scalars.g1, stem: "\(p)_dn")

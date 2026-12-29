@@ -4,6 +4,8 @@ import Foundation
 extension ANEFullTransformerProgram.Builder {
     /// Updates a resident MIL `state<tensor<fp16, [1, kvDim, 1, pastC]>>` buffer in place at the
     /// active decode position via `slice_update` (`kv_beg = [0,0,0,pos]`, `kv_end = [1,kvDim,1,pos+1]`).
+    /// When `seq > 1` (e.g., `S_pad = 4` to avoid M5 `0xe00002c2`), slices valid column `0..<1` first
+    /// so padding lanes never overwrite neighboring KV slots.
     mutating func updateResidentStateKV(
         stateName: String, current: String, stem: String
     ) -> String {
@@ -11,10 +13,21 @@ extension ANEFullTransformerProgram.Builder {
         let begSym = emitter.symbols.identifier(for: "kv_beg")
         let endSym = emitter.symbols.identifier(for: "kv_end")
         let dims = [1, kvDim, 1, pastC]
+        let validCurrent: String
+        if seq > 1 {
+            let slBeg = emitter.int32VectorConstant([0, 0, 0, 0], stem: "kv_s0")
+            let slEnd = emitter.int32VectorConstant([1, kvDim, 1, 1], stem: "kv_s1_\(kvDim)")
+            validCurrent = emitOp(
+                "slice_by_index", dims: [1, kvDim, 1, 1],
+                args: [("begin", slBeg), ("end", slEnd), ("x", current)],
+                stem: "\(stem)_tok0")
+        } else {
+            validCurrent = current
+        }
         let old = emitOp("read_state", dims: dims, args: [("input", stateSym)], stem: "\(stem)_rd")
         let updated = emitOp(
             "slice_update", dims: dims,
-            args: [("begin", begSym), ("end", endSym), ("update", current), ("x", old)],
+            args: [("begin", begSym), ("end", endSym), ("update", validCurrent), ("x", old)],
             stem: "\(stem)_up")
         emitter.writeState(state: stateSym, data: updated)
         return updated

@@ -100,6 +100,11 @@ public final class MetalCompiledGraph: CompiledGraph {
             return false
         }
         if requiresTQ, device.tqOffsets == nil { return false }
+        let requiresKIVI = program.steps.contains {
+            if case .attentionFlashKIVI = $0.kernel { return true }
+            return false
+        }
+        if requiresKIVI, device.kiviOffsets == nil { return false }
         let headMatch =
             requirement.allowsMixedHeadDimension
             ? device.shape.headDimension >= requirement.headDimension

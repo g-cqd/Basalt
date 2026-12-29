@@ -73,6 +73,22 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemmQ4_0Float16 = "gemm_q4_0_f16a"
     case gemmQ4_0Float32Gated = "gemm_q4_0_f32a_gated"
     case gemmQ4_0Float16Gated = "gemm_q4_0_f16a_gated"
+    case gemmMXFP4Float32 = "gemm_mxfp4_f32a"
+    case gemmMXFP4Float16 = "gemm_mxfp4_f16a"
+    case gemmMXFP4Float32Gated = "gemm_mxfp4_f32a_gated"
+    case gemmMXFP4Float16Gated = "gemm_mxfp4_f16a_gated"
+    case gemmNVFP4Float32 = "gemm_nvfp4_f32a"
+    case gemmNVFP4Float16 = "gemm_nvfp4_f16a"
+    case gemmNVFP4Float32Gated = "gemm_nvfp4_f32a_gated"
+    case gemmNVFP4Float16Gated = "gemm_nvfp4_f16a_gated"
+    case gemmTQ1_0Float32 = "gemm_tq1_0_f32a"
+    case gemmTQ1_0Float16 = "gemm_tq1_0_f16a"
+    case gemmTQ1_0Float32Gated = "gemm_tq1_0_f32a_gated"
+    case gemmTQ1_0Float16Gated = "gemm_tq1_0_f16a_gated"
+    case gemmTQ2_0Float32 = "gemm_tq2_0_f32a"
+    case gemmTQ2_0Float16 = "gemm_tq2_0_f16a"
+    case gemmTQ2_0Float32Gated = "gemm_tq2_0_f32a_gated"
+    case gemmTQ2_0Float16Gated = "gemm_tq2_0_f16a_gated"
 
     case gemmFloat32Gated = "gemm_f32_gated"
     case gemmFloat32NarrowGated = "gemm_f32_narrow_gated"
@@ -238,6 +254,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case attentionSplitFloat32 = "attention_split2_f32"
     case attentionSplitKIVI4 = "attention_split_kivi4"
     case attentionSplitKIVI2 = "attention_split_kivi2"
+    case attentionFlashKIVI4 = "attention_flash_kivi4"
+    case attentionFlashKIVI2 = "attention_flash_kivi2"
     case attentionSplitTQ4 = "attention_split_tq4"
     case attentionSplitTQ2 = "attention_split_tq2"
     case attentionFlashTQ4 = "attention_flash_tq4"
@@ -318,6 +336,10 @@ extension MetalKernel {
                 .gemmQ6_KFloat32, .gemmQ6_KFloat16, .gemmQ6_KFloat32Gated, .gemmQ6_KFloat16Gated,
                 .gemmQ8_0Float32, .gemmQ8_0Float16, .gemmQ8_0Float32Gated, .gemmQ8_0Float16Gated,
                 .gemmQ4_0Float32, .gemmQ4_0Float16, .gemmQ4_0Float32Gated, .gemmQ4_0Float16Gated,
+                .gemmMXFP4Float32, .gemmMXFP4Float16, .gemmMXFP4Float32Gated, .gemmMXFP4Float16Gated,
+                .gemmNVFP4Float32, .gemmNVFP4Float16, .gemmNVFP4Float32Gated, .gemmNVFP4Float16Gated,
+                .gemmTQ1_0Float32, .gemmTQ1_0Float16, .gemmTQ1_0Float32Gated, .gemmTQ1_0Float16Gated,
+                .gemmTQ2_0Float32, .gemmTQ2_0Float16, .gemmTQ2_0Float32Gated, .gemmTQ2_0Float16Gated,
                 .deltaRuleChunked, .gatherMMFloat32, .gatherMMFloat16, .gatherMMQ4_0,
                 .gatherMMQ8_0, .gatherMMQ4_K, .gatherMMQ5_K, .gatherMMQ6_K:
                 128
@@ -333,6 +355,7 @@ extension MetalKernel {
             case .attentionFlashFloat16, .attentionFlashFloat32,
                 .attentionSplitFloat16, .attentionSplitFloat32,
                 .attentionSplitKIVI4, .attentionSplitKIVI2,
+                .attentionFlashKIVI4, .attentionFlashKIVI2,
                 .attentionSplitTQ4, .attentionSplitTQ2,
                 .attentionFlashTQ4, .attentionFlashTQ2,
                 .attentionFusedDecodeFloat16, .attentionFusedDecodeFloat32,
@@ -347,7 +370,9 @@ extension MetalKernel {
     var headDimensionConstantIndex: Int {
         switch self {
             case .attentionSplitFloat16, .attentionSplitFloat32: 1
-            case .attentionSplitKIVI4, .attentionSplitKIVI2: 2
+            case .attentionSplitKIVI4, .attentionSplitKIVI2,
+                .attentionFlashKIVI4, .attentionFlashKIVI2:
+                2
             case .flashDecodeFloat16, .flashDecodeFloat32,
                 .attentionFusedDecodeSplitFloat16, .attentionFusedDecodeSplitFloat32:
                 3
@@ -514,6 +539,26 @@ extension MetalKernel {
                 table = [
                     .gemmQ4_0Float32, .gemmQ4_0Float16, .gemmQ4_0Float32Gated, .gemmQ4_0Float16Gated,
                     .gemmQ4_0Float32, .gemmQ4_0Float16, .gemmQ4_0Float32Gated, .gemmQ4_0Float16Gated
+                ]
+            case .mxfp4:
+                table = [
+                    .gemmMXFP4Float32, .gemmMXFP4Float16, .gemmMXFP4Float32Gated, .gemmMXFP4Float16Gated,
+                    .gemmMXFP4Float32, .gemmMXFP4Float16, .gemmMXFP4Float32Gated, .gemmMXFP4Float16Gated
+                ]
+            case .nvfp4:
+                table = [
+                    .gemmNVFP4Float32, .gemmNVFP4Float16, .gemmNVFP4Float32Gated, .gemmNVFP4Float16Gated,
+                    .gemmNVFP4Float32, .gemmNVFP4Float16, .gemmNVFP4Float32Gated, .gemmNVFP4Float16Gated
+                ]
+            case .tq1_0:
+                table = [
+                    .gemmTQ1_0Float32, .gemmTQ1_0Float16, .gemmTQ1_0Float32Gated, .gemmTQ1_0Float16Gated,
+                    .gemmTQ1_0Float32, .gemmTQ1_0Float16, .gemmTQ1_0Float32Gated, .gemmTQ1_0Float16Gated
+                ]
+            case .tq2_0:
+                table = [
+                    .gemmTQ2_0Float32, .gemmTQ2_0Float16, .gemmTQ2_0Float32Gated, .gemmTQ2_0Float16Gated,
+                    .gemmTQ2_0Float32, .gemmTQ2_0Float16, .gemmTQ2_0Float32Gated, .gemmTQ2_0Float16Gated
                 ]
             default: return nil
         }

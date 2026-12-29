@@ -99,8 +99,13 @@ void basalt_ane_model_destroy(BasaltANEModel *model);
 
 enum {
     BASALT_ANE_ARCH_UNKNOWN = 0,
-    BASALT_ANE_ARCH_H14G    = 5, /* Apple M2 family (h14g / h14s / h14c) */
-    BASALT_ANE_ARCH_H15G    = 6  /* Apple M3 family (h15g / h15s / h15c) */
+    BASALT_ANE_ARCH_H13G    = 4,  /* Apple M1 family (h13g / h13s / h13d / h13c) */
+    BASALT_ANE_ARCH_H14G    = 5,  /* Apple M2 family (h14g / h14s / h14d / h14c) */
+    BASALT_ANE_ARCH_H15G    = 6,  /* Apple M3 family (h15g / h15s / h15d / h15c) */
+    BASALT_ANE_ARCH_H16G    = 7,  /* Apple M4 family (h16g / h16s / h16c) */
+    BASALT_ANE_ARCH_H17G    = 9,  /* Apple M5 family (h17g / h17s / h17d / h17c) */
+    BASALT_ANE_ARCH_H18     = 10, /* Apple A19 phone family (h18 / h18p) */
+    BASALT_ANE_ARCH_H18G    = 11  /* Apple M6 / A20 dual-page HWX family (h18g / h19 / h19p) */
 };
 
 enum {
@@ -121,8 +126,15 @@ enum {
 };
 
 /// Probes the live ANE hardware architecture via `_ANEDeviceInfo.aneSubTypeAndVariant`.
-/// Returns `BASALT_ANE_ARCH_H14G` (5), `BASALT_ANE_ARCH_H15G` (6), or `BASALT_ANE_ARCH_UNKNOWN` (0).
+/// Returns `BASALT_ANE_ARCH_H13G` (4) .. `BASALT_ANE_ARCH_H18G` (11), or `BASALT_ANE_ARCH_UNKNOWN` (0).
 int32_t basalt_ane_hwx_host_arch(void);
+
+/// Pure classifier mapping an ANE subtype string (e.g. `"h14s"`, `"h16g"`, `"h17s"`, `"h18g"`, `"h19p"`)
+/// to its `BASALT_ANE_ARCH_*` HWX `cpusubtype` code.
+int32_t basalt_ane_hwx_parse_arch(const char *subtype);
+
+/// Returns 1 when `arch` uses the `0x0b` dual-page `__TEXT,__text` + `__RUNTIME` HWX layout (M6 `h18g` / A20 `h19`).
+int32_t basalt_ane_hwx_is_dual_page(int32_t arch);
 
 /// Runtime probe verifying that precompiled HWX loading (`kANEFModelPreCompiled` +
 /// `kANEFPerformanceStatsMask = 0x7f`) is actually permitted on this host architecture & OS build.

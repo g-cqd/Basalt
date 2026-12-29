@@ -6,7 +6,7 @@ extension BasaltEngineSession {
     func ensureCompiledPrefills(over cache: any KeyValueCache) async {
         guard !preparedPrefillWidths, metal != nil else { return }
         preparedPrefillWidths = true
-        let candidates = [4, 8, 16, 32, 64, 128, 256].filter { $0 <= contextCapacity }
+        let candidates = [4, 8, 16, 32, 64, 128, 256, 512].filter { $0 <= contextCapacity }
         guard !candidates.isEmpty else { return }
         let (prepared, _) = await model.preparingPrefill(widths: candidates, over: cache)
         model = prepared
@@ -113,9 +113,7 @@ extension BasaltEngineSession {
         slotIndex: Int, prompt: [Int], emitted: [Int], cache: any KeyValueCache
     ) {
         guard slotIndex < slots.count else { return }
-        if let ssdStore, let metalCache = cache as? MetalKeyValueCache,
-            kvCachePrecision == .float16 || kvCachePrecision == .float32
-        {
+        if let ssdStore, let metalCache = cache as? MetalKeyValueCache {
             let full = prompt + emitted
             let resident = metalCache.length(ofLayer: 0)
             let snapLen = Swift.min(resident, full.count)
@@ -265,7 +263,7 @@ extension BasaltEngineSession {
         }
         var candidates = Array(savedSSDBoundaries)
         candidates.append(prompt.count - 1)
-        for stride in [16, 32, 64, 128, 256, 512, 1024] where stride < prompt.count {
+        for stride in [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384] where stride < prompt.count {
             candidates.append(stride)
         }
         guard

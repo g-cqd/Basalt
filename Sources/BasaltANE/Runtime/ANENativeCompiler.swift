@@ -3,14 +3,33 @@ import CBasaltANE
 
 public import struct Foundation.Data
 
-/// Target Apple Neural Engine microarchitecture for native NEON HWX compilation.
+/// Target Apple Neural Engine microarchitecture for HWX compilation and caching (`h13g..h18g`).
 public enum ANEArchitecture: Int32, Sendable, Equatable {
+    case h13g = 4
     case h14g = 5
     case h15g = 6
+    case h16g = 7
+    case h17g = 9
+    case h18 = 10
+    case h18g = 11
+
+    /// Whether this generation uses the `0x0b` dual-page `__TEXT,__text` + `__RUNTIME` HWX layout (M6 `h18g` / A20 `h19`).
+    public var isDualPageHWX: Bool { self == .h18g }
+
+    /// Whether Basalt's in-process ARM64 NEON dense HWX emitter supports direct emission on this generation.
+    public var supportsNativeDenseNEONEmit: Bool { self == .h14g || self == .h15g }
 
     /// Detects the host Neural Engine generation at runtime via `_ANEDeviceInfo`.
     public static func host() -> ANEArchitecture? {
         ANEArchitecture(rawValue: basalt_ane_hwx_host_arch())
+    }
+
+    /// Parses an ANE subtype string (e.g. `"h14s"`, `"h16g"`, `"h17s"`, `"h18g"`, `"h19p"`).
+    public static func parse(_ subtype: String) -> ANEArchitecture? {
+        let code: Int32 = subtype.withCString { cstr in
+            unsafe basalt_ane_hwx_parse_arch(cstr)
+        }
+        return ANEArchitecture(rawValue: code)
     }
 }
 
@@ -61,7 +80,7 @@ public enum ANENativeCompilerError: Error, Sendable, Equatable {
         customLUT128: Data? = nil
     ) throws(ANENativeCompilerError) -> Data {
         // @dl:accept -- BasaltANE and standalone BasaltSilicon validate dense HWX bounds independently to keep BasaltSilicon zero-dep
-        guard let target = architecture ?? ANEArchitecture.host() else {
+        guard let target = architecture ?? ANEArchitecture.host(), target.supportsNativeDenseNEONEmit else {
             // @dl:accept -- shape guard mirrors matchNativeDenseSpec validation
             throw .unsupportedHostArchitecture
         }

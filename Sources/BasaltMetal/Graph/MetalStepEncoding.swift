@@ -186,6 +186,11 @@ struct MetalStepEncoding: @unchecked Sendable {
         {
             return specialised
         }
+        if case .attentionFlashKIVI(let headDimension) = kernel,
+            let specialised = context.flashPipelines.flashKIVIPair(headDimension: headDimension)
+        {
+            return specialised
+        }
         if case .attentionSplit(let headDimension) = kernel {
             guard
                 let specialised = context.flashPipelines.splitPair(headDimension: headDimension)
@@ -258,6 +263,7 @@ struct MetalStepEncoding: @unchecked Sendable {
                 (.attentionFusedDecodeSplitFloat32, .attentionFusedDecodeSplitFloat16)
             case .attentionFlash: (.attentionFlashFloat32, .attentionFlashFloat16)
             case .attentionFlashTQ: (.attentionFlashTQ4, .attentionFlashTQ4)
+            case .attentionFlashKIVI: (.attentionFlashKIVI4, .attentionFlashKIVI4)
         }
     }
 

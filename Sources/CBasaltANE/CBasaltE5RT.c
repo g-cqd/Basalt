@@ -8,6 +8,7 @@
 
 #include "CBasaltANE.h"
 
+#include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 typedef int64_t e5_rc_t;
@@ -235,6 +237,98 @@ static int write_file_all(const char *path, const void *data, size_t len) {
 
 static void basalt_e5rt_pipeline_destroy_locked(BasaltE5Pipeline *pipe);
 
+static int mkdir_p(const char *path, mode_t mode) {
+    char tmp[1024];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof tmp) return -1;
+    memcpy(tmp, path, len + 1);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, mode) != 0 && errno != EEXIST) return -1;
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, mode) != 0 && errno != EEXIST) return -1;
+    return 0;
+}
+
+static void resolve_persistent_e5_base(char *out, size_t cap) {
+    const char *home = getenv("HOME");
+    if (home && home[0] == '/') {
+        snprintf(out, cap, "%s/.cache/basalt/ane-e5", home);
+        if (mkdir_p(out, 0700) == 0) return;
+    }
+    const char *tmpdir = getenv("TMPDIR");
+    if (tmpdir && tmpdir[0] == '/') {
+        size_t tlen = strlen(tmpdir);
+        while (tlen > 1 && tmpdir[tlen - 1] == '/') tlen--;
+        snprintf(out, cap, "%.*s/basalt-ane-e5", (int)tlen, tmpdir);
+        if (mkdir_p(out, 0700) == 0) return;
+    }
+    snprintf(out, cap, "/tmp/basalt-ane-e5");
+    mkdir_p(out, 0700);
+}
+
+static void compute_pipeline_cache_key(
+    int32_t stage_count,
+    const uint8_t *mil_bytes,
+    const size_t *mil_offsets,
+    const size_t *mil_lengths,
+    const uint8_t *weight_bytes,
+    const size_t *weight_offsets,
+    const size_t *weight_lengths,
+    uint64_t device_mask,
+    char hex_out[65]
+) {
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    char osver[64] = {0};
+    size_t osver_len = sizeof(osver) - 1;
+    if (sysctlbyname("kern.osversion", osver, &osver_len, NULL, 0) == 0) {
+        CC_SHA256_Update(&ctx, osver, (CC_LONG)strlen(osver));
+    }
+    int32_t arch = basalt_ane_hwx_host_arch();
+    CC_SHA256_Update(&ctx, &arch, (CC_LONG)sizeof(arch));
+    CC_SHA256_Update(&ctx, &device_mask, (CC_LONG)sizeof(device_mask));
+    CC_SHA256_Update(&ctx, &stage_count, (CC_LONG)sizeof(stage_count));
+    for (int32_t s = 0; s < stage_count; s++) {
+        uint64_t ml = (uint64_t)mil_lengths[s];
+        CC_SHA256_Update(&ctx, &ml, (CC_LONG)sizeof(ml));
+        if (ml > 0) {
+            CC_SHA256_Update(&ctx, mil_bytes + mil_offsets[s], (CC_LONG)mil_lengths[s]);
+        }
+        uint64_t wl = (weight_bytes && weight_offsets && weight_lengths) ? (uint64_t)weight_lengths[s] : 0;
+        CC_SHA256_Update(&ctx, &wl, (CC_LONG)sizeof(wl));
+        if (wl > 0) {
+            // Hash full blob when <= 16 MiB, else first/middle/last 1 MiB slices + exact byte length.
+            const uint8_t *wptr = weight_bytes + weight_offsets[s];
+            if (wl <= (16ULL << 20)) {
+                CC_SHA256_Update(&ctx, wptr, (CC_LONG)wl);
+            } else {
+                const size_t slice = 1U << 20;
+                CC_SHA256_Update(&ctx, wptr, (CC_LONG)slice);
+                CC_SHA256_Update(&ctx, wptr + (wl / 2) - (slice / 2), (CC_LONG)slice);
+                CC_SHA256_Update(&ctx, wptr + (wl - slice), (CC_LONG)slice);
+            }
+        }
+    }
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &ctx);
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        hex_out[i * 2] = hex[digest[i] >> 4];
+        hex_out[i * 2 + 1] = hex[digest[i] & 0x0f];
+    }
+    hex_out[64] = '\0';
+}
+
+static int file_has_size(const char *path, size_t expected_len) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return 0;
+    return S_ISREG(st.st_mode) && (size_t)st.st_size == expected_len;
+}
+
 static BasaltE5Pipeline *basalt_e5rt_pipeline_create_locked(
     int32_t stage_count,
     const uint8_t *mil_bytes,
@@ -261,16 +355,25 @@ static BasaltE5Pipeline *basalt_e5rt_pipeline_create_locked(
     pipe->ops = (void **)calloc((size_t)stage_count, sizeof(void *));
     if (!pipe->ops) { free(pipe); return NULL; }
 
-    char tmpl[] = "/tmp/basalt-e5rt-XXXXXX";
-    char *root = mkdtemp(tmpl);
-    if (!root) {
-        write_err(error, error_capacity, "mkdtemp failed", errno);
+    // Route E5 compiled bundles into a deterministic content-addressed persistent cache directory
+    // (`~/.cache/basalt/ane-e5/<sha256>` with TMPDIR fallback) and keep `force_recompilation = 0`
+    // so warm launches reuse cached E5 bundles instead of leaking unlinked `.bc.mlir` files in ANECompilerService.
+    char cache_base[512];
+    resolve_persistent_e5_base(cache_base, sizeof cache_base);
+    char key_hex[65];
+    compute_pipeline_cache_key(
+        stage_count, mil_bytes, mil_offsets, mil_lengths,
+        weight_bytes, weight_offsets, weight_lengths, device_mask, key_hex);
+    char root[768];
+    snprintf(root, sizeof root, "%s/%s", cache_base, key_hex);
+    if (mkdir_p(root, 0700) != 0) {
+        write_err(error, error_capacity, "e5rt persistent cache mkdir failed", errno);
         basalt_e5rt_pipeline_destroy_locked(pipe);
         return NULL;
     }
     pipe->temp_root = strdup(root);
 
-    char cache_dir[512];
+    char cache_dir[896];
     snprintf(cache_dir, sizeof cache_dir, "%s/cache", root);
     mkdir(cache_dir, 0700);
 
@@ -281,7 +384,7 @@ static BasaltE5Pipeline *basalt_e5rt_pipeline_create_locked(
         (rc = g_e5.comp_create(&comp, cfg)) != 0 ||
         (rc = g_e5.opts_create(&opts)) != 0 ||
         (rc = g_e5.opts_set_mask(opts, device_mask)) != 0 ||
-        (rc = g_e5.opts_set_recomp(opts, 1)) != 0 ||
+        (rc = g_e5.opts_set_recomp(opts, 0)) != 0 ||
         (rc = g_e5.opts_set_seg(opts, "graph")) != 0) {
         write_err(error, error_capacity, "e5rt compiler setup", rc);
         basalt_e5rt_pipeline_destroy_locked(pipe);
@@ -295,24 +398,28 @@ static BasaltE5Pipeline *basalt_e5rt_pipeline_create_locked(
     }
 
     for (int32_t s = 0; s < stage_count; s++) {
-        char stage_dir[512], weights_dir[512], mil_path[512], blob_path[512];
+        char stage_dir[896], weights_dir[960], mil_path[960], blob_path[960];
         snprintf(stage_dir, sizeof stage_dir, "%s/s%d", root, s);
         mkdir(stage_dir, 0700);
         if (weight_bytes && weight_offsets && weight_lengths && weight_lengths[s] > 0) {
             snprintf(weights_dir, sizeof weights_dir, "%s/weights", stage_dir);
             mkdir(weights_dir, 0700);
             snprintf(blob_path, sizeof blob_path, "%s/weight.bin", weights_dir);
-            if (write_file_all(blob_path, weight_bytes + weight_offsets[s], weight_lengths[s]) != 0) {
-                write_err(error, error_capacity, "write weight.bin", errno);
-                basalt_e5rt_pipeline_destroy_locked(pipe);
-                return NULL;
+            if (!file_has_size(blob_path, weight_lengths[s])) {
+                if (write_file_all(blob_path, weight_bytes + weight_offsets[s], weight_lengths[s]) != 0) {
+                    write_err(error, error_capacity, "write weight.bin", errno);
+                    basalt_e5rt_pipeline_destroy_locked(pipe);
+                    return NULL;
+                }
             }
         }
         snprintf(mil_path, sizeof mil_path, "%s/model.mil", stage_dir);
-        if (write_file_all(mil_path, mil_bytes + mil_offsets[s], mil_lengths[s]) != 0) {
-            write_err(error, error_capacity, "write model.mil", errno);
-            basalt_e5rt_pipeline_destroy_locked(pipe);
-            return NULL;
+        if (!file_has_size(mil_path, mil_lengths[s])) {
+            if (write_file_all(mil_path, mil_bytes + mil_offsets[s], mil_lengths[s]) != 0) {
+                write_err(error, error_capacity, "write model.mil", errno);
+                basalt_e5rt_pipeline_destroy_locked(pipe);
+                return NULL;
+            }
         }
 
         void *lib = NULL, *fn = NULL, *oo = NULL, *op = NULL;

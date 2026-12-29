@@ -39,6 +39,9 @@ let package = Package(
         // `AppleNeuralEngine.framework` is behind this one name, and a client
         // that must stay clean simply does not link it.
         .library(name: "BasaltANE", targets: ["BasaltANE"]),
+        // 100% public SIP-safe CoreML ANE surface (`CVPixelBuffer` zero-copy, `MLComputePlan` gate,
+        // 1-token numerical canary, persistent `.mlmodelc` cache) available even with `traits: []`.
+        .library(name: "BasaltCoreML", targets: ["BasaltCoreML"]),
         // Separate again, and for a different reason from ``BasaltANE``: this
         // one names no private API, but it carries a compiled `default.metallib`
         // as a resource and so forces every client that links it to carry a
@@ -199,14 +202,25 @@ let package = Package(
             from: "0.1.4")
     ],
     targets: [
+        // Formally verified zero-copy C11 static XCFramework built from `AlSources/basalt_bridge.al`
+        // (`proven mod basalt.al_bridge`, `al verify --auto`, `al bundle --xcframework`).
+        .binaryTarget(
+            name: "CAlBasalt",
+            path: "Artifacts/CAlBasalt.xcframework"
+        ),
         .target(
             name: "BasaltCore",
             dependencies: [
+                .target(name: "CAlBasalt", condition: .when(platforms: [.macOS, .iOS])),
                 .product(name: "AemiJSON", package: "AemiJSON"),
                 .product(name: "AemiKernels", package: "Aemi"),
                 .product(name: "AemiIO", package: "Aemi"),
                 .product(name: "AemiVector", package: "AemiSearch")
             ],
+            swiftSettings: .strict),
+        .target(
+            name: "BasaltCoreML",
+            dependencies: [],
             swiftSettings: .strict),
         .target(
             name: "BasaltFormats",
@@ -379,7 +393,9 @@ let package = Package(
             // gate checks every compiled region against `ReferenceBackend`, and
             // the oracle belongs in the tests rather than shipped alongside the
             // thing it judges.
-            dependencies: ["BasaltANE", "BasaltCore", "BasaltSilicon", "BasaltBackends", "BasaltFormats"],
+            dependencies: [
+                "BasaltANE", "BasaltCore", "BasaltCoreML", "BasaltSilicon", "BasaltBackends", "BasaltFormats"
+            ],
             swiftSettings: .strict),
         // Reads `docs/` from disk and checks the documentation law's shape. Depends on nothing in the
         // engine on purpose: it must keep passing while the engine does not build.

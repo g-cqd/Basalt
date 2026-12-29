@@ -1,54 +1,30 @@
 import AemiKernel
 public import Foundation
 
-/// Content-addressed Cold-SSD KV-cache & Hybrid Boundary Snapshot Store (inspired by `oMLX`'s
-/// `paged_ssd_cache.py` + `boundary_snapshot_store.py` and `Splash`'s `CacheDirectory`).
-///
-/// Persists prefix KV-cache snapshots (exact F16/F32 or raw KIVI planes) **and** hybrid Gated DeltaNet
-/// recurrent boundary snapshots (compressed ~4× via `RHTStateCodec` RHT-INT8 for delta matrices +
-/// exact FP32 convolution history) to disk under a deterministic FNV-1a-128 content hash of
-/// `(modelFingerprint, tokenPrefix)`.
-///
-/// Key properties:
-/// - **Survives server restarts and RAM slot evictions** with instant NVMe restore (~3–7 GB/s) instead of
-///   re-prefilling 10k–100k token coding-agent prompts.
-/// - **Works for BOTH pure-attention models AND hybrid linear-attention models** (Qwen3.5 / Ornith) by
-///   saving boundary snapshots at prompt boundaries (system prompt, tool definitions, end of turn).
-/// - **Automatic disk budget enforcement** via LRU file eviction (`maxBytes`, default 8 GiB).
-/// - **Atomic writes** (`.tmp` → rename) so a crash never leaves a half-written cache entry.
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
+
+/// Cold-SSD prefix-cache store (`BSKV v2`): persists attention KV planes (`f16`, `f32`, `kivi4`, `kivi2`,
+/// `tq4`, `tq2`) plus RHT-INT8-compressed Gated DeltaNet recurrent states in `0600` `O_EXCL` atomic files
+/// protected by a trailing SHA-256 integrity digest under a bounded LRU disk budget.
 public final class SSDPrefixCacheStore: Sendable {
+    /// Complete serializable snapshot of one prefix's attention KV and optional hybrid recurrent state.
     public struct SnapshotPayload: Sendable, Equatable {
-        public struct Geometry: Sendable, Equatable {
-            public let layerCount: Int
-            public let keyValueHeadCount: Int
-            public let headDimension: Int
-            public let storageName: String
-            public let layerLengths: [Int]
-        }
-
-        public struct Planes: Sendable, Equatable {
-            public let keyBytes: Data
-            public let valueBytes: Data
-            public let recurrentConsumed: Int?
-            public let recurrentConvolutionBytes: Data?
-            public let recurrentDeltaRHT8Bytes: Data?
-        }
-
         public let modelFingerprint: String
         public let tokens: [Int]
-        public let geometry: Geometry
-        public let planes: Planes
-
-        public var layerCount: Int { geometry.layerCount }
-        public var keyValueHeadCount: Int { geometry.keyValueHeadCount }
-        public var headDimension: Int { geometry.headDimension }
-        public var storageName: String { geometry.storageName }
-        public var layerLengths: [Int] { geometry.layerLengths }
-        public var keyPlaneBytes: Data { planes.keyBytes }
-        public var valuePlaneBytes: Data { planes.valueBytes }
-        public var recurrentConsumed: Int? { planes.recurrentConsumed }
-        public var recurrentConvolutionBytes: Data? { planes.recurrentConvolutionBytes }
-        public var recurrentDeltaRHT8Bytes: Data? { planes.recurrentDeltaRHT8Bytes }
+        public let layerCount: Int
+        public let keyValueHeadCount: Int
+        public let headDimension: Int
+        public let storageName: String
+        public let layerLengths: [Int]
+        public let keyPlaneBytes: Data
+        public let valuePlaneBytes: Data
+        public let recurrentConsumed: Int?
+        public let recurrentConvolutionBytes: Data?
+        public let recurrentDeltaRHT8Bytes: Data?
 
         public init(
             modelFingerprint: String,
@@ -66,107 +42,104 @@ public final class SSDPrefixCacheStore: Sendable {
         ) {
             self.modelFingerprint = modelFingerprint
             self.tokens = tokens
-            self.geometry = Geometry(
-                layerCount: layerCount, keyValueHeadCount: keyValueHeadCount,
-                headDimension: headDimension, storageName: storageName, layerLengths: layerLengths)
-            self.planes = Planes(
-                keyBytes: keyPlaneBytes, valueBytes: valuePlaneBytes,
-                recurrentConsumed: recurrentConsumed,
-                recurrentConvolutionBytes: recurrentConvolutionBytes,
-                recurrentDeltaRHT8Bytes: recurrentDeltaRHT8Bytes)
+            self.layerCount = layerCount
+            self.keyValueHeadCount = keyValueHeadCount
+            self.headDimension = headDimension
+            self.storageName = storageName
+            self.layerLengths = layerLengths
+            self.keyPlaneBytes = keyPlaneBytes
+            self.valuePlaneBytes = valuePlaneBytes
+            self.recurrentConsumed = recurrentConsumed
+            self.recurrentConvolutionBytes = recurrentConvolutionBytes
+            self.recurrentDeltaRHT8Bytes = recurrentDeltaRHT8Bytes
         }
     }
 
-    public struct Stats: Sendable, Equatable {
-        public let entryCount: Int
-        public let totalBytes: Int64
-    }
+    /// Snapshot magic header (`BSKV`) and `BSKV v2` format version (adds trailing 32-byte SHA-256 digest).
+    public static let magic: [UInt8] = [0x42, 0x53, 0x4B, 0x56]
+    public static let formatVersion: UInt32 = 2
 
     public let directory: URL
     public let maxBytes: Int64
     private let lock = Lock<Void>(())
 
-    public init(directory: URL, maxBytes: Int64 = 8 * 1024 * 1024 * 1024) throws {
+    public init(directory: URL, maxBytes: Int64 = 4 * 1024 * 1024 * 1024) throws(EngineError) {
         self.directory = directory
         self.maxBytes = Swift.max(maxBytes, 1024 * 1024)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    }
-
-    /// Deterministic 128-bit hex key for `(modelFingerprint, tokens)` using dual FNV-1a hashes.
-    public static func contentKey(modelFingerprint: String, tokens: [Int]) -> String {
-        var h1: UInt64 = 0xcbf2_9ce4_8422_2325
-        var h2: UInt64 = 0x8422_2325_cbf2_9ce4
-        let prime1: UInt64 = 0x0000_0100_0000_01B3
-        let prime2: UInt64 = 0x0000_0100_0000_01B5
-        for b in modelFingerprint.utf8 {
-            h1 ^= UInt64(b)
-            h1 &*= prime1
-            h2 ^= UInt64(b)
-            h2 &*= prime2
+        do {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700])
+            _ = unsafe chmod(directory.path, 0o700)
+        } catch {
+            throw EngineError.malformedField(
+                "cannot create SSD prefix cache directory \(directory.path): \(error)")
         }
-        h1 ^= 0xFF
-        h1 &*= prime1
-        for tok in tokens {
-            let u = UInt64(bitPattern: Int64(tok))
-            h1 ^= u
-            h1 &*= prime1
-            h2 ^= (u &* 0x9E37_79B9_7F4A_7C15)
-            h2 &*= prime2
-        }
-        return hex64(h1) + hex64(h2)
     }
 
-    private static func hex64(_ value: UInt64) -> String {
-        let s = String(value, radix: 16, uppercase: false)
-        return s.count < 16 ? String(repeating: "0", count: 16 - s.count) + s : s
+    /// Collision-resistant SHA-256 key (`32` hex chars = `128` bits) over `(modelFingerprint, tokens)`.
+    public static func cacheKey(modelFingerprint: String, tokens: [Int]) -> String {
+        var input = Data()
+        input.reserveCapacity(modelFingerprint.utf8.count + 8 + tokens.count * 8)
+        input.append(contentsOf: modelFingerprint.utf8)
+        input.append(0xFF)
+        for t in tokens { RHTStateCodec.appendUInt64(&input, UInt64(bitPattern: Int64(t))) }
+        return SSDPrefixSHA256.hexKey(input, prefixBytes: 16)
     }
 
-    /// Persists `snapshot` atomically under its content-addressed key and enforces `maxBytes` via LRU eviction.
-    public func save(_ snapshot: SnapshotPayload) throws {
-        let key = Self.contentKey(
-            modelFingerprint: snapshot.modelFingerprint, tokens: snapshot.tokens)
-        let encoded = Self.encode(snapshot)
-        let dest = directory.appendingPathComponent("\(key).bskv")
-        let tmp = directory.appendingPathComponent("\(key).\(UUID().uuidString).tmp")
-        try lock.withLock { _ in
-            try encoded.write(to: tmp, options: .atomic)
-            if FileManager.default.fileExists(atPath: dest.path) {
-                try FileManager.default.removeItem(at: dest)
-            }
-            try FileManager.default.moveItem(at: tmp, to: dest)
+    /// Writes `payload` atomically (`O_CREAT | O_EXCL | O_NOFOLLOW`, mode `0600`) and evicts LRU entries
+    /// past `maxBytes`.
+    public func save(_ payload: SnapshotPayload) throws(EngineError) {
+        guard !payload.tokens.isEmpty else { return }
+        let encoded = Self.encodeSnapshot(payload)
+        let key = Self.cacheKey(modelFingerprint: payload.modelFingerprint, tokens: payload.tokens)
+        let finalURL = directory.appendingPathComponent("\(key).bskv")
+        try lock.withLock { (_) throws(EngineError) in
+            let tmpURL = directory.appendingPathComponent(".\(key).\(UUID().uuidString).tmp")
+            try Self.writePrivateAtomic(encoded, tempURL: tmpURL, finalURL: finalURL)
             evictIfNeededLocked()
         }
     }
 
-    /// Loads an exact prefix match if present on SSD, updating its modification time for LRU accounting.
+    /// Loads and integrity-verifies the exact `BSKV v2` snapshot for `(modelFingerprint, tokens)`.
+    /// Rejects and removes any truncated or SHA-256-tampered file, returning `nil`.
     public func load(modelFingerprint: String, tokens: [Int]) -> SnapshotPayload? {
-        let key = Self.contentKey(modelFingerprint: modelFingerprint, tokens: tokens)
+        guard !tokens.isEmpty else { return nil }
+        let key = Self.cacheKey(modelFingerprint: modelFingerprint, tokens: tokens)
         let url = directory.appendingPathComponent("\(key).bskv")
         return lock.withLock { _ in
-            guard FileManager.default.fileExists(atPath: url.path),
-                let data = try? Data(contentsOf: url),
-                let payload = try? Self.decode(data),
-                payload.modelFingerprint == modelFingerprint,
-                payload.tokens == tokens
-            else { return nil }
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            guard let decoded = try? Self.decodeSnapshot(data),
+                decoded.modelFingerprint == modelFingerprint,
+                decoded.tokens == tokens
+            else {
+                try? FileManager.default.removeItem(at: url)
+                return nil
+            }
             try? FileManager.default.setAttributes(
                 [.modificationDate: Date()], ofItemAtPath: url.path)
-            return payload
+            return decoded
         }
     }
 
-    /// Searches for the longest persisted prefix boundary of `prompt` (strictly shorter than `prompt.count`
-    /// so the final token still produces fresh logits) at the given candidate lengths (longest first).
+    /// Finds the longest cached boundary in `candidateLengths` matching a prefix of `prompt`.
     public func loadLongestBoundary(
         modelFingerprint: String, prompt: [Int], candidateLengths: [Int]
     ) -> SnapshotPayload? {
-        let sorted = Set(candidateLengths.filter { $0 > 0 && $0 < prompt.count }).sorted(by: >)
+        let sorted = candidateLengths.filter { $0 > 0 && $0 < prompt.count }.sorted(by: >)
         for length in sorted {
-            if let hit = load(modelFingerprint: modelFingerprint, tokens: Array(prompt.prefix(length))) {
+            let prefix = Array(prompt.prefix(length))
+            if let hit = load(modelFingerprint: modelFingerprint, tokens: prefix) {
                 return hit
             }
         }
         return nil
+    }
+
+    public struct Stats: Sendable, Equatable {
+        public let entryCount: Int
+        public let totalBytes: Int64
     }
 
     public func stats() -> Stats {
@@ -177,79 +150,17 @@ public final class SSDPrefixCacheStore: Sendable {
         }
     }
 
-    // MARK: - Binary Wire Format (`BSKV` v1)
-
-    static func encode(_ p: SnapshotPayload) -> Data {
-        var out = Data()
-        out.append(contentsOf: "BSKV".utf8)
-        appendUInt32(&out, 1)  // version
-        appendString(&out, p.modelFingerprint)
-        appendString(&out, p.storageName)
-        appendUInt32(&out, UInt32(p.layerCount))
-        appendUInt32(&out, UInt32(p.keyValueHeadCount))
-        appendUInt32(&out, UInt32(p.headDimension))
-        appendUInt32(&out, UInt32(p.tokens.count))
-        for tok in p.tokens { appendUInt32(&out, UInt32(bitPattern: Int32(tok))) }
-        appendUInt32(&out, UInt32(p.layerLengths.count))
-        for len in p.layerLengths { appendUInt32(&out, UInt32(len)) }
-        appendBlob(&out, p.keyPlaneBytes)
-        appendBlob(&out, p.valuePlaneBytes)
-        let hasRecurrent: UInt8 = p.recurrentConsumed != nil ? 1 : 0
-        out.append(hasRecurrent)
-        if let consumed = p.recurrentConsumed {
-            appendUInt32(&out, UInt32(consumed))
-            appendBlob(&out, p.recurrentConvolutionBytes ?? Data())
-            appendBlob(&out, p.recurrentDeltaRHT8Bytes ?? Data())
-        }
-        return out
+    public func currentDiskBytes() -> Int64 {
+        lock.withLock { _ in listCacheFilesLocked().reduce(0) { $0 + $1.size } }
     }
 
-    static func decode(_ data: Data) throws(EngineError) -> SnapshotPayload {
-        try RHTStateCodec.validateMagic(data, minimumBytes: 8, magic: "BSKV", label: "BSKV")
-        var cursor = 4
-        let version = try readUInt32(data, &cursor)
-        guard version == 1 else {
-            throw EngineError.malformedField("unsupported BSKV version \(version)")
+    public func clear() {
+        lock.withLock { _ in
+            for item in listCacheFilesLocked() {
+                try? FileManager.default.removeItem(at: item.url)
+            }
         }
-        let fingerprint = try readString(data, &cursor)
-        let storageName = try readString(data, &cursor)
-        let layerCount = Int(try readUInt32(data, &cursor))
-        let kvHeads = Int(try readUInt32(data, &cursor))
-        let headDim = Int(try readUInt32(data, &cursor))
-        let tokCount = Int(try readUInt32(data, &cursor))
-        var tokens: [Int] = []
-        tokens.reserveCapacity(tokCount)
-        for _ in 0 ..< tokCount {
-            tokens.append(Int(Int32(bitPattern: try readUInt32(data, &cursor))))
-        }
-        let lenCount = Int(try readUInt32(data, &cursor))
-        var layerLengths: [Int] = []
-        layerLengths.reserveCapacity(lenCount)
-        for _ in 0 ..< lenCount {
-            layerLengths.append(Int(try readUInt32(data, &cursor)))
-        }
-        let keyBytes = try readBlob(data, &cursor)
-        let valBytes = try readBlob(data, &cursor)
-        guard cursor < data.count else { throw EngineError.malformedField("truncated BSKV flag") }
-        let hasRecurrent = data[cursor] != 0
-        cursor += 1
-        var recConsumed: Int?
-        var recConv: Data?
-        var recDelta: Data?
-        if hasRecurrent {
-            recConsumed = Int(try readUInt32(data, &cursor))
-            recConv = try readBlob(data, &cursor)
-            recDelta = try readBlob(data, &cursor)
-        }
-        return SnapshotPayload(
-            modelFingerprint: fingerprint, tokens: tokens, layerCount: layerCount,
-            keyValueHeadCount: kvHeads, headDimension: headDim, storageName: storageName,
-            layerLengths: layerLengths, keyPlaneBytes: keyBytes, valuePlaneBytes: valBytes,
-            recurrentConsumed: recConsumed, recurrentConvolutionBytes: recConv,
-            recurrentDeltaRHT8Bytes: recDelta)
     }
-
-    // MARK: - LRU Eviction & Binary Primitives
 
     private struct CacheFile {
         let url: URL
@@ -284,13 +195,148 @@ public final class SSDPrefixCacheStore: Sendable {
             total -= file.size
         }
     }
+}
+
+// MARK: - BSKV v2 Binary Wire Codec & Atomic 0600 IO
+
+extension SSDPrefixCacheStore {
+    public static func encodeSnapshot(_ payload: SnapshotPayload) -> Data {
+        var out = Data()
+        out.reserveCapacity(
+            256 + payload.tokens.count * 4 + payload.keyPlaneBytes.count
+                + payload.valuePlaneBytes.count + SSDPrefixSHA256.digestByteCount)
+        out.append(contentsOf: magic)
+        appendUInt32(&out, formatVersion)
+        appendString(&out, payload.modelFingerprint)
+        appendString(&out, payload.storageName)
+        appendUInt32(&out, UInt32(payload.layerCount))
+        appendUInt32(&out, UInt32(payload.keyValueHeadCount))
+        appendUInt32(&out, UInt32(payload.headDimension))
+        appendUInt32(&out, UInt32(payload.tokens.count))
+        for t in payload.tokens { appendUInt32(&out, UInt32(bitPattern: Int32(t))) }
+        appendUInt32(&out, UInt32(payload.layerLengths.count))
+        for len in payload.layerLengths { appendUInt32(&out, UInt32(len)) }
+        appendBlob(&out, payload.keyPlaneBytes)
+        appendBlob(&out, payload.valuePlaneBytes)
+        let hasRecurrent: UInt32 =
+            (payload.recurrentConsumed != nil && payload.recurrentConvolutionBytes != nil
+                && payload.recurrentDeltaRHT8Bytes != nil) ? 1 : 0
+        appendUInt32(&out, hasRecurrent)
+        if hasRecurrent == 1 {
+            appendUInt32(&out, UInt32(payload.recurrentConsumed ?? 0))
+            appendBlob(&out, payload.recurrentConvolutionBytes ?? Data())
+            appendBlob(&out, payload.recurrentDeltaRHT8Bytes ?? Data())
+        }
+        let mac = SSDPrefixSHA256.digest(out)
+        out.append(contentsOf: mac)
+        return out
+    }
+
+    public static func decodeSnapshot(_ data: Data) throws(EngineError) -> SnapshotPayload {
+        let minLen = 8 + SSDPrefixSHA256.digestByteCount
+        guard data.count >= minLen else {
+            throw EngineError.malformedField("SSD snapshot too short")
+        }
+        guard Array(data.prefix(4)) == magic else {
+            throw EngineError.malformedField("SSD snapshot bad magic")
+        }
+        let bodyEnd = data.count - SSDPrefixSHA256.digestByteCount
+        let body = data.subdata(in: 0 ..< bodyEnd)
+        let expectedMAC = Array(data[bodyEnd ..< data.count])
+        let actualMAC = SSDPrefixSHA256.digest(body)
+        guard SSDPrefixSHA256.constantTimeEqual(actualMAC, expectedMAC) else {
+            throw EngineError.malformedField("SSD prefix snapshot SHA-256 integrity mismatch")
+        }
+        var c = 4
+        let version = try readUInt32(body, &c)
+        guard version == formatVersion else {
+            throw EngineError.malformedField("unsupported SSD snapshot version \(version)")
+        }
+        let fingerprint = try readString(body, &c)
+        let storageName = try readString(body, &c)
+        let layerCount = Int(try readUInt32(body, &c))
+        let kvHeads = Int(try readUInt32(body, &c))
+        let headDim = Int(try readUInt32(body, &c))
+        let tokCount = Int(try readUInt32(body, &c))
+        guard tokCount > 0, tokCount <= 1_048_576, layerCount > 0, kvHeads > 0, headDim > 0 else {
+            throw EngineError.malformedField("SSD snapshot invalid geometry")
+        }
+        var tokens: [Int] = []
+        tokens.reserveCapacity(tokCount)
+        for _ in 0 ..< tokCount { tokens.append(Int(Int32(bitPattern: try readUInt32(body, &c)))) }
+        let lenCount = Int(try readUInt32(body, &c))
+        guard lenCount == layerCount else {
+            throw EngineError.malformedField("SSD snapshot layerLengths count mismatch")
+        }
+        var layerLengths: [Int] = []
+        layerLengths.reserveCapacity(lenCount)
+        for _ in 0 ..< lenCount { layerLengths.append(Int(try readUInt32(body, &c))) }
+        let keyBytes = try readBlob(body, &c)
+        let valBytes = try readBlob(body, &c)
+        let hasRec = try readUInt32(body, &c)
+        var recConsumed: Int?
+        var recConv: Data?
+        var recDelta: Data?
+        if hasRec == 1 {
+            recConsumed = Int(try readUInt32(body, &c))
+            recConv = try readBlob(body, &c)
+            recDelta = try readBlob(body, &c)
+        }
+        guard c == body.count else {
+            throw EngineError.malformedField("SSD snapshot trailing unparsed bytes")
+        }
+        return SnapshotPayload(
+            modelFingerprint: fingerprint, tokens: tokens, layerCount: layerCount,
+            keyValueHeadCount: kvHeads, headDimension: headDim, storageName: storageName,
+            layerLengths: layerLengths, keyPlaneBytes: keyBytes, valuePlaneBytes: valBytes,
+            recurrentConsumed: recConsumed, recurrentConvolutionBytes: recConv,
+            recurrentDeltaRHT8Bytes: recDelta)
+    }
+
+    // MARK: - Private Atomic `0600` File IO & LRU Eviction
+
+    private static func writePrivateAtomic(
+        _ data: Data, tempURL: URL, finalURL: URL
+    ) throws(EngineError) {
+        let flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW
+        let fd = unsafe open(tempURL.path, flags, mode_t(0o600))
+        guard fd >= 0 else {
+            throw EngineError.malformedField(
+                "failed to create private SSD snapshot temp file \(tempURL.path): errno \(errno)")
+        }
+        var succeeded = false
+        defer {
+            _ = close(fd)
+            if !succeeded { _ = unsafe unlink(tempURL.path) }
+        }
+        _ = fchmod(fd, mode_t(0o600))
+        let bytes = [UInt8](data)
+        let wroteAll: Bool = bytes.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return bytes.isEmpty }
+            var offset = 0
+            while offset < bytes.count {
+                let written = unsafe write(fd, base.advanced(by: offset), bytes.count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                if written == 0 { return false }
+                offset += written
+            }
+            return true
+        }
+        guard wroteAll else {
+            throw EngineError.malformedField("short write to SSD snapshot \(tempURL.path)")
+        }
+        guard unsafe rename(tempURL.path, finalURL.path) == 0 else {
+            throw EngineError.malformedField(
+                "failed to rename SSD snapshot into \(finalURL.path): errno \(errno)")
+        }
+        succeeded = true
+    }
 
     private static func appendUInt32(_ d: inout Data, _ v: UInt32) {
         RHTStateCodec.appendUInt32(&d, v)
-    }
-
-    private static func appendUInt64(_ d: inout Data, _ v: UInt64) {
-        RHTStateCodec.appendUInt64(&d, v)
     }
 
     private static func appendString(_ d: inout Data, _ s: String) {
