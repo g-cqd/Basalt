@@ -26,18 +26,33 @@ public final class TieredExpertBank: Sendable {
         }
     }
 
-    /// On-disk byte location and tensor metadata for one expert's `(gate, up, down)` triplet.
+    /// On-disk byte location and tensor metadata for one expert's `(gate, up, down)` triplet,
+    /// supporting single-file and multi-shard checkpoints via per-tensor shard indices.
     public struct ExpertLocation: Sendable {
         public let gate: TensorDescriptor
         public let up: TensorDescriptor
         public let down: TensorDescriptor
         public let baseOffset: Int
+        public let gateShard: Int
+        public let upShard: Int
+        public let downShard: Int
 
-        public init(gate: TensorDescriptor, up: TensorDescriptor, down: TensorDescriptor, baseOffset: Int = 0) {
+        public init(
+            gate: TensorDescriptor,
+            up: TensorDescriptor,
+            down: TensorDescriptor,
+            baseOffset: Int = 0,
+            gateShard: Int = 0,
+            upShard: Int = 0,
+            downShard: Int = 0
+        ) {
             self.gate = gate
             self.up = up
             self.down = down
             self.baseOffset = baseOffset
+            self.gateShard = gateShard
+            self.upShard = upShard
+            self.downShard = downShard
         }
 
         public var totalBytes: Int { gate.byteCount + up.byteCount + down.byteCount }
@@ -70,41 +85,69 @@ public final class TieredExpertBank: Sendable {
         var bytesStreamedFromDisk = 0
     }
 
+    private struct ShardHandle: Sendable {
+        let path: String
+        let fd: Int32
+        let byteCount: Int
+    }
+
     public let path: String
     public let fileByteCount: Int
-    private let fd: Int32
+    private let shards: [ShardHandle]
     private let locations: [ExpertKey: ExpertLocation]
     private let state: Lock<State>
 
     /// Opens `url` read-only with `O_CLOEXEC` and `F_NOCACHE` (bypassing macOS's unified file cache).
-    public init(
+    public convenience init(
         url: URL,
         locations: [ExpertKey: ExpertLocation],
         budgetBytes: Int
     ) throws(EngineError) {
-        self.path = url.path
-        let descriptor = unsafe open(url.path, O_RDONLY | O_CLOEXEC)
-        guard descriptor >= 0 else {
-            throw EngineError.unreadableFile(path: url.path, errno: errno)
+        try self.init(urls: [url], locations: locations, budgetBytes: budgetBytes)
+    }
+
+    /// Opens one or more shard files read-only with `O_CLOEXEC` and `F_NOCACHE` (supporting multi-shard GGUF & MLX MoE).
+    public init(
+        urls: [URL],
+        locations: [ExpertKey: ExpertLocation],
+        budgetBytes: Int
+    ) throws(EngineError) {
+        guard let first = urls.first else {
+            throw EngineError.malformedField("TieredExpertBank requires at least one backing shard file")
         }
-        var st = stat()
-        guard unsafe fstat(descriptor, &st) == 0 else {
-            let err = errno
-            close(descriptor)
-            throw EngineError.unreadableFile(path: url.path, errno: err)
+        var opened: [ShardHandle] = []
+        opened.reserveCapacity(urls.count)
+        var totalBytes = 0
+        for shardURL in urls {
+            let descriptor = unsafe open(shardURL.path, O_RDONLY | O_CLOEXEC)
+            guard descriptor >= 0 else {
+                let err = errno
+                for handle in opened { close(handle.fd) }
+                throw EngineError.unreadableFile(path: shardURL.path, errno: err)
+            }
+            var st = stat()
+            guard unsafe fstat(descriptor, &st) == 0 else {
+                let err = errno
+                close(descriptor)
+                for handle in opened { close(handle.fd) }
+                throw EngineError.unreadableFile(path: shardURL.path, errno: err)
+            }
+            #if canImport(Darwin)
+                _ = fcntl(descriptor, F_NOCACHE, 1)
+            #endif
+            let size = Int(st.st_size)
+            totalBytes += size
+            opened.append(ShardHandle(path: shardURL.path, fd: descriptor, byteCount: size))
         }
-        // Best-effort F_NOCACHE so cold expert reads bypass the OS page cache without failing on filesystems that ignore it.
-        #if canImport(Darwin)
-            _ = fcntl(descriptor, F_NOCACHE, 1)
-        #endif
-        self.fd = descriptor
-        self.fileByteCount = Int(st.st_size)
+        self.path = first.path
+        self.fileByteCount = totalBytes
+        self.shards = opened
         self.locations = locations
         self.state = Lock(State(budgetBytes: Swift.max(0, budgetBytes)))
     }
 
     deinit {
-        close(fd)
+        for handle in shards { close(handle.fd) }
     }
 
     /// Returns the `(gate, up, down)` weight views for `(layer, expert)`, serving from the hot LRU bank on hit
@@ -194,20 +237,24 @@ public final class TieredExpertBank: Sendable {
     private func readExpertFromDisk(
         _ location: ExpertLocation
     ) throws(EngineError) -> QwenMoEFeedForward.ExpertWeights {
-        let gate = try readTensor(location.gate, baseOffset: location.baseOffset)
-        let up = try readTensor(location.up, baseOffset: location.baseOffset)
-        let down = try readTensor(location.down, baseOffset: location.baseOffset)
+        let gate = try readTensor(location.gate, baseOffset: location.baseOffset, shardIndex: location.gateShard)
+        let up = try readTensor(location.up, baseOffset: location.baseOffset, shardIndex: location.upShard)
+        let down = try readTensor(location.down, baseOffset: location.baseOffset, shardIndex: location.downShard)
         return QwenMoEFeedForward.ExpertWeights(gate: gate, up: up, down: down)
     }
 
     private func readTensor(
-        _ descriptor: TensorDescriptor, baseOffset: Int
+        _ descriptor: TensorDescriptor, baseOffset: Int, shardIndex: Int
     ) throws(EngineError) -> TensorView {
+        guard shards.indices.contains(shardIndex) else {
+            throw EngineError.malformedField("expert shard index \(shardIndex) out of bounds (\(shards.count))")
+        }
+        let shard = shards[shardIndex]
         let (fileOffset, overflow1) = baseOffset.addingReportingOverflow(descriptor.dataOffset)
         let (endOffset, overflow2) = fileOffset.addingReportingOverflow(descriptor.byteCount)
-        guard !overflow1, !overflow2, fileOffset >= 0, endOffset <= fileByteCount else {
+        guard !overflow1, !overflow2, fileOffset >= 0, endOffset <= shard.byteCount else {
             throw EngineError.truncatedFile(
-                path: path, needed: endOffset, available: fileByteCount)
+                path: shard.path, needed: endOffset, available: shard.byteCount)
         }
         var data = Data(count: descriptor.byteCount)
         var remaining = descriptor.byteCount
@@ -216,14 +263,14 @@ public final class TieredExpertBank: Sendable {
             let chunkRead: Int = unsafe data.withUnsafeMutableBytes { raw in
                 guard let base = raw.baseAddress else { return -1 }
                 // SAFETY: `cursor + remaining == descriptor.byteCount == raw.count`, bounds verified above.
-                return unsafe pread(fd, base.advanced(by: cursor), remaining, off_t(fileOffset + cursor))
+                return unsafe pread(shard.fd, base.advanced(by: cursor), remaining, off_t(fileOffset + cursor))
             }
             if chunkRead < 0 {
                 if errno == EINTR { continue }
-                throw EngineError.unreadableFile(path: path, errno: errno)
+                throw EngineError.unreadableFile(path: shard.path, errno: errno)
             }
             if chunkRead == 0 {
-                throw EngineError.truncatedFile(path: path, needed: endOffset, available: fileOffset + cursor)
+                throw EngineError.truncatedFile(path: shard.path, needed: endOffset, available: fileOffset + cursor)
             }
             cursor += chunkRead
             remaining -= chunkRead

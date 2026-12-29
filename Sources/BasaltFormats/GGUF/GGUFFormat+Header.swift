@@ -21,7 +21,56 @@ extension GGUFFormat {
 
     /// Reads GGUF metadata, architecture, and parameter count without decoding vocabulary/merge arrays
     /// (preserving `vocab_size` from the `tokenizer.ggml.tokens` array length header in O(1) memory).
+    /// For multi-shard checkpoints (`*-00001-of-0000N.gguf`), aggregates parameter count and file bytes across all shards.
     public static func readHeader(at url: URL) throws(EngineError) -> HeaderSummary {
+        let shards = try resolveShardURLs(for: url)
+        if shards.count == 1 {
+            return try readSingleHeader(at: shards[0])
+        }
+        let primary = try readSingleHeader(at: shards[0])
+        var totalParams = primary.parameterCount
+        var totalBytes = primary.fileByteCount
+        for shard in shards.dropFirst() {
+            let counts = try readShardCounts(at: shard)
+            totalParams += counts.parameterCount
+            totalBytes += counts.fileByteCount
+        }
+        return HeaderSummary(
+            architecture: primary.architecture,
+            metadata: primary.metadata,
+            parameterCount: totalParams,
+            dominantQuantisation: primary.dominantQuantisation,
+            fileByteCount: totalBytes
+        )
+    }
+
+    private static func readShardCounts(
+        at url: URL
+    ) throws(EngineError) -> (parameterCount: Int64, fileByteCount: Int64) {
+        let parsed = try scanHeader(at: url)
+        return (parsed.parameterCount, parsed.fileByteCount)
+    }
+
+    private static func readSingleHeader(at url: URL) throws(EngineError) -> HeaderSummary {
+        let parsed = try scanHeader(at: url)
+        let architecture = try GGUFArchitecture.metadata(from: parsed.metadata)
+        return HeaderSummary(
+            architecture: architecture,
+            metadata: parsed.metadata,
+            parameterCount: parsed.parameterCount,
+            dominantQuantisation: parsed.dominantQuantisation,
+            fileByteCount: parsed.fileByteCount
+        )
+    }
+
+    private struct ScannedHeader {
+        let metadata: ModelMetadata
+        let parameterCount: Int64
+        let dominantQuantisation: String?
+        let fileByteCount: Int64
+    }
+
+    private static func scanHeader(at url: URL) throws(EngineError) -> ScannedHeader {
         let file = try MappedFile(contentsOf: url)
         var reader = file.reader()
         guard try reader.readInteger(UInt32.self) == magic else {
@@ -74,15 +123,12 @@ extension GGUFFormat {
                 quantCounts[desc.quantLabel, default: 0] += desc.elementCount
             }
         }
-        let architecture = try GGUFArchitecture.metadata(from: metadata)
         let dominant = quantCounts.max(by: { $0.value < $1.value })?.key
-        return HeaderSummary(
-            architecture: architecture,
+        return ScannedHeader(
             metadata: metadata,
             parameterCount: paramCount,
             dominantQuantisation: dominant,
-            fileByteCount: Int64(file.byteCount)
-        )
+            fileByteCount: Int64(file.byteCount))
     }
 
     private static func skipTokenArrayAndCount(from reader: inout ByteReader) throws(EngineError) -> Int {

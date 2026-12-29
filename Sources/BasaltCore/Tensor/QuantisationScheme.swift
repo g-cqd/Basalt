@@ -16,6 +16,14 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
     case iq3_S
     case iq4_NL
     case iq4_XS
+    /// OCP MXFP4 microscaling FP4 E2M1 (32 elements / 17 bytes: 1× E8M0 shared exponent + 16 B nibbles).
+    case mxfp4
+    /// NVIDIA FP4 E2M1 with four 16-element UE4M3 sub-block scales (64 elements / 36 bytes).
+    case nvfp4
+    /// Ternary 1.6875 bpw packing (256 elements / 54 bytes: base-3 packed trits + fp16 scale).
+    case tq1_0
+    /// Ternary 2.0625 bpw packing (256 elements / 66 bytes: 2-bit trits + fp16 scale).
+    case tq2_0
 
     /// Parameters carried rather than enumerated: MLX writes them into `config.json` as free integers, and pinning the popular pair as a case would make an unusual export unloadable for no gain.
     case mlxAffine(bits: Int, groupSize: Int)
@@ -43,9 +51,10 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
     public var blockElementCount: Int {
         switch self {
             case .none: 1
-            case .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .iq4_NL, .kivi4, .kivi2, .tq4, .tq2: 32
+            case .q4_0, .q4_1, .q5_0, .q5_1, .q8_0, .iq4_NL, .mxfp4, .kivi4, .kivi2, .tq4, .tq2: 32
+            case .nvfp4: 64
             case .q2_K, .q3_K, .q4_K, .q5_K, .q6_K: 256
-            case .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS: 256
+            case .iq2_S, .iq3_XXS, .iq3_S, .iq4_XS, .tq1_0, .tq2_0: 256
             case .mlxAffine(_, let groupSize): groupSize
             case .opaque(_, let elements, _): elements
         }
@@ -74,6 +83,10 @@ public enum QuantisationScheme: Sendable, Hashable, Codable {
             case .iq3_S: 2 + 64 + 8 + 32 + 4
             case .iq4_NL: 2 + 16
             case .iq4_XS: 2 + 2 + 4 + 128
+            case .mxfp4: 1 + 16
+            case .nvfp4: 4 + 32
+            case .tq1_0: 48 + 4 + 2
+            case .tq2_0: 64 + 2
             // MLX stores scale/bias as separate sibling tensors, counted by ``auxiliaryBytesPerBlock`` instead.
             case .mlxAffine(let bits, let groupSize): (groupSize * bits) / 8
             case .opaque(_, _, let bytes): bytes

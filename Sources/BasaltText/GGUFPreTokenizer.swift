@@ -45,15 +45,21 @@ enum GGUFPreTokenizer {
                         #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}"#
                             + #"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#)
 
-                // Qwen3.5: the Qwen2 split with combining marks (`\p{M}`) counted as letters, so a word with an accent
-                // written as a base letter and a mark stays one piece. This is the regex in the checkpoint's
-                // `tokenizer_config.json` (`pretokenize_regex`) and in llama.cpp's table. Its `tokenizer.json` still
-                // carries the Qwen2 one, so the two files of one checkpoint disagree on text with combining marks;
-                // a GGUF is run the way llama.cpp runs it.
-                case "qwen35":
+                // Qwen3.5 & Qwen4: the Qwen2 split with combining marks (`\p{M}`) counted as letters, so a word with
+                // an accent written as a base letter and a mark stays one piece. Transcribed from llama.cpp's table
+                // (`LLAMA_VOCAB_PRE_TYPE_QWEN35`, also mapped to `tokenizer_pre == "qwen4"`).
+                case "qwen35", "qwen4":
                     split(
                         #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}"#
                             + #"| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#)
+
+                // Llama 4 / Muse-Glimmer / Inkling-2 (`LLAMA_VOCAB_PRE_TYPE_GPT4O` / o200k split in llama.cpp):
+                // case-split Tekken words with optional English contractions, 1-3 digit runs, and slash-preserving punctuation.
+                case "llama4", "inkling2", "gpt-4o":
+                    split(
+                        #"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?"#
+                            + #"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?"#
+                            + #"|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"#)
 
                 default:
                     throw TokenizerError.unsupportedPreTokenizer(name)

@@ -21,6 +21,10 @@ public enum GGMLType: Sendable, Hashable {
     case iq3_S
     case iq2_S
     case iq4_XS
+    case tq1_0
+    case tq2_0
+    case mxfp4
+    case nvfp4
 
     case known(tag: UInt32, name: String, blockElements: Int, blockBytes: Int)
 
@@ -47,6 +51,10 @@ public enum GGMLType: Sendable, Hashable {
             case 22: self = .iq2_S
             case 23: self = .iq4_XS
             case 30: self = .bf16
+            case 34: self = .tq1_0
+            case 35: self = .tq2_0
+            case 39: self = .mxfp4
+            case 40: self = .nvfp4
             default:
                 if let (name, elements, bytes) = Self.knownSizes[raw] {
                     self = .known(tag: raw, name: name, blockElements: elements, blockBytes: bytes)
@@ -69,7 +77,9 @@ public enum GGMLType: Sendable, Hashable {
         26: ("ggml_type 26 (I32)", 1, 4),
         27: ("ggml_type 27 (I64)", 1, 8),
         28: ("ggml_type 28 (F64)", 1, 8),
-        29: ("ggml_type 29 (IQ1_M)", 256, 56)
+        29: ("ggml_type 29 (IQ1_M)", 256, 56),
+        43: ("ggml_type 43 (F8_E4M3)", 1, 1),
+        44: ("ggml_type 44 (PTQ1_0)", 128, 28)
     ]
 
     public var rawTag: UInt32 {
@@ -92,6 +102,10 @@ public enum GGMLType: Sendable, Hashable {
             case .iq2_S: 22
             case .iq4_XS: 23
             case .bf16: 30
+            case .tq1_0: 34
+            case .tq2_0: 35
+            case .mxfp4: 39
+            case .nvfp4: 40
             case .known(let tag, _, _, _): tag
             case .unknown(let raw): raw
         }
@@ -118,6 +132,10 @@ public enum GGMLType: Sendable, Hashable {
             case .iq3_S: .iq3_S
             case .iq2_S: .iq2_S
             case .iq4_XS: .iq4_XS
+            case .tq1_0: .tq1_0
+            case .tq2_0: .tq2_0
+            case .mxfp4: .mxfp4
+            case .nvfp4: .nvfp4
             case .known(_, let name, let elements, let bytes):
                 .opaque(name: name, blockElementCount: elements, blockByteCount: bytes)
             case .unknown(let raw):

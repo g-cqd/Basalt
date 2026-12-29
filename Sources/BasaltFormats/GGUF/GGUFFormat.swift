@@ -22,6 +22,10 @@ public enum GGUFFormat: ModelFormat {
     }
 
     public static func load(at url: URL) throws(EngineError) -> ModelWeights {
+        let shards = try resolveShardURLs(for: url)
+        if shards.count > 1 {
+            return try loadSharded(shardURLs: shards, sourcePath: shards[0].path)
+        }
         let file = try MappedFile(contentsOf: url)
         let layout = try layout(of: file, path: url.path)
         return ModelWeights(
@@ -138,7 +142,7 @@ public enum GGUFFormat: ModelFormat {
     }
 
     /// Always embedded when `tokenizer.ggml.model` is present; the vocabulary stays in `metadata` rather than being copied out, since it can be tens of megabytes a shape-only caller shouldn't pay for.
-    private static func tokenizerReference(in metadata: ModelMetadata) -> TokenizerReference {
+    static func tokenizerReference(in metadata: ModelMetadata) -> TokenizerReference {
         guard let model = metadata["tokenizer.ggml.model"]?.stringValue else { return .absent }
         return .embedded(model: model)
     }

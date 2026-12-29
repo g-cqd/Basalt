@@ -1,19 +1,22 @@
 import Foundation
 
 extension TieredExpertBank {
-    /// Inspects every MoE layer in a single-file `ModelWeights` (GGUF stacked 3D `ffn_*_exps.weight` or 2D
-    /// per-expert tensors) and builds an `F_NOCACHE` direct-I/O `TieredExpertBank` bounded to `budgetBytes`.
-    /// Returns `nil` if the model has no MoE layers or spans multiple files.
+    /// Inspects every MoE layer in a single-file or multi-shard `ModelWeights` (GGUF stacked 3D `ffn_*_exps.weight`
+    /// or 2D per-expert tensors) and builds an `F_NOCACHE` direct-I/O `TieredExpertBank` bounded to `budgetBytes`.
+    /// Returns `nil` if the model has no MoE layers.
     public static func build(
         for weights: ModelWeights, budgetBytes: Int
     ) throws(EngineError) -> TieredExpertBank? {
         var locations: [ExpertKey: ExpertLocation] = [:]
-        var sharedPath: String?
+        var shardPaths: [String] = []
+        var shardIndexByPath: [String: Int] = [:]
 
-        func recordPath(_ path: String) -> Bool {
-            if let existing = sharedPath { return existing == path }
-            sharedPath = path
-            return true
+        func shardIndex(for path: String) -> Int {
+            if let existing = shardIndexByPath[path] { return existing }
+            let next = shardPaths.count
+            shardPaths.append(path)
+            shardIndexByPath[path] = next
+            return next
         }
 
         for layer in 0 ..< weights.architecture.layerCount {
@@ -22,9 +25,11 @@ extension TieredExpertBank {
                 case .stacked(let gName, let uName, let dName):
                     guard let gLoc = weights.fileLocation(of: gName),
                         let uLoc = weights.fileLocation(of: uName),
-                        let dLoc = weights.fileLocation(of: dName),
-                        recordPath(gLoc.path), recordPath(uLoc.path), recordPath(dLoc.path)
+                        let dLoc = weights.fileLocation(of: dName)
                     else { return nil }
+                    let gShard = shardIndex(for: gLoc.path)
+                    let uShard = shardIndex(for: uLoc.path)
+                    let dShard = shardIndex(for: dLoc.path)
                     let gDims = gLoc.descriptor.shape.dimensions
                     let uDims = uLoc.descriptor.shape.dimensions
                     let dDims = dLoc.descriptor.shape.dimensions
@@ -49,15 +54,18 @@ extension TieredExpertBank {
                             name: "\(dName)[\(e)]", shape: d2Shape, quantisation: dLoc.descriptor.quantisation,
                             dataOffset: dLoc.fileOffset + e * dSlice)
                         locations[ExpertKey(layer: layer, expert: e)] = ExpertLocation(
-                            gate: gDesc, up: uDesc, down: dDesc, baseOffset: 0)
+                            gate: gDesc, up: uDesc, down: dDesc, baseOffset: 0,
+                            gateShard: gShard, upShard: uShard, downShard: dShard)
                     }
                 case .perExpert(let prefix, let count):
                     for e in 0 ..< count {
                         guard let gLoc = weights.fileLocation(of: "\(prefix).\(e).gate_proj.weight"),
                             let uLoc = weights.fileLocation(of: "\(prefix).\(e).up_proj.weight"),
-                            let dLoc = weights.fileLocation(of: "\(prefix).\(e).down_proj.weight"),
-                            recordPath(gLoc.path), recordPath(uLoc.path), recordPath(dLoc.path)
+                            let dLoc = weights.fileLocation(of: "\(prefix).\(e).down_proj.weight")
                         else { return nil }
+                        let gShard = shardIndex(for: gLoc.path)
+                        let uShard = shardIndex(for: uLoc.path)
+                        let dShard = shardIndex(for: dLoc.path)
                         let gDesc = try TensorDescriptor(
                             name: gLoc.descriptor.name, shape: gLoc.descriptor.shape,
                             quantisation: gLoc.descriptor.quantisation, dataOffset: gLoc.fileOffset)
@@ -68,12 +76,16 @@ extension TieredExpertBank {
                             name: dLoc.descriptor.name, shape: dLoc.descriptor.shape,
                             quantisation: dLoc.descriptor.quantisation, dataOffset: dLoc.fileOffset)
                         locations[ExpertKey(layer: layer, expert: e)] = ExpertLocation(
-                            gate: gDesc, up: uDesc, down: dDesc, baseOffset: 0)
+                            gate: gDesc, up: uDesc, down: dDesc, baseOffset: 0,
+                            gateShard: gShard, upShard: uShard, downShard: dShard)
                     }
             }
         }
-        guard let path = sharedPath, !locations.isEmpty else { return nil }
-        return try TieredExpertBank(url: URL(fileURLWithPath: path), locations: locations, budgetBytes: budgetBytes)
+        guard !shardPaths.isEmpty, !locations.isEmpty else { return nil }
+        return try TieredExpertBank(
+            urls: shardPaths.map { URL(fileURLWithPath: $0) },
+            locations: locations,
+            budgetBytes: budgetBytes)
     }
 }
 

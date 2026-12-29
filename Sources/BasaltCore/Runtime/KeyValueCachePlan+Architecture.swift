@@ -23,7 +23,15 @@ extension KeyValueCachePlan {
             }
             if let support, !support.ownsKV(atLayer: layer) { continue }
             guard let geometry = try architecture.attentionGeometry(atLayer: layer) else { continue }
-            layers.append(try KeyValueLayerShape(geometry: geometry, capacity: capacity))
+            let effectiveCapacity: Int
+            if let support, let window = support.slidingWindow,
+                support.localWindowLayers.indices.contains(layer), support.localWindowLayers[layer]
+            {
+                effectiveCapacity = Swift.min(capacity, window)
+            } else {
+                effectiveCapacity = capacity
+            }
+            layers.append(try KeyValueLayerShape(geometry: geometry, capacity: effectiveCapacity))
         }
         let recurrent =
             linearCount > 0
