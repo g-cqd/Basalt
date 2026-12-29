@@ -42,10 +42,15 @@ public struct ArchitectureMetadata: Sendable, Hashable {
     /// `nil` when every block uses ``feedForwardDimension``.
     public let layerFeedForwardDimensions: [Int]?
 
-    /// Number of times the physical trunk is looped in sequence (`2` for Nanbeige4.3-3B: 22 physical → 44 logical layers).
+    /// Number of times the looped core (`loopRange ?? 0 ..< physicalLayerCount`) runs in sequence
+    /// (`2` for Nanbeige4.3-3B whole-trunk loop; `N` for `inkling2_loop` partial-core loop).
     public let loopCount: Int
 
-    /// When `false` (default for Nanbeige4.3), applies `output_norm` between consecutive loops (`(il + 1) % physicalLayerCount == 0`).
+    /// Physical layer range `[coreStart ..< coreEnd)` repeated `loopCount` times when `loopCount > 1`;
+    /// `nil` means the entire physical trunk `[0 ..< physicalLayerCount)` is looped.
+    public let loopRange: Range<Int>?
+
+    /// When `false` (default for Nanbeige4.3), applies `output_norm` between consecutive loops.
     public let skipLoopFinalNorm: Bool
 
     /// Non-`nil` for `general.architecture == "dflash"` DFlash / DFlash2 parallel speculative draft checkpoints.
@@ -73,6 +78,7 @@ public struct ArchitectureMetadata: Sendable, Hashable {
         layerAttention: [AttentionLayerGeometry]? = nil,
         layerFeedForwardDimensions: [Int]? = nil,
         loopCount: Int = 1,
+        loopRange: Range<Int>? = nil,
         skipLoopFinalNorm: Bool = false,
         dflash: DFlashMetadata? = nil
     ) {
@@ -97,25 +103,46 @@ public struct ArchitectureMetadata: Sendable, Hashable {
         self.layerAttention = layerAttention
         self.layerFeedForwardDimensions = layerFeedForwardDimensions
         self.loopCount = Swift.max(loopCount, 1)
+        self.loopRange = loopRange
         self.skipLoopFinalNorm = skipLoopFinalNorm
         self.dflash = dflash
     }
 
-    /// Number of distinct physical weight blocks stored in the checkpoint (`layerCount / loopCount`).
+    /// Number of distinct physical weight blocks stored in the checkpoint.
+    /// For partial-core loops (`loopRange = coreStart ..< coreEnd`), `layerCount == physical + (loopCount - 1) * coreLen`.
     public var physicalLayerCount: Int {
-        loopCount > 1 ? (layerCount / loopCount) : layerCount
+        guard loopCount > 1 else { return layerCount }
+        if let range = loopRange, !range.isEmpty {
+            return layerCount - (loopCount - 1) * range.count
+        }
+        return layerCount / loopCount
     }
 
     /// Maps logical layer index `0 ..< layerCount` to its physical weight block `0 ..< physicalLayerCount`.
     public func physicalLayer(forLogical index: Int) -> Int {
-        loopCount > 1 ? (index % physicalLayerCount) : index
+        guard loopCount > 1 else { return index }
+        if let range = loopRange, !range.isEmpty {
+            let coreLen = range.count
+            let loopedTotal = loopCount * coreLen
+            if index < range.lowerBound { return index }
+            let offsetInCore = index - range.lowerBound
+            if offsetInCore < loopedTotal {
+                return range.lowerBound + (offsetInCore % coreLen)
+            }
+            return range.upperBound + (offsetInCore - loopedTotal)
+        }
+        return index % physicalLayerCount
     }
 
-    /// Whether an inter-loop `output_norm` RMSNorm runs after logical layer `index` (Nanbeige4.3 looped trunk).
+    /// Whether an inter-loop `output_norm` RMSNorm runs after logical layer `index`.
     public func appliesLoopBoundaryNorm(afterLogicalLayer index: Int) -> Bool {
-        loopCount > 1 && !skipLoopFinalNorm
-            && ((index + 1) % physicalLayerCount) == 0
-            && (index + 1) < layerCount
+        guard loopCount > 1, !skipLoopFinalNorm, (index + 1) < layerCount else { return false }
+        if let range = loopRange, !range.isEmpty {
+            let coreLen = range.count
+            let offsetAfter = (index + 1) - range.lowerBound
+            return offsetAfter > 0 && offsetAfter < loopCount * coreLen && (offsetAfter % coreLen) == 0
+        }
+        return ((index + 1) % physicalLayerCount) == 0
     }
 
     /// The feed-forward width of block `layer`, falling back to ``feedForwardDimension`` when uniform.

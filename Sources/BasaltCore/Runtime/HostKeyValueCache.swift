@@ -187,6 +187,41 @@ public final class HostKeyValueCache: DecoderCache {
         state.withLock { $0.intact = false }
     }
 
+    /// Builds a per-layer SWA ring cache where local sliding-window layers use `.ring` eviction capped at
+    /// `min(capacity, slidingWindow)` and global layers use `.refuse` at full `capacity`.
+    public static func makeSWA(
+        architecture: ArchitectureMetadata,
+        capacity: Int,
+        storage: QuantisationScheme = .none(.float16),
+        budgetBytes: Int,
+        support: ArchitectureSupport
+    ) throws(EngineError) -> HostKeyValueCache {
+        let plan = try KeyValueCachePlan(
+            architecture: architecture,
+            capacities: Array(repeating: capacity, count: architecture.layerCount),
+            storage: storage,
+            budgetBytes: budgetBytes,
+            support: support
+        )
+        var policies: [KeyValueCacheEviction] = []
+        policies.reserveCapacity(plan.layers.count)
+        for layer in 0 ..< architecture.layerCount {
+            if architecture.isLinearAttention(layer: layer) || !support.ownsKV(atLayer: layer) { continue }
+            let isLocal =
+                support.slidingWindow != nil
+                && support.localWindowLayers.indices.contains(layer)
+                && support.localWindowLayers[layer]
+            policies.append(isLocal ? .slidingWindow : .refuse)
+        }
+        let linearBlocks = architecture.layerCount - architecture.attentionLayerCount()
+        let recurrent =
+            linearBlocks > 0
+            ? architecture.hybrid.map {
+                RecurrentStateShape(geometry: $0.linearAttention, layerCount: linearBlocks)
+            } : nil
+        return try HostKeyValueCache(plan: plan, evictions: policies, recurrent: recurrent)
+    }
+
     public func reset() {
         recurrentState?.reset()
         state.withLock { storage in

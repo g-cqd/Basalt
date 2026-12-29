@@ -17,12 +17,9 @@ enum GGUFArchitecture {
             throw EngineError.invalidShape(dimensions: [totalBlocks, nextnBlocks])
         }
         let physicalLayers = totalBlocks - nextnBlocks
-        let loopCount = try GGUFIntegerField.scalar(metadata, key: key("num_loops"), fallback: 1)
-        guard loopCount >= 1, physicalLayers * loopCount <= 512 else {
-            throw EngineError.invalidShape(dimensions: [physicalLayers, loopCount])
-        }
+        let (loopCount, loopRange, layerCount) = try resolveLoopGeometry(
+            metadata: metadata, key: key, physicalLayers: physicalLayers)
         let skipLoopFinalNorm = metadata[key("skip_loop_final_norm")]?.boolValue ?? false
-        let layerCount = physicalLayers * loopCount
         let blocks = (total: totalBlocks, trunk: physicalLayers)
         let embedding = try metadata.requireInt([key("embedding_length")])
         let heads = try metadata.requireInt([key("attention.head_count")])
@@ -83,8 +80,36 @@ enum GGUFArchitecture {
             layerAttention: expandedLayerAttention,
             layerFeedForwardDimensions: expandedFF,
             loopCount: loopCount,
+            loopRange: loopRange,
             skipLoopFinalNorm: skipLoopFinalNorm,
             dflash: dflashMeta)
+    }
+
+    private static func resolveLoopGeometry(
+        metadata: ModelMetadata, key: (String) -> String, physicalLayers: Int
+    ) throws(EngineError) -> (loopCount: Int, loopRange: Range<Int>?, layerCount: Int) {
+        let numLoops = try GGUFIntegerField.scalar(metadata, key: key("num_loops"), fallback: 1)
+        let altLoopCount = try GGUFIntegerField.scalar(metadata, key: key("loop.count"), fallback: 1)
+        let loopCount = Swift.max(numLoops, altLoopCount)
+        let loopRange: Range<Int>?
+        let layerCount: Int
+        if loopCount > 1, let start = metadata[key("loop.core_start")]?.intValue,
+            let end = metadata[key("loop.core_end")]?.intValue
+        {
+            guard start >= 0, end > start, end <= physicalLayers else {
+                throw EngineError.malformedField(
+                    "invalid loop core range [\(start), \(end)) for \(physicalLayers) physical layers")
+            }
+            loopRange = start ..< end
+            layerCount = physicalLayers + (loopCount - 1) * (end - start)
+        } else {
+            loopRange = nil
+            layerCount = physicalLayers * loopCount
+        }
+        guard loopCount >= 1, layerCount <= 512 else {
+            throw EngineError.invalidShape(dimensions: [physicalLayers, loopCount])
+        }
+        return (loopCount, loopRange, layerCount)
     }
 
     private static func repeatAcrossLoops<T>(_ values: [T]?, loopCount: Int) -> [T]? {

@@ -41,7 +41,8 @@ enum GGUFFamily {
         "afmoe", "apertus", "bailingmoe2", "bert", "bitnet", "codeshell", "cogvlm", "dbrx", "dots1",
         "dream", "eurobert", "exaone", "exaone-moe", "exaone4", "falcon", "falcon-h1", "gemma",
         "gemma-embedding", "gemma2", "gemma3", "gemma3n", "gemma4", "gemma4-assistant", "gpt-oss",
-        "gptneox", "grok", "grovemoe", "hunyuan-dense", "hunyuan-moe", "hy_v3", "jais2",
+        "gptneox", "grok", "grovemoe", "hunyuan-dense", "hunyuan-moe", "hy_v3", "inkling2_loop",
+        "jais2",
         "jina-bert-v3", "laguna", "lfm2", "lfm2moe", "llada-moe", "mellum", "mimo2", "minicpm3",
         "minimax-01", "minimax-m2", "minimax-m3", "modern-bert", "nemotron", "nomic-bert",
         "nomic-bert-moe", "olmo2", "olmoe", "openelm", "orion", "pangu-embedded", "phi2", "phi3",
@@ -57,10 +58,10 @@ enum GGUFFamily {
     /// Sectioned families this runtime runs, because its one position per token is every section's position.
     /// The text path of such a model is exactly what this engine computes; an image or a video is not, and has
     /// no way in.
-    static let textOnlySectionedFamilies: Set<String> = ["qwen35", "qwen35moe", "dflash"]
+    static let textOnlySectionedFamilies: Set<String> = ["qwen35", "qwen35moe", "qwen4exp", "dflash"]
 
     /// Blocks whose query projection is twice as wide, the second half gating the attention output.
-    static let gatedAttentionFamilies: Set<String> = ["qwen35", "qwen35moe"]
+    static let gatedAttentionFamilies: Set<String> = ["qwen35", "qwen35moe", "qwen4exp"]
 
     static let unrotatedFamilies: Set<String> = [
         "arwkv7", "bloom", "gpt2", "gptj", "jais", "jamba", "jina-bert-v2", "kimi-k3",

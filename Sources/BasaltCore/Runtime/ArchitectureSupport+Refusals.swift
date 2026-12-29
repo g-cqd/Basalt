@@ -1,7 +1,8 @@
 /// Refusals for `ArchitectureSupport`: scalar refusals read a header key; tensor refusals read tensor presence, since some checkpoints announce a feature only by shipping its tensor.
 extension ArchitectureSupport {
     static let supportedMoEFamilies: Set<String> = [
-        "qwen3moe", "qwen3_moe", "qwen35moe", "qwen3_5_moe_text", "gemma4", "gemma4_text", "gemma4_moe"
+        "qwen3moe", "qwen3_moe", "qwen35moe", "qwen3_5_moe_text", "qwen4exp", "qwen4_moe",
+        "gemma4", "gemma4_text", "gemma4_moe"
     ]
 
     static func refuseScalarFeatures(
