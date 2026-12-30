@@ -35,9 +35,7 @@ spec { effects no_alloc, no_recursion } {
 @export("al_basalt_argmax_checked_f32")
 pub fun alBasaltArgmaxCheckedF32(_ logits: Span<f32>) -> i64
 spec { effects no_alloc, no_recursion } {
-    if logits.count == 0 || logits.count > 1_048_576 { return -1 }
-    let pick: SampledToken = VerifiedSampler.argmaxChecked(logits, count: logits.count)
-    pick.hasToken ? (pick.tokenId as i64) : -1
+    BasaltVerifiedKernels.argmaxCheckedF32(logits)
 }
 
 @export("al_basalt_moe_route_topk")
