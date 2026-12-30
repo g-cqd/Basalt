@@ -73,6 +73,7 @@ int32_t al_basalt_dequant_q3_k_f32(const uint8_t * AL_COUNTED_BY(src_len) src, s
 int32_t al_basalt_dequant_q5_k_f32(const uint8_t * AL_COUNTED_BY(src_len) src, size_t src_len, float * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t blocks);
 int32_t al_basalt_fwht_inplace_f32(float * AL_COUNTED_BY(data_cap) data, size_t data_cap, size_t *data_out_len, size_t n);
 uint32_t al_basalt_crc32c(const uint8_t * AL_COUNTED_BY(data_len) data, size_t data_len, uint32_t seed);
+int32_t al_basalt_detected_isa_cluster(void);
 int32_t al_basalt_blake3_hash(const uint8_t * AL_COUNTED_BY(data_len) data, size_t data_len, uint8_t * AL_COUNTED_BY(out32_cap) out32, size_t out32_cap, size_t *out32_out_len);
 
 #ifdef __cplusplus

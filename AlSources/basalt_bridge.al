@@ -2,6 +2,7 @@
 proven mod basalt.al_bridge
 
 use al.std.crypto.blake3
+use al.std.intrinsics.accel
 use al.std.ml.dequant
 use al.std.ml.iquant
 use al.std.ml.moe_router
@@ -270,7 +271,13 @@ spec { effects no_alloc, no_recursion } {
 @export("al_basalt_crc32c")
 pub fun alBasaltCrc32c(_ data: Span<u8>, seed: u32) -> u32
 spec { effects no_alloc, no_recursion } {
-    BasaltVerifiedKernels.crc32cPmull(data, seed: seed)
+    AlAccel.crc32c(data, seed: seed)
+}
+
+@export("al_basalt_detected_isa_cluster")
+pub fun alBasaltDetectedIsaCluster() -> i32
+spec { effects no_alloc, no_recursion } {
+    (AlAccel.detectedCluster() as u8) as i32
 }
 
 @export("al_basalt_blake3_hash")

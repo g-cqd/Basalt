@@ -302,4 +302,14 @@ extension AlBasaltBridge {
             return nil
         #endif
     }
+
+    /// Runtime-detected canonical `al` ISA cluster ID (`AlAccel.detectedCluster()`, 128-bit `hw.optional.arm.caps`):
+    /// `0=scalar, 1=arm64Base, 2=arm64V82, 3=arm64V86(M2/M3 I8MM+BF16), 4=arm64Sme2(M4-M6), 5..8=x64, 9..10=rv64, 11=wasm`.
+    public static func detectedISACluster() -> Int {
+        #if canImport(al_bundle)
+            Int(al_basalt_detected_isa_cluster())
+        #else
+            0
+        #endif
+    }
 }

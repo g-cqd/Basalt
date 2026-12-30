@@ -301,10 +301,12 @@ struct AlParityTests {
             #expect(abs(vec[i] - orig[i] * 128.0) < 1e-3)
         }
 
-        // Single-proxy CRC32C (RFC 3720) & constant-time BLAKE3 (official empty vector)
+        // Single-proxy CRC32C (RFC 3720), constant-time BLAKE3 & 128-bit hw.optional.arm.caps ISA detection
         #expect(AlBasaltBridge.crc32c(Array("123456789".utf8)) == 0xE306_9283)
         let b3Empty = try #require(AlBasaltBridge.blake3Hash([]))
         #expect(b3Empty.count == 32)
         #expect(b3Empty[0] == 0xAF && b3Empty[1] == 0x13 && b3Empty[2] == 0x49 && b3Empty[3] == 0xB9)
+        let cluster = AlBasaltBridge.detectedISACluster()
+        #expect(cluster >= 1 && cluster <= 11, "expected detected Apple Silicon ISA cluster, got \(cluster)")
     }
 }
