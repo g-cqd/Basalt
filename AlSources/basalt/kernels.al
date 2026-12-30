@@ -383,9 +383,10 @@ pub struct BasaltVerifiedKernels: Sendable {
         ensures result == 0 || result == 1
         ensures (blobCount > 16 || seqLen < 4 || channels < 1 || surfaceBytes < 49_152) ? (result == 0) : true
     } {
-        if blobCount > 16 || seqLen < 4 || channels < 1 || surfaceBytes < 49_152 {
-            return 0
-        }
+        if blobCount > 16 { return 0 }
+        if seqLen < 4 { return 0 }
+        if channels < 1 { return 0 }
+        if surfaceBytes < 49_152 { return 0 }
         if rowStrideBytes < 64 || (rowStrideBytes & 63) != 0 {
             return 0
         }
@@ -1306,6 +1307,7 @@ pub struct BasaltVerifiedKernels: Sendable {
         if x <= -88.722839 { return 0.0 }
         if x >= 88.722839 { return 3.4028235e38 }
         let kf: f32 = Math.round32(x * 1.4426950408889634)
+        if !(kf >= -128.0 && kf <= 128.0) { return x }
         let k: i32 = kf as i32
         let r: f32 = Math.fma32(kf, -0.000001428606765330187, Math.fma32(kf, -0.693145751953125, x))
         var p: f32 = 0.001388888888888889
@@ -1344,11 +1346,11 @@ pub struct BasaltVerifiedKernels: Sendable {
         vp = vp.fma(vr, Simd4<f32>.splat(0.5))
         vp = vp.fma(vr, Simd4<f32>.splat(1.0))
         vp = vp.fma(vr, Simd4<f32>.splat(1.0))
-        // `vx <= -88.0` yields `k == -127` -> `bits == 0` -> exact `0.0` with zero branches!
-        let k0: i32 = x0 <= -88.0 ? -127 : (k0f as i32)
-        let k1: i32 = x1 <= -88.0 ? -127 : (k1f as i32)
-        let k2: i32 = x2 <= -88.0 ? -127 : (k2f as i32)
-        let k3: i32 = x3 <= -88.0 ? -127 : (k3f as i32)
+        // `vx <= -88.0` (or non-finite/out-of-range lanes) yields `k == -127` -> `bits == 0` -> exact `0.0`!
+        let k0: i32 = (x0 > -88.0 && k0f >= -127.0 && k0f <= 127.0) ? (k0f as i32) : -127
+        let k1: i32 = (x1 > -88.0 && k1f >= -127.0 && k1f <= 127.0) ? (k1f as i32) : -127
+        let k2: i32 = (x2 > -88.0 && k2f >= -127.0 && k2f <= 127.0) ? (k2f as i32) : -127
+        let k3: i32 = (x3 > -88.0 && k3f >= -127.0 && k3f <= 127.0) ? (k3f as i32) : -127
         let vPow2 = Simd4<f32>.make(
             Math.bitsToF32(((k0 +% 127) as u32) << 23),
             Math.bitsToF32(((k1 +% 127) as u32) << 23),

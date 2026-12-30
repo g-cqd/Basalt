@@ -5,12 +5,16 @@ import Foundation
 #endif
 
 /// Cross-platform SHA-256 helper for `SSDPrefixCacheStore` (`BSKV v2` integrity MAC and cache keys):
-/// uses Apple `CryptoKit` hardware SHA-256 on Apple platforms and a self-contained FIPS 180-4
-/// implementation on Linux so `BasaltCore` keeps zero extra package dependencies.
+/// prefers `AlBasaltBridge.sha256` (proved constant-time ARM64 `SHA256H`/`SHA256SU0` hardware SHA-256),
+/// falling back to Apple `CryptoKit` on Apple platforms and a self-contained FIPS 180-4 implementation
+/// on Linux so `BasaltCore` keeps zero extra package dependencies.
 enum SSDPrefixSHA256 {
     static let digestByteCount = 32
 
     static func digest(_ data: Data) -> [UInt8] {
+        if AlBasaltBridge.isAvailable, let hash = AlBasaltBridge.sha256(Array(data)) {
+            return hash
+        }
         #if canImport(CryptoKit)
             return Array(SHA256.hash(data: data))
         #else

@@ -57,18 +57,27 @@ spec { effects no_alloc, no_recursion } { BasaltVerifiedKernels.dequantTQ2Zero(s
 
 @export("al_basalt_ane_padded_seq_len")
 pub fun alBasaltAnePaddedSeqLen(seqLen: i32) -> i32
-spec { effects no_alloc, no_recursion } { seqLen < 1 || seqLen > 1_048_576 ? 4 : BasaltVerifiedKernels.anePaddedSeqLen(seqLen: seqLen) }
+spec {
+    effects no_alloc, no_recursion
+    ensures result >= 4
+} { seqLen < 1 || seqLen > 1_048_576 ? 4 : BasaltVerifiedKernels.anePaddedSeqLen(seqLen: seqLen) }
 
 @export("al_basalt_ane_validate_graph")
 pub fun alBasaltAneValidateGraph(blobCount: i32, seqLen: i32, channels: i32, rowStrideBytes: i32, surfaceBytes: i32) -> i32
-spec { effects no_alloc, no_recursion } {
+spec {
+    effects no_alloc, no_recursion
+    ensures result == 0 || result == 1
+} {
     if blobCount < 0 || seqLen < 0 || channels < 0 || rowStrideBytes < 0 || surfaceBytes < 0 { return 0 }
     BasaltVerifiedKernels.aneValidateGraph(blobCount: blobCount, seqLen: seqLen, channels: channels, rowStrideBytes: rowStrideBytes, surfaceBytes: surfaceBytes)
 }
 
 @export("al_basalt_ane_split_projection")
 pub fun alBasaltAneSplitProjection(weightBytes: i64) -> i32
-spec { effects no_alloc, no_recursion } { weightBytes < 0 || weightBytes > 1_000_000_000_000 ? 8 : BasaltVerifiedKernels.aneSplitProjection(weightBytes: weightBytes) }
+spec {
+    effects no_alloc, no_recursion
+    ensures result >= 1 && result <= 8
+} { weightBytes < 0 || weightBytes > 1_000_000_000_000 ? 8 : BasaltVerifiedKernels.aneSplitProjection(weightBytes: weightBytes) }
 
 @export("al_basalt_ane_canary_l2_ok")
 pub fun alBasaltAneCanaryL2Ok(_ aneOut: Span<f32>, _ refOut: Span<f32>, maxRelL2: f32) -> i32
@@ -76,28 +85,40 @@ spec { effects no_alloc, no_recursion } { BasaltVerifiedKernels.aneCanaryL2Ok(an
 
 @export("al_basalt_hetero_ane_share_permille")
 pub fun alBasaltHeteroAneSharePermille(chipGen: i32, tier: i32, seqLen: i32) -> i32
-spec { effects no_alloc, no_recursion } {
+spec {
+    effects no_alloc, no_recursion
+    ensures result >= 0 && result <= 750
+} {
     if chipGen < 1 || chipGen > 10 || tier < 0 || tier > 3 || seqLen < 0 { return 0 }
     BasaltVerifiedKernels.heteroANESharePermille(chipGen: chipGen, tier: tier, seqLen: seqLen)
 }
 
 @export("al_basalt_flight_slot_next")
 pub fun alBasaltFlightSlotNext(current: i32, flightCount: i32) -> i32
-spec { effects no_alloc, no_recursion } {
+spec {
+    effects no_alloc, no_recursion
+    ensures result >= 0
+} {
     if flightCount < 1 || flightCount > 16 || current < 0 || current >= flightCount { return 0 }
     BasaltVerifiedKernels.flightSlotNext(current: current, flightCount: flightCount)
 }
 
 @export("al_basalt_conductor_advisory_budget")
 pub fun alBasaltConductorAdvisoryBudget(requested: i32, maxBudget: i32, confidencePermille: i32) -> i32
-spec { effects no_alloc, no_recursion } {
+spec {
+    effects no_alloc, no_recursion
+    ensures result >= 0
+} {
     if requested < 0 || maxBudget < 1 || maxBudget > 4096 || confidencePermille < 0 || confidencePermille > 1000 { return 0 }
     BasaltVerifiedKernels.conductorAdvisoryBudget(requested: requested, maxBudget: maxBudget, confidencePermille: confidencePermille)
 }
 
 @export("al_basalt_neural_reflex_step")
 pub fun alBasaltNeuralReflexStep(currentK: i32, accepted: i32, drafted: i32, minK: i32, maxK: i32) -> i32
-spec { effects no_alloc, no_recursion } {
+spec {
+    effects no_alloc, no_recursion
+    ensures result >= 0
+} {
     if minK < 0 || maxK < minK || maxK > 32 || currentK < minK || currentK > maxK { return minK >= 0 ? minK : 0 }
     if drafted < 0 || accepted < 0 || accepted > drafted || drafted > 64 { return currentK }
     BasaltVerifiedKernels.neuralReflexStep(currentK: currentK, accepted: accepted, drafted: drafted, minK: minK, maxK: maxK)
@@ -105,7 +126,10 @@ spec { effects no_alloc, no_recursion } {
 
 @export("al_basalt_swa_layer_capacity")
 pub fun alBasaltSwaLayerCapacity(isLocal: i32, fullCapacity: i32, slidingWindow: i32) -> i32
-spec { effects no_alloc, no_recursion } {
+spec {
+    effects no_alloc, no_recursion
+    ensures result >= 1
+} {
     if (isLocal != 0 && isLocal != 1) || fullCapacity < 1 || fullCapacity > 1_048_576 || slidingWindow < 0 || slidingWindow > 1_048_576 { return fullCapacity > 0 ? fullCapacity : 1 }
     BasaltVerifiedKernels.swaLayerCapacity(isLocal: isLocal, fullCapacity: fullCapacity, slidingWindow: slidingWindow)
 }
@@ -124,14 +148,20 @@ spec { effects no_alloc, no_recursion } { BasaltVerifiedKernels.dequantQTIP256(s
 
 @export("al_basalt_tp_shard_start")
 pub fun alBasaltTpShardStart(totalRows: i32, rank: i32, worldSize: i32, alignment: i32) -> i32
-spec { effects no_alloc, no_recursion } {
+spec {
+    effects no_alloc, no_recursion
+    ensures result >= 0
+} {
     if totalRows < 0 || totalRows > 1_048_576 || worldSize < 1 || worldSize > 64 || rank < 0 || rank > worldSize || alignment < 1 || alignment > 1024 { return 0 }
     BasaltVerifiedKernels.tpShardStart(totalRows: totalRows, rank: rank, worldSize: worldSize, alignment: alignment)
 }
 
 @export("al_basalt_gguf_validate_header")
 pub fun alBasaltGgufValidateHeader(_ header: Span<u8>) -> i32
-spec { effects no_alloc, no_recursion } { BasaltVerifiedKernels.ggufValidateHeader(header) }
+spec {
+    effects no_alloc, no_recursion
+    ensures result == 0 || result == 1
+} { BasaltVerifiedKernels.ggufValidateHeader(header) }
 
 @export("al_basalt_dequant_q4_0_f32")
 pub fun alBasaltDequantQ4Zero(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
@@ -195,7 +225,10 @@ spec { effects no_alloc, no_recursion } { (AlAccel.detectedCluster() as u8) as i
 
 @export("al_basalt_blake3_hash")
 pub fun alBasaltBlake3Hash(_ data: Span<u8>, _ out32: inout Span<u8>) -> i32
-spec { effects no_alloc, no_recursion } {
+spec {
+    effects no_alloc, no_recursion
+    ensures result == 0 || result == 1
+} {
     if out32.count < 32 { return 0 }
     Blake3.hash(data, &out32)
     1
@@ -227,7 +260,10 @@ spec { effects no_alloc, no_recursion } { BasaltVerifiedKernels.lut64(table64, i
 
 @export("al_basalt_sha256")
 pub fun alBasaltSha256(_ data: Span<u8>, _ out32: inout Span<u8>) -> i32
-spec { effects no_alloc, no_recursion } {
+spec {
+    effects no_alloc, no_recursion
+    ensures result == 0 || result == 1
+} {
     if data.count > 1_000_000_000 || out32.count < 32 { return 0 }
     SHA256.hash(data, &out32)
     1

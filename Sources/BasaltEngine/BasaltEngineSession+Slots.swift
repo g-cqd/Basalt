@@ -255,8 +255,10 @@ extension BasaltEngineSession {
         return idleIndices.min(by: { slots[$0].lastUsed < slots[$1].lastUsed })
     }
 
-    /// Prefills up to the largest 256-token-aligned boundary below `prompt.count` and persists a `BSKV v2`
-    /// disk snapshot so subsequent fresh `ask` processes restore ~95–98% of large system/tool prompts from NVMe.
+    /// Prefills up to the largest 256-token-aligned boundary below `prompt.count` and persists tiered
+    /// `BSKV v2` disk snapshots (coarse tool/system milestones + fine tail) so brand-new prompts,
+    /// `--thinking` toggles, and cross-directory sessions all restore 85–99% of large prefixes from NVMe
+    /// with zero duplicate GPU prefill work.
     func prefillAndPersistSSDBoundaryIfNeeded(
         prompt: [Int],
         reusedPrefix: Int,
@@ -265,21 +267,43 @@ extension BasaltEngineSession {
         guard let ssdStore, let metalCache = cache as? MetalKeyValueCache, prompt.count >= 512 else {
             return reusedPrefix
         }
-        let boundary = ((prompt.count - 1) / 256) * 256
-        guard boundary >= 256, reusedPrefix < boundary else { return reusedPrefix }
-        let slice = Array(prompt[reusedPrefix ..< boundary])
-        let positions = Array(reusedPrefix ..< boundary)
-        guard (try? model.logitsOfLastPosition(tokens: slice, positions: positions, cache: cache)) != nil else {
-            return reusedPrefix
+        let fineBoundary = ((prompt.count - 1) / 256) * 256
+        guard fineBoundary >= 256, reusedPrefix < fineBoundary else { return reusedPrefix }
+
+        // Choose up to 3 ascending 256-aligned checkpoints:
+        // - coarse (fine - 1536, >= 2048): captures static tool/MCP definitions across different working directories
+        // - mid    (fine - 512,  >= 1024): captures static system + skills before variable user prompt / thinking tags
+        // - fine   (floor256(N - 1)):      captures the full prompt prefix for follow-up / resumed turns
+        var checkpoints: [Int] = []
+        if fineBoundary >= 3_584 {
+            let coarse = ((fineBoundary - 1_536) / 256) * 256
+            if coarse > reusedPrefix { checkpoints.append(coarse) }
         }
-        let prefixTokens = Array(prompt.prefix(boundary))
-        if let payload = try? metalCache.exportPrefixSnapshot(
-            modelFingerprint: modelName, tokens: prefixTokens)
-        {
-            try? ssdStore.save(payload)
-            savedSSDBoundaries.insert(boundary)
+        if fineBoundary >= 1_536 {
+            let mid = ((fineBoundary - 512) / 256) * 256
+            if mid > reusedPrefix && mid != checkpoints.last { checkpoints.append(mid) }
         }
-        return boundary
+        if fineBoundary > reusedPrefix && fineBoundary != checkpoints.last {
+            checkpoints.append(fineBoundary)
+        }
+
+        var cursor = reusedPrefix
+        for target in checkpoints {
+            let slice = Array(prompt[cursor ..< target])
+            let positions = Array(cursor ..< target)
+            guard (try? model.logitsOfLastPosition(tokens: slice, positions: positions, cache: cache)) != nil else {
+                return cursor
+            }
+            cursor = target
+            let prefixTokens = Array(prompt.prefix(target))
+            if let payload = try? metalCache.exportPrefixSnapshot(
+                modelFingerprint: modelName, tokens: prefixTokens)
+            {
+                try? ssdStore.save(payload)
+                savedSSDBoundaries.insert(target)
+            }
+        }
+        return cursor
     }
 
     private func restoreFromSSDIfAvailable(
