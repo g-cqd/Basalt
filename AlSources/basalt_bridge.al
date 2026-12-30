@@ -2,7 +2,6 @@
 proven mod basalt.al_bridge
 
 use al.std.crypto.blake3
-use al.std.intrinsics.accel
 use al.std.ml.dequant
 use al.std.ml.iquant
 use al.std.ml.moe_router
@@ -271,7 +270,7 @@ spec { effects no_alloc, no_recursion } {
 @export("al_basalt_crc32c")
 pub fun alBasaltCrc32c(_ data: Span<u8>, seed: u32) -> u32
 spec { effects no_alloc, no_recursion } {
-    AlAccel.crc32c(data, seed: seed)
+    BasaltVerifiedKernels.crc32cPmull(data, seed: seed)
 }
 
 @export("al_basalt_blake3_hash")
@@ -416,8 +415,16 @@ suite "Basalt Verified al Bridge (U1/U4/U5/U6 + A1/A3/A5/A6/A7/A8 + Core ML)" {
         expect(alBasaltDequantQ8Zero(q8Src, &q8Out, blocks: 1) == 1)
         expect(q8Out[0] == 5.0 && q8Out[1] == -5.0)
 
-        // Single-proxy CRC32C (RFC 3720) & BLAKE3 (official empty vector af1349b9...)
+        // Single-proxy CRC32C (RFC 3720 + multi-block PMULL path) & BLAKE3 (official empty vector af1349b9...)
         expect(alBasaltCrc32c(b"123456789", seed: 0) == 0xE306_9283)
+        var crcBuf = Span<u8>(stack: 129)
+        for ci in 0..129 { crcBuf[ci] = ((ci *% 37 +% 13) & 0xFF) as u8 }
+        var refCrc0: u32 = 0xFFFF_FFFF
+        for ci in 0..129 {
+            refCrc0 = refCrc0 ^ (crcBuf[ci] as u32)
+            for _ in 0..8 { refCrc0 = (refCrc0 >> 1) ^ (0x82F6_3B78 & (0 -% (refCrc0 & 1))) }
+        }
+        expect(alBasaltCrc32c(crcBuf, seed: 0) == (refCrc0 ^ 0xFFFF_FFFF))
         var b3Out = Span<u8>(stack: 32)
         expect(alBasaltBlake3Hash(b"", &b3Out) == 1)
         expect(b3Out[0] == 0xAF && b3Out[1] == 0x13 && b3Out[2] == 0x49 && b3Out[3] == 0xB9)

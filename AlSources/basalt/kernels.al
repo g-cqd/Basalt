@@ -133,6 +133,50 @@ pub struct BasaltVerifiedKernels: Sendable {
             .sub(vBias).mul(vScale).store(&out, at: oOff +% 12)
     }
 
+    /// Helper: stores 16 unsigned bytes from `tmp[0..16)` as 4×`Simd4<f32>` (`u8 * vd + vm`, 0-bit-diff).
+    private static fun storeScaledAdd16(
+        _ tmp: Span<u8>,
+        _ vd: Simd4<f32>,
+        _ vm: Simd4<f32>,
+        _ out: inout Span<f32>,
+        oOff: usize
+    )
+    spec {
+        effects no_alloc, no_recursion
+        requires tmp.count >= 16 && oOff <= 1_000_000_000 && oOff + 16 <= out.count && out.count <= 1_000_000_000
+    } {
+        Simd4<f32>.make(tmp[0] as f32, tmp[1] as f32, tmp[2] as f32, tmp[3] as f32)
+            .mul(vd).add(vm).store(&out, at: oOff)
+        Simd4<f32>.make(tmp[4] as f32, tmp[5] as f32, tmp[6] as f32, tmp[7] as f32)
+            .mul(vd).add(vm).store(&out, at: oOff +% 4)
+        Simd4<f32>.make(tmp[8] as f32, tmp[9] as f32, tmp[10] as f32, tmp[11] as f32)
+            .mul(vd).add(vm).store(&out, at: oOff +% 8)
+        Simd4<f32>.make(tmp[12] as f32, tmp[13] as f32, tmp[14] as f32, tmp[15] as f32)
+            .mul(vd).add(vm).store(&out, at: oOff +% 12)
+    }
+
+    /// Helper: stores 16 unsigned bytes from `tmp[0..16)` as 4×`Simd4<f32>` (`u8 * vd - vm`, 0-bit-diff).
+    private static fun storeScaledSub16(
+        _ tmp: Span<u8>,
+        _ vd: Simd4<f32>,
+        _ vm: Simd4<f32>,
+        _ out: inout Span<f32>,
+        oOff: usize
+    )
+    spec {
+        effects no_alloc, no_recursion
+        requires tmp.count >= 16 && oOff <= 1_000_000_000 && oOff + 16 <= out.count && out.count <= 1_000_000_000
+    } {
+        Simd4<f32>.make(tmp[0] as f32, tmp[1] as f32, tmp[2] as f32, tmp[3] as f32)
+            .mul(vd).sub(vm).store(&out, at: oOff)
+        Simd4<f32>.make(tmp[4] as f32, tmp[5] as f32, tmp[6] as f32, tmp[7] as f32)
+            .mul(vd).sub(vm).store(&out, at: oOff +% 4)
+        Simd4<f32>.make(tmp[8] as f32, tmp[9] as f32, tmp[10] as f32, tmp[11] as f32)
+            .mul(vd).sub(vm).store(&out, at: oOff +% 8)
+        Simd4<f32>.make(tmp[12] as f32, tmp[13] as f32, tmp[14] as f32, tmp[15] as f32)
+            .mul(vd).sub(vm).store(&out, at: oOff +% 12)
+    }
+
     /// Dequantizes `blocks` OCP `MXFP4` blocks (17 bytes -> 32 `f32` weights each) via ARM64 NEON `TBL.16B` + `FMUL.4S`.
     pub static fun dequantMXFP4(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
     spec { effects no_alloc, no_recursion } {
@@ -275,15 +319,19 @@ pub struct BasaltVerifiedKernels: Sendable {
         1
     }
 
-    /// Dequantizes `blocks` BitNet `TQ2_0` blocks (66 bytes -> 256 ternary `f32` weights) via `FCVT` + `FMUL.4S`.
+    /// Dequantizes `blocks` BitNet `TQ2_0` blocks (66 bytes -> 256 ternary `f32` weights) via NEON `Simd16<u8>` + `FCVT` + `FMUL.4S`.
     pub static fun dequantTQ2Zero(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
     spec { effects no_alloc, no_recursion } {
         if blocks == 0 || blocks > 16_384 || src.count < blocks *% 66 || out.count < blocks *% 256 {
             return 0
         }
-        if src.count > 1_000_000_000 {
+        if src.count > 1_000_000_000 || out.count > 1_000_000_000 {
             return 0
         }
+        let vMask03: Simd16<u8> = Simd16<u8>.splat(0x03)
+        let v1 = Simd4<f32>.splat(1.0)
+        var tmpA = Span<u8>(stack: 16)
+        var tmpB = Span<u8>(stack: 16)
         var b: usize = 0
         while b < blocks limit 16_384 {
             let bOff: usize = b *% 66
@@ -291,19 +339,15 @@ pub struct BasaltVerifiedKernels: Sendable {
             let vd = Simd4<f32>.splat(Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff +% 64)))
             var chunk: usize = 0
             while chunk < 64 limit 2 {
+                let qA: Simd16<u8> = Simd16<u8>.load(src, at: bOff +% chunk)
+                let qB: Simd16<u8> = Simd16<u8>.load(src, at: bOff +% chunk +% 16)
                 var shift: u32 = 0
                 while shift < 8 limit 4 {
-                    var m: usize = 0
-                    while m < 32 limit 8 {
-                        let cOff: usize = bOff +% chunk +% m
-                        let t0: i32 = ((((src[cOff] as u32) >> shift) & 3) as i32) -% 1
-                        let t1: i32 = ((((src[cOff +% 1] as u32) >> shift) & 3) as i32) -% 1
-                        let t2: i32 = ((((src[cOff +% 2] as u32) >> shift) & 3) as i32) -% 1
-                        let t3: i32 = ((((src[cOff +% 3] as u32) >> shift) & 3) as i32) -% 1
-                        Simd4<f32>.make(t0 as f32, t1 as f32, t2 as f32, t3 as f32).mul(vd).store(&out, at: oPos)
-                        oPos +%= 4
-                        m +%= 4
-                    }
+                    qA.asSimd4().shr(shift).asSimd16().and(vMask03).store(&tmpA, at: 0)
+                    qB.asSimd4().shr(shift).asSimd16().and(vMask03).store(&tmpB, at: 0)
+                    BasaltVerifiedKernels.storeBiased16(tmpA, v1, vd, &out, oOff: oPos)
+                    BasaltVerifiedKernels.storeBiased16(tmpB, v1, vd, &out, oOff: oPos +% 16)
+                    oPos +%= 32
                     shift +%= 2
                 }
                 chunk +%= 32
@@ -708,29 +752,26 @@ pub struct BasaltVerifiedKernels: Sendable {
         1
     }
 
-    /// Proved `Q8_0` block dequantizer (`34` bytes -> `32` `f32` weights) via `FCVT` + 4-wide NEON `FMUL.4S`.
+    /// Proved `Q8_0` block dequantizer (`34` bytes -> `32` `f32` weights) via NEON `Simd16<u8>` `EOR` + `FCVT` + `FMUL.4S`.
     pub static fun dequantQ8Zero(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
     spec { effects no_alloc, no_recursion } {
         if blocks == 0 || blocks > 131_072 || src.count < blocks *% 34 || out.count < blocks *% 32 {
             return 0
         }
-        if src.count > 1_000_000_000 { return 0 }
+        if src.count > 1_000_000_000 || out.count > 1_000_000_000 { return 0 }
+        let v80: Simd16<u8> = Simd16<u8>.splat(0x80)
+        let v128 = Simd4<f32>.splat(128.0)
+        var tmp0 = Span<u8>(stack: 16)
+        var tmp1 = Span<u8>(stack: 16)
         var b: usize = 0
         while b < blocks limit 131_072 {
             let bOff: usize = b *% 34
             let oOff: usize = b *% 32
             let vd = Simd4<f32>.splat(Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff)))
-            var j: usize = 0
-            while j < 32 limit 8 {
-                let vq = Simd4<f32>.make(
-                    BasaltVerifiedKernels.signedI8(src[bOff +% 2 +% j]) as f32,
-                    BasaltVerifiedKernels.signedI8(src[bOff +% 3 +% j]) as f32,
-                    BasaltVerifiedKernels.signedI8(src[bOff +% 4 +% j]) as f32,
-                    BasaltVerifiedKernels.signedI8(src[bOff +% 5 +% j]) as f32
-                )
-                vq.mul(vd).store(&out, at: oOff +% j)
-                j +%= 4
-            }
+            Simd16<u8>.load(src, at: bOff +% 2).xor(v80).store(&tmp0, at: 0)
+            Simd16<u8>.load(src, at: bOff +% 18).xor(v80).store(&tmp1, at: 0)
+            BasaltVerifiedKernels.storeBiased16(tmp0, v128, vd, &out, oOff: oOff)
+            BasaltVerifiedKernels.storeBiased16(tmp1, v128, vd, &out, oOff: oOff +% 16)
             b +%= 1
         }
         1
@@ -763,54 +804,53 @@ pub struct BasaltVerifiedKernels: Sendable {
         (low | hi) as i32
     }
 
-    /// Proved `Q4_K` super-block dequantizer (`144` bytes -> `256` `f32` weights) via `FCVT` + NEON `FMUL.4S`/`FSUB.4S`.
+    /// Proved `Q4_K` super-block dequantizer (`144` bytes -> `256` `f32` weights) via NEON `Simd16<u8>` + `FCVT` + `FMUL.4S`/`FSUB.4S`.
     pub static fun dequantQ4K(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
     spec { effects no_alloc, no_recursion } {
         if blocks == 0 || blocks > 16_384 || src.count < blocks *% 144 || out.count < blocks *% 256 {
             return 0
         }
-        if src.count > 1_000_000_000 { return 0 }
+        if src.count > 1_000_000_000 || out.count > 1_000_000_000 { return 0 }
+        let vMask: Simd16<u8> = Simd16<u8>.splat(0x0F)
+        var tmpLoA = Span<u8>(stack: 16)
+        var tmpLoB = Span<u8>(stack: 16)
+        var tmpHiA = Span<u8>(stack: 16)
+        var tmpHiB = Span<u8>(stack: 16)
         var b: usize = 0
         while b < blocks limit 16_384 {
             let bOff: usize = b *% 144
             let d: f32 = Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff))
             let dmin: f32 = Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff +% 2))
-            let scalesBase: usize = bOff +% 4
+            // Unpack all 8 (scale, min) pairs once via 3 aligned 32-bit loads (zero per-pair k4Scale/k4Min branches)
+            let sw0: u32 = BasaltVerifiedKernels.readU32LE(src, off: bOff +% 4)
+            let sw1: u32 = BasaltVerifiedKernels.readU32LE(src, off: bOff +% 8)
+            let sw2: u32 = BasaltVerifiedKernels.readU32LE(src, off: bOff +% 12)
+            let scLo: u32 = sw0 & 0x3F3F_3F3F
+            let mnLo: u32 = sw1 & 0x3F3F_3F3F
+            let scHi: u32 = (sw2 & 0x0F0F_0F0F) | (((sw0 >> 6) & 0x0303_0303) << 4)
+            let mnHi: u32 = ((sw2 >> 4) & 0x0F0F_0F0F) | (((sw1 >> 6) & 0x0303_0303) << 4)
             let qBase: usize = bOff +% 16
             var oPos: usize = b *% 256
             var pair: usize = 0
             while pair < 4 limit 4 {
-                let sLo: i32 = BasaltVerifiedKernels.k4Scale(src, scalesBase: scalesBase, idx: pair *% 2)
-                let mLo: i32 = BasaltVerifiedKernels.k4Min(src, scalesBase: scalesBase, idx: pair *% 2)
-                let sHi: i32 = BasaltVerifiedKernels.k4Scale(src, scalesBase: scalesBase, idx: pair *% 2 +% 1)
-                let mHi: i32 = BasaltVerifiedKernels.k4Min(src, scalesBase: scalesBase, idx: pair *% 2 +% 1)
-                let vd1 = Simd4<f32>.splat(d * (sLo as f32))
-                let vm1 = Simd4<f32>.splat(dmin * (mLo as f32))
-                let vd2 = Simd4<f32>.splat(d * (sHi as f32))
-                let vm2 = Simd4<f32>.splat(dmin * (mHi as f32))
+                let scWord: u32 = pair < 2 ? scLo : scHi
+                let mnWord: u32 = pair < 2 ? mnLo : mnHi
+                let sh: u32 = ((pair & 1) as u32) *% 16
+                let vd1 = Simd4<f32>.splat(d * (((scWord >> sh) & 0xFF) as f32))
+                let vm1 = Simd4<f32>.splat(dmin * (((mnWord >> sh) & 0xFF) as f32))
+                let vd2 = Simd4<f32>.splat(d * (((scWord >> (sh +% 8)) & 0xFF) as f32))
+                let vm2 = Simd4<f32>.splat(dmin * (((mnWord >> (sh +% 8)) & 0xFF) as f32))
                 let qp: usize = qBase +% pair *% 32
-                var idx: usize = 0
-                while idx < 32 limit 8 {
-                    let p0: u8 = src[qp +% idx]
-                    let p1: u8 = src[qp +% idx +% 1]
-                    let p2: u8 = src[qp +% idx +% 2]
-                    let p3: u8 = src[qp +% idx +% 3]
-                    let vlo = Simd4<f32>.make(
-                        (p0 & 0x0F) as f32,
-                        (p1 & 0x0F) as f32,
-                        (p2 & 0x0F) as f32,
-                        (p3 & 0x0F) as f32
-                    )
-                    let vhi = Simd4<f32>.make(
-                        (p0 >> 4) as f32,
-                        (p1 >> 4) as f32,
-                        (p2 >> 4) as f32,
-                        (p3 >> 4) as f32
-                    )
-                    vlo.mul(vd1).sub(vm1).store(&out, at: oPos +% idx)
-                    vhi.mul(vd2).sub(vm2).store(&out, at: oPos +% 32 +% idx)
-                    idx +%= 4
-                }
+                let pA: Simd16<u8> = Simd16<u8>.load(src, at: qp)
+                let pB: Simd16<u8> = Simd16<u8>.load(src, at: qp +% 16)
+                pA.and(vMask).store(&tmpLoA, at: 0)
+                pB.and(vMask).store(&tmpLoB, at: 0)
+                pA.asSimd4().shr(4).asSimd16().and(vMask).store(&tmpHiA, at: 0)
+                pB.asSimd4().shr(4).asSimd16().and(vMask).store(&tmpHiB, at: 0)
+                BasaltVerifiedKernels.storeScaledSub16(tmpLoA, vd1, vm1, &out, oOff: oPos)
+                BasaltVerifiedKernels.storeScaledSub16(tmpLoB, vd1, vm1, &out, oOff: oPos +% 16)
+                BasaltVerifiedKernels.storeScaledSub16(tmpHiA, vd2, vm2, &out, oOff: oPos +% 32)
+                BasaltVerifiedKernels.storeScaledSub16(tmpHiB, vd2, vm2, &out, oOff: oPos +% 48)
                 oPos +%= 64
                 pair +%= 1
             }
@@ -921,31 +961,27 @@ pub struct BasaltVerifiedKernels: Sendable {
         113.0
     }
 
-    /// Proved `Q4_1` block dequantizer (`20` bytes -> `32` `f32` weights) via `FCVT` + `FMUL.4S`/`FADD.4S`.
+    /// Proved `Q4_1` block dequantizer (`20` bytes -> `32` `f32` weights) via NEON `Simd16<u8>` + `FCVT` + `FMUL.4S`/`FADD.4S`.
     pub static fun dequantQ4One(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
     spec { effects no_alloc, no_recursion } {
         if blocks == 0 || blocks > 131_072 || src.count < blocks *% 20 || out.count < blocks *% 32 {
             return 0
         }
-        if src.count > 1_000_000_000 { return 0 }
+        if src.count > 1_000_000_000 || out.count > 1_000_000_000 { return 0 }
+        let vMask: Simd16<u8> = Simd16<u8>.splat(0x0F)
+        var tmpLo = Span<u8>(stack: 16)
+        var tmpHi = Span<u8>(stack: 16)
         var b: usize = 0
         while b < blocks limit 131_072 {
             let bOff: usize = b *% 20
             let oOff: usize = b *% 32
             let vd = Simd4<f32>.splat(Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff)))
             let vm = Simd4<f32>.splat(Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff +% 2)))
-            var j: usize = 0
-            while j < 16 limit 4 {
-                let q0: u8 = src[bOff +% 4 +% j]
-                let q1: u8 = src[bOff +% 5 +% j]
-                let q2: u8 = src[bOff +% 6 +% j]
-                let q3: u8 = src[bOff +% 7 +% j]
-                Simd4<f32>.make((q0 & 0x0F) as f32, (q1 & 0x0F) as f32, (q2 & 0x0F) as f32, (q3 & 0x0F) as f32)
-                    .mul(vd).add(vm).store(&out, at: oOff +% j)
-                Simd4<f32>.make((q0 >> 4) as f32, (q1 >> 4) as f32, (q2 >> 4) as f32, (q3 >> 4) as f32)
-                    .mul(vd).add(vm).store(&out, at: oOff +% 16 +% j)
-                j +%= 4
-            }
+            let packed: Simd16<u8> = Simd16<u8>.load(src, at: bOff +% 4)
+            packed.and(vMask).store(&tmpLo, at: 0)
+            packed.asSimd4().shr(4).asSimd16().and(vMask).store(&tmpHi, at: 0)
+            BasaltVerifiedKernels.storeScaledAdd16(tmpLo, vd, vm, &out, oOff: oOff)
+            BasaltVerifiedKernels.storeScaledAdd16(tmpHi, vd, vm, &out, oOff: oOff +% 16)
             b +%= 1
         }
         1
@@ -1100,13 +1136,15 @@ pub struct BasaltVerifiedKernels: Sendable {
         1
     }
 
-    /// Proved `Q2_K` super-block dequantizer (`84` bytes -> `256` `f32` weights) via `FCVT` + `FMUL.4S`/`FSUB.4S`.
+    /// Proved `Q2_K` super-block dequantizer (`84` bytes -> `256` `f32` weights) via NEON `Simd16<u8>` + `FCVT` + `FMUL.4S`/`FSUB.4S`.
     pub static fun dequantQ2K(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
     spec { effects no_alloc, no_recursion } {
         if blocks == 0 || blocks > 16_384 || src.count < blocks *% 84 || out.count < blocks *% 256 {
             return 0
         }
-        if src.count > 1_000_000_000 { return 0 }
+        if src.count > 1_000_000_000 || out.count > 1_000_000_000 { return 0 }
+        let vMask03: Simd16<u8> = Simd16<u8>.splat(0x03)
+        var tmp = Span<u8>(stack: 16)
         var b: usize = 0
         while b < blocks limit 16_384 {
             let bOff: usize = b *% 84
@@ -1117,28 +1155,22 @@ pub struct BasaltVerifiedKernels: Sendable {
             var sIdx: usize = 0
             var halfIdx: usize = 0
             while halfIdx < 2 limit 2 {
+                let q0: Simd16<u8> = Simd16<u8>.load(src, at: qBase +% halfIdx *% 32)
+                let q1: Simd16<u8> = Simd16<u8>.load(src, at: qBase +% halfIdx *% 32 +% 16)
                 var shift: u32 = 0
                 while shift < 8 limit 4 {
-                    var run: usize = 0
-                    while run < 2 limit 2 {
-                        let packed: u8 = src[bOff +% sIdx]
-                        sIdx +%= 1
-                        let vdl = Simd4<f32>.splat(d * ((packed & 0x0F) as f32))
-                        let vml = Simd4<f32>.splat(dmin * ((packed >> 4) as f32))
-                        let srcRun: usize = qBase +% halfIdx *% 32 +% run *% 16
-                        var j: usize = 0
-                        while j < 16 limit 4 {
-                            let q0: u32 = ((src[srcRun +% j] as u32) >> shift) & 3
-                            let q1: u32 = ((src[srcRun +% j +% 1] as u32) >> shift) & 3
-                            let q2: u32 = ((src[srcRun +% j +% 2] as u32) >> shift) & 3
-                            let q3: u32 = ((src[srcRun +% j +% 3] as u32) >> shift) & 3
-                            Simd4<f32>.make(q0 as f32, q1 as f32, q2 as f32, q3 as f32)
-                                .mul(vdl).sub(vml).store(&out, at: oPos)
-                            oPos +%= 4
-                            j +%= 4
-                        }
-                        run +%= 1
-                    }
+                    let p0: u8 = src[bOff +% sIdx]
+                    let p1: u8 = src[bOff +% sIdx +% 1]
+                    sIdx +%= 2
+                    let vdl0 = Simd4<f32>.splat(d * ((p0 & 0x0F) as f32))
+                    let vml0 = Simd4<f32>.splat(dmin * ((p0 >> 4) as f32))
+                    let vdl1 = Simd4<f32>.splat(d * ((p1 & 0x0F) as f32))
+                    let vml1 = Simd4<f32>.splat(dmin * ((p1 >> 4) as f32))
+                    q0.asSimd4().shr(shift).asSimd16().and(vMask03).store(&tmp, at: 0)
+                    BasaltVerifiedKernels.storeScaledSub16(tmp, vdl0, vml0, &out, oOff: oPos)
+                    q1.asSimd4().shr(shift).asSimd16().and(vMask03).store(&tmp, at: 0)
+                    BasaltVerifiedKernels.storeScaledSub16(tmp, vdl1, vml1, &out, oOff: oPos +% 16)
+                    oPos +%= 32
                     shift +%= 2
                 }
                 halfIdx +%= 1
@@ -1148,13 +1180,17 @@ pub struct BasaltVerifiedKernels: Sendable {
         1
     }
 
-    /// Proved `Q3_K` super-block dequantizer (`110` bytes -> `256` `f32` weights) via `FCVT` + `FMUL.4S`.
+    /// Proved `Q3_K` super-block dequantizer (`110` bytes -> `256` `f32` weights, 0-bit-diff incl. `-0.0`) via NEON `Simd16<u8>` + `FCVT` + `FMUL.4S`.
     pub static fun dequantQ3K(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
     spec { effects no_alloc, no_recursion } {
         if blocks == 0 || blocks > 16_384 || src.count < blocks *% 110 || out.count < blocks *% 256 {
             return 0
         }
-        if src.count > 1_000_000_000 { return 0 }
+        if src.count > 1_000_000_000 || out.count > 1_000_000_000 { return 0 }
+        let vMask03: Simd16<u8> = Simd16<u8>.splat(0x03)
+        let vMask01: Simd16<u8> = Simd16<u8>.splat(0x01)
+        let v4 = Simd4<f32>.splat(4.0)
+        var tmp = Span<u8>(stack: 16)
         var b: usize = 0
         while b < blocks limit 16_384 {
             let bOff: usize = b *% 110
@@ -1168,36 +1204,35 @@ pub struct BasaltVerifiedKernels: Sendable {
             let u1: u32 = (w1 & 0x0F0F_0F0F) | (((w2 >> 2) & 0x0303_0303) << 4)
             let u2: u32 = ((w0 >> 4) & 0x0F0F_0F0F) | (((w2 >> 4) & 0x0303_0303) << 4)
             let u3: u32 = ((w1 >> 4) & 0x0F0F_0F0F) | (((w2 >> 6) & 0x0303_0303) << 4)
+            let h0: Simd16<u8> = Simd16<u8>.load(src, at: bOff)
+            let h1: Simd16<u8> = Simd16<u8>.load(src, at: bOff +% 16)
             var oPos: usize = b *% 256
             var sIdx: u32 = 0
-            var maskBit: u32 = 1
+            var hShift: u32 = 0
             var halfIdx: usize = 0
             while halfIdx < 2 limit 2 {
+                let q0: Simd16<u8> = Simd16<u8>.load(src, at: qBase +% halfIdx *% 32)
+                let q1: Simd16<u8> = Simd16<u8>.load(src, at: qBase +% halfIdx *% 32 +% 16)
                 var shift: u32 = 0
                 while shift < 8 limit 4 {
-                    var run: usize = 0
-                    while run < 2 limit 2 {
-                        let wordIdx: u32 = sIdx >> 2
-                        let word: u32 = wordIdx == 0 ? u0 : (wordIdx == 1 ? u1 : (wordIdx == 2 ? u2 : u3))
-                        let sb: u8 = ((word >> ((sIdx & 3) *% 8)) & 0xFF) as u8
-                        let vdl = Simd4<f32>.splat(d * ((BasaltVerifiedKernels.signedI8(sb) - 32) as f32))
-                        sIdx +%= 1
-                        let runBase: usize = run *% 16
-                        let qRun: usize = qBase +% halfIdx *% 32 +% runBase
-                        var j: usize = 0
-                        while j < 16 limit 4 {
-                            let q0: i32 = ((((src[qRun +% j] as u32) >> shift) & 3) as i32) - (((src[bOff +% runBase +% j] as u32) & maskBit) != 0 ? 0 : 4)
-                            let q1: i32 = ((((src[qRun +% j +% 1] as u32) >> shift) & 3) as i32) - (((src[bOff +% runBase +% j +% 1] as u32) & maskBit) != 0 ? 0 : 4)
-                            let q2: i32 = ((((src[qRun +% j +% 2] as u32) >> shift) & 3) as i32) - (((src[bOff +% runBase +% j +% 2] as u32) & maskBit) != 0 ? 0 : 4)
-                            let q3: i32 = ((((src[qRun +% j +% 3] as u32) >> shift) & 3) as i32) - (((src[bOff +% runBase +% j +% 3] as u32) & maskBit) != 0 ? 0 : 4)
-                            Simd4<f32>.make(q0 as f32, q1 as f32, q2 as f32, q3 as f32).mul(vdl).store(&out, at: oPos)
-                            oPos +%= 4
-                            j +%= 4
-                        }
-                        run +%= 1
-                    }
+                    let wordIdx0: u32 = sIdx >> 2
+                    let word0: u32 = wordIdx0 == 0 ? u0 : (wordIdx0 == 1 ? u1 : (wordIdx0 == 2 ? u2 : u3))
+                    let sb0: u8 = ((word0 >> ((sIdx & 3) *% 8)) & 0xFF) as u8
+                    let vdl0 = Simd4<f32>.splat(d * ((BasaltVerifiedKernels.signedI8(sb0) - 32) as f32))
+                    let sb1: u8 = ((word0 >> (((sIdx +% 1) & 3) *% 8)) & 0xFF) as u8
+                    let vdl1 = Simd4<f32>.splat(d * ((BasaltVerifiedKernels.signedI8(sb1) - 32) as f32))
+                    sIdx +%= 2
+                    let lo0: Simd16<u8> = q0.asSimd4().shr(shift).asSimd16().and(vMask03)
+                    let hi0: Simd16<u8> = h0.asSimd4().shr(hShift).asSimd16().and(vMask01).asSimd4().shl(2).asSimd16()
+                    lo0.or(hi0).store(&tmp, at: 0)
+                    BasaltVerifiedKernels.storeBiased16(tmp, v4, vdl0, &out, oOff: oPos)
+                    let lo1: Simd16<u8> = q1.asSimd4().shr(shift).asSimd16().and(vMask03)
+                    let hi1: Simd16<u8> = h1.asSimd4().shr(hShift).asSimd16().and(vMask01).asSimd4().shl(2).asSimd16()
+                    lo1.or(hi1).store(&tmp, at: 0)
+                    BasaltVerifiedKernels.storeBiased16(tmp, v4, vdl1, &out, oOff: oPos +% 16)
+                    oPos +%= 32
                     shift +%= 2
-                    maskBit = maskBit << 1
+                    hShift +%= 1
                 }
                 halfIdx +%= 1
             }
@@ -1206,24 +1241,29 @@ pub struct BasaltVerifiedKernels: Sendable {
         1
     }
 
-    /// Proved `Q5_K` super-block dequantizer (`176` bytes -> `256` `f32` weights) via `FCVT` + `FMUL.4S`/`FSUB.4S`.
+    /// Proved `Q5_K` super-block dequantizer (`176` bytes -> `256` `f32` weights) via NEON `Simd16<u8>` + `FCVT` + `FMUL.4S`/`FSUB.4S`.
     pub static fun dequantQ5K(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
     spec { effects no_alloc, no_recursion } {
         if blocks == 0 || blocks > 16_384 || src.count < blocks *% 176 || out.count < blocks *% 256 {
             return 0
         }
-        if src.count > 1_000_000_000 { return 0 }
+        if src.count > 1_000_000_000 || out.count > 1_000_000_000 { return 0 }
+        let vMask0F: Simd16<u8> = Simd16<u8>.splat(0x0F)
+        let vMask01: Simd16<u8> = Simd16<u8>.splat(0x01)
+        var tmpLoA = Span<u8>(stack: 16)
+        var tmpLoB = Span<u8>(stack: 16)
+        var tmpHiA = Span<u8>(stack: 16)
+        var tmpHiB = Span<u8>(stack: 16)
         var b: usize = 0
         while b < blocks limit 16_384 {
             let bOff: usize = b *% 176
             let d: f32 = Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff))
             let dmin: f32 = Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff +% 2))
             let scalesBase: usize = bOff +% 4
-            let hiBase: usize = bOff +% 16
+            let hA: Simd16<u8> = Simd16<u8>.load(src, at: bOff +% 16)
+            let hB: Simd16<u8> = Simd16<u8>.load(src, at: bOff +% 32)
             let loBase: usize = bOff +% 48
             var oPos: usize = b *% 256
-            var maskLo: u32 = 1
-            var maskHi: u32 = 2
             var pair: usize = 0
             while pair < 4 limit 4 {
                 let sLo: i32 = BasaltVerifiedKernels.k4Scale(src, scalesBase: scalesBase, idx: pair *% 2)
@@ -1234,36 +1274,24 @@ pub struct BasaltVerifiedKernels: Sendable {
                 let vm1 = Simd4<f32>.splat(dmin * (mLo as f32))
                 let vd2 = Simd4<f32>.splat(d * (sHi as f32))
                 let vm2 = Simd4<f32>.splat(dmin * (mHi as f32))
+                let shiftLo: u32 = (pair as u32) *% 2
+                let shiftHi: u32 = shiftLo +% 1
                 let qp: usize = loBase +% pair *% 32
-                var idx: usize = 0
-                while idx < 32 limit 8 {
-                    let p0: u8 = src[qp +% idx]
-                    let p1: u8 = src[qp +% idx +% 1]
-                    let p2: u8 = src[qp +% idx +% 2]
-                    let p3: u8 = src[qp +% idx +% 3]
-                    let h0: u32 = src[hiBase +% idx] as u32
-                    let h1: u32 = src[hiBase +% idx +% 1] as u32
-                    let h2: u32 = src[hiBase +% idx +% 2] as u32
-                    let h3: u32 = src[hiBase +% idx +% 3] as u32
-                    let vlo = Simd4<f32>.make(
-                        ((p0 & 0x0F) as f32) + ((h0 & maskLo) != 0 ? 16.0 : 0.0),
-                        ((p1 & 0x0F) as f32) + ((h1 & maskLo) != 0 ? 16.0 : 0.0),
-                        ((p2 & 0x0F) as f32) + ((h2 & maskLo) != 0 ? 16.0 : 0.0),
-                        ((p3 & 0x0F) as f32) + ((h3 & maskLo) != 0 ? 16.0 : 0.0)
-                    )
-                    let vhi = Simd4<f32>.make(
-                        ((p0 >> 4) as f32) + ((h0 & maskHi) != 0 ? 16.0 : 0.0),
-                        ((p1 >> 4) as f32) + ((h1 & maskHi) != 0 ? 16.0 : 0.0),
-                        ((p2 >> 4) as f32) + ((h2 & maskHi) != 0 ? 16.0 : 0.0),
-                        ((p3 >> 4) as f32) + ((h3 & maskHi) != 0 ? 16.0 : 0.0)
-                    )
-                    vlo.mul(vd1).sub(vm1).store(&out, at: oPos +% idx)
-                    vhi.mul(vd2).sub(vm2).store(&out, at: oPos +% 32 +% idx)
-                    idx +%= 4
-                }
+                let pA: Simd16<u8> = Simd16<u8>.load(src, at: qp)
+                let pB: Simd16<u8> = Simd16<u8>.load(src, at: qp +% 16)
+                let bLoA: Simd16<u8> = hA.asSimd4().shr(shiftLo).asSimd16().and(vMask01).asSimd4().shl(4).asSimd16()
+                let bLoB: Simd16<u8> = hB.asSimd4().shr(shiftLo).asSimd16().and(vMask01).asSimd4().shl(4).asSimd16()
+                let bHiA: Simd16<u8> = hA.asSimd4().shr(shiftHi).asSimd16().and(vMask01).asSimd4().shl(4).asSimd16()
+                let bHiB: Simd16<u8> = hB.asSimd4().shr(shiftHi).asSimd16().and(vMask01).asSimd4().shl(4).asSimd16()
+                pA.and(vMask0F).or(bLoA).store(&tmpLoA, at: 0)
+                pB.and(vMask0F).or(bLoB).store(&tmpLoB, at: 0)
+                pA.asSimd4().shr(4).asSimd16().and(vMask0F).or(bHiA).store(&tmpHiA, at: 0)
+                pB.asSimd4().shr(4).asSimd16().and(vMask0F).or(bHiB).store(&tmpHiB, at: 0)
+                BasaltVerifiedKernels.storeScaledSub16(tmpLoA, vd1, vm1, &out, oOff: oPos)
+                BasaltVerifiedKernels.storeScaledSub16(tmpLoB, vd1, vm1, &out, oOff: oPos +% 16)
+                BasaltVerifiedKernels.storeScaledSub16(tmpHiA, vd2, vm2, &out, oOff: oPos +% 32)
+                BasaltVerifiedKernels.storeScaledSub16(tmpHiB, vd2, vm2, &out, oOff: oPos +% 48)
                 oPos +%= 64
-                maskLo = maskLo << 2
-                maskHi = maskHi << 2
                 pair +%= 1
             }
             b +%= 1
@@ -1579,5 +1607,83 @@ pub struct BasaltVerifiedKernels: Sendable {
             i +%= 1
         }
         found ? (bestIdx as i64) : -1
+    }
+
+    // MARK: - Hardware `PMULL` + `PMULL2` 4-Way Folded Castagnoli CRC32C (`0x82F63B78`)
+
+    /// Loads 16 little-endian bytes from `data[off ..< off + 16]` into a `Simd2<u64>`.
+    private static fun loadU64x2(_ data: Span<u8>, at off: usize) -> Simd2<u64>
+    spec {
+        effects no_alloc, no_recursion
+        requires off <= 1_000_000_000 && off + 16 <= data.count && data.count <= 1_000_000_000
+    } {
+        Simd16<u8>.load(data, at: off).asSimd4().asSimd2()
+    }
+
+    /// 128-bit carry-less polynomial fold step: `(v.lo * k.lo) ^ (v.hi * k.hi) ^ next` via `PMULL` + `PMULL2` + `EOR`.
+    private static fun crcFold128(_ v: Simd2<u64>, _ vk: Simd2<u64>, _ nxt: Simd2<u64>) -> Simd2<u64>
+    spec { effects no_alloc, no_recursion } {
+        v.pmull(vk).xor(v.pmullHi(vk)).xor(nxt)
+    }
+
+    /// Proved 4-way 64-byte parallel `PMULL` + `PMULL2` Castagnoli CRC32C (RFC 3720 / iSCSI `0x82F63B78`).
+    /// Bit-exact across all lengths (`0..=64 MiB`) and arbitrary initial `seed` (RFC 3720 `"123456789"` -> `0xE3069283`).
+    pub static fun crc32cPmull(_ data: Span<u8>, seed: u32) -> u32
+    spec { effects no_alloc, no_recursion } {
+        let n: usize = data.count
+        if n > 1_000_000_000 { return seed }
+        var crc: u32 = seed ^ 0xFFFF_FFFF
+        var i: usize = 0
+        if n >= 16 {
+            let vk512: Simd2<u64> = Simd2<u64>.make(0x0740_EEF02, 0x09E4_ADDF8)
+            let vk128: Simd2<u64> = Simd2<u64>.make(0x0F20_C0DFE, 0x0493_C7D27)
+            var acc: Simd2<u64> = BasaltVerifiedKernels.loadU64x2(data, at: 0)
+                .xor(Simd2<u64>.make(crc as u64, 0))
+            if n >= 64 {
+                var x0: Simd2<u64> = acc
+                var x1: Simd2<u64> = BasaltVerifiedKernels.loadU64x2(data, at: 16)
+                var x2: Simd2<u64> = BasaltVerifiedKernels.loadU64x2(data, at: 32)
+                var x3: Simd2<u64> = BasaltVerifiedKernels.loadU64x2(data, at: 48)
+                i = 64
+                while i +% 64 <= n limit 16_777_216 {
+                    x0 = BasaltVerifiedKernels.crcFold128(x0, vk512, BasaltVerifiedKernels.loadU64x2(data, at: i))
+                    x1 = BasaltVerifiedKernels.crcFold128(x1, vk512, BasaltVerifiedKernels.loadU64x2(data, at: i +% 16))
+                    x2 = BasaltVerifiedKernels.crcFold128(x2, vk512, BasaltVerifiedKernels.loadU64x2(data, at: i +% 32))
+                    x3 = BasaltVerifiedKernels.crcFold128(x3, vk512, BasaltVerifiedKernels.loadU64x2(data, at: i +% 48))
+                    i +%= 64
+                }
+                x1 = BasaltVerifiedKernels.crcFold128(x0, vk128, x1)
+                x2 = BasaltVerifiedKernels.crcFold128(x1, vk128, x2)
+                acc = BasaltVerifiedKernels.crcFold128(x2, vk128, x3)
+            } else {
+                i = 16
+            }
+            while i +% 16 <= n limit 4 {
+                acc = BasaltVerifiedKernels.crcFold128(acc, vk128, BasaltVerifiedKernels.loadU64x2(data, at: i))
+                i +%= 16
+            }
+            // Exact 128-bit -> 96-bit -> 64-bit -> 32-bit Barrett reduction via PMULL + Bits.clmul64
+            let m96: Simd2<u64> = acc.pmull(Simd2<u64>.make(0x0493_C7D27, 0))
+                .xor(Simd2<u64>.make(acc.lane(1), 0))
+            let mLo: u64 = m96.lane(0)
+            let mHi: u64 = m96.lane(1)
+            let lo32: u64 = mLo & 0xFFFF_FFFF
+            let hi64: u64 = (mLo >> 32) | (mHi << 32)
+            let r64: u64 = Bits.clmul64(lo32, 0x0DD4_5AAB8) ^ hi64
+            let q32: u64 = Bits.clmul64(r64 & 0xFFFF_FFFF, 0x0DEA_713F1) & 0xFFFF_FFFF
+            let prod: Simd2<u64> = Simd2<u64>.make(q32, 0).pmull(Simd2<u64>.make(0x1_05EC_76F1, 0))
+            crc = (((r64 ^ prod.lane(0)) >> 32) & 0xFFFF_FFFF) as u32
+        }
+        while i < n limit 16 {
+            crc = crc ^ (data[i] as u32)
+            var bit: u32 = 0
+            while bit < 8 limit 8 {
+                let mask: u32 = 0 -% (crc & 1)
+                crc = (crc >> 1) ^ (0x82F6_3B78 & mask)
+                bit +%= 1
+            }
+            i +%= 1
+        }
+        crc ^ 0xFFFF_FFFF
     }
 }

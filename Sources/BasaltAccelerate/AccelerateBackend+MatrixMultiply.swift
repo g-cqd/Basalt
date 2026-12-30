@@ -38,29 +38,29 @@ extension AccelerateBackend {
             ? request.weights.bytes
             : try Self.materialise(request.weights, as: .float32)
 
-        var produced = Data(count: shape.rows * shape.columns * TensorDataType.float32.byteWidth)
-        let status: Int32 = unsafe produced.withUnsafeMutableBytes { destination in
-            unsafe activations.withUnsafeBytes { a in
-                unsafe weights.withUnsafeBytes { b in
-                    guard let a = a.baseAddress, let b = b.baseAddress,
-                        let c = destination.baseAddress
-                    else { return Int32(-1) }
-                    let out = unsafe c.assumingMemoryBound(to: Float.self)
-                    if half {
-                        return unsafe basalt_bnns_matmul_f16(
-                            a.assumingMemoryBound(to: Float16.self),
-                            b.assumingMemoryBound(to: Float16.self),
-                            out, rows, columns, inner)
+        let status: Int32 = output.withMutableSpan(of: Float.self) { destination in
+            destination.withUnsafeMutableBufferPointer { dstBuf in
+                unsafe activations.withUnsafeBytes { a in
+                    unsafe weights.withUnsafeBytes { b in
+                        guard let a = a.baseAddress, let b = b.baseAddress,
+                            let out = dstBuf.baseAddress
+                        else { return Int32(-1) }
+                        if half {
+                            return unsafe basalt_bnns_matmul_f16(
+                                a.assumingMemoryBound(to: Float16.self),
+                                b.assumingMemoryBound(to: Float16.self),
+                                out, rows, columns, inner)
+                        }
+                        return halfWeights
+                            ? unsafe basalt_bnns_matmul_f32_f16(
+                                a.assumingMemoryBound(to: Float.self),
+                                b.assumingMemoryBound(to: Float16.self),
+                                out, rows, columns, inner)
+                            : unsafe basalt_bnns_matmul_f32(
+                                a.assumingMemoryBound(to: Float.self),
+                                b.assumingMemoryBound(to: Float.self),
+                                out, rows, columns, inner)
                     }
-                    return halfWeights
-                        ? unsafe basalt_bnns_matmul_f32_f16(
-                            a.assumingMemoryBound(to: Float.self),
-                            b.assumingMemoryBound(to: Float16.self),
-                            out, rows, columns, inner)
-                        : unsafe basalt_bnns_matmul_f32(
-                            a.assumingMemoryBound(to: Float.self),
-                            b.assumingMemoryBound(to: Float.self),
-                            out, rows, columns, inner)
                 }
             }
         }
@@ -70,7 +70,6 @@ extension AccelerateBackend {
                 operation: "BNNSMatMul returned \(status) for \(shape.description)")
         }
 
-        output = try MutableTensor(dataType: .float32, shape: output.shape, bytes: produced)
         try Self.addBias(request, to: &output)
     }
 
