@@ -55,6 +55,9 @@ int32_t al_basalt_conductor_advisory_budget(int32_t requested, int32_t maxBudget
 int32_t al_basalt_neural_reflex_step(int32_t currentK, int32_t accepted, int32_t drafted, int32_t minK, int32_t maxK);
 int32_t al_basalt_swa_layer_capacity(int32_t isLocal, int32_t fullCapacity, int32_t slidingWindow);
 int32_t al_basalt_mhc_sinkhorn_f32(const float * AL_COUNTED_BY(logits_len) logits, size_t logits_len, float * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t size, int32_t iterations);
+int32_t al_basalt_dequant_paired_vq16_f32(const uint8_t * AL_COUNTED_BY(src_len) src, size_t src_len, float * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t blocks);
+int32_t al_basalt_dequant_qtip_256st_f32(const uint8_t * AL_COUNTED_BY(src_len) src, size_t src_len, float * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t blocks);
+int32_t al_basalt_tp_shard_start(int32_t totalRows, int32_t rank, int32_t worldSize, int32_t alignment);
 
 #ifdef __cplusplus
 }

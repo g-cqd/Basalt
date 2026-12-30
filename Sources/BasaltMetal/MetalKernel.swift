@@ -213,6 +213,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case dequantiseNVFP4 = "dequantise_nvfp4"
     case dequantiseTQ1_0 = "dequantise_tq1_0"
     case dequantiseTQ2_0 = "dequantise_tq2_0"
+    case dequantisePairedVQ16 = "dequantise_paired_vq16"
+    case dequantiseQTIP256 = "dequantise_qtip_256st"
     case dequantiseMLX4 = "dequantise_mlx4"
     case dequantiseMLX8 = "dequantise_mlx8"
 

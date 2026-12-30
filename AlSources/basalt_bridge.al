@@ -511,6 +511,99 @@ pub struct BasaltVerifiedKernels: Sendable {
         }
         1
     }
+
+    // MARK: - Phase 3 Proved Modules (Ultra-Low-Bit QTIP-256st, Paired-VQ16 & TP Shard Partitioner)
+
+    /// Signed 8-bit conversion from raw `u8` (`0..127 -> 0..127`, `128..255 -> -128..-1`).
+    private static fun signedI8(_ byte: u8) -> i32
+    spec { effects no_alloc, no_recursion } {
+        let v: i32 = byte as i32
+        v >= 128 ? (v - 256) : v
+    }
+
+    /// Proved 16-entry Paired-Codebook VQ (`2.0 bpw`, `42` bytes -> `32` `f32` weights per block):
+    /// `[0..1]: fp16 d | [2..33]: int8 codebook[32] (16 pairs) | [34..41]: uint8 indices[8]`.
+    pub static fun dequantPairedVQ16(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
+    spec { effects no_alloc, no_recursion } {
+        if blocks == 0 || blocks > 131_072 || src.count < blocks *% 42 || out.count < blocks *% 32 {
+            return 0
+        }
+        if src.count > 1_000_000_000 { return 0 }
+        var b: usize = 0
+        while b < blocks limit 131_072 {
+            let bOff: usize = b *% 42
+            let oOff: usize = b *% 32
+            let dBits: u16 = BasaltVerifiedKernels.readU16LE(src, off: bOff)
+            let scale: f32 = LowPrecFp.f16ToF32(dBits) * (1.0 / 127.0)
+            var p: usize = 0
+            while p < 8 limit 8 {
+                let idxByte: u8 = src[bOff +% 34 +% p]
+                let e0: usize = (idxByte & 0x0F) as usize
+                let e1: usize = (idxByte >> 4) as usize
+                let c0a: i32 = BasaltVerifiedKernels.signedI8(src[bOff +% 2 +% e0 *% 2])
+                let c0b: i32 = BasaltVerifiedKernels.signedI8(src[bOff +% 2 +% e0 *% 2 +% 1])
+                let c1a: i32 = BasaltVerifiedKernels.signedI8(src[bOff +% 2 +% e1 *% 2])
+                let c1b: i32 = BasaltVerifiedKernels.signedI8(src[bOff +% 2 +% e1 *% 2 +% 1])
+                out[oOff +% p *% 4] = (c0a as f32) * scale
+                out[oOff +% p *% 4 +% 1] = (c0b as f32) * scale
+                out[oOff +% p *% 4 +% 2] = (c1a as f32) * scale
+                out[oOff +% p *% 4 +% 3] = (c1b as f32) * scale
+                p +%= 1
+            }
+            b +%= 1
+        }
+        1
+    }
+
+    /// Proved `QTIP-256st` bitshift-trellis 2-bit decoder (`arXiv:2406.11235`, `68` bytes -> `256` `f32` weights):
+    /// `[0..1]: fp16 d | [2..3]: u16 seed | [4..67]: 256 packed 2-bit codes (LSB-first)`.
+    pub static fun dequantQTIP256(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
+    spec { effects no_alloc, no_recursion } {
+        if blocks == 0 || blocks > 16_384 || src.count < blocks *% 68 || out.count < blocks *% 256 {
+            return 0
+        }
+        if src.count > 1_000_000_000 { return 0 }
+        var b: usize = 0
+        while b < blocks limit 16_384 {
+            let bOff: usize = b *% 68
+            let oOff: usize = b *% 256
+            let dBits: u16 = BasaltVerifiedKernels.readU16LE(src, off: bOff)
+            let scale: f32 = LowPrecFp.f16ToF32(dBits) * (1.0 / 128.0)
+            var state: u32 = BasaltVerifiedKernels.readU16LE(src, off: bOff +% 2) as u32
+            var i: usize = 0
+            while i < 256 limit 256 {
+                let packed: u8 = src[bOff +% 4 +% (i >> 2)]
+                let shift: u32 = ((i & 3) as u32) *% 2
+                let code: u32 = ((packed as u32) >> shift) & 3
+                state = ((state << 2) | code) & 0xFFFF
+                let h: u32 = state *% 0x9E37_79B1
+                let q: i32 = (((h >> 24) & 0xFF) as i32) -% 128
+                out[oOff +% i] = (q as f32) * scale
+                i +%= 1
+            }
+            b +%= 1
+        }
+        1
+    }
+
+    /// Proved Tensor-Parallel row-shard start index (`0 <= start <= totalRows`) for `rank` in `0 ..< worldSize`.
+    pub static fun tpShardStart(totalRows: i32, rank: i32, worldSize: i32, alignment: i32) -> i32
+    spec {
+        effects no_alloc, no_recursion
+        requires totalRows >= 0 && totalRows <= 1_048_576
+        requires worldSize >= 1 && worldSize <= 64 && rank >= 0 && rank <= worldSize
+        requires alignment >= 1 && alignment <= 1024
+        ensures result >= 0 && result <= totalRows
+        ensures (rank == 0) ? (result == 0) : true
+        ensures (rank == worldSize) ? (result == totalRows) : true
+    } {
+        if rank == 0 { return 0 }
+        if rank == worldSize { return totalRows }
+        let totalUnits: i32 = totalRows / alignment
+        let unitBoundary: i32 = (totalUnits * rank) / worldSize
+        let row: i32 = unitBoundary * alignment
+        row > totalRows ? totalRows : row
+    }
 }
 
 // MARK: - Zero-Copy C11 `@export` Surface (`CAlBasalt`)
@@ -673,6 +766,28 @@ spec { effects no_alloc, no_recursion } {
     BasaltVerifiedKernels.mhcSinkhornProject(logits, &out, size: size, iterations: iterations)
 }
 
+@export("al_basalt_dequant_paired_vq16_f32")
+pub fun alBasaltDequantPairedVQ16(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
+spec { effects no_alloc, no_recursion } {
+    BasaltVerifiedKernels.dequantPairedVQ16(src, &out, blocks: blocks)
+}
+
+@export("al_basalt_dequant_qtip_256st_f32")
+pub fun alBasaltDequantQTIP256(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
+spec { effects no_alloc, no_recursion } {
+    BasaltVerifiedKernels.dequantQTIP256(src, &out, blocks: blocks)
+}
+
+@export("al_basalt_tp_shard_start")
+pub fun alBasaltTpShardStart(totalRows: i32, rank: i32, worldSize: i32, alignment: i32) -> i32
+spec { effects no_alloc, no_recursion } {
+    if totalRows < 0 || totalRows > 1_048_576 || worldSize < 1 || worldSize > 64
+        || rank < 0 || rank > worldSize || alignment < 1 || alignment > 1024 { return 0 }
+    BasaltVerifiedKernels.tpShardStart(
+        totalRows: totalRows, rank: rank, worldSize: worldSize, alignment: alignment
+    )
+}
+
 suite "Basalt Verified al Bridge (U1/U4/U5/U6 + A1/A3/A5/A6/A7/A8 + Core ML)" {
     test "MXFP4, NVFP4, TQ1_0, TQ2_0 exact decoding and ANE proved invariants" {
         // MXFP4: e=127 -> d=0.5; q[0] = 0x21 (lo=1->1.0*0.5=0.5, hi=2->2.0*0.5=1.0)
@@ -750,5 +865,31 @@ suite "Basalt Verified al Bridge (U1/U4/U5/U6 + A1/A3/A5/A6/A7/A8 + Core ML)" {
         skIn[3] = 0.0
         expect(alBasaltMhcSinkhornF32(skIn, &skOut, size: 2, iterations: 10) == 1)
         expect(skOut[0] > 0.49 && skOut[0] < 0.51 && skOut[3] > 0.49 && skOut[3] < 0.51)
+
+        // Phase 3: Paired-VQ16 (42 B -> 32 weights)
+        var vqSrc = Span<u8>(stack: 42)
+        var vqOut = Span<f32>(stack: 32)
+        vqSrc[0] = 0x00
+        vqSrc[1] = 0x3C  // fp16 1.0
+        vqSrc[2] = 127   // codebook[0].a = +127 -> +1.0
+        vqSrc[3] = 129   // codebook[0].b = -127 -> -1.0
+        vqSrc[4] = 64    // codebook[1].a = +64
+        vqSrc[5] = 0     // codebook[1].b = 0
+        vqSrc[34] = 0x10 // pair 0 -> entry 0, pair 1 -> entry 1
+        expect(alBasaltDequantPairedVQ16(vqSrc, &vqOut, blocks: 1) == 1)
+        expect(vqOut[0] > 0.99 && vqOut[1] < -0.99 && vqOut[2] > 0.50 && vqOut[3] == 0.0)
+
+        // Phase 3: QTIP-256st (68 B -> 256 weights) & TP shard boundaries
+        var qtSrc = Span<u8>(stack: 68)
+        var qtOut = Span<f32>(stack: 256)
+        qtSrc[0] = 0x00
+        qtSrc[1] = 0x3C  // fp16 1.0
+        qtSrc[2] = 0x34
+        qtSrc[3] = 0x12
+        qtSrc[4] = 0xE4
+        expect(alBasaltDequantQTIP256(qtSrc, &qtOut, blocks: 1) == 1)
+        expect(alBasaltTpShardStart(totalRows: 4096, rank: 0, worldSize: 2, alignment: 32) == 0)
+        expect(alBasaltTpShardStart(totalRows: 4096, rank: 1, worldSize: 2, alignment: 32) == 2048)
+        expect(alBasaltTpShardStart(totalRows: 4096, rank: 2, worldSize: 2, alignment: 32) == 4096)
     }
 }

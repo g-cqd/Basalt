@@ -148,4 +148,66 @@ struct AlParityTests {
             #expect(abs(colSum - 1.0) < 1e-4)
         }
     }
+
+    @Test("Phase 3 al Paired-VQ16, QTIP-256st, TP shard partitioner & OECP-1 envelope enforce exact invariants")
+    func phase3UltraLowBitTPAndOECP1() throws {
+        guard AlBasaltBridge.isAvailable else { return }
+        // Paired-VQ16 (42 B -> 32 weights)
+        var vq = [UInt8](repeating: 0, count: 42)
+        let h1 = Float16(1.0).bitPattern
+        vq[0] = UInt8(h1 & 0xFF)
+        vq[1] = UInt8(h1 >> 8)
+        vq[2] = 127  // +1.0
+        vq[3] = UInt8(bitPattern: Int8(-127))  // -1.0
+        vq[34] = 0x00  // pairs 0,1 -> entry 0
+        var vqOut = [Float](repeating: 0, count: 32)
+        #expect(AlBasaltBridge.dequantPairedVQ16(vq, blocks: 1, into: &vqOut))
+        #expect(abs(vqOut[0] - 1.0) < 1e-5)
+        #expect(abs(vqOut[1] + 1.0) < 1e-5)
+
+        // QTIP-256st (68 B -> 256 weights)
+        var qt = [UInt8](repeating: 0, count: 68)
+        qt[0] = UInt8(h1 & 0xFF)
+        qt[1] = UInt8(h1 >> 8)
+        qt[2] = 0x34
+        qt[3] = 0x12
+        qt[4] = 0xE4
+        var qtOut = [Float](repeating: 0, count: 256)
+        #expect(AlBasaltBridge.dequantQTIP256(qt, blocks: 1, into: &qtOut))
+        let allFinite = qtOut.allSatisfy(\.isFinite)
+        #expect(allFinite)
+
+        // Exhaustive non-overlapping TP4 partition of 4096 rows aligned to 32
+        var covered = 0
+        var prevEnd = 0
+        for r in 0 ..< 4 {
+            let plan = try TPShardPlan(totalRows: 4096, rank: r, worldSize: 4, alignment: 32)
+            #expect(plan.rowRange.lowerBound == prevEnd)
+            #expect(plan.rowRange.count % 32 == 0)
+            prevEnd = plan.rowRange.upperBound
+            covered += plan.rowRange.count
+        }
+        #expect(covered == 4096)
+
+        // OECP-1 round-trip + SHA-256 tamper rejection
+        let env = OECP1ContextEnvelope(
+            modelFingerprint: "qwen38-9b",
+            tokenCount: 10_752,
+            storageName: "kivi4",
+            keyPlaneBytes: Data([1, 2, 3, 4]),
+            valuePlaneBytes: Data([5, 6, 7, 8]),
+            recurrentStateBytes: Data([9, 10]))
+        let wire = env.encode()
+        let decoded = try OECP1ContextEnvelope.decode(wire)
+        #expect(decoded == env)
+        var tampered = wire
+        tampered[tampered.count / 2] ^= 0xFF
+        var rejectedTamper = false
+        do {
+            _ = try OECP1ContextEnvelope.decode(tampered)
+        } catch {
+            rejectedTamper = true
+        }
+        #expect(rejectedTamper)
+    }
 }

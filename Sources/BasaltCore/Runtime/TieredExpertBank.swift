@@ -94,8 +94,9 @@ public final class TieredExpertBank: Sendable {
     public let path: String
     public let fileByteCount: Int
     private let shards: [ShardHandle]
-    private let locations: [ExpertKey: ExpertLocation]
+    let locations: [ExpertKey: ExpertLocation]
     private let state: Lock<State>
+    let prefetchState = Lock(PrefetchState())
 
     /// Opens `url` read-only with `O_CLOEXEC` and `F_NOCACHE` (bypassing macOS's unified file cache).
     public convenience init(
@@ -234,7 +235,27 @@ public final class TieredExpertBank: Sendable {
         return evicted
     }
 
-    private func readExpertFromDisk(
+    func isResident(_ key: ExpertKey) -> Bool {
+        state.withLock { $0.entries[key] != nil }
+    }
+
+    func currentBudgetBytes() -> Int {
+        state.withLock { $0.budgetBytes }
+    }
+
+    func insertPrefetched(_ weights: QwenMoEFeedForward.ExpertWeights, for key: ExpertKey, bytes: Int) {
+        state.withLock { s in
+            guard s.budgetBytes > 0, bytes <= s.budgetBytes else { return }
+            guard s.entries[key] == nil else { return }
+            s.bytesStreamedFromDisk += bytes
+            s.tick &+= 1
+            s.entries[key] = CacheEntry(weights: weights, byteCount: bytes, lastUsed: s.tick)
+            s.residentBytes += bytes
+            _ = Self.evictUntilWithinBudget(&s)
+        }
+    }
+
+    func readExpertFromDisk(
         _ location: ExpertLocation
     ) throws(EngineError) -> QwenMoEFeedForward.ExpertWeights {
         let gate = try readTensor(location.gate, baseOffset: location.baseOffset, shardIndex: location.gateShard)
