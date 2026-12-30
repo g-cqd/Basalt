@@ -292,11 +292,13 @@ extension BasaltEngineSession {
         batchEligible: Bool = false,
         cancelled: CancellationFlag = CancellationFlag()
     ) async throws -> Bool {
+        let resumeAt = prefillAndPersistSSDBoundaryIfNeeded(
+            prompt: ctx.prompt, reusedPrefix: ctx.reusedPrefix, cache: cache)
         // A reused prefix resumes the same stream a fresh prompt runs: the chained decode, and one prefill loop.
         let stream = try model.stream(
             prompt: ctx.prompt, options: ctx.options, cache: cache,
             constraint: ctx.constraint,
-            resumingAt: ctx.reusedPrefix, checkpointAt: ctx.checkpointAt)
+            resumingAt: resumeAt, checkpointAt: ctx.checkpointAt)
         var tokens = stream.makeAsyncIterator()
         while let token = try await tokens.next() {
             if Task.isCancelled { break }
@@ -326,7 +328,8 @@ extension BasaltEngineSession {
         state: inout StreamState
     ) async throws {
         var tokens = ctx.prompt
-        var covered = ctx.reusedPrefix
+        var covered = prefillAndPersistSSDBoundaryIfNeeded(
+            prompt: ctx.prompt, reusedPrefix: ctx.reusedPrefix, cache: cache)
         var generator = SeededGenerator(seed: ctx.options.seed)
         var constraint = ctx.constraint
         let arena = ScratchArena()
