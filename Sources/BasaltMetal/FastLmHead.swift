@@ -162,7 +162,7 @@ public final class FastLmHead: Sendable {
             for i in 1 ..< initialIDs.count {
                 let v = unsafe logitsPtr[i]
                 let tok = Int(initialIDs[i])
-                if v > bestLogit || (v == bestLogit && tok < bestToken) {
+                if (bestLogit.isNaN && !v.isNaN) || v > bestLogit || (v == bestLogit && tok < bestToken) {
                     bestLogit = v
                     bestToken = tok
                 }
@@ -176,7 +176,7 @@ public final class FastLmHead: Sendable {
                 var survivors: [UInt32] = []
                 for r in 0 ..< vocabSize where !verified[r] {
                     let u = unsafe upperPtr[r]
-                    if u >= bestLogit - 1e-4 {
+                    if Self.shouldVerifyCandidate(upperBound: u, bestLogit: bestLogit) {
                         survivors.append(UInt32(r))
                     }
                 }
@@ -187,7 +187,7 @@ public final class FastLmHead: Sendable {
                     for i in 0 ..< survivors.count {
                         let v = unsafe logitsPtr[i]
                         let tok = Int(survivors[i])
-                        if v > bestLogit || (v == bestLogit && tok < bestToken) {
+                        if (bestLogit.isNaN && !v.isNaN) || v > bestLogit || (v == bestLogit && tok < bestToken) {
                             bestLogit = v
                             bestToken = tok
                         }
@@ -200,6 +200,15 @@ public final class FastLmHead: Sendable {
                 evaluatedCandidates: evaluated,
                 usedExactFallback: didFallback)
         }
+    }
+
+    /// Returns `true` when an unscreened vocabulary row must be exactly verified against `bestLogit`.
+    /// Uses negated `<` (`!(upperBound < bestLogit - tolerance)`) so `NaN` upper bounds or a `NaN`
+    /// `bestLogit` ALWAYS fall back to exact verification instead of being silently skipped.
+    internal static func shouldVerifyCandidate(
+        upperBound: Float, bestLogit: Float, tolerance: Float = 1e-4
+    ) -> Bool {
+        !(upperBound < bestLogit - tolerance)
     }
 
     private func stageHidden(_ hidden: [Float]) -> (xSubNorm: Float, xRemNorm: Float) {

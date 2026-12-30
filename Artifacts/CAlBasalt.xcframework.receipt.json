@@ -1,0 +1,20 @@
+{
+  "alVersion": "0.116.0+w116",
+  "artifact": "Artifacts/CAlBasalt.xcframework",
+  "buildCommand": "al bundle --xcframework --spm -o Artifacts/CAlBasalt AlSources/basalt_bridge.al",
+  "headers": {
+    "Artifacts/CAlBasalt.xcframework/ios-arm64-simulator/Headers/al_bundle.h": "3a5295545e4c2f1fd829c90f4054d3ab434878adca09af0a8191fa16c0039281",
+    "Artifacts/CAlBasalt.xcframework/ios-arm64/Headers/al_bundle.h": "3a5295545e4c2f1fd829c90f4054d3ab434878adca09af0a8191fa16c0039281",
+    "Artifacts/CAlBasalt.xcframework/macos-arm64/Headers/al_bundle.h": "3a5295545e4c2f1fd829c90f4054d3ab434878adca09af0a8191fa16c0039281"
+  },
+  "schemaVersion": 1,
+  "slices": {
+    "Artifacts/CAlBasalt.xcframework/ios-arm64-simulator/iossim.a": "0c430ae20044a993c5eae9ffc2320834697ecef544d5f7edba9ad645c7db9ef5",
+    "Artifacts/CAlBasalt.xcframework/ios-arm64/ios.a": "96ab48aa45bff586ad3460074a941e958b29fe5e84301a8cf2ac1ece3f130110",
+    "Artifacts/CAlBasalt.xcframework/macos-arm64/macos.a": "21649babd976b4746c9d488de05053af05ed99f6a91ee8f932a44d08a90da631"
+  },
+  "sources": {
+    "AlSources/basalt/kernels.al": "693c121cb31a44822d4cf41423753f2abbf0d1a28353cea828391331640de313",
+    "AlSources/basalt_bridge.al": "6941b284756e9d1e086069006a25296c6bd4dd95801b0e841c0ee53731949d99"
+  }
+}

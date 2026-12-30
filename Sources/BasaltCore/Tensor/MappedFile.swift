@@ -26,15 +26,32 @@ public struct MappedFile: Sendable {
 
     public let path: String
 
+    private let allowSymlinks: Bool
+
     /// Maps `url` shared and read-only; the mapping lives as long as ``bytes`` or any slice of it.
-    public init(contentsOf url: URL) throws(EngineError) {
+    ///
+    /// Pass `allowSymlinks: false` (e.g. for multi-shard GGUF sibling loads) to open atomically with
+    /// `O_NOFOLLOW` and verify `S_IFREG` via `fstat(fd)`, eliminating symlink TOCTOU races.
+    public init(contentsOf url: URL, allowSymlinks: Bool = true) throws(EngineError) {
         path = url.path
-        let fd = unsafe open(url.path, O_RDONLY | O_CLOEXEC)
-        guard fd >= 0 else { throw EngineError.unreadableFile(path: url.path, errno: errno) }
+        self.allowSymlinks = allowSymlinks
+        let openFlags = O_RDONLY | O_CLOEXEC | (allowSymlinks ? 0 : O_NOFOLLOW)
+        let fd = unsafe open(url.path, openFlags)
+        guard fd >= 0 else {
+            if !allowSymlinks, errno == ELOOP {
+                throw EngineError.malformedField(
+                    "refusing to follow symlink while mapping \(url.lastPathComponent)")
+            }
+            throw EngineError.unreadableFile(path: url.path, errno: errno)
+        }
         defer { close(fd) }
         var info = stat()
         guard unsafe fstat(fd, &info) == 0 else {
             throw EngineError.unreadableFile(path: url.path, errno: errno)
+        }
+        guard (info.st_mode & S_IFMT) == S_IFREG else {
+            throw EngineError.malformedField(
+                "mapped path \(url.lastPathComponent) must be a regular file")
         }
         let size = Int(info.st_size)
         guard size > 0 else {
@@ -81,11 +98,22 @@ public struct MappedFile: Sendable {
 
     /// Opens a direct `AemiIO.RawFileMap` over `path` for zero-Foundation `madvise`-backed reads.
     public func openRawMap() throws(EngineError) -> RawFileMap {
-        let fd = unsafe open(path, O_RDONLY | O_CLOEXEC)
+        let openFlags = O_RDONLY | O_CLOEXEC | (allowSymlinks ? 0 : O_NOFOLLOW)
+        let fd = unsafe open(path, openFlags)
         guard fd >= 0 else {
+            if !allowSymlinks, errno == ELOOP {
+                throw EngineError.malformedField("refusing to follow symlink while mapping \(path)")
+            }
             throw EngineError.unreadableFile(path: path, errno: errno)
         }
         defer { close(fd) }
+        var info = stat()
+        guard unsafe fstat(fd, &info) == 0 else {
+            throw EngineError.unreadableFile(path: path, errno: errno)
+        }
+        guard (info.st_mode & S_IFMT) == S_IFREG else {
+            throw EngineError.malformedField("mapped path \(path) must be a regular file")
+        }
         do {
             return try RawFileMap(fileDescriptor: fd, capacity: byteCount)
         } catch {

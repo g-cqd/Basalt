@@ -2,6 +2,7 @@
 // Liu et al., ICML 2024): per-channel 32-slot key blocks + exact 32-slot FP16 residual ring,
 // and per-token 32-element value groups.
 #include <metal_stdlib>
+#include <metal_simdgroup_matrix>
 #include "AttentionParams.h"
 #include "KIVIArena.h"
 #include "Rotary.h"
@@ -70,14 +71,14 @@ constant uint KIVI_HEAD [[function_constant(2)]];
                     }                                                                       \
                     const half minH = (half)(mu + lo); const float minF = (float)minH;      \
                     const float exactHi = (float)(half)(mu + hi);                           \
-                    const half scaleH = (half)(max(exactHi - minF, max(hi - lo, 0.0f)) / maxCode); \
-                    const float scaleF = (float)scaleH, inv = scaleF > 0.0f ? (1.0f / scaleF) : 0.0f; \
+                    const half scaleH = (half)(precise::divide(max(exactHi - minF, max(hi - lo, 0.0f)), maxCode)); \
+                    const float scaleF = (float)scaleH, inv = scaleF > 0.0f ? precise::divide(1.0f, scaleF) : 0.0f; \
                     vParams[((ulong)plane * cap + slot) * headGroups + g] = half2(scaleH, minH); \
                     device uchar *dst = vPacked + ((ulong)plane * cap + slot) * bytesPerValHead + g * bytesPerChan; \
                     for (uint b = 0u; b < bytesPerChan; ++b) {                              \
                         uchar byteVal = 0u;                                                 \
                         for (uint s = 0u; s < vpb; ++s) {                                   \
-                            const float q = round((values[gStart + b * vpb + s] - minF) * inv); \
+                            const float q = floor(max((values[gStart + b * vpb + s] - minF) * inv, 0.0f) + 0.5f); \
                         const uint code = (uint)clamp(q, 0.0f, maxCode);                    \
                             byteVal |= (uchar)(code << (s * (BITS)));                       \
                         }                                                                   \
@@ -99,8 +100,8 @@ constant uint KIVI_HEAD [[function_constant(2)]];
                         }                                                                   \
                         const half minH = (half)(mu + lo); const float minF = (float)minH;  \
                         const float exactHi = (float)(half)(mu + hi);                       \
-                        const half scaleH = (half)(max(exactHi - minF, max(hi - lo, 0.0f)) / maxCode); \
-                        const float scaleF = (float)scaleH, inv = scaleF > 0.0f ? (1.0f / scaleF) : 0.0f; \
+                        const half scaleH = (half)(precise::divide(max(exactHi - minF, max(hi - lo, 0.0f)), maxCode)); \
+                        const float scaleF = (float)scaleH, inv = scaleF > 0.0f ? precise::divide(1.0f, scaleF) : 0.0f; \
                         ka.params[((ulong)plane * slotBlocks + blk) * dim + c] = half2(scaleH, minH); \
                         device uchar *dst = ka.packed + (((ulong)plane * slotBlocks + blk) * dim + c) * bytesPerChan; \
                         for (uint b = 0u; b < bytesPerChan; ++b) {                          \
@@ -110,7 +111,7 @@ constant uint KIVI_HEAD [[function_constant(2)]];
                                 uint code = 0u;                                             \
                                 if (s < blkLen) {                                           \
                                     const float v = (float)ka.residual[((ulong)plane * KIVI_GROUP + s) * dim + c]; \
-                                    code = (uint)clamp(round((v - minF) * inv), 0.0f, maxCode); \
+                                    code = (uint)clamp(floor(max((v - minF) * inv, 0.0f) + 0.5f), 0.0f, maxCode); \
                                 }                                                           \
                                 byteVal |= (uchar)(code << (sub * (BITS)));                 \
                             }                                                               \
@@ -274,11 +275,15 @@ KIVI_APPEND_KERNEL(kv_append_kivi2, 2u)
 ATTENTION_SPLIT_KIVI_KERNEL(attention_split_kivi4, 4u)
 ATTENTION_SPLIT_KIVI_KERNEL(attention_split_kivi2, 2u)
 
-// MARK: - Tiled 8-query-per-TG FlashAttention for KIVI prefill (`attention_flash_kivi4`, `attention_flash_kivi2`)
+// MARK: - Hardware simdgroup_float8x8 MMA FlashAttention for KIVI prefill (`attention_flash_kivi4`, `attention_flash_kivi2`)
 //
-// Each of the 8 simdgroups (`sg = 0..7`, 256 threads total) owns one query row `token = tg.y * 8 + sg` while
-// all 256 threads cooperatively dequantise `tileKV` (32 for hd<=128, 16 for hd=256) K/V slots into 16 KiB of
-// threadgroup SRAM — cutting KIVI4/KIVI2 DRAM reads by 8x during prefill with zero cross-simdgroup barriers.
+// Each 256-thread threadgroup (8 simdgroups, `sg = 0..7`) computes 8 query rows (`qBase = tg.y * 8 ..< qBase + 8`)
+// for one head in 26.3 KiB of threadgroup SRAM with zero FP16 narrowing on Q/K/V/P:
+//   1. Cooperative KIVI4/KIVI2 dequantisation of `tileKV` (32 for hd<=64, 16 for hd<=128, 8 for hd<=256) into `kTile`/`vTile` (`float`).
+//   2. `Q * K^T` on Apple Silicon hardware `simdgroup_float8x8` MMA units (`sg < tileKV / 8`).
+//   3. Warp-parallel online softmax (`sg = 0..7`, 1 simdgroup/row: 1 `simd_max` + 1 `simd_sum`, zero inner loop).
+//   4. `P * V` on `simdgroup_float8x8` MMA units directly into register-resident `simdgroup_float8x8 oAcc[4]`,
+//      with diagonal-matrix MMA rescaling skipped whenever `minAlpha == 1.0f`.
 
 #define ATTENTION_FLASH_KIVI_KERNEL(name, BITS)                                             \
     kernel void name(                                                                       \
@@ -292,10 +297,8 @@ ATTENTION_SPLIT_KIVI_KERNEL(attention_split_kivi2, 2u)
         uint lane [[thread_index_in_simdgroup]],                                            \
         uint sg [[simdgroup_index_in_threadgroup]]) {                                       \
         constexpr uint vpb = 8u / (BITS), mask = (1u << (BITS)) - 1u;                       \
-        const uint head = tg.x, qBase = tg.y * 8u, token = qBase + sg, cap = p.capacity;    \
-        const bool validQ = token < p.tokenCount;                                           \
+        const uint head = tg.x, qBase = tg.y * 8u, cap = p.capacity;                        \
         const uint hd = KIVI_HEAD > 0u ? KIVI_HEAD : p.headDimension;                       \
-        const uint pairs = hd / 2u, trips = (pairs + 31u) / 32u;                            \
         const uint kvHead = head / max(p.headCount / p.keyValueHeadCount, 1u);              \
         const uint headGroups = hd / KIVI_GROUP, slotBlocks = (cap + KIVI_GROUP - 1u) / KIVI_GROUP; \
         const uint totalPlanes = max(p.layerCount, p.layer + 1u) * p.keyValueHeadCount;     \
@@ -308,17 +311,29 @@ ATTENTION_SPLIT_KIVI_KERNEL(attention_split_kivi2, 2u)
         const KIVIValPlaneConst vp0 = KIVIValPlaneConst::resolve(valArena, totalPlanes, cap, bytesPerValHead, headGroups, plane); \
         device const uchar *vPacked = vp0.packed; device const half2 *vParams = vp0.params; \
                                                                                             \
-        threadgroup half kTile[4096];                                                       \
-        threadgroup half vTile[4096];                                                       \
+        alignas(16) threadgroup float qTile[8u * 256u];                                     \
+        alignas(16) threadgroup float kTile[2048];                                          \
+        alignas(16) threadgroup float vTile[2048];                                          \
+        alignas(16) threadgroup float scores[8u * 32u];                                     \
+        alignas(16) threadgroup float weights[8u * 32u];                                    \
+        alignas(16) threadgroup float diagMat[64];                                          \
+        threadgroup float rowAlpha[8];                                                      \
                                                                                             \
-        float2 q[KIVI_MAX_TRIPS], acc[KIVI_MAX_TRIPS];                                      \
-        if (validQ) {                                                                       \
-            device const float2 *query2 = (device const float2 *)(queries + (ulong)(token * p.headCount + head) * hd); \
-            for (uint k = 0u; k < trips; ++k) {                                             \
-                const uint pair = lane + 32u * k;                                           \
-                q[k] = pair < pairs ? query2[pair] : float2(0.0f);                          \
-                acc[k] = float2(0.0f);                                                      \
-            }                                                                               \
+        /* Cooperatively stage 8 query rows into `qTile[8 x hd]` as exact `float` once per TG. */ \
+        const uint qElems = 8u * hd;                                                        \
+        for (uint idx = tid; idx < qElems; idx += 256u) {                                   \
+            const uint r = idx / hd, c = idx - r * hd;                                      \
+            const uint tok = qBase + r;                                                     \
+            qTile[idx] = tok < p.tokenCount                                                 \
+                ? queries[((ulong)tok * p.headCount + head) * hd + c] : 0.0f;               \
+        }                                                                                   \
+        threadgroup_barrier(mem_flags::mem_threadgroup);                                    \
+                                                                                            \
+        const uint numColBlocks = hd / 8u;                                                  \
+        simdgroup_float8x8 oAcc[4];                                                         \
+        _Pragma("clang loop unroll(full)")                                                  \
+        for (uint c = 0u; c < 4u; ++c) {                                                    \
+            oAcc[c] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);                      \
         }                                                                                   \
                                                                                             \
         const uint basePast = p.length - p.tokenCount;                                      \
@@ -327,79 +342,131 @@ ATTENTION_SPLIT_KIVI_KERNEL(attention_split_kivi2, 2u)
         const uint lastTok = min(p.tokenCount - 1u, qBase + 7u);                            \
         const uint maxVisible = p.bidirectional != 0u                                       \
             ? p.length : min(p.length, lastTok + basePast + 1u);                            \
-        const uint visible = p.bidirectional != 0u                                          \
-            ? p.length : min(p.length, token + basePast + 1u);                              \
+        const uint rowTok = qBase + sg;                                                     \
+        const bool rowValid = rowTok < p.tokenCount;                                        \
+        const uint rowVisible = p.bidirectional != 0u                                       \
+            ? p.length : min(p.length, rowTok + basePast + 1u);                             \
         const uint minStart = (p.slidingWindow > 0u && firstVisible > p.slidingWindow)      \
             ? (firstVisible - p.slidingWindow) : 0u;                                        \
-        const uint winStart = (p.slidingWindow > 0u && visible > p.slidingWindow)           \
-            ? (visible - p.slidingWindow) : 0u;                                             \
-        const uint tileKV = min(32u, 4096u / hd);                                           \
+        const uint rowWinStart = (p.slidingWindow > 0u && rowVisible > p.slidingWindow)     \
+            ? (rowVisible - p.slidingWindow) : 0u;                                          \
+        const uint tileKV = min(32u, (2048u / hd) & ~7u);                                   \
                                                                                             \
         float m = -INFINITY, l = 0.0f;                                                      \
         for (uint kvBase = minStart; kvBase < maxVisible; kvBase += tileKV) {               \
             const uint tileLen = min(tileKV, maxVisible - kvBase);                          \
-            const uint totalElems = tileLen * hd;                                           \
+            const uint padLen = (tileLen + 7u) & ~7u;                                       \
+            const uint keyBlocks = padLen / 8u;                                             \
+            const uint totalElems = padLen * hd;                                            \
             for (uint idx = tid; idx < totalElems; idx += 256u) {                           \
                 const uint j = idx / hd;                                                    \
                 const uint c = idx - j * hd;                                                \
+                if (j >= tileLen) {                                                         \
+                    kTile[idx] = 0.0f;                                                      \
+                    vTile[idx] = 0.0f;                                                      \
+                    continue;                                                               \
+                }                                                                           \
                 uint slot = p.start + kvBase + j; if (slot >= cap) { slot -= cap; }         \
                 const uint inBlk = slot % KIVI_GROUP;                                       \
-                half kVal;                                                                  \
+                float kVal;                                                                 \
                 if (kOwn[inBlk] == (int)slot) {                                             \
-                    kVal = kRes[(ulong)inBlk * hd + c];                                     \
+                    kVal = (float)kRes[(ulong)inBlk * hd + c];                              \
                 } else {                                                                    \
                     const uint blk = slot / KIVI_GROUP;                                     \
                     const uint byteIdx = inBlk / vpb, shift = (inBlk % vpb) * (BITS);       \
                     const half2 pm = kParams[(ulong)blk * hd + c];                          \
                     const uchar qb = kPacked[((ulong)blk * hd + c) * bytesPerChan + byteIdx]; \
-                    kVal = (half)((float)((qb >> shift) & mask) * (float)pm.x + (float)pm.y); \
+                    kVal = (float)((qb >> shift) & mask) * (float)pm.x + (float)pm.y;       \
                 }                                                                           \
                 kTile[idx] = kVal;                                                          \
                 const uint g = c / KIVI_GROUP;                                              \
                 const half2 vpm = vParams[(ulong)slot * headGroups + g];                    \
                 const uint vByte = c / vpb, vShift = (c % vpb) * (BITS);                    \
                 const uchar vqb = vPacked[(ulong)slot * bytesPerValHead + vByte];           \
-                vTile[idx] = (half)((float)((vqb >> vShift) & mask) * (float)vpm.x + (float)vpm.y); \
+                vTile[idx] = (float)((vqb >> vShift) & mask) * (float)vpm.x + (float)vpm.y; \
             }                                                                               \
             threadgroup_barrier(mem_flags::mem_threadgroup);                                \
-            if (validQ) {                                                                   \
-                const uint jStart = (winStart > kvBase) ? min(tileLen, winStart - kvBase) : 0u; \
-                const uint jEnd = (visible > kvBase) ? min(tileLen, visible - kvBase) : 0u; \
-                for (uint j = jStart; j < jEnd; ++j) {                                      \
-                    threadgroup const half2 *kRow = (threadgroup const half2 *)(kTile + j * hd); \
-                    float partial = 0.0f;                                                   \
-                    _Pragma("unroll")                                                       \
-                    for (uint k = 0u; k < trips; ++k) {                                     \
-                        const uint pair = lane + 32u * k;                                   \
-                        if (pair < pairs) {                                                 \
-                            const float2 kv = float2(kRow[pair]);                           \
-                            partial = fma(q[k].x, kv.x, fma(q[k].y, kv.y, partial));        \
-                        }                                                                   \
-                    }                                                                       \
-                    const float score = simd_sum(partial) * p.scale;                        \
-                    const float mNew = max(m, score);                                       \
-                    const float alpha = (m == -INFINITY) ? 0.0f : exp(m - mNew);            \
-                    const float beta = exp(score - mNew);                                   \
-                    l = fma(l, alpha, beta);                                                \
-                    m = mNew;                                                               \
-                    threadgroup const half2 *vRow = (threadgroup const half2 *)(vTile + j * hd); \
-                    _Pragma("unroll")                                                       \
-                    for (uint k = 0u; k < trips; ++k) {                                     \
-                        const uint pair = lane + 32u * k;                                   \
-                        if (pair < pairs) {                                                 \
-                            acc[k] = fma(acc[k], alpha, float2(beta) * float2(vRow[pair])); \
-                        }                                                                   \
-                    }                                                                       \
+                                                                                            \
+            /* Stage 1: Q * K^T via hardware simdgroup_float8x8 MMA. */                     \
+            if (sg < keyBlocks) {                                                           \
+                simdgroup_float8x8 sAcc = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);  \
+                const uint kRowOff = sg * 8u * hd;                                          \
+                for (uint e = 0u; e < hd; e += 8u) {                                        \
+                    simdgroup_float8x8 qFrag, kFrag;                                        \
+                    simdgroup_load(qFrag, qTile + e, hd);                                   \
+                    simdgroup_load(kFrag, kTile + kRowOff + e, hd, ulong2(0, 0), true);     \
+                    simdgroup_multiply_accumulate(sAcc, qFrag, kFrag, sAcc);                \
+                }                                                                           \
+                simdgroup_store(sAcc, scores + sg * 8u, 32u);                               \
+            }                                                                               \
+            threadgroup_barrier(mem_flags::mem_threadgroup);                                \
+                                                                                            \
+            /* Stage 2: Warp-parallel online softmax (1 simdgroup per query row `sg`). */   \
+            const uint pos = kvBase + lane;                                                 \
+            const bool activeKey = rowValid && (lane < tileLen)                             \
+                && (pos >= rowWinStart) && (pos < rowVisible);                              \
+            const float sVal = activeKey ? (scores[sg * 32u + lane] * p.scale) : -INFINITY; \
+            const float peak = simd_max(sVal);                                              \
+            const float mNew = max(m, peak);                                                \
+            const float anchor = (mNew == -INFINITY) ? 0.0f : mNew;                         \
+            const float alpha = (m == -INFINITY) ? 1.0f : exp(m - anchor);                  \
+            const float wVal = activeKey ? exp(sVal - anchor) : 0.0f;                       \
+            const float rowSum = simd_sum(wVal);                                            \
+            l = fma(l, alpha, rowSum);                                                      \
+            m = mNew;                                                                       \
+            weights[sg * 32u + lane] = wVal;                                                \
+            if (lane == 0u) { rowAlpha[sg] = alpha; }                                       \
+            if (lane < 8u) { diagMat[sg * 8u + lane] = (lane == sg) ? alpha : 0.0f; }       \
+            threadgroup_barrier(mem_flags::mem_threadgroup);                                \
+                                                                                            \
+            /* Stage 3: P * V via hardware simdgroup_float8x8 MMA into `oAcc` registers. */ \
+            const float minAlpha = min(                                                     \
+                min(min(rowAlpha[0], rowAlpha[1]), min(rowAlpha[2], rowAlpha[3])),          \
+                min(min(rowAlpha[4], rowAlpha[5]), min(rowAlpha[6], rowAlpha[7])));         \
+            const bool needScale = (minAlpha < 1.0f);                                       \
+            simdgroup_float8x8 dMat;                                                        \
+            if (needScale) { simdgroup_load(dMat, diagMat, 8u); }                           \
+            simdgroup_float8x8 pFrag[4];                                                    \
+            for (uint jb = 0u; jb < keyBlocks; ++jb) {                                      \
+                simdgroup_load(pFrag[jb], weights + jb * 8u, 32u);                          \
+            }                                                                               \
+            for (uint c = 0u; c < 4u; ++c) {                                                \
+                const uint colBlock = sg + c * 8u;                                          \
+                if (colBlock >= numColBlocks) { break; }                                    \
+                if (needScale) {                                                            \
+                    simdgroup_float8x8 rescaled;                                            \
+                    simdgroup_multiply(rescaled, dMat, oAcc[c]);                            \
+                    oAcc[c] = rescaled;                                                     \
+                }                                                                           \
+                const uint col = colBlock * 8u;                                             \
+                for (uint jb = 0u; jb < keyBlocks; ++jb) {                                  \
+                    simdgroup_float8x8 vFrag;                                               \
+                    simdgroup_load(vFrag, vTile + jb * 8u * hd + col, hd);                  \
+                    simdgroup_multiply_accumulate(oAcc[c], pFrag[jb], vFrag, oAcc[c]);      \
                 }                                                                           \
             }                                                                               \
             threadgroup_barrier(mem_flags::mem_threadgroup);                                \
         }                                                                                   \
-        if (validQ) {                                                                       \
-            const float invL = l > 0.0f ? (1.0f / l) : 0.0f;                                \
-            device float2 *oPtr = (device float2 *)(out + (ulong)(token * p.headCount + head) * hd); \
-            for (uint k = 0u; k < trips; ++k) {                                             \
-                const uint pair = lane + 32u * k;                                           \
-                if (pair < pairs) { oPtr[pair] = acc[k] * invL; }                           \
+                                                                                            \
+        /* Final normalisation via diagonal MMA + store out (reuse `kTile` as float stage). */ \
+        const float invL = l > 0.0f ? (1.0f / l) : 0.0f;                                    \
+        if (lane < 8u) { diagMat[sg * 8u + lane] = (lane == sg) ? invL : 0.0f; }            \
+        threadgroup_barrier(mem_flags::mem_threadgroup);                                    \
+        simdgroup_float8x8 dNorm;                                                           \
+        simdgroup_load(dNorm, diagMat, 8u);                                                 \
+        for (uint c = 0u; c < 4u; ++c) {                                                    \
+            const uint colBlock = sg + c * 8u;                                              \
+            if (colBlock >= numColBlocks) { break; }                                        \
+            simdgroup_float8x8 normFrag;                                                    \
+            simdgroup_multiply(normFrag, dNorm, oAcc[c]);                                   \
+            simdgroup_store(normFrag, kTile + colBlock * 8u, hd);                           \
+        }                                                                                   \
+        threadgroup_barrier(mem_flags::mem_threadgroup);                                    \
+        for (uint idx = tid; idx < qElems; idx += 256u) {                                   \
+            const uint r = idx / hd, c = idx - r * hd;                                      \
+            const uint tok = qBase + r;                                                     \
+            if (tok < p.tokenCount) {                                                       \
+                out[((ulong)tok * p.headCount + head) * hd + c] = kTile[idx];               \
             }                                                                               \
         }                                                                                   \
     }

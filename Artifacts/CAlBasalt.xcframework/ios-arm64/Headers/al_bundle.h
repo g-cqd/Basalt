@@ -75,6 +75,13 @@ int32_t al_basalt_fwht_inplace_f32(float * AL_COUNTED_BY(data_cap) data, size_t 
 uint32_t al_basalt_crc32c(const uint8_t * AL_COUNTED_BY(data_len) data, size_t data_len, uint32_t seed);
 int32_t al_basalt_detected_isa_cluster(void);
 int32_t al_basalt_blake3_hash(const uint8_t * AL_COUNTED_BY(data_len) data, size_t data_len, uint8_t * AL_COUNTED_BY(out32_cap) out32, size_t out32_cap, size_t *out32_out_len);
+float al_basalt_dot_q8_0_q8_0_f32(const uint8_t * AL_COUNTED_BY(aQ8_len) aQ8, size_t aQ8_len, const uint8_t * AL_COUNTED_BY(bQ8_len) bQ8, size_t bQ8_len, size_t blocks);
+float al_basalt_dot_q4_0_q8_0_f32(const uint8_t * AL_COUNTED_BY(wQ4_len) wQ4, size_t wQ4_len, const uint8_t * AL_COUNTED_BY(xQ8_len) xQ8, size_t xQ8_len, size_t blocks);
+int32_t al_basalt_gemm_i8_smmla_2x2(const uint8_t * AL_COUNTED_BY(a0_len) a0, size_t a0_len, const uint8_t * AL_COUNTED_BY(a1_len) a1, size_t a1_len, const uint8_t * AL_COUNTED_BY(b0_len) b0, size_t b0_len, const uint8_t * AL_COUNTED_BY(b1_len) b1, size_t b1_len, size_t kCols, int32_t * AL_COUNTED_BY(outC_cap) outC, size_t outC_cap, size_t *outC_out_len);
+float al_basalt_dot_f16_packed_f32(const uint8_t * AL_COUNTED_BY(aBytes_len) aBytes, size_t aBytes_len, const uint8_t * AL_COUNTED_BY(bBytes_len) bBytes, size_t bBytes_len, size_t count);
+float al_basalt_dot_bf16_packed_f32(const uint8_t * AL_COUNTED_BY(aBytes_len) aBytes, size_t aBytes_len, const uint8_t * AL_COUNTED_BY(bBytes_len) bBytes, size_t bBytes_len, size_t count);
+int32_t al_basalt_lut64(const uint8_t * AL_COUNTED_BY(table64_len) table64, size_t table64_len, const uint8_t * AL_COUNTED_BY(indices_len) indices, size_t indices_len, uint8_t * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t count);
+int32_t al_basalt_sha256(const uint8_t * AL_COUNTED_BY(data_len) data, size_t data_len, uint8_t * AL_COUNTED_BY(out32_cap) out32, size_t out32_cap, size_t *out32_out_len);
 
 #ifdef __cplusplus
 }

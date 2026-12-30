@@ -60,6 +60,9 @@ public actor BasaltModelRegistry {
     private var catalog: [String: (url: URL, byteSize: Int64)] = [:]
     private var pinnedIDs: Set<String>
     private var loaded: [String: LoadedSlot] = [:]
+    /// Deduplicates concurrent lazy loads per model ID across actor suspension points so two
+    /// simultaneous requests never double-load a multi-gigabyte model or leak an overwritten session.
+    private var inFlight: [String: Task<BasaltEngineSession, any Error>] = [:]
 
     public static let builtInProfiles: [String: Profile] = [
         "fast": Profile(name: "fast", defaultTemperature: 0.0, defaultMaxTokens: 512, thinking: .disabled),
@@ -164,21 +167,56 @@ public actor BasaltModelRegistry {
             return (existing.session, profile)
         }
 
+        if let pending = inFlight[targetID] {
+            let session = try await pending.value
+            if var existing = loaded[targetID] {
+                existing.lastUsed = Date()
+                loaded[targetID] = existing
+                return (existing.session, profile)
+            }
+            return (session, profile)
+        }
+
         evictIfAtCapacityLocked()
         guard let info = catalog[targetID] else {
             throw EngineError.missingTensor(name: targetID)
         }
-        let session = try await BasaltEngineSession(
-            modelURL: info.url,
-            modelName: targetID,
-            contextCapacity: contextCapacity,
-            kvCachePrecision: kvCachePrecision,
-            slotCount: slotCount,
-            ssdCacheDirectory: ssdCacheDirectory,
-            acceleratorMode: acceleratorMode,
-            samplingDefaults: samplingDefaults,
-            precompilePrefill: precompilePrefill,
-            lockWeights: lockWeights)
+        let url = info.url
+        let cap = contextCapacity
+        let precision = kvCachePrecision
+        let slots = slotCount
+        let ssdDir = ssdCacheDirectory
+        let accel = acceleratorMode
+        let defaults = samplingDefaults
+        let precompile = precompilePrefill
+        let lockMem = lockWeights
+        let loadTask = Task<BasaltEngineSession, any Error> {
+            try await BasaltEngineSession(
+                modelURL: url,
+                modelName: targetID,
+                contextCapacity: cap,
+                kvCachePrecision: precision,
+                slotCount: slots,
+                ssdCacheDirectory: ssdDir,
+                acceleratorMode: accel,
+                samplingDefaults: defaults,
+                precompilePrefill: precompile,
+                lockWeights: lockMem)
+        }
+        inFlight[targetID] = loadTask
+        defer { inFlight.removeValue(forKey: targetID) }
+        let session = try await loadTask.value
+
+        if var existing = loaded[targetID] {
+            existing.lastUsed = Date()
+            loaded[targetID] = existing
+            let keeper = existing.session
+            if keeper !== session {
+                await session.unload()
+            }
+            return (keeper, profile)
+        }
+        evictIfAtCapacityLocked()
         loaded[targetID] = LoadedSlot(
             session: session, lastUsed: Date(), isPinned: pinnedIDs.contains(targetID))
         return (session, profile)

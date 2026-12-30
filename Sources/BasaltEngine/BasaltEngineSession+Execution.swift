@@ -157,9 +157,27 @@ extension BasaltEngineSession {
             model.compiledPrefills[blockW] == nil
             || !Set(taps).isSubset(of: Set(model.compiledPrefills[blockW]?.capturedLayers ?? []))
         if needsVerifyCompile {
+            let preLoraScales = loraRegistry.map(\.scale)
+            let preCompiledKeys = Set(model.compiledPrefills.keys)
+            let preBatchedKeys = Set(model.compiledBatchedDecodes.keys)
+            let prePreparedPrefills = preparedPrefillWidths
             let (prepared, _) = await model.preparingPrefill(
                 widths: [blockW], over: cache, captureLayerInputs: taps)
-            model = prepared
+            guard !isUnloaded else {
+                throw EngineError.unsupportedOperation(
+                    backend: "engine", operation: "Session has been unloaded.")
+            }
+            let stillNeedsCompile =
+                model.compiledPrefills[blockW] == nil
+                || !Set(taps).isSubset(of: Set(model.compiledPrefills[blockW]?.capturedLayers ?? []))
+            let modelUnchanged =
+                loraRegistry.map(\.scale) == preLoraScales
+                && Set(model.compiledPrefills.keys) == preCompiledKeys
+                && Set(model.compiledBatchedDecodes.keys) == preBatchedKeys
+                && preparedPrefillWidths == prePreparedPrefills
+            if stillNeedsCompile, modelUnchanged {
+                model = prepared
+            }
         }
         let draftCache: any KeyValueCache
         var sharedPrefix = 0

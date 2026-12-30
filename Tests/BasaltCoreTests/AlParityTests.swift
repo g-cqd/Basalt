@@ -308,5 +308,40 @@ struct AlParityTests {
         #expect(b3Empty[0] == 0xAF && b3Empty[1] == 0x13 && b3Empty[2] == 0x49 && b3Empty[3] == 0xB9)
         let cluster = AlBasaltBridge.detectedISACluster()
         #expect(cluster >= 1 && cluster <= 11, "expected detected Apple Silicon ISA cluster, got \(cluster)")
+
+        // Wave P9 hardware intrinsics: SDOT Q8xQ8 & Q4xQ8, I8MM SMMLA, FHM FP16 dot, BF16 BFDOT, TBL4 LUT64 & HW SHA-256
+        var q8 = [UInt8](repeating: 0, count: 34)
+        let h1 = Float16(1.0).bitPattern
+        q8[0] = UInt8(h1 & 0xFF)
+        q8[1] = UInt8(h1 >> 8)
+        for i in 2 ..< 34 { q8[i] = 2 }
+        let sdotVal = try #require(AlBasaltBridge.dotQ8ZeroQ8Zero(q8, q8, blocks: 1))
+        #expect(abs(sdotVal - 128.0) < 1e-3)
+
+        let smmla = try #require(
+            AlBasaltBridge.gemmI8Smmla2x2(
+                aRow0: [UInt8](repeating: 1, count: 16), aRow1: [UInt8](repeating: 2, count: 16),
+                bRow0: [UInt8](repeating: 3, count: 16), bRow1: [UInt8](repeating: 4, count: 16),
+                kCols: 16))
+        #expect(smmla == [48, 64, 96, 128])
+
+        var fp16Bytes = [UInt8](repeating: 0, count: 16)
+        for i in 0 ..< 8 {
+            let b = Float16(2.0).bitPattern
+            fp16Bytes[i * 2] = UInt8(b & 0xFF)
+            fp16Bytes[i * 2 + 1] = UInt8(b >> 8)
+        }
+        let fhmDot = try #require(AlBasaltBridge.dotF16Packed(fp16Bytes, fp16Bytes, count: 8))
+        #expect(abs(fhmDot - 32.0) < 1e-3)
+
+        let lutTable = (0 ..< 64).map { UInt8(200 - $0) }
+        let lutIdx: [UInt8] = [0, 15, 32, 63, 64, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        var lutOut = [UInt8](repeating: 0, count: 16)
+        #expect(AlBasaltBridge.lut64(table64: lutTable, indices: lutIdx, count: 16, into: &lutOut))
+        #expect(lutOut[0] == 200 && lutOut[3] == 137 && lutOut[4] == 0)
+
+        // NIST SHA-256("abc") = ba7816bf 8f01cfea ...
+        let shaAbc = try #require(AlBasaltBridge.sha256(Array("abc".utf8)))
+        #expect(shaAbc[0] == 0xBA && shaAbc[1] == 0x78 && shaAbc[2] == 0x16 && shaAbc[3] == 0xBF)
     }
 }

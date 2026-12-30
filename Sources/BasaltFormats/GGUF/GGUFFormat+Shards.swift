@@ -105,7 +105,7 @@ extension GGUFFormat {
         var declaredTotalTensors: Int?
 
         for (expectedIndex, shardURL) in shardURLs.enumerated() {
-            let file = try MappedFile(contentsOf: shardURL)
+            let file = try MappedFile(contentsOf: shardURL, allowSymlinks: false)
             let layout = try layout(of: file, path: shardURL.path)
             if let splitNo = layout.metadata["split.no"]?.intValue, splitNo != expectedIndex {
                 throw EngineError.malformedField(

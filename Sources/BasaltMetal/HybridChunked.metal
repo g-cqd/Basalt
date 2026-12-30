@@ -27,7 +27,7 @@ kernel void delta_rule_chunked(
     threadgroup float matTbeta[WY_CHUNK * WY_CHUNK];
     threadgroup float matTdec[WY_CHUNK * WY_CHUNK];
     threadgroup float matAQ[WY_CHUNK * WY_CHUNK];
-    threadgroup float betaVec[WY_CHUNK], gCum[WY_CHUNK], gammaEndScalar;
+    threadgroup float betaVec[WY_CHUNK], gCum[WY_CHUNK], expGCum[WY_CHUNK], expDecayEnd[WY_CHUNK], gammaEndScalar;
 
     const uint head = group.y, rowBase = group.x * WY_GROUP_ROWS;
     const uint keyDim = p.keyHeadDimension, activeQuarters = (keyDim + 31u) / 32u;
@@ -63,27 +63,29 @@ kernel void delta_rule_chunked(
     for (uint first = 0u; first < p.tokens; first += WY_CHUNK) {
         const uint count = min(WY_CHUNK, p.tokens - first);
 
-        // 1. Gates (`betaVec`, `gCum`), then single pass over `qk` for `KK^T`, `QK^T`, `KS_0^T`, and `Q_decay S_0^T`.
-        if (tid < WY_CHUNK) {
-            if (headActive && tid < count) {
-                const uint at = (first + tid) * p.valueHeadCount + head;
-                betaVec[tid] = 1.0f / (1.0f + precise::exp(-beta[at]));
+        // 1. Register-only warp prefix-sum in `sg == 0` (`simd_prefix_inclusive_sum` + `simd_shuffle`)
+        //    precomputing `expGCum[t]` & `expDecayEnd[t]` once per 32-token chunk (eliminating ~8,128 `exp` calls/chunk).
+        if (sg == 0u) {
+            float bVal = 0.0f, gVal = 0.0f;
+            if (headActive && lane < count) {
+                const uint at = (first + lane) * p.valueHeadCount + head;
+                bVal = 1.0f / (1.0f + precise::exp(-beta[at]));
                 const float biased = alpha[at] + bias;
                 const float softplus = biased > 20.0f ? biased : precise::log(1.0f + precise::exp(biased));
-                gCum[tid] = softplus * rate;
-            } else {
-                betaVec[tid] = 0.0f;
-                gCum[tid] = 0.0f;
+                gVal = softplus * rate;
             }
-        }
-        if (sg == 0u) {
-            simdgroup_barrier(mem_flags::mem_threadgroup);
-            const float val = simd_prefix_inclusive_sum(gCum[lane]);
-            gCum[lane] = val;
-            if (lane == count - 1u) { gammaEndScalar = precise::exp(val); }
+            const float cumVal = simd_prefix_inclusive_sum(gVal);
+            const float gLast = simd_shuffle(cumVal, count - 1u);
+            betaVec[lane] = bVal;
+            gCum[lane] = cumVal;
+            expGCum[lane] = (lane < count) ? precise::exp(cumVal) : 0.0f;
+            expDecayEnd[lane] = (lane < count) ? precise::exp(gLast - cumVal) : 0.0f;
+            if (lane == count - 1u) { gammaEndScalar = precise::exp(cumVal); }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
+        // Single pass over `qk` for `KK^T`, `QK^T`, `KS_0^T`, and unscaled `QS_0^T`
+        // (`exp(gCum[t])` factors out of `sum_d S_0[r,d] * Q[t,d]`, cutting 2 barriers/quarter = 8 barriers/chunk!).
         simdgroup_float8x8 ksT[4], qsT[4];
         {
             const uint tileR = (sg / 2u) * 16u, tileC = (sg % 2u) * 16u;
@@ -122,23 +124,10 @@ kernel void delta_rule_chunked(
                             simdgroup_multiply_accumulate(qkAcc[i][j], qRow[i], kCol[j], qkAcc[i][j]);
                         }
                     for (uint tTile = 0u; tTile < 4u; ++tTile) {
-                        simdgroup_float8x8 ktFrag;
+                        simdgroup_float8x8 ktFrag, qtFrag;
                         simdgroup_load(ktFrag, subB + (tTile * 8u) * 32u + sub * 8u, 32u, ulong2(0, 0), true);
-                        simdgroup_multiply_accumulate(ksT[tTile], sTile[f], ktFrag, ksT[tTile]);
-                    }
-                }
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                for (uint idx = tid; idx < WY_CHUNK * 32u; idx += WY_THREADS) {
-                    const uint t = idx / 32u;
-                    subA[idx] *= (t < count) ? precise::exp(gCum[t]) : 0.0f;
-                }
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                _Pragma("clang loop unroll(full)")
-                for (uint sub = 0u; sub < 4u; ++sub) {
-                    const uint f = qIdx * 4u + sub;
-                    for (uint tTile = 0u; tTile < 4u; ++tTile) {
-                        simdgroup_float8x8 qtFrag;
                         simdgroup_load(qtFrag, subA + (tTile * 8u) * 32u + sub * 8u, 32u, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(ksT[tTile], sTile[f], ktFrag, ksT[tTile]);
                         simdgroup_multiply_accumulate(qsT[tTile], sTile[f], qtFrag, qsT[tTile]);
                     }
                 }
@@ -196,21 +185,21 @@ kernel void delta_rule_chunked(
             const uint t = idx / WY_GROUP_ROWS, r = idx % WY_GROUP_ROWS;
             const uint rGlobal = rowBase + r;
             if (headActive && rGlobal < p.valueHeadDimension) {
-                out[(ulong)(first + t) * valueWidth + head * p.valueHeadDimension + rGlobal] = subB[idx] + subA[idx];
+                out[(ulong)(first + t) * valueWidth + head * p.valueHeadDimension + rGlobal] =
+                    fma(subA[idx], expGCum[t], subB[idx]);
             }
         }
         if (tid < 64u) { matTbeta[tid] = ((tid / 8u) == (tid % 8u)) ? gammaEndScalar : 0.0f; }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        // 4. Update `sTile`: `S <- gamma_end * S + D^T * K_decay`.
+        // 4. Update `sTile`: `S <- gamma_end * S + D^T * K_decay` (using precomputed `expDecayEnd[s]`).
         simdgroup_float8x8 scaleDiag;
         simdgroup_load(scaleDiag, matTbeta, 8u, ulong2(0, 0), false);
-        const float gLast = gCum[count - 1u];
         for (uint hIdx = 0u; hIdx < activeHalves; ++hIdx) {
             for (uint idx = tid; idx < WY_CHUNK * 64u; idx += WY_THREADS) {
                 const uint s = idx / 64u, c = hIdx * 64u + idx % 64u;
                 stage64[idx] = (headActive && s < count && c < keyDim)
-                    ? qk[(ulong)(first + s) * 2u * keyWidth + keyWidth + keyHead * keyDim + c] * precise::exp(gLast - gCum[s])
+                    ? qk[(ulong)(first + s) * 2u * keyWidth + keyWidth + keyHead * keyDim + c] * expDecayEnd[s]
                     : 0.0f;
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);

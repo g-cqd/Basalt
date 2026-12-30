@@ -48,18 +48,12 @@ extension BlockDequantiser {
         blocks: Int
     ) {
         #if canImport(al_bundle)
-            if blocks > 0, blocks <= 131_072 {
-                let ok: Bool = source.withUnsafeBytes { sRaw in
-                    destination.withUnsafeMutableBufferPointer { dBuf in
-                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                            let dPtr = dBuf.baseAddress
-                        else { return false }
-                        var outLen = 0
-                        return unsafe al_basalt_dequant_mxfp4_f32(
-                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
-                    }
-                }
-                if ok { return }
+            if unsafe alDequant(
+                source, into: &destination, blocks: blocks,
+                layout: AlBlockLayout(maxBlocks: 131_072, blockBytes: 17, elementsPerBlock: 32),
+                { unsafe al_basalt_dequant_mxfp4_f32($0, $1, $2, $3, $4, $5) })
+            {
+                return
             }
         #endif
         for block in 0 ..< blocks {
@@ -80,18 +74,12 @@ extension BlockDequantiser {
         blocks: Int
     ) {
         #if canImport(al_bundle)
-            if blocks > 0, blocks <= 65_536 {
-                let ok: Bool = source.withUnsafeBytes { sRaw in
-                    destination.withUnsafeMutableBufferPointer { dBuf in
-                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                            let dPtr = dBuf.baseAddress
-                        else { return false }
-                        var outLen = 0
-                        return unsafe al_basalt_dequant_nvfp4_f32(
-                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
-                    }
-                }
-                if ok { return }
+            if unsafe alDequant(
+                source, into: &destination, blocks: blocks,
+                layout: AlBlockLayout(maxBlocks: 65_536, blockBytes: 36, elementsPerBlock: 64),
+                { unsafe al_basalt_dequant_nvfp4_f32($0, $1, $2, $3, $4, $5) })
+            {
+                return
             }
         #endif
         for block in 0 ..< blocks {
@@ -116,18 +104,12 @@ extension BlockDequantiser {
         blocks: Int
     ) {
         #if canImport(al_bundle)
-            if blocks > 0, blocks <= 16_384 {
-                let ok: Bool = source.withUnsafeBytes { sRaw in
-                    destination.withUnsafeMutableBufferPointer { dBuf in
-                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                            let dPtr = dBuf.baseAddress
-                        else { return false }
-                        var outLen = 0
-                        return unsafe al_basalt_dequant_tq1_0_f32(
-                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
-                    }
-                }
-                if ok { return }
+            if unsafe alDequant(
+                source, into: &destination, blocks: blocks,
+                layout: AlBlockLayout(maxBlocks: 16_384, blockBytes: 54, elementsPerBlock: 256),
+                { unsafe al_basalt_dequant_tq1_0_f32($0, $1, $2, $3, $4, $5) })
+            {
+                return
             }
         #endif
         let pow3: [UInt8] = [1, 3, 9, 27, 81]
@@ -174,18 +156,12 @@ extension BlockDequantiser {
         blocks: Int
     ) {
         #if canImport(al_bundle)
-            if blocks > 0, blocks <= 16_384 {
-                let ok: Bool = source.withUnsafeBytes { sRaw in
-                    destination.withUnsafeMutableBufferPointer { dBuf in
-                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                            let dPtr = dBuf.baseAddress
-                        else { return false }
-                        var outLen = 0
-                        return unsafe al_basalt_dequant_tq2_0_f32(
-                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
-                    }
-                }
-                if ok { return }
+            if unsafe alDequant(
+                source, into: &destination, blocks: blocks,
+                layout: AlBlockLayout(maxBlocks: 16_384, blockBytes: 66, elementsPerBlock: 256),
+                { unsafe al_basalt_dequant_tq2_0_f32($0, $1, $2, $3, $4, $5) })
+            {
+                return
             }
         #endif
         for block in 0 ..< blocks {

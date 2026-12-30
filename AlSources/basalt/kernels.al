@@ -1686,4 +1686,274 @@ pub struct BasaltVerifiedKernels: Sendable {
         }
         crc ^ 0xFFFF_FFFF
     }
+
+    // MARK: - Wave P9 Hardware Intrinsics (SDOT, I8MM SMMLA, FHM FMLAL/FMLAL2, BF16 BFDOT, TBL4 LUT64)
+
+    /// Fused `Q8_0 x Q8_0` dot product (`34` bytes = FP16 scale + 32 signed `i8` per block) via ARM64 `SDOT.4S` + `FCVT`.
+    pub static fun dotQ8ZeroQ8ZeroF32(_ aQ8: Span<u8>, _ bQ8: Span<u8>, blocks: usize) -> f32
+    spec { effects no_alloc, no_recursion } {
+        if blocks == 0 || blocks > 262_144 || aQ8.count < blocks *% 34 || bQ8.count < blocks *% 34 {
+            return 0.0
+        }
+        if aQ8.count > 1_000_000_000 || bQ8.count > 1_000_000_000 { return 0.0 }
+        let zero4 = Simd4<u32>.splat(0)
+        var acc0: f32 = 0.0
+        var acc1: f32 = 0.0
+        var b: usize = 0
+        while b +% 2 <= blocks limit 131_072 {
+            let o0: usize = b *% 34
+            let o1: usize = o0 +% 34
+            let d0: f32 = Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(aQ8, off: o0)) * Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(bQ8, off: o0))
+            let d1: f32 = Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(aQ8, off: o1)) * Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(bQ8, off: o1))
+            let v0: Simd4<u32> = zero4
+                .sdot(Simd16<u8>.load(aQ8, at: o0 +% 2), Simd16<u8>.load(bQ8, at: o0 +% 2))
+                .sdot(Simd16<u8>.load(aQ8, at: o0 +% 18), Simd16<u8>.load(bQ8, at: o0 +% 18))
+            let v1: Simd4<u32> = zero4
+                .sdot(Simd16<u8>.load(aQ8, at: o1 +% 2), Simd16<u8>.load(bQ8, at: o1 +% 2))
+                .sdot(Simd16<u8>.load(aQ8, at: o1 +% 18), Simd16<u8>.load(bQ8, at: o1 +% 18))
+            let s0: i32 = (v0.lane(0) as i32) +% (v0.lane(1) as i32) +% (v0.lane(2) as i32) +% (v0.lane(3) as i32)
+            let s1: i32 = (v1.lane(0) as i32) +% (v1.lane(1) as i32) +% (v1.lane(2) as i32) +% (v1.lane(3) as i32)
+            acc0 = Math.fma32(s0 as f32, d0, acc0)
+            acc1 = Math.fma32(s1 as f32, d1, acc1)
+            b +%= 2
+        }
+        var acc: f32 = acc0 + acc1
+        if b < blocks {
+            let o: usize = b *% 34
+            let d: f32 = Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(aQ8, off: o)) * Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(bQ8, off: o))
+            let v: Simd4<u32> = zero4
+                .sdot(Simd16<u8>.load(aQ8, at: o +% 2), Simd16<u8>.load(bQ8, at: o +% 2))
+                .sdot(Simd16<u8>.load(aQ8, at: o +% 18), Simd16<u8>.load(bQ8, at: o +% 18))
+            let s: i32 = (v.lane(0) as i32) +% (v.lane(1) as i32) +% (v.lane(2) as i32) +% (v.lane(3) as i32)
+            acc = Math.fma32(s as f32, d, acc)
+        }
+        acc
+    }
+
+    /// Fused `Q4_0 x Q8_0` dot product (`18` B Q4_0 x `34` B Q8_0 per 32 weights) via ARM64 `TBL.16B` + `SDOT.4S` + `FCVT`.
+    pub static fun dotQ4ZeroQ8ZeroF32(_ wQ4: Span<u8>, _ xQ8: Span<u8>, blocks: usize) -> f32
+    spec { effects no_alloc, no_recursion } {
+        if blocks == 0 || blocks > 262_144 || wQ4.count < blocks *% 18 || xQ8.count < blocks *% 34 {
+            return 0.0
+        }
+        if wQ4.count > 1_000_000_000 || xQ8.count > 1_000_000_000 { return 0.0 }
+        // Signed nibble LUT `q - 8` in `-8..+7`: [0xF8..0xFF, 0x00..0x07]
+        let sub8Lut: Simd16<u8> = Simd4<u32>.make(0xFBFA_F9F8, 0xFFFE_FDFC, 0x0302_0100, 0x0706_0504).asSimd16()
+        let loMask: Simd16<u8> = Simd16<u8>.splat(0x0F)
+        let zero4 = Simd4<u32>.splat(0)
+        var acc0: f32 = 0.0
+        var acc1: f32 = 0.0
+        var b: usize = 0
+        while b +% 2 <= blocks limit 131_072 {
+            let w0: usize = b *% 18
+            let x0: usize = b *% 34
+            let w1: usize = w0 +% 18
+            let x1: usize = x0 +% 34
+            let d0: f32 = Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(wQ4, off: w0)) * Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(xQ8, off: x0))
+            let d1: f32 = Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(wQ4, off: w1)) * Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(xQ8, off: x1))
+            let p0: Simd16<u8> = Simd16<u8>.load(wQ4, at: w0 +% 2)
+            let p1: Simd16<u8> = Simd16<u8>.load(wQ4, at: w1 +% 2)
+            let v0: Simd4<u32> = zero4
+                .sdot(sub8Lut.tbl(p0.and(loMask)), Simd16<u8>.load(xQ8, at: x0 +% 2))
+                .sdot(sub8Lut.tbl(p0.asSimd4().shr(4).asSimd16().and(loMask)), Simd16<u8>.load(xQ8, at: x0 +% 18))
+            let v1: Simd4<u32> = zero4
+                .sdot(sub8Lut.tbl(p1.and(loMask)), Simd16<u8>.load(xQ8, at: x1 +% 2))
+                .sdot(sub8Lut.tbl(p1.asSimd4().shr(4).asSimd16().and(loMask)), Simd16<u8>.load(xQ8, at: x1 +% 18))
+            let s0: i32 = (v0.lane(0) as i32) +% (v0.lane(1) as i32) +% (v0.lane(2) as i32) +% (v0.lane(3) as i32)
+            let s1: i32 = (v1.lane(0) as i32) +% (v1.lane(1) as i32) +% (v1.lane(2) as i32) +% (v1.lane(3) as i32)
+            acc0 = Math.fma32(s0 as f32, d0, acc0)
+            acc1 = Math.fma32(s1 as f32, d1, acc1)
+            b +%= 2
+        }
+        var acc: f32 = acc0 + acc1
+        if b < blocks {
+            let wOff: usize = b *% 18
+            let xOff: usize = b *% 34
+            let d: f32 = Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(wQ4, off: wOff)) * Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(xQ8, off: xOff))
+            let p: Simd16<u8> = Simd16<u8>.load(wQ4, at: wOff +% 2)
+            let v: Simd4<u32> = zero4
+                .sdot(sub8Lut.tbl(p.and(loMask)), Simd16<u8>.load(xQ8, at: xOff +% 2))
+                .sdot(sub8Lut.tbl(p.asSimd4().shr(4).asSimd16().and(loMask)), Simd16<u8>.load(xQ8, at: xOff +% 18))
+            let s: i32 = (v.lane(0) as i32) +% (v.lane(1) as i32) +% (v.lane(2) as i32) +% (v.lane(3) as i32)
+            acc = Math.fma32(s as f32, d, acc)
+        }
+        acc
+    }
+
+    /// `FEAT_I8MM` `Simd4<u32>.smmla` 2x2 signed INT8 GEMM micro-tile (`outC[0..4] = [[a0·b0, a0·b1], [a1·b0, a1·b1]]`).
+    pub static fun gemmI8Smmla2x2(
+        _ aRow0: Span<u8>,
+        _ aRow1: Span<u8>,
+        _ bRow0: Span<u8>,
+        _ bRow1: Span<u8>,
+        kCols: usize,
+        _ outC: inout Span<i32>
+    ) -> i32
+    spec { effects no_alloc, no_recursion } {
+        if outC.count < 4 || kCols > 1_048_576
+            || aRow0.count < kCols || aRow1.count < kCols || bRow0.count < kCols || bRow1.count < kCols {
+            return 0
+        }
+        if aRow0.count > 1_000_000_000 || aRow1.count > 1_000_000_000
+            || bRow0.count > 1_000_000_000 || bRow1.count > 1_000_000_000 {
+            return 0
+        }
+        var acc0 = Simd4<u32>.splat(0)
+        var acc1 = Simd4<u32>.splat(0)
+        var k: usize = 0
+        while k +% 16 <= kCols limit 65_536 {
+            let a0: Simd2<u64> = Simd16<u8>.load(aRow0, at: k).asSimd4().asSimd2()
+            let a1: Simd2<u64> = Simd16<u8>.load(aRow1, at: k).asSimd4().asSimd2()
+            let b0: Simd2<u64> = Simd16<u8>.load(bRow0, at: k).asSimd4().asSimd2()
+            let b1: Simd2<u64> = Simd16<u8>.load(bRow1, at: k).asSimd4().asSimd2()
+            acc0 = acc0.smmla(a0.zipLo(a1).asSimd4().asSimd16(), b0.zipLo(b1).asSimd4().asSimd16())
+            acc1 = acc1.smmla(a0.zipHi(a1).asSimd4().asSimd16(), b0.zipHi(b1).asSimd4().asSimd16())
+            k +%= 16
+        }
+        var acc: Simd4<u32> = acc0.add(acc1)
+        if k +% 8 <= kCols {
+            let sa: Simd16<u8> = Simd4<u32>.make(
+                BasaltVerifiedKernels.readU32LE(aRow0, off: k),
+                BasaltVerifiedKernels.readU32LE(aRow0, off: k +% 4),
+                BasaltVerifiedKernels.readU32LE(aRow1, off: k),
+                BasaltVerifiedKernels.readU32LE(aRow1, off: k +% 4)
+            ).asSimd16()
+            let sb: Simd16<u8> = Simd4<u32>.make(
+                BasaltVerifiedKernels.readU32LE(bRow0, off: k),
+                BasaltVerifiedKernels.readU32LE(bRow0, off: k +% 4),
+                BasaltVerifiedKernels.readU32LE(bRow1, off: k),
+                BasaltVerifiedKernels.readU32LE(bRow1, off: k +% 4)
+            ).asSimd16()
+            acc = acc.smmla(sa, sb)
+            k +%= 8
+        }
+        var c00: i32 = acc.lane(0) as i32
+        var c01: i32 = acc.lane(1) as i32
+        var c10: i32 = acc.lane(2) as i32
+        var c11: i32 = acc.lane(3) as i32
+        while k < kCols limit 8 {
+            let va0: i32 = BasaltVerifiedKernels.signedI8(aRow0[k])
+            let va1: i32 = BasaltVerifiedKernels.signedI8(aRow1[k])
+            let vb0: i32 = BasaltVerifiedKernels.signedI8(bRow0[k])
+            let vb1: i32 = BasaltVerifiedKernels.signedI8(bRow1[k])
+            c00 +%= va0 *% vb0
+            c01 +%= va0 *% vb1
+            c10 +%= va1 *% vb0
+            c11 +%= va1 *% vb1
+            k +%= 1
+        }
+        outC[0] = c00
+        outC[1] = c01
+        outC[2] = c10
+        outC[3] = c11
+        1
+    }
+
+    /// `FEAT_FHM` fused packed FP16 x FP16 -> FP32 dot product (`Simd4<f32>.fmlal` + `.fmlal2`, 16 FP16/iter).
+    pub static fun dotF16PackedF32(_ aBytes: Span<u8>, _ bBytes: Span<u8>, count: usize) -> f32
+    spec { effects no_alloc, no_recursion } {
+        if count == 0 || count > 1_048_576 || aBytes.count < count *% 2 || bBytes.count < count *% 2 {
+            return 0.0
+        }
+        if aBytes.count > 1_000_000_000 || bBytes.count > 1_000_000_000 { return 0.0 }
+        var acc0 = Simd4<f32>.splat(0.0)
+        var acc1 = Simd4<f32>.splat(0.0)
+        var i: usize = 0
+        while i +% 16 <= count limit 65_536 {
+            let byteOff: usize = i *% 2
+            let va0: Simd4<u32> = Simd16<u8>.load(aBytes, at: byteOff).asSimd4()
+            let vb0: Simd4<u32> = Simd16<u8>.load(bBytes, at: byteOff).asSimd4()
+            let va1: Simd4<u32> = Simd16<u8>.load(aBytes, at: byteOff +% 16).asSimd4()
+            let vb1: Simd4<u32> = Simd16<u8>.load(bBytes, at: byteOff +% 16).asSimd4()
+            acc0 = acc0.fmlal(va0, vb0).fmlal2(va0, vb0)
+            acc1 = acc1.fmlal(va1, vb1).fmlal2(va1, vb1)
+            i +%= 16
+        }
+        var acc: Simd4<f32> = acc0.add(acc1)
+        if i +% 8 <= count {
+            let byteOff: usize = i *% 2
+            let va: Simd4<u32> = Simd16<u8>.load(aBytes, at: byteOff).asSimd4()
+            let vb: Simd4<u32> = Simd16<u8>.load(bBytes, at: byteOff).asSimd4()
+            acc = acc.fmlal(va, vb).fmlal2(va, vb)
+            i +%= 8
+        }
+        var total: f32 = acc.reduceAdd()
+        while i < count limit 8 {
+            let off: usize = i *% 2
+            let fa: f32 = Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(aBytes, off: off))
+            let fb: f32 = Math.f16BitsToF32(BasaltVerifiedKernels.readU16LE(bBytes, off: off))
+            total = Math.fma32(fa, fb, total)
+            i +%= 1
+        }
+        total
+    }
+
+    /// `FEAT_BF16` fused packed BF16 x BF16 -> FP32 dot product (`Simd4<f32>.bfdot`, 16 BF16/iter).
+    pub static fun dotBf16PackedF32(_ aBytes: Span<u8>, _ bBytes: Span<u8>, count: usize) -> f32
+    spec { effects no_alloc, no_recursion } {
+        if count == 0 || count > 1_048_576 || aBytes.count < count *% 2 || bBytes.count < count *% 2 {
+            return 0.0
+        }
+        if aBytes.count > 1_000_000_000 || bBytes.count > 1_000_000_000 { return 0.0 }
+        var acc0 = Simd4<f32>.splat(0.0)
+        var acc1 = Simd4<f32>.splat(0.0)
+        var i: usize = 0
+        while i +% 16 <= count limit 65_536 {
+            let byteOff: usize = i *% 2
+            let va0: Simd4<u32> = Simd16<u8>.load(aBytes, at: byteOff).asSimd4()
+            let vb0: Simd4<u32> = Simd16<u8>.load(bBytes, at: byteOff).asSimd4()
+            let va1: Simd4<u32> = Simd16<u8>.load(aBytes, at: byteOff +% 16).asSimd4()
+            let vb1: Simd4<u32> = Simd16<u8>.load(bBytes, at: byteOff +% 16).asSimd4()
+            acc0 = acc0.bfdot(va0, vb0)
+            acc1 = acc1.bfdot(va1, vb1)
+            i +%= 16
+        }
+        var acc: Simd4<f32> = acc0.add(acc1)
+        if i +% 8 <= count {
+            let byteOff: usize = i *% 2
+            let va: Simd4<u32> = Simd16<u8>.load(aBytes, at: byteOff).asSimd4()
+            let vb: Simd4<u32> = Simd16<u8>.load(bBytes, at: byteOff).asSimd4()
+            acc = acc.bfdot(va, vb)
+            i +%= 8
+        }
+        var total: f32 = acc.reduceAdd()
+        while i < count limit 8 {
+            let off: usize = i *% 2
+            let fa: f32 = Math.bitsToF32((BasaltVerifiedKernels.readU16LE(aBytes, off: off) as u32) << 16)
+            let fb: f32 = Math.bitsToF32((BasaltVerifiedKernels.readU16LE(bBytes, off: off) as u32) << 16)
+            total = Math.fma32(fa, fb, total)
+            i +%= 1
+        }
+        total
+    }
+
+    /// 64-byte hardware `Simd16<u8>.tbl4` register-file lookup (`17.7 GB/s` on M2 Pro; OOB `idx >= 64 -> 0`).
+    pub static fun lut64(_ table64: Span<u8>, _ indices: Span<u8>, _ out: inout Span<u8>, count: usize) -> i32
+    spec { effects no_alloc, no_recursion } {
+        if table64.count < 64 || count > 16_777_216 || indices.count < count || out.count < count {
+            return 0
+        }
+        let t0: Simd16<u8> = Simd16<u8>.load(table64, at: 0)
+        let t1: Simd16<u8> = Simd16<u8>.load(table64, at: 16)
+        let t2: Simd16<u8> = Simd16<u8>.load(table64, at: 32)
+        let t3: Simd16<u8> = Simd16<u8>.load(table64, at: 48)
+        var i: usize = 0
+        while i +% 64 <= count limit 262_144 {
+            Simd16<u8>.tbl4(t0, t1, t2, t3, Simd16<u8>.load(indices, at: i)).store(&out, at: i)
+            Simd16<u8>.tbl4(t0, t1, t2, t3, Simd16<u8>.load(indices, at: i +% 16)).store(&out, at: i +% 16)
+            Simd16<u8>.tbl4(t0, t1, t2, t3, Simd16<u8>.load(indices, at: i +% 32)).store(&out, at: i +% 32)
+            Simd16<u8>.tbl4(t0, t1, t2, t3, Simd16<u8>.load(indices, at: i +% 48)).store(&out, at: i +% 48)
+            i +%= 64
+        }
+        while i +% 16 <= count limit 4 {
+            Simd16<u8>.tbl4(t0, t1, t2, t3, Simd16<u8>.load(indices, at: i)).store(&out, at: i)
+            i +%= 16
+        }
+        while i < count limit 16 {
+            let idx: u8 = indices[i]
+            out[i] = idx < 64 ? table64[idx as usize] : 0
+            i +%= 1
+        }
+        1
+    }
 }

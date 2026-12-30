@@ -68,21 +68,45 @@ extension MetalKeyValueCache {
                 actual: [payload.layerCount, payload.keyValueHeadCount, payload.headDimension])
         }
         for (layer, len) in payload.layerLengths.enumerated() {
+            guard len >= 0 else {
+                throw EngineError.malformedField(
+                    "negative SSD snapshot length \(len) for layer \(layer)")
+            }
             let cap = shape.capacity(ofLayer: layer)
             if len > cap {
                 throw EngineError.cacheCapacityExceeded(requested: len, capacity: cap)
             }
         }
 
-        reset()
+        // Validate every plane slice, destination MTLBuffer range, and recurrent payload BEFORE
+        // calling `reset()` so a truncated, oversized, or corrupted snapshot leaves any existing
+        // resident cache completely intact (transactional restore).
+        let keyBytes = [UInt8](payload.keyPlaneBytes)
+        let valBytes = [UInt8](payload.valuePlaneBytes)
+        let copyPlan: [PlaneCopyOp]
         if let kivi = kiviOffsets {
-            try restoreKIVIPlanes(kivi: kivi, from: payload)
+            copyPlan = try planKIVIRestore(
+                kivi: kivi, layerLengths: payload.layerLengths, keyCount: keyBytes.count,
+                valCount: valBytes.count)
         } else if let tq = tqOffsets {
-            try restoreTQPlanes(tq: tq, from: payload)
+            copyPlan = try planTQRestore(
+                tq: tq, layerLengths: payload.layerLengths, keyCount: keyBytes.count,
+                valCount: valBytes.count)
         } else {
-            try restoreFloatPlanes(from: payload)
+            copyPlan = try planFloatRestore(
+                layerLengths: payload.layerLengths, keyCount: keyBytes.count,
+                valCount: valBytes.count)
         }
-        try restoreRecurrentPlanes(from: payload)
+        let preparedRecurrent = try prepareRecurrentRestore(from: payload)
+
+        reset()
+        try executeCopyPlan(copyPlan, keyBytes: keyBytes, valBytes: valBytes)
+        for (layer, len) in payload.layerLengths.enumerated() where len > 0 {
+            commit(layer: layer, tokenCount: len)
+        }
+        if let preparedRecurrent {
+            applyRecurrentRestore(preparedRecurrent)
+        }
     }
 
     private func exportFloatPlanes(layerLengths: [Int]) -> (Data, Data) {
@@ -202,55 +226,71 @@ extension MetalKeyValueCache {
         return (store.consumedTokenCount, recConvBytes, recDeltaRHT8)
     }
 
-    private func restoreFloatPlanes(
-        from payload: SSDPrefixCacheStore.SnapshotPayload
+    private struct PlaneCopyOp {
+        let isKey: Bool
+        let srcOffset: Int
+        let dstOffset: Int
+        let count: Int
+    }
+
+    private struct PreparedRecurrentRestore {
+        let consumed: Int
+        let convBytes: [UInt8]
+        let restoredDelta: [Float]
+    }
+
+    private static func appendValidatedOp(
+        _ ops: inout [PlaneCopyOp], _ op: PlaneCopyOp,
+        srcCount: Int, dstLength: Int, label: String
     ) throws(EngineError) {
+        try validateSliceRange(
+            srcCount: srcCount, cursor: op.srcOffset, count: op.count,
+            dstLength: dstLength, offset: op.dstOffset, label: label)
+        ops.append(op)
+    }
+
+    private func planFloatRestore(
+        layerLengths: [Int], keyCount: Int, valCount: Int
+    ) throws(EngineError) -> [PlaneCopyOp] {
         let elemWidth = elementType.byteWidth
         let kvHeads = shape.keyValueHeadCount
         let headDim = shape.headDimension
-        let keyBase = unsafe planes.keys.contents()
-        let valBase = unsafe planes.values.contents()
-        let keyBytes = [UInt8](payload.keyPlaneBytes)
-        let valBytes = [UInt8](payload.valuePlaneBytes)
+        let keyBufLen = planes.keys.length
+        let valBufLen = planes.values.length
+        var ops: [PlaneCopyOp] = []
         var cursor = 0
         for layer in 0 ..< shape.layerCount {
-            let len = payload.layerLengths[layer]
+            let len = layerLengths[layer]
             guard len > 0 else { continue }
             let runBytes = len * headDim * elemWidth
             for head in 0 ..< kvHeads {
-                guard cursor + runBytes <= keyBytes.count, cursor + runBytes <= valBytes.count else {
-                    throw EngineError.malformedField("truncated SSD KV snapshot plane")
-                }
                 let byteOff = offset(layer: layer, head: head, slot: 0) * elemWidth
-                keyBytes.withUnsafeBytes { raw in
-                    guard let src = raw.baseAddress else { return }
-                    unsafe memcpy(keyBase.advanced(by: byteOff), src.advanced(by: cursor), runBytes)
-                }
-                valBytes.withUnsafeBytes { raw in
-                    guard let src = raw.baseAddress else { return }
-                    unsafe memcpy(valBase.advanced(by: byteOff), src.advanced(by: cursor), runBytes)
-                }
+                try Self.appendValidatedOp(
+                    &ops, PlaneCopyOp(isKey: true, srcOffset: cursor, dstOffset: byteOff, count: runBytes),
+                    srcCount: keyCount, dstLength: keyBufLen, label: "SSD KV key snapshot plane")
+                try Self.appendValidatedOp(
+                    &ops, PlaneCopyOp(isKey: false, srcOffset: cursor, dstOffset: byteOff, count: runBytes),
+                    srcCount: valCount, dstLength: valBufLen, label: "SSD KV value snapshot plane")
                 cursor += runBytes
             }
-            commit(layer: layer, tokenCount: len)
         }
+        return ops
     }
 
-    private func restoreKIVIPlanes(
-        kivi: MetalKIVILayout.Offsets, from payload: SSDPrefixCacheStore.SnapshotPayload
-    ) throws(EngineError) {
+    private func planKIVIRestore(
+        kivi: MetalKIVILayout.Offsets, layerLengths: [Int], keyCount: Int, valCount: Int
+    ) throws(EngineError) -> [PlaneCopyOp] {
         let kvHeads = shape.keyValueHeadCount
         let dim = shape.headDimension
         let cap = shape.capacity
         let group = MetalKIVILayout.groupSize
-        let keyBase = unsafe planes.keys.contents()
-        let valBase = unsafe planes.values.contents()
-        let keyBytes = [UInt8](payload.keyPlaneBytes)
-        let valBytes = [UInt8](payload.valuePlaneBytes)
+        let keyBufLen = planes.keys.length
+        let valBufLen = planes.values.length
+        var ops: [PlaneCopyOp] = []
         var kCursor = 0
         var vCursor = 0
         for layer in 0 ..< shape.layerCount {
-            let len = payload.layerLengths[layer]
+            let len = layerLengths[layer]
             guard len > 0 else { continue }
             let usedBlocks = (len + group - 1) / group
             let packedBytes = usedBlocks * dim * kivi.bytesPerChan
@@ -260,81 +300,131 @@ extension MetalKeyValueCache {
             let vPackedBytes = len * kivi.bytesPerValHead
             let vParamBytes = len * kivi.headGroups * 4
             for head in 0 ..< kvHeads {
-                guard kCursor + packedBytes + paramBytes + resBytes + ownBytes <= keyBytes.count,
-                    vCursor + vPackedBytes + vParamBytes <= valBytes.count
-                else {
-                    throw EngineError.malformedField("truncated SSD KIVI snapshot plane")
-                }
                 let plane = layer * kvHeads + head
-                unsafe Self.copySlice(
-                    keyBytes, from: kCursor, count: packedBytes, to: keyBase,
-                    offset: plane * kivi.slotBlocks * dim * kivi.bytesPerChan)
+                try Self.appendValidatedOp(
+                    &ops,
+                    PlaneCopyOp(
+                        isKey: true, srcOffset: kCursor,
+                        dstOffset: plane * kivi.slotBlocks * dim * kivi.bytesPerChan, count: packedBytes),
+                    srcCount: keyCount, dstLength: keyBufLen, label: "SSD KIVI key packed plane")
                 kCursor += packedBytes
-                unsafe Self.copySlice(
-                    keyBytes, from: kCursor, count: paramBytes, to: keyBase,
-                    offset: kivi.keyParamsOffset + plane * kivi.slotBlocks * dim * 4)
+                try Self.appendValidatedOp(
+                    &ops,
+                    PlaneCopyOp(
+                        isKey: true, srcOffset: kCursor,
+                        dstOffset: kivi.keyParamsOffset + plane * kivi.slotBlocks * dim * 4, count: paramBytes),
+                    srcCount: keyCount, dstLength: keyBufLen, label: "SSD KIVI key param plane")
                 kCursor += paramBytes
-                unsafe Self.copySlice(
-                    keyBytes, from: kCursor, count: resBytes, to: keyBase,
-                    offset: kivi.keyResidualOffset + plane * resBytes)
+                try Self.appendValidatedOp(
+                    &ops,
+                    PlaneCopyOp(
+                        isKey: true, srcOffset: kCursor,
+                        dstOffset: kivi.keyResidualOffset + plane * resBytes, count: resBytes),
+                    srcCount: keyCount, dstLength: keyBufLen, label: "SSD KIVI key residual plane")
                 kCursor += resBytes
-                unsafe Self.copySlice(
-                    keyBytes, from: kCursor, count: ownBytes, to: keyBase,
-                    offset: kivi.keyOwnerOffset + plane * ownBytes)
+                try Self.appendValidatedOp(
+                    &ops,
+                    PlaneCopyOp(
+                        isKey: true, srcOffset: kCursor,
+                        dstOffset: kivi.keyOwnerOffset + plane * ownBytes, count: ownBytes),
+                    srcCount: keyCount, dstLength: keyBufLen, label: "SSD KIVI key owner plane")
                 kCursor += ownBytes
-
-                unsafe Self.copySlice(
-                    valBytes, from: vCursor, count: vPackedBytes, to: valBase,
-                    offset: plane * cap * kivi.bytesPerValHead)
+                try Self.appendValidatedOp(
+                    &ops,
+                    PlaneCopyOp(
+                        isKey: false, srcOffset: vCursor,
+                        dstOffset: plane * cap * kivi.bytesPerValHead, count: vPackedBytes),
+                    srcCount: valCount, dstLength: valBufLen, label: "SSD KIVI value packed plane")
                 vCursor += vPackedBytes
-                unsafe Self.copySlice(
-                    valBytes, from: vCursor, count: vParamBytes, to: valBase,
-                    offset: kivi.valParamsOffset + plane * cap * kivi.headGroups * 4)
+                try Self.appendValidatedOp(
+                    &ops,
+                    PlaneCopyOp(
+                        isKey: false, srcOffset: vCursor,
+                        dstOffset: kivi.valParamsOffset + plane * cap * kivi.headGroups * 4, count: vParamBytes),
+                    srcCount: valCount, dstLength: valBufLen, label: "SSD KIVI value param plane")
                 vCursor += vParamBytes
             }
-            commit(layer: layer, tokenCount: len)
         }
+        return ops
     }
 
-    private func restoreTQPlanes(
-        tq: MetalTurboQuantLayout.Offsets, from payload: SSDPrefixCacheStore.SnapshotPayload
-    ) throws(EngineError) {
+    private func planTQRestore(
+        tq: MetalTurboQuantLayout.Offsets, layerLengths: [Int], keyCount: Int, valCount: Int
+    ) throws(EngineError) -> [PlaneCopyOp] {
         let kvHeads = shape.keyValueHeadCount
         let cap = shape.capacity
-        let keyBase = unsafe planes.keys.contents()
-        let valBase = unsafe planes.values.contents()
-        let keyBytes = [UInt8](payload.keyPlaneBytes)
-        let valBytes = [UInt8](payload.valuePlaneBytes)
+        let keyBufLen = planes.keys.length
+        let valBufLen = planes.values.length
+        var ops: [PlaneCopyOp] = []
         var cursor = 0
         for layer in 0 ..< shape.layerCount {
-            let len = payload.layerLengths[layer]
+            let len = layerLengths[layer]
             guard len > 0 else { continue }
             let packedBytes = len * tq.bytesPerSlot
             let scaleBytes = len * 2
             for head in 0 ..< kvHeads {
-                guard cursor + packedBytes + scaleBytes <= keyBytes.count,
-                    cursor + packedBytes + scaleBytes <= valBytes.count
-                else {
-                    throw EngineError.malformedField("truncated SSD TurboQuant snapshot plane")
-                }
                 let plane = layer * kvHeads + head
                 let pOff = plane * cap * tq.bytesPerSlot
                 let sOff = tq.scalesOffset + plane * cap * 2
-                unsafe Self.copySlice(keyBytes, from: cursor, count: packedBytes, to: keyBase, offset: pOff)
-                unsafe Self.copySlice(valBytes, from: cursor, count: packedBytes, to: valBase, offset: pOff)
+                try Self.appendValidatedOp(
+                    &ops, PlaneCopyOp(isKey: true, srcOffset: cursor, dstOffset: pOff, count: packedBytes),
+                    srcCount: keyCount, dstLength: keyBufLen, label: "SSD TurboQuant key packed plane")
+                try Self.appendValidatedOp(
+                    &ops, PlaneCopyOp(isKey: false, srcOffset: cursor, dstOffset: pOff, count: packedBytes),
+                    srcCount: valCount, dstLength: valBufLen, label: "SSD TurboQuant value packed plane")
                 cursor += packedBytes
-                unsafe Self.copySlice(keyBytes, from: cursor, count: scaleBytes, to: keyBase, offset: sOff)
-                unsafe Self.copySlice(valBytes, from: cursor, count: scaleBytes, to: valBase, offset: sOff)
+                try Self.appendValidatedOp(
+                    &ops, PlaneCopyOp(isKey: true, srcOffset: cursor, dstOffset: sOff, count: scaleBytes),
+                    srcCount: keyCount, dstLength: keyBufLen, label: "SSD TurboQuant key scale plane")
+                try Self.appendValidatedOp(
+                    &ops, PlaneCopyOp(isKey: false, srcOffset: cursor, dstOffset: sOff, count: scaleBytes),
+                    srcCount: valCount, dstLength: valBufLen, label: "SSD TurboQuant value scale plane")
                 cursor += scaleBytes
             }
-            commit(layer: layer, tokenCount: len)
+        }
+        return ops
+    }
+
+    private func executeCopyPlan(
+        _ ops: [PlaneCopyOp], keyBytes: [UInt8], valBytes: [UInt8]
+    ) throws(EngineError) {
+        let keyBase = unsafe planes.keys.contents()
+        let valBase = unsafe planes.values.contents()
+        let keyBufLen = planes.keys.length
+        let valBufLen = planes.values.length
+        for op in ops {
+            if op.isKey {
+                try unsafe Self.copySlice(
+                    keyBytes, from: op.srcOffset, count: op.count,
+                    to: keyBase, bufferLength: keyBufLen, offset: op.dstOffset)
+            } else {
+                try unsafe Self.copySlice(
+                    valBytes, from: op.srcOffset, count: op.count,
+                    to: valBase, bufferLength: valBufLen, offset: op.dstOffset)
+            }
+        }
+    }
+
+    private static func validateSliceRange(
+        srcCount: Int, cursor: Int, count: Int,
+        dstLength: Int, offset: Int, label: String
+    ) throws(EngineError) {
+        guard count >= 0, cursor >= 0, cursor <= srcCount, count <= srcCount - cursor else {
+            throw EngineError.malformedField("truncated \(label)")
+        }
+        guard offset >= 0, offset <= dstLength, count <= dstLength - offset else {
+            throw EngineError.malformedField(
+                "\(label) destination range [\(offset)..<\(offset)+\(count)] exceeds buffer length \(dstLength)")
         }
     }
 
     private static func copySlice(
         _ src: [UInt8], from cursor: Int, count: Int,
-        to dst: UnsafeMutableRawPointer, offset: Int
-    ) {
+        to dst: UnsafeMutableRawPointer, bufferLength: Int, offset: Int
+    ) throws(EngineError) {
+        try validateSliceRange(
+            srcCount: src.count, cursor: cursor, count: count,
+            dstLength: bufferLength, offset: offset, label: "SSD KV snapshot slice")
         guard count > 0 else { return }
         src.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
@@ -342,14 +432,24 @@ extension MetalKeyValueCache {
         }
     }
 
-    private func restoreRecurrentPlanes(
+    private func prepareRecurrentRestore(
         from payload: SSDPrefixCacheStore.SnapshotPayload
-    ) throws(EngineError) {
+    ) throws(EngineError) -> PreparedRecurrentRestore? {
+        let hasAnyRecurrent =
+            payload.recurrentConsumed != nil
+            || payload.recurrentConvolutionBytes != nil
+            || payload.recurrentDeltaRHT8Bytes != nil
+        guard hasAnyRecurrent else { return nil }
         guard let consumed = payload.recurrentConsumed,
             let convBytes = payload.recurrentConvolutionBytes,
-            let deltaRHT8 = payload.recurrentDeltaRHT8Bytes,
-            let planes = recurrentPlanes, let store = recurrentStore
-        else { return }
+            let deltaRHT8 = payload.recurrentDeltaRHT8Bytes
+        else {
+            throw EngineError.malformedField("incomplete SSD recurrent snapshot fields")
+        }
+        guard consumed >= 0 else {
+            throw EngineError.malformedField("negative SSD recurrent consumed count \(consumed)")
+        }
+        guard let planes = recurrentPlanes, recurrentStore != nil else { return nil }
         guard convBytes.count == planes.convolution.length else {
             throw EngineError.malformedField("SSD snapshot convolution byte count mismatch")
         }
@@ -358,15 +458,22 @@ extension MetalKeyValueCache {
         guard restoredDelta.count * MemoryLayout<Float>.stride == planes.delta.length else {
             throw EngineError.malformedField("SSD snapshot delta element count mismatch")
         }
-        let convArray = [UInt8](convBytes)
-        convArray.withUnsafeBytes { raw in
+        return PreparedRecurrentRestore(
+            consumed: consumed,
+            convBytes: [UInt8](convBytes),
+            restoredDelta: restoredDelta)
+    }
+
+    private func applyRecurrentRestore(_ prepared: PreparedRecurrentRestore) {
+        guard let planes = recurrentPlanes, let store = recurrentStore else { return }
+        prepared.convBytes.withUnsafeBytes { raw in
             guard let ptr = raw.baseAddress else { return }
             unsafe memcpy(planes.convolution.contents(), ptr, planes.convolution.length)
         }
-        restoredDelta.withUnsafeBytes { raw in
+        prepared.restoredDelta.withUnsafeBytes { raw in
             guard let ptr = raw.baseAddress else { return }
             unsafe memcpy(planes.delta.contents(), ptr, planes.delta.length)
         }
-        markRestoredRecurrentDeviceState(consumed: consumed, store: store)
+        markRestoredRecurrentDeviceState(consumed: prepared.consumed, store: store)
     }
 }
