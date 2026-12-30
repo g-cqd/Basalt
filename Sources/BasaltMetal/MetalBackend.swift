@@ -9,6 +9,9 @@ public struct MetalBackend: ComputeBackend, ProbeableBackend {
     public var identifier: BackendIdentifier { Self.backendIdentifier }
     public let capabilities: BackendCapabilities
 
+    /// Detected Metal hardware tier for this GPU (`metal30`, `metal31BFloat`, or `metal40NAX`).
+    public var hardwareTier: MetalHardwareTier { context.hardwareTier }
+
     let context: MetalContext
 
     init(context: MetalContext, calibration: CalibrationProfile) {

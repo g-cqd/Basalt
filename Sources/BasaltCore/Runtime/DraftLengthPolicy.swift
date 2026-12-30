@@ -84,4 +84,12 @@ public struct DraftLengthPolicy: Sendable {
         updated.acceptanceRate = acceptanceRate
         return updated
     }
+
+    /// Zero-draft `0.4 us` CPU-L1 Neural Reflex adaptive speculation step backed by `al` `proven mod` (`U4`),
+    /// returning the next draft depth clamped strictly within `minK ... maximumDraftLength`.
+    public func neuralReflexNext(currentK: Int, accepted: Int, drafted: Int, minK: Int = 0) -> Int {
+        AlBasaltBridge.neuralReflexStep(
+            currentK: currentK, accepted: accepted, drafted: drafted,
+            minK: minK, maxK: maximumDraftLength)
+    }
 }

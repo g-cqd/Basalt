@@ -45,6 +45,10 @@ public enum HyperConnections {
         guard size > 0, logits.count == size * size else {
             throw EngineError.shapeMismatch(expected: [size * size], actual: [logits.count])
         }
+        let iters = Swift.max(1, iterations)
+        if epsilon == 1e-12, let verified = AlBasaltBridge.mhcSinkhornProject(logits, size: size, iterations: iters) {
+            return verified
+        }
         let maxVal = logits.max() ?? 0
         var matrix = logits.map { expf($0 - maxVal) }
         for _ in 0 ..< Swift.max(1, iterations) {

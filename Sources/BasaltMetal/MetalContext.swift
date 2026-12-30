@@ -8,6 +8,9 @@ struct MetalContext: Sendable {
     let device: any MTLDevice
     let queue: any MTLCommandQueue
 
+    /// Detected Apple Silicon Metal tier (`metal30` / `metal31BFloat` / `metal40NAX`).
+    let hardwareTier: MetalHardwareTier
+
     /// Kept after make() so a kernel's declared arguments stay checkable against what dispatch actually binds — an unbound declared argument fails Metal's validation layer.
     let library: any MTLLibrary
 
@@ -68,10 +71,11 @@ struct MetalContext: Sendable {
                     + "threads per threadgroup, below the \(kernel.threadsPerThreadgroup) "
                     + "its dispatch geometry requires")
         }
+        let hardwareTier = MetalHardwareTier.detect(for: device)
         let workingSet = Int(device.recommendedMaxWorkingSetSize)
         return .success(
             MetalContext(
-                device: device, queue: queue, library: library,
+                device: device, queue: queue, hardwareTier: hardwareTier, library: library,
                 // 85% of recommendedMaxWorkingSetSize (already ~2/3 of physical RAM): allows 5.4-8.5 GiB models
                 // (9B Q4/Q5, 3B BF16) to stay wired zero-copy on 16 GiB Macs without LRU thrashing, while leaving
                 // 15% of the GPU working set for activations/KV and 1/3 of physical RAM for macOS.

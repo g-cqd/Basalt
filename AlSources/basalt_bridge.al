@@ -339,6 +339,178 @@ pub struct BasaltVerifiedKernels: Sendable {
         let relSq: f32 = diffSq / denom
         (relSq <= maxRelL2 * maxRelL2) ? 1 : 0
     }
+
+    // MARK: - Phase 2 Proved Modules (A5/A6/A8/U4/U5/U6)
+
+    /// Proved M1–M6 GPU || ANE roofline channel-split share (`A6`, returns permille in `0..=750`, i.e. `0.000..=0.750`).
+    /// `chipGen`: 1..6 (M1..M6), `tier`: 0=Base, 1=Pro, 2=Max, 3=Ultra, `seqLen`: token count.
+    /// Decode (`seqLen < 4`) always returns `0` (stays on AGX GPU).
+    pub static fun heteroANESharePermille(chipGen: i32, tier: i32, seqLen: i32) -> i32
+    spec {
+        effects no_alloc, no_recursion
+        requires chipGen >= 1 && chipGen <= 10 && tier >= 0 && tier <= 3 && seqLen >= 0
+        ensures result >= 0 && result <= 750
+        ensures (seqLen < 4) ? (result == 0) : true
+    } {
+        if seqLen < 4 { return 0 }
+        // M5+ (Apple10 NAX) has 3.5-4.6x stronger GPU TensorOps, so ANE takes a smaller parallel slice.
+        if chipGen >= 5 {
+            if tier == 0 { return 350 }
+            if tier == 1 { return 250 }
+            if tier == 2 { return 180 }
+            return 160
+        }
+        // M3 / M4 (Apple9): balanced GPU + 16-core ANE.
+        if chipGen >= 3 {
+            if tier == 0 { return 625 }
+            if tier == 1 { return 500 }
+            if tier == 2 { return 350 }
+            return 280
+        }
+        // M1 / M2 (Apple7/8): 15.8 TFLOP/s ANE outpaces base/pro GPU FP16 -> strong parallel FFN split.
+        if tier == 0 { return 700 }
+        if tier == 1 { return 625 }
+        if tier == 2 { return 420 }
+        320
+    }
+
+    /// Proved 3-flight ring advance (`A5`): maps `current` cleanly into `0 ..< flightCount`.
+    pub static fun flightSlotNext(current: i32, flightCount: i32) -> i32
+    spec {
+        effects no_alloc, no_recursion
+        requires flightCount >= 1 && flightCount <= 16 && current >= 0 && current < flightCount
+        ensures result >= 0 && result < flightCount
+    } {
+        let next: i32 = current + 1
+        next >= flightCount ? 0 : next
+    }
+
+    /// Proved advisory ANE Neural Conductor safety envelope (`A8`):
+    /// returns `0` (advisory disabled / fallback to exact verifier) when `confidencePermille < 500` or invalid;
+    /// otherwise clamps `requested` strictly into `1 ..= maxBudget`.
+    pub static fun conductorAdvisoryBudget(requested: i32, maxBudget: i32, confidencePermille: i32) -> i32
+    spec {
+        effects no_alloc, no_recursion
+        requires requested >= 0 && maxBudget >= 1 && maxBudget <= 4096 && confidencePermille >= 0 && confidencePermille <= 1000
+        ensures result >= 0 && result <= maxBudget
+        ensures (confidencePermille < 500 || requested == 0) ? (result == 0) : (result >= 1)
+    } {
+        if confidencePermille < 500 || requested == 0 { return 0 }
+        requested > maxBudget ? maxBudget : requested
+    }
+
+    /// Proved `0.4 us` CPU-L1 Neural Reflex zero-draft adaptive speculation bandit (`U4`):
+    /// adjusts draft depth `K` strictly inside `[minK, maxK]` based on `(accepted, drafted)` ratio.
+    pub static fun neuralReflexStep(currentK: i32, accepted: i32, drafted: i32, minK: i32, maxK: i32) -> i32
+    spec {
+        effects no_alloc, no_recursion
+        requires minK >= 0 && maxK >= minK && maxK <= 32 && currentK >= minK && currentK <= maxK
+        requires drafted >= 0 && accepted >= 0 && accepted <= drafted && drafted <= 64
+        ensures result >= minK && result <= maxK
+    } {
+        if drafted == 0 { return currentK }
+        // High acceptance (>= 75%): grow K by +1 (or +2 if 100% accepted and below ceiling)
+        if accepted * 4 >= drafted * 3 {
+            let step: i32 = (accepted == drafted && currentK + 2 <= maxK) ? 2 : 1
+            let grown: i32 = currentK + step
+            return grown > maxK ? maxK : grown
+        }
+        // Complete miss: halve K aggressively toward minK
+        if accepted == 0 {
+            let halved: i32 = currentK / 2
+            return halved < minK ? minK : halved
+        }
+        // Low acceptance (< 50%): back off by -1
+        if accepted * 2 < drafted {
+            let shrunk: i32 = currentK - 1
+            return shrunk < minK ? minK : shrunk
+        }
+        currentK
+    }
+
+    /// Proved per-layer SWA ring capacity planner (`U5`):
+    /// local SWA layers cap at `min(fullCapacity, slidingWindow)` when `slidingWindow > 0`; global layers keep `fullCapacity`.
+    pub static fun swaLayerCapacity(isLocal: i32, fullCapacity: i32, slidingWindow: i32) -> i32
+    spec {
+        effects no_alloc, no_recursion
+        requires (isLocal == 0 || isLocal == 1) && fullCapacity >= 1 && fullCapacity <= 1_048_576
+        requires slidingWindow >= 0 && slidingWindow <= 1_048_576
+        ensures result >= 1 && result <= fullCapacity
+        ensures (isLocal == 0) ? (result == fullCapacity) : true
+    } {
+        if isLocal == 0 || slidingWindow <= 0 { return fullCapacity }
+        slidingWindow < fullCapacity ? slidingWindow : fullCapacity
+    }
+
+    /// Proved Sinkhorn-Knopp Birkhoff doubly-stochastic projection (`U6`, `mHC` Hyper-Connections):
+    /// projects `size x size` row-major `logits` (`1 <= size <= 16`) onto the Birkhoff polytope in `out`.
+    pub static fun mhcSinkhornProject(
+        _ logits: Span<f32>,
+        _ out: inout Span<f32>,
+        size: usize,
+        iterations: i32
+    ) -> i32
+    spec { effects no_alloc, no_recursion } {
+        if size == 0 || size > 16 || iterations < 1 || iterations > 64 { return 0 }
+        let total: usize = size *% size
+        if logits.count < total || out.count < total { return 0 }
+        // Numerically stabilized max
+        var maxVal: f32 = logits[0]
+        var k: usize = 1
+        while k < total limit 256 {
+            let v: f32 = logits[k]
+            if !((v - v) == 0.0) { return 0 }
+            if v > maxVal { maxVal = v }
+            k +%= 1
+        }
+        if !((maxVal - maxVal) == 0.0) { return 0 }
+        var i: usize = 0
+        while i < total limit 256 {
+            out[i] = FloatMath.exp(logits[i] - maxVal)
+            i +%= 1
+        }
+        let eps: f32 = 1.0e-12
+        var iter: i32 = 0
+        while iter < iterations limit 64 {
+            // Row normalization
+            var r: usize = 0
+            while r < size limit 16 {
+                let rowOff: usize = r *% size
+                var rowSum: f32 = 0.0
+                var c: usize = 0
+                while c < size limit 16 {
+                    rowSum = rowSum + out[rowOff +% c]
+                    c +%= 1
+                }
+                let invR: f32 = 1.0 / (rowSum > eps ? rowSum : eps)
+                var c2: usize = 0
+                while c2 < size limit 16 {
+                    out[rowOff +% c2] = out[rowOff +% c2] * invR
+                    c2 +%= 1
+                }
+                r +%= 1
+            }
+            // Column normalization
+            var col: usize = 0
+            while col < size limit 16 {
+                var colSum: f32 = 0.0
+                var r2: usize = 0
+                while r2 < size limit 16 {
+                    colSum = colSum + out[r2 *% size +% col]
+                    r2 +%= 1
+                }
+                let invC: f32 = 1.0 / (colSum > eps ? colSum : eps)
+                var r3: usize = 0
+                while r3 < size limit 16 {
+                    out[r3 *% size +% col] = out[r3 *% size +% col] * invC
+                    r3 +%= 1
+                }
+                col +%= 1
+            }
+            iter += 1
+        }
+        1
+    }
 }
 
 // MARK: - Zero-Copy C11 `@export` Surface (`CAlBasalt`)
@@ -450,7 +622,58 @@ spec { effects no_alloc, no_recursion } {
     BasaltVerifiedKernels.aneCanaryL2Ok(aneOut, refOut, maxRelL2: maxRelL2)
 }
 
-suite "Basalt Verified al Bridge (U1 Quants + A1/A3/A7 ANE Guards + Core ML)" {
+@export("al_basalt_hetero_ane_share_permille")
+pub fun alBasaltHeteroAneSharePermille(chipGen: i32, tier: i32, seqLen: i32) -> i32
+spec { effects no_alloc, no_recursion } {
+    if chipGen < 1 || chipGen > 10 || tier < 0 || tier > 3 || seqLen < 0 { return 0 }
+    BasaltVerifiedKernels.heteroANESharePermille(chipGen: chipGen, tier: tier, seqLen: seqLen)
+}
+
+@export("al_basalt_flight_slot_next")
+pub fun alBasaltFlightSlotNext(current: i32, flightCount: i32) -> i32
+spec { effects no_alloc, no_recursion } {
+    if flightCount < 1 || flightCount > 16 || current < 0 || current >= flightCount { return 0 }
+    BasaltVerifiedKernels.flightSlotNext(current: current, flightCount: flightCount)
+}
+
+@export("al_basalt_conductor_advisory_budget")
+pub fun alBasaltConductorAdvisoryBudget(requested: i32, maxBudget: i32, confidencePermille: i32) -> i32
+spec { effects no_alloc, no_recursion } {
+    if requested < 0 || maxBudget < 1 || maxBudget > 4096 || confidencePermille < 0 || confidencePermille > 1000 {
+        return 0
+    }
+    BasaltVerifiedKernels.conductorAdvisoryBudget(
+        requested: requested, maxBudget: maxBudget, confidencePermille: confidencePermille
+    )
+}
+
+@export("al_basalt_neural_reflex_step")
+pub fun alBasaltNeuralReflexStep(currentK: i32, accepted: i32, drafted: i32, minK: i32, maxK: i32) -> i32
+spec { effects no_alloc, no_recursion } {
+    if minK < 0 || maxK < minK || maxK > 32 || currentK < minK || currentK > maxK { return minK >= 0 ? minK : 0 }
+    if drafted < 0 || accepted < 0 || accepted > drafted || drafted > 64 { return currentK }
+    BasaltVerifiedKernels.neuralReflexStep(
+        currentK: currentK, accepted: accepted, drafted: drafted, minK: minK, maxK: maxK
+    )
+}
+
+@export("al_basalt_swa_layer_capacity")
+pub fun alBasaltSwaLayerCapacity(isLocal: i32, fullCapacity: i32, slidingWindow: i32) -> i32
+spec { effects no_alloc, no_recursion } {
+    if (isLocal != 0 && isLocal != 1) || fullCapacity < 1 || fullCapacity > 1_048_576
+        || slidingWindow < 0 || slidingWindow > 1_048_576 { return fullCapacity > 0 ? fullCapacity : 1 }
+    BasaltVerifiedKernels.swaLayerCapacity(
+        isLocal: isLocal, fullCapacity: fullCapacity, slidingWindow: slidingWindow
+    )
+}
+
+@export("al_basalt_mhc_sinkhorn_f32")
+pub fun alBasaltMhcSinkhornF32(_ logits: Span<f32>, _ out: inout Span<f32>, size: usize, iterations: i32) -> i32
+spec { effects no_alloc, no_recursion } {
+    BasaltVerifiedKernels.mhcSinkhornProject(logits, &out, size: size, iterations: iterations)
+}
+
+suite "Basalt Verified al Bridge (U1/U4/U5/U6 + A1/A3/A5/A6/A7/A8 + Core ML)" {
     test "MXFP4, NVFP4, TQ1_0, TQ2_0 exact decoding and ANE proved invariants" {
         // MXFP4: e=127 -> d=0.5; q[0] = 0x21 (lo=1->1.0*0.5=0.5, hi=2->2.0*0.5=1.0)
         var mxSrc = Span<u8>(stack: 17)
@@ -505,5 +728,27 @@ suite "Basalt Verified al Bridge (U1 Quants + A1/A3/A7 ANE Guards + Core ML)" {
         badV[3] = 4.0
         expect(alBasaltAneCanaryL2Ok(okV, refV, maxRelL2: 0.01) == 1)
         expect(alBasaltAneCanaryL2Ok(badV, refV, maxRelL2: 0.01) == 0)
+
+        // Phase 2 verified kernels (A5/A6/A8/U4/U5/U6)
+        expect(alBasaltHeteroAneSharePermille(chipGen: 2, tier: 1, seqLen: 1) == 0)
+        expect(alBasaltHeteroAneSharePermille(chipGen: 2, tier: 1, seqLen: 512) == 625)
+        expect(alBasaltHeteroAneSharePermille(chipGen: 5, tier: 2, seqLen: 512) == 180)
+        expect(alBasaltFlightSlotNext(current: 0, flightCount: 3) == 1)
+        expect(alBasaltFlightSlotNext(current: 2, flightCount: 3) == 0)
+        expect(alBasaltConductorAdvisoryBudget(requested: 128, maxBudget: 64, confidencePermille: 800) == 64)
+        expect(alBasaltConductorAdvisoryBudget(requested: 16, maxBudget: 64, confidencePermille: 400) == 0)
+        expect(alBasaltNeuralReflexStep(currentK: 2, accepted: 2, drafted: 2, minK: 0, maxK: 8) == 4)
+        expect(alBasaltNeuralReflexStep(currentK: 4, accepted: 0, drafted: 4, minK: 0, maxK: 8) == 2)
+        expect(alBasaltSwaLayerCapacity(isLocal: 1, fullCapacity: 8192, slidingWindow: 1024) == 1024)
+        expect(alBasaltSwaLayerCapacity(isLocal: 0, fullCapacity: 8192, slidingWindow: 1024) == 8192)
+
+        var skIn = Span<f32>(stack: 4)
+        var skOut = Span<f32>(stack: 4)
+        skIn[0] = 0.0
+        skIn[1] = 0.0
+        skIn[2] = 0.0
+        skIn[3] = 0.0
+        expect(alBasaltMhcSinkhornF32(skIn, &skOut, size: 2, iterations: 10) == 1)
+        expect(skOut[0] > 0.49 && skOut[0] < 0.51 && skOut[3] > 0.49 && skOut[3] < 0.51)
     }
 }

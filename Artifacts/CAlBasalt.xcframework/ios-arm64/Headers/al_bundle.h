@@ -49,6 +49,12 @@ int32_t al_basalt_ane_padded_seq_len(int32_t seqLen);
 int32_t al_basalt_ane_validate_graph(int32_t blobCount, int32_t seqLen, int32_t channels, int32_t rowStrideBytes, int32_t surfaceBytes);
 int32_t al_basalt_ane_split_projection(int64_t weightBytes);
 int32_t al_basalt_ane_canary_l2_ok(const float * AL_COUNTED_BY(aneOut_len) aneOut, size_t aneOut_len, const float * AL_COUNTED_BY(refOut_len) refOut, size_t refOut_len, float maxRelL2);
+int32_t al_basalt_hetero_ane_share_permille(int32_t chipGen, int32_t tier, int32_t seqLen);
+int32_t al_basalt_flight_slot_next(int32_t current, int32_t flightCount);
+int32_t al_basalt_conductor_advisory_budget(int32_t requested, int32_t maxBudget, int32_t confidencePermille);
+int32_t al_basalt_neural_reflex_step(int32_t currentK, int32_t accepted, int32_t drafted, int32_t minK, int32_t maxK);
+int32_t al_basalt_swa_layer_capacity(int32_t isLocal, int32_t fullCapacity, int32_t slidingWindow);
+int32_t al_basalt_mhc_sinkhorn_f32(const float * AL_COUNTED_BY(logits_len) logits, size_t logits_len, float * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t size, int32_t iterations);
 
 #ifdef __cplusplus
 }

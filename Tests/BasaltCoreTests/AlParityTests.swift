@@ -107,4 +107,45 @@ struct AlParityTests {
         #expect(AlBasaltBridge.aneCanaryL2Ok(aneOutput: [1.001, 2.0], reference: [1.0, 2.0], maxRelL2: 0.01))
         #expect(!AlBasaltBridge.aneCanaryL2Ok(aneOutput: [.nan, 2.0], reference: [1.0, 2.0], maxRelL2: 0.01))
     }
+
+    @Test("Phase 2 al kernels (A5/A6/A8/U4/U5/U6) match Swift references and enforce proved bounds")
+    func phase2ProvedKernelsAndSinkhornParity() throws {
+        guard AlBasaltBridge.isAvailable else { return }
+        // A6: M1-M6 GPU||ANE roofline
+        #expect(AlBasaltBridge.heteroANEShare(chipGeneration: 2, tier: 1, sequenceLength: 1) == 0)
+        #expect(abs(AlBasaltBridge.heteroANEShare(chipGeneration: 2, tier: 1, sequenceLength: 512) - 0.625) < 1e-6)
+        #expect(abs(AlBasaltBridge.heteroANEShare(chipGeneration: 5, tier: 2, sequenceLength: 512) - 0.180) < 1e-6)
+        // A5: 3-flight ring
+        #expect(AlBasaltBridge.flightSlotNext(current: 0, flightCount: 3) == 1)
+        #expect(AlBasaltBridge.flightSlotNext(current: 2, flightCount: 3) == 0)
+        // A8: Neural Conductor advisory envelope
+        #expect(AlBasaltBridge.conductorAdvisoryBudget(requested: 128, maxBudget: 64, confidencePermille: 900) == 64)
+        #expect(AlBasaltBridge.conductorAdvisoryBudget(requested: 16, maxBudget: 64, confidencePermille: 300) == 0)
+        // U4: Neural Reflex bandit
+        #expect(AlBasaltBridge.neuralReflexStep(currentK: 2, accepted: 2, drafted: 2, minK: 0, maxK: 8) == 4)
+        #expect(AlBasaltBridge.neuralReflexStep(currentK: 4, accepted: 0, drafted: 4, minK: 0, maxK: 8) == 2)
+        // U5: SWA layer capacity
+        #expect(AlBasaltBridge.swaLayerCapacity(isLocal: true, fullCapacity: 8192, slidingWindow: 1024) == 1024)
+        #expect(AlBasaltBridge.swaLayerCapacity(isLocal: false, fullCapacity: 8192, slidingWindow: 1024) == 8192)
+        // U6: Sinkhorn-Knopp Birkhoff doubly-stochastic projection parity vs Swift
+        let logits: [Float] = [
+            0.5, -0.2, 1.1, 0.0,
+            -0.7, 0.8, 0.2, -0.1,
+            0.3, 0.1, -0.4, 0.9,
+            -0.2, 0.4, 0.6, -0.5
+        ]
+        let alProjected = try #require(AlBasaltBridge.mhcSinkhornProject(logits, size: 4, iterations: 20))
+        // Compute independent Swift reference using epsilon slightly != 1e-12 to bypass fast path
+        let swiftRef = try HyperConnections.sinkhornProject(logits, size: 4, iterations: 20, epsilon: 1e-11)
+        var maxDiff: Float = 0
+        for i in 0 ..< 16 { maxDiff = max(maxDiff, abs(alProjected[i] - swiftRef[i])) }
+        #expect(maxDiff < 1e-5, "al Sinkhorn vs Swift maxDiff=\(maxDiff)")
+        // Verify doubly-stochastic rows & columns sum to 1.0
+        for r in 0 ..< 4 {
+            let rowSum = (0 ..< 4).reduce(Float(0)) { $0 + alProjected[r * 4 + $1] }
+            let colSum = (0 ..< 4).reduce(Float(0)) { $0 + alProjected[$1 * 4 + r] }
+            #expect(abs(rowSum - 1.0) < 1e-4)
+            #expect(abs(colSum - 1.0) < 1e-4)
+        }
+    }
 }

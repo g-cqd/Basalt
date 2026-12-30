@@ -46,7 +46,9 @@ extension MetalGraphBuilder {
                 weightOffset = UInt32(wrapped.offset)
             case .none(.bfloat16):
                 let wrapped = try wrap(weights)
-                family = narrow ? .bfloat16Activation : .bfloat16Weights
+                let useNativeBF16 =
+                    MetalKernel.preferNativeBFloatGEMM ?? context.hardwareTier.supportsNativeBFloatMMA
+                family = narrow ? .bfloat16Activation : (useNativeBF16 ? .bfloat16NativeWeights : .bfloat16Weights)
                 weightBuffer = wrapped.buffer
                 weightOffset = UInt32(wrapped.offset)
             default:

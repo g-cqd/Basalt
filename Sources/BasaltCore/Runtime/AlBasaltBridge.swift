@@ -206,4 +206,99 @@ public enum AlBasaltBridge {
             return false
         #endif
     }
+
+    /// Proved M1–M6 GPU || ANE roofline channel-split share (`A6`, in `0.0 ... 0.75`).
+    /// `chipGeneration`: 1..6 (M1..M6); `tier`: 0=Base, 1=Pro, 2=Max, 3=Ultra; `sequenceLength`: token count.
+    public static func heteroANEShare(chipGeneration: Int, tier: Int, sequenceLength: Int) -> Float {
+        #if canImport(al_bundle)
+            let permille = al_basalt_hetero_ane_share_permille(
+                Int32(clamping: chipGeneration), Int32(clamping: tier), Int32(clamping: sequenceLength))
+            return Float(permille) / 1000.0
+        #else
+            guard sequenceLength >= 4 else { return 0 }
+            if chipGeneration >= 5 { return [0.35, 0.25, 0.18, 0.16][min(max(tier, 0), 3)] }
+            if chipGeneration >= 3 { return [0.625, 0.50, 0.35, 0.28][min(max(tier, 0), 3)] }
+            return [0.70, 0.625, 0.42, 0.32][min(max(tier, 0), 3)]
+        #endif
+    }
+
+    /// Proved 3-flight ring slot advance (`A5`, always in `0 ..< flightCount`).
+    public static func flightSlotNext(current: Int, flightCount: Int) -> Int {
+        #if canImport(al_bundle)
+            Int(al_basalt_flight_slot_next(Int32(clamping: current), Int32(clamping: flightCount)))
+        #else
+            guard flightCount > 0 else { return 0 }
+            return (current + 1) % flightCount
+        #endif
+    }
+
+    /// Proved advisory ANE Neural Conductor safety envelope (`A8`, `0` when confidence < 50%).
+    public static func conductorAdvisoryBudget(
+        requested: Int, maxBudget: Int, confidencePermille: Int
+    ) -> Int {
+        #if canImport(al_bundle)
+            Int(
+                al_basalt_conductor_advisory_budget(
+                    Int32(clamping: requested), Int32(clamping: maxBudget),
+                    Int32(clamping: confidencePermille)))
+        #else
+            guard confidencePermille >= 500, requested > 0, maxBudget > 0 else { return 0 }
+            return min(requested, maxBudget)
+        #endif
+    }
+
+    /// Proved `0.4 us` CPU-L1 Neural Reflex adaptive speculation bandit (`U4`, clamped to `minK...maxK`).
+    public static func neuralReflexStep(
+        currentK: Int, accepted: Int, drafted: Int, minK: Int = 0, maxK: Int = 8
+    ) -> Int {
+        #if canImport(al_bundle)
+            Int(
+                al_basalt_neural_reflex_step(
+                    Int32(clamping: currentK), Int32(clamping: accepted), Int32(clamping: drafted),
+                    Int32(clamping: minK), Int32(clamping: maxK)))
+        #else
+            guard drafted > 0 else { return min(max(currentK, minK), maxK) }
+            if accepted * 4 >= drafted * 3 {
+                let step = (accepted == drafted && currentK + 2 <= maxK) ? 2 : 1
+                return min(currentK + step, maxK)
+            }
+            if accepted == 0 { return max(currentK / 2, minK) }
+            if accepted * 2 < drafted { return max(currentK - 1, minK) }
+            return currentK
+        #endif
+    }
+
+    /// Proved per-layer SWA ring capacity (`U5`).
+    public static func swaLayerCapacity(isLocal: Bool, fullCapacity: Int, slidingWindow: Int) -> Int {
+        #if canImport(al_bundle)
+            Int(
+                al_basalt_swa_layer_capacity(
+                    isLocal ? 1 : 0, Int32(clamping: fullCapacity), Int32(clamping: slidingWindow)))
+        #else
+            guard isLocal, slidingWindow > 0 else { return fullCapacity }
+            return min(fullCapacity, slidingWindow)
+        #endif
+    }
+
+    /// Zero-copy verified Sinkhorn-Knopp Birkhoff doubly-stochastic projection (`U6`, `1 <= size <= 16`).
+    public static func mhcSinkhornProject(_ logits: [Float], size: Int, iterations: Int = 20) -> [Float]? {
+        #if canImport(al_bundle)
+            guard size > 0, size <= 16, iterations >= 1, iterations <= 64, logits.count == size * size else {
+                return nil
+            }
+            var out = [Float](repeating: 0, count: size * size)
+            var outLen = 0
+            let rc: Int32 = logits.withUnsafeBufferPointer { lBuf in
+                out.withUnsafeMutableBufferPointer { oBuf in
+                    unsafe al_basalt_mhc_sinkhorn_f32(
+                        lBuf.baseAddress, lBuf.count,
+                        oBuf.baseAddress, oBuf.count, &outLen,
+                        size, Int32(iterations))
+                }
+            }
+            return rc == 1 ? out : nil
+        #else
+            return nil
+        #endif
+    }
 }

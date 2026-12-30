@@ -172,3 +172,22 @@ TILED_GEMM(gemm_bf16w_f32a_exact_gated, float, bfloat, half, 64, 64, 32, 2, 2, 4
 TILED_GEMM(gemm_bf16w_f16a_gated, half, bfloat, half, 64, 64, 32, 2, 2, 4, 1)
 TILED_GEMM(gemm_bf16w_f16a_narrow_gated, half, bfloat, half, 64, 64, 32, 2, 2, 1, 1)
 TILED_GEMM(gemm_bf16w_f16a_exact_gated, half, bfloat, half, 64, 64, 32, 2, 2, 4X, 1)
+
+// Metal 3.1+ native `simdgroup_bfloat8x8` MMA tiles (Apple9 M3/M4 & Apple10+ M5/M6):
+// stages both operands as `bfloat` (preserving full 8-bit exponent range without fp16 narrowing)
+// and accumulates in `float`. On Metal < 3.1 toolchains, falls back cleanly to exact `float` tiles.
+#if defined(__METAL_VERSION__) && __METAL_VERSION__ >= 310
+TILED_GEMM(gemm_bf16_native_f32a, float, bfloat, bfloat, 64, 64, 32, 2, 2, 4, 0)
+TILED_GEMM(gemm_bf16_native_f32a_narrow, float, bfloat, bfloat, 64, 64, 32, 2, 2, 1, 0)
+TILED_GEMM(gemm_bf16_native_f32a_exact, float, bfloat, bfloat, 64, 64, 32, 2, 2, 4X, 0)
+TILED_GEMM(gemm_bf16_native_f32a_gated, float, bfloat, bfloat, 64, 64, 32, 2, 2, 4, 1)
+TILED_GEMM(gemm_bf16_native_f32a_narrow_gated, float, bfloat, bfloat, 64, 64, 32, 2, 2, 1, 1)
+TILED_GEMM(gemm_bf16_native_f32a_exact_gated, float, bfloat, bfloat, 64, 64, 32, 2, 2, 4X, 1)
+#else
+TILED_GEMM(gemm_bf16_native_f32a, float, bfloat, float, 64, 64, 16, 2, 2, 4, 0)
+TILED_GEMM(gemm_bf16_native_f32a_narrow, float, bfloat, float, 64, 64, 16, 2, 2, 1, 0)
+TILED_GEMM(gemm_bf16_native_f32a_exact, float, bfloat, float, 64, 64, 16, 2, 2, 4, 0)
+TILED_GEMM(gemm_bf16_native_f32a_gated, float, bfloat, float, 64, 64, 16, 2, 2, 4, 1)
+TILED_GEMM(gemm_bf16_native_f32a_narrow_gated, float, bfloat, float, 64, 64, 16, 2, 2, 1, 1)
+TILED_GEMM(gemm_bf16_native_f32a_exact_gated, float, bfloat, float, 64, 64, 16, 2, 2, 4, 1)
+#endif

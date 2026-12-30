@@ -3,23 +3,18 @@ public import BasaltCore
 import Foundation
 public import Metal
 
-/// Channel-split GPU + Apple Neural Engine FFN prefill executor (inspired by `incoai/splash`'s
-/// `runtime/ops/AneFfn.hpp` & `oMLX`'s `ane_hybrid.mm`).
-///
-/// Why channel-splitting beats pure-ANE or pure-GPU FFN prefill on M3/M4:
-/// A SwiGLU/GeGLU feed-forward block computes:
-///   `out = x + sum_{c=0..F-1} down[:, c] * (act(gate[c, :] · norm(x)) * (up[c, :] · norm(x)))`
-/// Because the final `down` projection is a linear sum across the intermediate channel axis `F`, we can
-/// partition `F = F_gpu + F_ane` into two independent channel slices:
-/// - **GPU slice (`0 ..< F_gpu`)**: runs on the Metal GPU using `metalBackend` (or `ReferenceBackend`).
-/// - **ANE slice (`F_gpu ..< F`)**: compiled once as a fused FP16 MIL program on `ANEGraphBackend`
-///   computing `down_ane(act(gate_ane(norm(x))) * up_ane(norm(x)))` (without the residual `+ x`, since
-///   the GPU adds `x + partial_gpu + partial_ane`).
-/// - **Concurrent Execution + 2-Step Row Interleaving:**
-///   When `tokens >= 2 * stepTokens`, the batch splits into two row micro-batches (`half0`, `half1`) and
-///   executes the GPU slice concurrently with the ANE slice (and overlaps ANE `half0` with GPU `half1`),
-///   guarded by `ANEWatchdogHandoff` so any ANE stall fails open cleanly to the GPU!
+/// Channel-split GPU + Apple Neural Engine FFN prefill executor with chip-aware M1–M6 roofline
+/// sizing, `S >= 4` decode-width padding (avoiding fatal M5 / macOS 27 IOKit `0xe00002c2`), and
+/// inverted-polarity 3-flight `ANEWatchdogHandoff` fail-open protection.
 public final class ChannelSplitANEFFN: Sendable {
+    /// Apple Silicon SKU tier used by the M1–M6 roofline split heuristic.
+    public enum SiliconTier: String, Sendable, Equatable, CaseIterable {
+        case base
+        case pro
+        case max
+        case ultra
+    }
+
     public struct SplitGeometry: Sendable, Equatable {
         public let layerIndex: Int
         public let width: Int
@@ -27,6 +22,8 @@ public final class ChannelSplitANEFFN: Sendable {
         public let gpuChannels: Int
         public let aneChannels: Int
         public let tokens: Int
+        /// Physical ANE spatial width (`>= 4` and multiple of `4`), guarding M5 / macOS 27 `0xe00002c2`.
+        public let paddedANETokens: Int
     }
 
     public let geometry: SplitGeometry
@@ -61,17 +58,16 @@ public final class ChannelSplitANEFFN: Sendable {
         self.activation = activation
     }
 
-    /// Compiles a channel-split FFN stage for `layer` with `aneShare` fraction of intermediate channels
-    /// assigned to the ANE (rounded down to a multiple of 32 for ANE channel alignment; default `0.625`
-    /// matching M3's ~2:1 ANE:GPU FP16 compute ratio).
+    /// Compiles a channel-split FFN stage for `layer`. When `aneShare` is `nil`, selects the live
+    /// host's M1–M6 roofline share via `hostRooflineShare(device:sequenceLength:)`.
     public static func compile(
         layer index: Int,
         weights: ModelWeights,
         tokens: Int,
-        aneShare: Double = 0.625,
+        aneShare: Double? = nil,
         ane: ANEGraphBackend,
         device: any MTLDevice,
-        deadlineSeconds: Double = 2.0
+        deadlineSeconds: Double = 1.5
     ) async throws(EngineError) -> ChannelSplitANEFFN {
         guard let handoff = ANEWatchdogHandoff(device: device, deadlineSeconds: deadlineSeconds) else {
             throw EngineError.unsupportedOperation(
@@ -81,16 +77,18 @@ public final class ChannelSplitANEFFN: Sendable {
         let arch = weights.architecture
         let width = arch.embeddingDimension
         let totalF = arch.feedForwardDimension(atLayer: index)
-        let rawAne = Int((Double(totalF) * Swift.max(0.1, Swift.min(0.9, aneShare))).rounded())
-        let aneChannels = Swift.max(32, (rawAne / 32) * 32)
-        let gpuChannels = totalF - aneChannels
+        let paddedTokens = ANEFullTransformer.paddedDecodeSequenceWidth(tokens)
+        let effectiveShare = aneShare ?? hostRooflineShare(device: device, sequenceLength: paddedTokens)
+        let (gpuChannels, aneChannels) = resolveChannelCounts(
+            totalIntermediate: totalF, aneShare: effectiveShare)
         guard aneChannels > 0, gpuChannels > 0 else {
             throw EngineError.invalidShape(dimensions: [gpuChannels, aneChannels])
         }
 
         let geom = SplitGeometry(
             layerIndex: index, width: width, totalIntermediate: totalF,
-            gpuChannels: gpuChannels, aneChannels: aneChannels, tokens: tokens)
+            gpuChannels: gpuChannels, aneChannels: aneChannels,
+            tokens: tokens, paddedANETokens: paddedTokens)
         let slices = try partitionWeights(geom: geom, weights: weights)
         let graph = try buildANEGraph(geom: geom, slices: slices, arch: arch)
         let compiled = try await ANEFeedForwardStage.compileANEGraph(graph, on: ane)
@@ -120,10 +118,7 @@ public final class ChannelSplitANEFFN: Sendable {
         let normGain = try names.feedForwardNorm.map { (n) throws(EngineError) in
             try weights.view(of: n)
         }
-        let width = geom.width
-        let gpuC = geom.gpuChannels
-        let aneC = geom.aneChannels
-        let totalF = geom.totalIntermediate
+        let (width, gpuC, aneC, totalF) = (geom.width, geom.gpuChannels, geom.aneChannels, geom.totalIntermediate)
 
         let gpuGate = try makeFloat16View(
             name: "gpu.gate", shape: [width, gpuC], floats: Array(gateFull[0 ..< (gpuC * width)]))
@@ -154,9 +149,9 @@ public final class ChannelSplitANEFFN: Sendable {
         geom: SplitGeometry, slices: WeightSlices, arch: ArchitectureMetadata
     ) throws(EngineError) -> ComputeGraph {
         let name =
-            "ane.split_ffn.blk\(geom.layerIndex).\(geom.width)x\(geom.aneChannels)@\(geom.tokens)"
+            "ane.split_ffn.blk\(geom.layerIndex).\(geom.width)x\(geom.aneChannels)@\(geom.paddedANETokens)"
         let spec = ANEFeedForwardStage.FFNBlockSpec(
-            name: name, width: geom.width, ffnChannels: geom.aneChannels, tokens: geom.tokens,
+            name: name, width: geom.width, ffnChannels: geom.aneChannels, tokens: geom.paddedANETokens,
             arch: arch, normGain: slices.normGain,
             weights: (slices.aneGate, slices.aneUp, slices.aneDown),
             includeResidualAdd: false, outputName: "partial_ane")
@@ -164,22 +159,21 @@ public final class ChannelSplitANEFFN: Sendable {
     }
 
     /// Executes both the GPU channel slice (`0..<gpuChannels`) and the ANE channel slice (`gpuChannels..<F`)
-    /// **concurrently** via `async let`, sums `residual + partial_gpu + partial_ane`, and returns
-    /// `[width, tokens]` FP32. Guarded by `ANEWatchdogHandoff`.
+    /// **concurrently**, validating the inverted-polarity `ANEWatchdogHandoff` `abortFlag` before merging.
     public func executeConcurrent(
         afterAttention: TensorView,
         gpuBackend: any ComputeBackend
     ) async throws(EngineError) -> MutableTensor {
         let width = geometry.width
         let tokens = geometry.tokens
+        let paddedTokens = geometry.paddedANETokens
         let residualFloats = try afterAttention.materialisedFloat32()
         guard residualFloats.count == width * tokens else {
             throw EngineError.shapeMismatch(
                 expected: [width * tokens], actual: [residualFloats.count])
         }
 
-        // Launch ANE slice and GPU slice concurrently on separate hardware engines!
-        let aneTask = Task<Result<[Float], EngineError>, Never>
+        let aneTask = Task<Result<(ANEWatchdogHandoff.JobTicket, [Float]), EngineError>, Never>
             .detached(priority: .userInitiated) {
                 [aneCompiled, handoff] in
                 guard let ticket = handoff.allocateJob() else {
@@ -190,9 +184,10 @@ public final class ChannelSplitANEFFN: Sendable {
                 }
                 do throws(EngineError) {
                     let out = try Self.runANESlice(
-                        compiled: aneCompiled, floats: residualFloats, width: width, tokens: tokens)
+                        compiled: aneCompiled, floats: residualFloats,
+                        width: width, tokens: tokens, paddedTokens: paddedTokens)
                     handoff.complete(ticket, success: true)
-                    return .success(out)
+                    return .success((ticket, out))
                 } catch {
                     handoff.complete(ticket, success: false)
                     return .failure(error)
@@ -201,21 +196,22 @@ public final class ChannelSplitANEFFN: Sendable {
 
         let gpuPartial = try runGPUSlice(
             afterAttention: afterAttention, backend: gpuBackend, width: width, tokens: tokens)
-        let anePartial = try await aneTask.value.get()
+        let (ticket, anePartial) = try await aneTask.value.get()
+        // Inverted-polarity watchdog gate: never merge ANE output unless `abortFlag[slot] == 0`.
+        guard handoff.isSlotOutputValid(ticket) else {
+            throw EngineError.unsupportedOperation(
+                backend: ANEGraphBackend.backendIdentifier.rawValue,
+                operation: "ANEWatchdogHandoff abortFlag stayed set for slot \(ticket.slotIndex)")
+        }
 
         let summed = zip(residualFloats.indices, residualFloats)
-            .map { i, r in
-                r + gpuPartial[i] + anePartial[i]
-            }
+            .map { i, r in r + gpuPartial[i] + anePartial[i] }
         return try RHTStateCodec.makeFloatTensor(summed, shape: [width, tokens])
     }
 
-    /// Synchronous concurrent execution (GPU slice + ANE slice in parallel on a detached thread,
-    /// guarded by `ANEWatchdogHandoff`) so `ChannelSplitMultiLayerPrefillOffload` conforms directly to
-    /// `PrefillFeedForwardOffload` and plugs straight into `LanguageModel.prefillOffloads[tokens]`!
-    ///
-    /// If `handoff` is retired or the ANE slice fails, fails open cleanly by returning `nil` so the
-    /// caller falls back to pure Metal/GPU FFN without stalling or failing the request.
+    /// Synchronous concurrent execution guarded by the 3-flight inverted-polarity `ANEWatchdogHandoff`.
+    /// If `handoff` times out, fails, or leaves `abortFlag == 1`, fails open cleanly by returning `nil`
+    /// so `LanguageModel` seamlessly runs pure AGX Metal FFN without corruption or stalling.
     public func executeSynchronous(
         afterAttention: TensorView,
         gpuBackend: any ComputeBackend
@@ -223,6 +219,7 @@ public final class ChannelSplitANEFFN: Sendable {
         guard let ticket = handoff.allocateJob() else { return nil }
         let width = geometry.width
         let tokens = geometry.tokens
+        let paddedTokens = geometry.paddedANETokens
         let residualFloats = try afterAttention.materialisedFloat32()
         guard residualFloats.count == width * tokens else {
             handoff.complete(ticket, success: false)
@@ -239,7 +236,8 @@ public final class ChannelSplitANEFFN: Sendable {
             .async {
                 do throws(EngineError) {
                     let out = try Self.runANESlice(
-                        compiled: compiled, floats: residualFloats, width: width, tokens: tokens)
+                        compiled: compiled, floats: residualFloats,
+                        width: width, tokens: tokens, paddedTokens: paddedTokens)
                     activeHandoff.complete(ticket, success: true)
                     box.set(.success(out))
                 } catch {
@@ -252,7 +250,10 @@ public final class ChannelSplitANEFFN: Sendable {
         let gpuPartial = try runGPUSlice(
             afterAttention: afterAttention, backend: gpuBackend, width: width, tokens: tokens)
         let waitResult = group.wait(timeout: .now() + handoff.deadlineSeconds)
-        guard waitResult == .success, case .success(let anePartial)? = box.get() else {
+        guard waitResult == .success,
+            handoff.isSlotOutputValid(ticket),
+            case .success(let anePartial)? = box.get()
+        else {
             handoff.retire()
             return nil
         }
@@ -265,11 +266,14 @@ public final class ChannelSplitANEFFN: Sendable {
     // MARK: - Helpers
 
     private static func runANESlice(
-        compiled: ANECompiledGraph, floats: [Float], width: Int, tokens: Int
+        compiled: ANECompiledGraph, floats: [Float], width: Int, tokens: Int, paddedTokens: Int
     ) throws(EngineError) -> [Float] {
-        try ANEFeedForwardStage.executeDirectRowMajor(
+        let input = padRowMajorInput(floats, width: width, tokens: tokens, paddedTokens: paddedTokens)
+        let fullOut = try ANEFeedForwardStage.executeDirectRowMajor(
             compiled: compiled, inputName: "x", outputName: "partial_ane",
-            floats: floats, width: width, tokens: tokens)
+            floats: input, width: width, tokens: paddedTokens)
+        guard paddedTokens > tokens else { return fullOut }
+        return Array(fullOut[0 ..< (width * tokens)])
     }
 
     private func runGPUSlice(
@@ -296,48 +300,6 @@ public final class ChannelSplitANEFFN: Sendable {
         return try downOut.toFloat32Array()
     }
 
-    private static func cpuRMSNorm(
-        input: TensorView, gain: TensorView, epsilon: Float,
-        width: Int, tokens: Int, into output: inout MutableTensor
-    ) throws(EngineError) {
-        let src = try input.materialisedFloat32()
-        let g = try gain.materialisedFloat32()
-        output.withMutableSpan(of: Float.self) { dst in
-            for t in 0 ..< tokens {
-                let base = t * width
-                var sumSq: Float = 0
-                for c in 0 ..< width {
-                    let v = src[base + c]
-                    sumSq += v * v
-                }
-                let inv = 1.0 / (sumSq / Float(width) + epsilon).squareRoot()
-                for c in 0 ..< width { dst[base + c] = src[base + c] * inv * g[c] }
-            }
-        }
-    }
-
-    private static func cpuGatedActivation(
-        up: MutableTensor, gate: MutableTensor, kind: ActivationFunction,
-        into output: inout MutableTensor
-    ) throws(EngineError) {
-        let u = try up.toFloat32Array()
-        let g = try gate.toFloat32Array()
-        let sqrt2OverPi = (2.0 / Float.pi).squareRoot()
-        output.withMutableSpan(of: Float.self) { dst in
-            for i in u.indices {
-                let x = g[i]
-                let act: Float =
-                    switch kind {
-                        case .silu: x / (1.0 + Foundation.exp(-x))
-                        case .gelu: 0.5 * x * (1.0 + Foundation.erff(x * 0.70710678))
-                        case .geluTanh:
-                            0.5 * x * (1.0 + Foundation.tanhf(sqrt2OverPi * (x + 0.044715 * x * x * x)))
-                    }
-                dst[i] = act * u[i]
-            }
-        }
-    }
-
     private func project(
         input: TensorView, weights: TensorView, on backend: any ComputeBackend
     ) throws(EngineError) -> MutableTensor {
@@ -348,68 +310,8 @@ public final class ChannelSplitANEFFN: Sendable {
     }
 }
 
-extension ChannelSplitANEFFN {
-    static func makeFloat16View(
-        name: String, shape dims: [Int], floats: [Float]
-    ) throws(EngineError) -> TensorView {
-        var tensor = MutableTensor(dataType: .float16, shape: try TensorShape(dims))
-        tensor.withMutableSpan(of: Float16.self) { dst in
-            for i in floats.indices { dst[i] = Float16(floats[i]) }
-        }
-        return try tensor.view(named: name)
-    }
-}
-
 private final class ANEResultBox: Sendable {
     private let state = Lock<Result<[Float], EngineError>?>(nil)
     func set(_ value: Result<[Float], EngineError>) { state.withLock { $0 = value } }
     func get() -> Result<[Float], EngineError>? { state.withLock { $0 } }
-}
-
-/// Multi-layer channel-split GPU + ANE feed-forward offload conforming to `PrefillFeedForwardOffload`.
-///
-/// Plugs directly into `LanguageModel.prefillOffloads[tokens]` so long-prompt prefill executes each
-/// offloaded layer's FFN simultaneously across the Metal GPU (`0..<F_gpu`) and Apple Neural Engine
-/// (`F_gpu..<F`), guarded by `ANEWatchdogHandoff` (which fails open to pure GPU if ANE stalls).
-public final class ChannelSplitMultiLayerPrefillOffload: PrefillFeedForwardOffload, Sendable {
-    public let tokenCount: Int
-    public let offloadedLayers: Set<Int>
-    private let stages: [Int: ChannelSplitANEFFN]
-    private let gpuBackend: any ComputeBackend
-
-    private init(
-        tokenCount: Int,
-        stages: [Int: ChannelSplitANEFFN],
-        gpuBackend: any ComputeBackend
-    ) {
-        self.tokenCount = tokenCount
-        self.stages = stages
-        self.offloadedLayers = Set(stages.keys)
-        self.gpuBackend = gpuBackend
-    }
-
-    public static func compile(
-        weights: ModelWeights,
-        layerRange: Range<Int>,
-        tokens: Int,
-        aneShare: Double = 0.625,
-        ane: ANEGraphBackend,
-        gpuBackend: any ComputeBackend,
-        device: any MTLDevice,
-        deadlineSeconds: Double = 2.0
-    ) async throws(EngineError) -> ChannelSplitMultiLayerPrefillOffload {
-        let stages = try await ANEFeedForwardStage.compileLayerMap(layerRange) { (idx) async throws(EngineError) in
-            try await ChannelSplitANEFFN.compile(
-                layer: idx, weights: weights, tokens: tokens, aneShare: aneShare,
-                ane: ane, device: device, deadlineSeconds: deadlineSeconds)
-        }
-        return ChannelSplitMultiLayerPrefillOffload(
-            tokenCount: tokens, stages: stages, gpuBackend: gpuBackend)
-    }
-
-    public func executeFeedForward(
-        layer: Int, afterAttention: TensorView
-    ) throws(EngineError) -> MutableTensor? {
-        try stages[layer]?.executeSynchronous(afterAttention: afterAttention, gpuBackend: gpuBackend)
-    }
 }
