@@ -689,5 +689,117 @@ pub struct BasaltVerifiedKernels: Sendable {
         }
         1
     }
+
+    /// Exact `get_scale_min_k4` helper for `Q4_K` (index in `0..<8`).
+    private static fun k4Scale(_ src: Span<u8>, scalesBase: usize, idx: usize) -> i32
+    spec {
+        effects no_alloc, no_recursion
+        requires idx < 8 && scalesBase <= 1_000_000_000 && scalesBase + 12 <= src.count && src.count <= 1_000_000_000
+    } {
+        if idx < 4 {
+            return (src[scalesBase +% idx] & 63) as i32
+        }
+        let low: u32 = (src[scalesBase +% idx +% 4] & 0x0F) as u32
+        let hi: u32 = ((src[scalesBase +% idx -% 4] >> 6) as u32) << 4
+        (low | hi) as i32
+    }
+
+    private static fun k4Min(_ src: Span<u8>, scalesBase: usize, idx: usize) -> i32
+    spec {
+        effects no_alloc, no_recursion
+        requires idx < 8 && scalesBase <= 1_000_000_000 && scalesBase + 12 <= src.count && src.count <= 1_000_000_000
+    } {
+        if idx < 4 {
+            return (src[scalesBase +% idx +% 4] & 63) as i32
+        }
+        let low: u32 = (src[scalesBase +% idx +% 4] >> 4) as u32
+        let hi: u32 = ((src[scalesBase +% idx] >> 6) as u32) << 4
+        (low | hi) as i32
+    }
+
+    /// Proved `Q4_K` super-block dequantizer (`144` bytes -> `256` `f32` weights, exact `ggml-quants.c` order).
+    pub static fun dequantQ4K(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
+    spec { effects no_alloc, no_recursion } {
+        if blocks == 0 || blocks > 16_384 || src.count < blocks *% 144 || out.count < blocks *% 256 {
+            return 0
+        }
+        if src.count > 1_000_000_000 { return 0 }
+        var b: usize = 0
+        while b < blocks limit 16_384 {
+            let bOff: usize = b *% 144
+            let d: f32 = LowPrecFp.f16ToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff))
+            let dmin: f32 = LowPrecFp.f16ToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff +% 2))
+            let scalesBase: usize = bOff +% 4
+            let qBase: usize = bOff +% 16
+            var oPos: usize = b *% 256
+            var pair: usize = 0
+            while pair < 4 limit 4 {
+                let sLo: i32 = BasaltVerifiedKernels.k4Scale(src, scalesBase: scalesBase, idx: pair *% 2)
+                let mLo: i32 = BasaltVerifiedKernels.k4Min(src, scalesBase: scalesBase, idx: pair *% 2)
+                let sHi: i32 = BasaltVerifiedKernels.k4Scale(src, scalesBase: scalesBase, idx: pair *% 2 +% 1)
+                let mHi: i32 = BasaltVerifiedKernels.k4Min(src, scalesBase: scalesBase, idx: pair *% 2 +% 1)
+                let d1: f32 = d * (sLo as f32)
+                let min1: f32 = dmin * (mLo as f32)
+                let d2: f32 = d * (sHi as f32)
+                let min2: f32 = dmin * (mHi as f32)
+                let qp: usize = qBase +% pair *% 32
+                var idx: usize = 0
+                while idx < 32 limit 32 {
+                    let packed: u8 = src[qp +% idx]
+                    out[oPos +% idx] = d1 * ((packed & 0x0F) as f32) - min1
+                    out[oPos +% 32 +% idx] = d2 * ((packed >> 4) as f32) - min2
+                    idx +%= 1
+                }
+                oPos +%= 64
+                pair +%= 1
+            }
+            b +%= 1
+        }
+        1
+    }
+
+    /// Proved `Q6_K` super-block dequantizer (`210` bytes -> `256` `f32` weights, exact `ggml-quants.c` interleave).
+    pub static fun dequantQ6K(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
+    spec { effects no_alloc, no_recursion } {
+        if blocks == 0 || blocks > 16_384 || src.count < blocks *% 210 || out.count < blocks *% 256 {
+            return 0
+        }
+        if src.count > 1_000_000_000 { return 0 }
+        var b: usize = 0
+        while b < blocks limit 16_384 {
+            let bOff: usize = b *% 210
+            let d: f32 = LowPrecFp.f16ToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff +% 208))
+            var part: usize = 0
+            while part < 2 limit 2 {
+                let low: usize = bOff +% part *% 64
+                let high: usize = bOff +% 128 +% part *% 32
+                let scales: usize = bOff +% 192 +% part *% 8
+                let oBase: usize = b *% 256 +% part *% 128
+                var idx: usize = 0
+                while idx < 32 limit 32 {
+                    let grp: usize = idx >> 4
+                    let l0: u8 = src[low +% idx]
+                    let l1: u8 = src[low +% 32 +% idx]
+                    let hb: u8 = src[high +% idx]
+                    let q1: i32 = (((l0 & 0x0F) as u32) | (((hb & 3) as u32) << 4)) as i32 - 32
+                    let q2: i32 = (((l1 & 0x0F) as u32) | ((((hb >> 2) & 3) as u32) << 4)) as i32 - 32
+                    let q3: i32 = (((l0 >> 4) as u32) | ((((hb >> 4) & 3) as u32) << 4)) as i32 - 32
+                    let q4: i32 = (((l1 >> 4) as u32) | ((((hb >> 6) & 3) as u32) << 4)) as i32 - 32
+                    let s0: f32 = BasaltVerifiedKernels.signedI8(src[scales +% grp]) as f32
+                    let s1: f32 = BasaltVerifiedKernels.signedI8(src[scales +% grp +% 2]) as f32
+                    let s2: f32 = BasaltVerifiedKernels.signedI8(src[scales +% grp +% 4]) as f32
+                    let s3: f32 = BasaltVerifiedKernels.signedI8(src[scales +% grp +% 6]) as f32
+                    out[oBase +% idx] = d * s0 * (q1 as f32)
+                    out[oBase +% 32 +% idx] = d * s1 * (q2 as f32)
+                    out[oBase +% 64 +% idx] = d * s2 * (q3 as f32)
+                    out[oBase +% 96 +% idx] = d * s3 * (q4 as f32)
+                    idx +%= 1
+                }
+                part +%= 1
+            }
+            b +%= 1
+        }
+        1
+    }
 }
 

@@ -80,6 +80,13 @@ extension GGUFFormat {
         guard supportedVersions.contains(version) else {
             throw EngineError.unsupportedVersion(found: version, supported: supportedVersions)
         }
+        // Formally proved 24-byte GGUF header bounds pre-check (`al_basalt_gguf_validate_header`).
+        if file.byteCount >= 24 {
+            let prefixBytes = Array(file.bytes.prefix(24))
+            guard AlBasaltBridge.validateGGUFHeader(prefixBytes) else {
+                throw EngineError.malformedField("GGUF header failed verified bounds validation")
+            }
+        }
         let tensorCount = try reader.readInteger(UInt64.self)
         let metadataCount = try reader.readInteger(UInt64.self)
         guard tensorCount <= UInt64(file.byteCount / 25),

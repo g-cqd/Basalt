@@ -219,4 +219,42 @@ extension AlBasaltBridge {
             return false
         #endif
     }
+
+    /// Zero-copy verified `Q4_K` super-block dequantizer (`144` bytes -> `256` `Float`s per block).
+    @discardableResult
+    public static func dequantQ4K(_ raw: [UInt8], blocks: Int, into output: inout [Float]) -> Bool {
+        #if canImport(al_bundle)
+            guard blocks > 0, raw.count >= blocks * 144, output.count >= blocks * 256 else { return false }
+            var outLen = 0
+            let rc: Int32 = raw.withUnsafeBufferPointer { sBuf in
+                output.withUnsafeMutableBufferPointer { oBuf in
+                    unsafe al_basalt_dequant_q4_k_f32(
+                        sBuf.baseAddress, sBuf.count,
+                        oBuf.baseAddress, oBuf.count, &outLen, blocks)
+                }
+            }
+            return rc == 1
+        #else
+            return false
+        #endif
+    }
+
+    /// Zero-copy verified `Q6_K` super-block dequantizer (`210` bytes -> `256` `Float`s per block).
+    @discardableResult
+    public static func dequantQ6K(_ raw: [UInt8], blocks: Int, into output: inout [Float]) -> Bool {
+        #if canImport(al_bundle)
+            guard blocks > 0, raw.count >= blocks * 210, output.count >= blocks * 256 else { return false }
+            var outLen = 0
+            let rc: Int32 = raw.withUnsafeBufferPointer { sBuf in
+                output.withUnsafeMutableBufferPointer { oBuf in
+                    unsafe al_basalt_dequant_q6_k_f32(
+                        sBuf.baseAddress, sBuf.count,
+                        oBuf.baseAddress, oBuf.count, &outLen, blocks)
+                }
+            }
+            return rc == 1
+        #else
+            return false
+        #endif
+    }
 }

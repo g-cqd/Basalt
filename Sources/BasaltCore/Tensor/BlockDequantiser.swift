@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(al_bundle)
+    internal import al_bundle
+#endif
+
 /// Unpacks block-quantised weights into fp32, matching `ggml`'s layouts byte for byte. Layouts are stated as arithmetic on offsets rather than as Swift structs so nothing depends on Swift's layout rules agreeing with the file's — `block_q6_K` ends with an fp16 after 208 bytes of integers, and a struct field here would be aligned differently and read every tensor wrong.
 public enum BlockDequantiser {
     private static func validateScheme(_ scheme: QuantisationScheme) throws(EngineError) {
@@ -118,6 +122,21 @@ public enum BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
+        #if canImport(al_bundle)
+            if blocks > 0, blocks <= 131_072 {
+                let ok: Bool = source.withUnsafeBytes { sRaw in
+                    destination.withUnsafeMutableBufferPointer { dBuf in
+                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            let dPtr = dBuf.baseAddress
+                        else { return false }
+                        var outLen = 0
+                        return unsafe al_basalt_dequant_q4_0_f32(
+                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
+                    }
+                }
+                if ok { return }
+            }
+        #endif
         for block in 0 ..< blocks {
             let base = block * 18
             let scale = half(source, base)
@@ -198,6 +217,21 @@ public enum BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
+        #if canImport(al_bundle)
+            if blocks > 0, blocks <= 131_072 {
+                let ok: Bool = source.withUnsafeBytes { sRaw in
+                    destination.withUnsafeMutableBufferPointer { dBuf in
+                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            let dPtr = dBuf.baseAddress
+                        else { return false }
+                        var outLen = 0
+                        return unsafe al_basalt_dequant_q8_0_f32(
+                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
+                    }
+                }
+                if ok { return }
+            }
+        #endif
         for block in 0 ..< blocks {
             let base = block * 34
             let scale = half(source, base)

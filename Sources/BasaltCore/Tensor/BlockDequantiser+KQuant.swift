@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(al_bundle)
+    internal import al_bundle
+#endif
+
 /// The K-quant super-block layouts: 256 weights under one fp16 pair, subdivided into sub-blocks with their own small scales.
 extension BlockDequantiser {
     /// `get_scale_min_k4` from `ggml-quants.c`, reproduced exactly: the first four 6-bit scale/minimum pairs are plain in the low six bits of bytes 0-7, the last four are split across bytes 8-11 and the top of bytes 0-7.
@@ -115,6 +119,21 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
+        #if canImport(al_bundle)
+            if blocks > 0, blocks <= 16_384 {
+                let ok: Bool = source.withUnsafeBytes { sRaw in
+                    destination.withUnsafeMutableBufferPointer { dBuf in
+                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            let dPtr = dBuf.baseAddress
+                        else { return false }
+                        var outLen = 0
+                        return unsafe al_basalt_dequant_q4_k_f32(
+                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
+                    }
+                }
+                if ok { return }
+            }
+        #endif
         for block in 0 ..< blocks {
             let base = block * 144
             let d = half(source, base)
@@ -185,6 +204,21 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
+        #if canImport(al_bundle)
+            if blocks > 0, blocks <= 16_384 {
+                let ok: Bool = source.withUnsafeBytes { sRaw in
+                    destination.withUnsafeMutableBufferPointer { dBuf in
+                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            let dPtr = dBuf.baseAddress
+                        else { return false }
+                        var outLen = 0
+                        return unsafe al_basalt_dequant_q6_k_f32(
+                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
+                    }
+                }
+                if ok { return }
+            }
+        #endif
         for block in 0 ..< blocks {
             let base = block * 210
             let d = half(source, base + 208)

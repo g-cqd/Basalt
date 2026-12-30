@@ -29,4 +29,46 @@ extension MetalBackend {
         let values = try hidden.materialisedFloat32()
         return try head.selectArgMax(hidden: values, exactFallback: exactFallback)
     }
+
+    /// Seamless greedy token selector: dispatches through `cachedHead` (`FastLmHead`) when prebuilt,
+    /// otherwise falls back cleanly to exact Metal `matrixMultiply` + `argmax` (or CPU dequantized dot
+    /// product if `weights.quantisation` has no Metal GEMV kernel).
+    public func greedyTokenFastOrExact(
+        hidden: TensorView,
+        weights: TensorView,
+        cachedHead: FastLmHead?,
+        exactFallback: Bool = true
+    ) throws(EngineError) -> (token: Int, usedFastPath: Bool) {
+        if let cachedHead {
+            let result = try greedyTokenFast(
+                hidden: hidden, head: cachedHead, exactFallback: exactFallback)
+            return (token: result.tokenID, usedFastPath: true)
+        }
+        let request = try MatrixMultiplyRequest(input: hidden, weights: weights)
+        var out = MutableTensor(dataType: .float32, shape: request.outputShape)
+        do {
+            try matrixMultiply(request, into: &out)
+            let logits = try out.toFloat32Array()
+            return (token: try argmax(of: logits), usedFastPath: false)
+        } catch {
+            let x = try hidden.materialisedFloat32()
+            var wF32 = MutableTensor(dataType: .float32, shape: weights.shape)
+            try BlockDequantiser.dequantise(weights, into: &wF32)
+            let w = try wF32.toFloat32Array()
+            let dim = request.descriptor.inner
+            let vocab = request.descriptor.columns
+            var bestTok = 0
+            var bestVal: Float = -.infinity
+            for r in 0 ..< vocab {
+                let base = r * dim
+                var acc: Float = 0
+                for c in 0 ..< dim { acc += x[c] * w[base + c] }
+                if acc > bestVal {
+                    bestVal = acc
+                    bestTok = r
+                }
+            }
+            return (token: bestTok, usedFastPath: false)
+        }
+    }
 }

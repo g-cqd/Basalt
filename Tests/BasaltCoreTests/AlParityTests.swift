@@ -256,5 +256,40 @@ struct AlParityTests {
         // TokenSampling.argmax now runs through proved al_basalt_argmax_checked_f32
         #expect(SamplingPolicy.argmax([-1.0, 4.5, 4.5, 2.0]) == 1)
         #expect(SamplingPolicy.argmax([.nan, -.infinity, .nan]) == 0)
+
+        // Wave P4: Q4_K & Q6_K bit-exact parity via CAlBasalt
+        for scheme in [QuantisationScheme.q4_K, .q6_K] {
+            let total = 512
+            let bytes = try scheme.byteCount(forElements: total)
+            var raw = [UInt8](repeating: 0, count: bytes)
+            let h = Float16(0.125).bitPattern
+            let blkSize = scheme == .q4_K ? 144 : 210
+            for b in 0 ..< (total / 256) {
+                for j in 0 ..< blkSize { raw[b * blkSize + j] = UInt8((b * 29 + j * 11) & 0xFF) }
+                if scheme == .q4_K {
+                    raw[b * blkSize] = UInt8(h & 0xFF)
+                    raw[b * blkSize + 1] = UInt8(h >> 8)
+                    raw[b * blkSize + 2] = UInt8(h & 0xFF)
+                    raw[b * blkSize + 3] = UInt8(h >> 8)
+                } else {
+                    raw[b * blkSize + 208] = UInt8(h & 0xFF)
+                    raw[b * blkSize + 209] = UInt8(h >> 8)
+                }
+            }
+            let shape = try TensorShape([total, 1])
+            let desc = try TensorDescriptor(name: "k", shape: shape, quantisation: scheme, dataOffset: 0)
+            let view = try TensorView(descriptor: desc, bytes: Data(raw))
+            var bdOut = MutableTensor(dataType: .float32, shape: shape)
+            try BlockDequantiser.dequantise(view, into: &bdOut)
+            let bdVals = try bdOut.toFloat32Array()
+
+            var alVals = [Float](repeating: 0, count: total)
+            let ok =
+                scheme == .q4_K
+                ? AlBasaltBridge.dequantQ4K(raw, blocks: total / 256, into: &alVals)
+                : AlBasaltBridge.dequantQ6K(raw, blocks: total / 256, into: &alVals)
+            #expect(ok)
+            for i in 0 ..< total { #expect(bdVals[i] == alVals[i]) }
+        }
     }
 }

@@ -208,6 +208,18 @@ spec { effects no_alloc, no_recursion } {
     BasaltVerifiedKernels.dequantQ8Zero(src, &out, blocks: blocks)
 }
 
+@export("al_basalt_dequant_q4_k_f32")
+pub fun alBasaltDequantQ4K(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
+spec { effects no_alloc, no_recursion } {
+    BasaltVerifiedKernels.dequantQ4K(src, &out, blocks: blocks)
+}
+
+@export("al_basalt_dequant_q6_k_f32")
+pub fun alBasaltDequantQ6K(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
+spec { effects no_alloc, no_recursion } {
+    BasaltVerifiedKernels.dequantQ6K(src, &out, blocks: blocks)
+}
+
 suite "Basalt Verified al Bridge (U1/U4/U5/U6 + A1/A3/A5/A6/A7/A8 + Core ML)" {
     test "MXFP4, NVFP4, TQ1_0, TQ2_0 exact decoding and ANE proved invariants" {
         // MXFP4: e=127 -> d=0.5; q[0] = 0x21 (lo=1->1.0*0.5=0.5, hi=2->2.0*0.5=1.0)
