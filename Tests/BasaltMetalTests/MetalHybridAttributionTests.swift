@@ -70,7 +70,7 @@ struct MetalHybridAttributionTests {
                 return 2 * Int(p.tokens) * Int(p.headCount) * Int(p.headDimension) * float
             case .moeGatherMM(let p):
                 return Int(p.tokens * p.topK) * Int(p.outRows) * Int(p.rowStride)
-            case .moeRouter, .moeCombine, .argmax, .gather: return 0
+            case .moeRouter, .moeCombine, .argmax, .gather, .dequantise, .none: return 0
         }
     }
 
@@ -149,6 +149,7 @@ struct MetalHybridAttributionTests {
                     .attentionFusedDecodeSplit, .attentionFlash, .attentionFlashTQ,
                     .attentionFlashKIVI:
                     label = "attention"
+                case .mpsMatMul: label = "mps_matmul"
             }
             let alone = try compiled.probeStepsSeconds([index], cache: cache, iterations: 6)
             var row = rows[label] ?? Row()

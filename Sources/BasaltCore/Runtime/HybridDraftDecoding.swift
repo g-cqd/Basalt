@@ -56,6 +56,18 @@ public struct HybridDraftHead: Sendable {
             budgetBytes: Int.max)
     }
 
+    /// Compact single-layer FP16 KV cache shape for ``CompiledDraftHead`` (remapped to layer 0).
+    /// Reduces a 4096-context Qwen3.5/3.8 head cache from ~295 MB (9 FP32 layers) to ~16 MB (1 FP16 layer).
+    public func compiledCacheShape(
+        of model: LanguageModel, capacity: Int
+    ) throws(EngineError) -> KeyValueCacheShape {
+        let architecture = model.architecture
+        return try KeyValueCacheShape(
+            layerCount: 1, keyValueHeadCount: architecture.keyValueHeadCount,
+            headDimension: architecture.headDimension, capacity: capacity, storage: .none(.float16),
+            budgetBytes: Int.max)
+    }
+
     /// `[enorm(embedding(token)); hnorm(hidden)]`, the row `eh_proj` reads, computed on the host: two rows of the model's
     /// width, and the one place both the per-operation head and the compiled one take it from.
     func joined(hidden: TensorView, token: Int, model: LanguageModel) throws(EngineError) -> [Float] {

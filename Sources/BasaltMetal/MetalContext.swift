@@ -1,7 +1,77 @@
+import AemiKernel
 import BasaltCore
 import Darwin
 import Foundation
 import Metal
+
+/// Reference-type execution gate serialising regions that share `MetalScratchBox`'s activation pool.
+final class MetalExecutionGate: Sendable {
+    private let lock = Lock(())
+
+    func withLock<R>(_ body: () throws -> R) rethrows -> R {
+        try lock.withLock { _ in try body() }
+    }
+}
+
+/// Reference-type holder for a single lazily-allocated device-private FP16 weight scratch buffer shared across
+/// all MPS prefill projections on one `MetalContext`, plus a shared pool of activation scratch buffers reused
+/// across sequentially compiled prefill widths (e.g. `w = 8, 32, 128, 512`) so intermediate activations are
+/// allocated once at the largest width rather than once per width.
+final class MetalScratchBox: Sendable {
+    private struct PoolState {
+        var mpsWeightScratch: MetalBufferBox?
+        var activationPool: [MetalBufferBox] = []
+    }
+
+    private let state = Lock(PoolState())
+
+    func acquire(device: any MTLDevice, byteCount: Int) -> MetalBufferBox? {
+        state.withLock { pool in
+            if let existing = pool.mpsWeightScratch, existing.buffer.length >= byteCount {
+                return existing
+            }
+            guard let buf = device.makeBuffer(length: byteCount, options: .storageModePrivate) else {
+                return nil
+            }
+            let box = MetalBufferBox(buf)
+            pool.mpsWeightScratch = box
+            return box
+        }
+    }
+
+    /// Acquires a shared activation buffer of at least `byteCount` bytes not already in `claimed` (object ids)
+    /// for the current region, growing the shared pool only when no existing buffer fits.
+    func acquireActivation(
+        device: any MTLDevice, byteCount: Int, excluding claimed: inout Set<ObjectIdentifier>
+    ) -> MetalBufferBox? {
+        state.withLock { pool in
+            var bestIdx: Int?
+            for (idx, box) in pool.activationPool.enumerated() {
+                let id = ObjectIdentifier(box.buffer as AnyObject)
+                guard !claimed.contains(id), box.buffer.length >= byteCount else { continue }
+                if let cur = bestIdx {
+                    if box.buffer.length < pool.activationPool[cur].buffer.length {
+                        bestIdx = idx
+                    }
+                } else {
+                    bestIdx = idx
+                }
+            }
+            if let bestIdx {
+                let box = pool.activationPool[bestIdx]
+                claimed.insert(ObjectIdentifier(box.buffer as AnyObject))
+                return box
+            }
+            guard let buf = device.makeBuffer(length: byteCount, options: .storageModeShared) else {
+                return nil
+            }
+            let box = MetalBufferBox(buf)
+            pool.activationPool.append(box)
+            claimed.insert(ObjectIdentifier(buf as AnyObject))
+            return box
+        }
+    }
+}
 
 /// Sendable because the SDK annotates MTLDevice/MTLCommandQueue/MTLLibrary/MTLComputePipelineState as such; MTLBuffer is not, so buffers held between calls live only in WeightBufferCache behind a lock.
 struct MetalContext: Sendable {
@@ -16,6 +86,12 @@ struct MetalContext: Sendable {
 
     /// Weight tensors already wrapped for the GPU.
     let weightBuffers: WeightBufferCache
+
+    /// Device-wide execution gate shared across regions that reuse pooled activation scratch buffers.
+    let sharedExecutionLock = MetalExecutionGate()
+
+    /// Single lazily-allocated device-private FP16 weight scratch buffer and cross-region activation pool.
+    let mpsWeightScratch = MetalScratchBox()
 
     private let pipelines: [MetalKernel: any MTLComputePipelineState]
 
@@ -155,6 +231,16 @@ extension MetalContext {
             return unsafe device.makeBuffer(
                 bytes: base, length: raw.count, options: .storageModeShared)
         }
+    }
+
+    func sharedMPSWeightScratch(byteCount: Int) -> MetalBufferBox? {
+        mpsWeightScratch.acquire(device: device, byteCount: byteCount)
+    }
+
+    func sharedActivationBuffer(
+        byteCount: Int, excluding claimed: inout Set<ObjectIdentifier>
+    ) -> MetalBufferBox? {
+        mpsWeightScratch.acquireActivation(device: device, byteCount: byteCount, excluding: &claimed)
     }
 
     func emptyBuffer(byteCount: Int) -> (any MTLBuffer)? {

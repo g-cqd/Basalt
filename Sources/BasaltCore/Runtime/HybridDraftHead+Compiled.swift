@@ -75,7 +75,7 @@ public final class CompiledDraftHead: Sendable {
         let lowering = TransformerBlockLowering(
             index: head.blockIndex, names: try LayerTensorNames(layer: head.blockIndex, in: weights),
             architecture: architecture, attentionScale: support.attentionScale,
-            attentionSoftcap: support.attentionLogitSoftcap)
+            attentionSoftcap: support.attentionLogitSoftcap, cacheLayer: 0)
         let stream = try lowering.emit(into: &builder, reading: projected, rotary: tables, of: weights)
         let normalised = try builder.emit(
             .rmsNorm, [stream, builder.constant(head.outputNorm)], named: normName, shape: [width, 1],

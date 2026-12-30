@@ -73,7 +73,7 @@ extension BasaltEngineSession {
             preparedHybridMTP = true
             guard let metal, let head = try? HybridDraftHead(of: model) else { return nil }
             let headCap = Swift.max(contextCapacity, 2048)
-            guard let headShape = try? head.cacheShape(of: model, capacity: headCap),
+            guard let headShape = try? head.compiledCacheShape(of: model, capacity: headCap),
                 let headCache = try? MetalKeyValueCache(shape: headShape, on: metal)
             else { return nil }
             let lm = model

@@ -116,15 +116,30 @@ extension MetalGraphBuilder {
             free.remove(at: best.position)
             return best.slot
         }
-        guard bytes <= allocationLimit, let buffer = context.emptyBuffer(byteCount: bytes) else {
+        guard bytes <= allocationLimit else {
             throw EngineError.allocationTooLarge(requested: bytes, limit: allocationLimit)
+        }
+        let box: MetalBufferBox
+        if sharesActivationPool {
+            guard
+                let pooled = context.sharedActivationBuffer(
+                    byteCount: bytes, excluding: &claimedSharedActivations)
+            else {
+                throw EngineError.allocationTooLarge(requested: bytes, limit: allocationLimit)
+            }
+            box = pooled
+        } else {
+            guard let buffer = context.emptyBuffer(byteCount: bytes) else {
+                throw EngineError.allocationTooLarge(requested: bytes, limit: allocationLimit)
+            }
+            box = MetalBufferBox(buffer)
         }
         activationByteCount += bytes
         guard activationByteCount + residentByteCount <= residentLimit else {
             throw EngineError.allocationTooLarge(
                 requested: activationByteCount + residentByteCount, limit: residentLimit)
         }
-        buffers.append(MetalBufferBox(buffer))
+        buffers.append(box)
         return buffers.count - 1
     }
 

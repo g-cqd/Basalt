@@ -69,6 +69,8 @@ struct MetalConstantTable {
             case .moeRouter(let parameters): slot(parameters)
             case .moeGatherMM(let parameters): slot(parameters)
             case .moeCombine(let parameters): slot(parameters)
+            case .dequantise(let parameters): slot(parameters)
+            case .none: []
         }
     }
 

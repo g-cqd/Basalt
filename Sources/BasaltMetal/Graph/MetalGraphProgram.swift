@@ -20,6 +20,10 @@ struct MetalGraphProgram: Sendable {
 
     let emissionOrder: [Int]
 
+    /// Whether this region's activation buffers come from `context`'s cross-region shared pool (serialised under
+    /// `context.sharedExecutionLock` at submission time so prefill widths `[512, 128, 32, 8]` share one buffer set).
+    var sharesActivationPool = false
+
     /// Whether running this region leaves the state after its first token in the cache's checkpoint.
     var savesCheckpoint = false
 
@@ -65,6 +69,16 @@ struct MetalGraphProgram: Sendable {
         builder.narrowing = MetalNarrowing(of: graph, readers: readers, fusion: fusion)
         builder.readsPackedWeights =
             MetalKernel.readsPackedWeights ?? (unpackedBytes(of: graph) > residentLimit)
+        // Multi-token prefill graphs (width > 2, single-sequence) share one cross-region activation pool so compiling
+        // `[512, 128, 32, 8]` allocates only the peak width's buffers once instead of 4 separate copies.
+        let maxInputTokens =
+            graph.inputs
+            .map { v in
+                let lead = Swift.max(v.shape.leadingDimension, 1)
+                return v.shape.elementCount / lead
+            }
+            .max() ?? 1
+        builder.sharesActivationPool = (batchSequences == 1 && maxInputTokens > 2)
         builder.planLifetimes(of: graph, fusion: fusion)
         try builder.resolveInputs(of: graph)
         for (index, node) in graph.nodes.enumerated() {

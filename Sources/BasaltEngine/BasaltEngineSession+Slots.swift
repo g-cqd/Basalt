@@ -6,7 +6,7 @@ extension BasaltEngineSession {
     func ensureCompiledPrefills(over cache: any KeyValueCache) async {
         guard !preparedPrefillWidths, metal != nil else { return }
         preparedPrefillWidths = true
-        let candidates = [8, 32, 128, 512]
+        let candidates = [512, 128, 32, 8]
             .filter {
                 $0 <= contextCapacity && model.compiledPrefills[$0] == nil
             }

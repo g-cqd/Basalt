@@ -6,11 +6,23 @@ import Metal
 extension MetalGraphBuilder {
     /// The tiled `simdgroup_matrix` GEMM over a 64x64 output tile; `rows` is the chunk's position count, which the launch pads
     /// to the tile edge.
+    /// The tiled `simdgroup_matrix` GEMM over a 64x64 output tile; `rows` is the chunk's position count, which the launch pads
+    /// to the tile edge.
     mutating func emitGEMM(
         _ node: GraphNode, weights: TensorView, inner: Int, rows: Int, gatedBy gated: [GraphNode]
     ) throws(EngineError) {
         let padded = Self.paddedPositions(rows)
         let scheme = weights.quantisation
+        #if canImport(MetalPerformanceShaders)
+            if let minRows = MetalKernel.mpsPrefillMinimumRows,
+                MetalKernel.readsPackedWeights == nil,
+                rows >= minRows,
+                try emitMPSPrefillGEMMIfEligible(
+                    node, weights: weights, inner: inner, rows: rows, gatedBy: gated)
+            {
+                return
+            }
+        #endif
         let blockAlign: Int =
             switch scheme {
                 case .q4_K, .q5_K, .q6_K, .tq1_0, .tq2_0: 256
@@ -148,7 +160,7 @@ extension MetalGraphBuilder {
     }
 
     /// What a gated projection's epilogue multiplies its accumulator by, and what it writes instead of its own product.
-    private static func gatedEpilogue(
+    static func gatedEpilogue(
         of gated: [GraphNode], product: String
     ) throws(EngineError) -> (gate: String, output: GraphValue)? {
         guard !gated.isEmpty else { return nil }

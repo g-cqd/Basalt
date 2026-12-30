@@ -3,6 +3,10 @@ public import BasaltCore
 import Foundation
 import Metal
 
+#if canImport(MetalPerformanceShaders)
+    import MetalPerformanceShaders
+#endif
+
 /// Encoded onto one concurrent `MTLComputeCommandEncoder` rather than one per step: the default dispatch type serialises with an implicit barrier between every dispatch, so barriers are reinserted only per ``MetalGraphProgram/groups`` entry.
 /// `Sendable` via a `Mutex` held across the whole submission: the region's intermediate buffers and key/value cache appends are shared, so concurrent executions would race.
 public final class MetalCompiledGraph: CompiledGraph {
@@ -141,51 +145,53 @@ public final class MetalCompiledGraph: CompiledGraph {
             targets.append(tensor)
         }
 
-        let failure = submissions.withLock { accounting -> EngineError? in
-            accounting.count += 1
-            let started = ContinuousClock.now
-            do throws(EngineError) {
-                try stage(inputs)
-                let plans = try plan(over: resident)
-                // A region that saves the state after its first token needs the checkpoint's planes bound, and what the
-                // cache held before it, to say afterwards what the checkpoint holds.
-                var baseline: RecurrentCheckpoint.Saved?
-                if program.savesCheckpoint, let resident {
-                    _ = try resident.checkpointBuffers()
-                    baseline = resident.checkpointBaseline()
-                }
-                // From here the device copy of the recurrent state is the current one; uploaded first if the host path wrote last.
-                if program.cacheRequirement?.recurrent != nil {
-                    try resident?.claimRecurrentStateForDevice()
-                }
-                let cost = try submit(plans: plans, cache: resident)
-                accounting.gpuSeconds += cost.device
-                accounting.encodeSeconds += cost.encode
-                let elapsed = ContinuousClock.now - started
-                accounting.wallSeconds +=
-                    Double(elapsed.components.seconds)
-                    + Double(elapsed.components.attoseconds) * 1e-18
-                for index in targets.indices {
-                    read(program.outputs[index].buffer, into: &targets[index])
-                }
-                // Cache bookkeeping only moves after the writes succeed, so a caller that retries after a failure sees the cache exactly where it was.
-                if let resident {
-                    for block in program.attentionLayers {
-                        resident.commit(layer: block.layer, tokenCount: block.tokenCount)
+        let runSubmission: () -> EngineError? = {
+            self.submissions.withLock { accounting -> EngineError? in
+                accounting.count += 1
+                let started = ContinuousClock.now
+                do throws(EngineError) {
+                    try self.stage(inputs)
+                    let plans = try self.plan(over: resident)
+                    var baseline: RecurrentCheckpoint.Saved?
+                    if self.program.savesCheckpoint, let resident {
+                        _ = try resident.checkpointBuffers()
+                        baseline = resident.checkpointBaseline()
                     }
-                    if let recurrent = program.cacheRequirement?.recurrent {
-                        resident.advanceRecurrentState(by: recurrent.tokenCount)
+                    if self.program.cacheRequirement?.recurrent != nil {
+                        try resident?.claimRecurrentStateForDevice()
                     }
-                    if let baseline {
-                        resident.noteCheckpointAfterFirstToken(
-                            from: baseline, layers: Set(program.attentionLayers.map(\.layer)))
+                    let cost = try self.submit(plans: plans, cache: resident)
+                    accounting.gpuSeconds += cost.device
+                    accounting.encodeSeconds += cost.encode
+                    let elapsed = ContinuousClock.now - started
+                    accounting.wallSeconds +=
+                        Double(elapsed.components.seconds)
+                        + Double(elapsed.components.attoseconds) * 1e-18
+                    for index in targets.indices {
+                        self.read(self.program.outputs[index].buffer, into: &targets[index])
                     }
+                    if let resident {
+                        for block in self.program.attentionLayers {
+                            resident.commit(layer: block.layer, tokenCount: block.tokenCount)
+                        }
+                        if let recurrent = self.program.cacheRequirement?.recurrent {
+                            resident.advanceRecurrentState(by: recurrent.tokenCount)
+                        }
+                        if let baseline {
+                            resident.noteCheckpointAfterFirstToken(
+                                from: baseline, layers: Set(self.program.attentionLayers.map(\.layer)))
+                        }
+                    }
+                    return nil
+                } catch {
+                    return error
                 }
-                return nil
-            } catch {
-                return error
             }
         }
+        let failure =
+            program.sharesActivationPool
+            ? context.sharedExecutionLock.withLock { runSubmission() }
+            : runSubmission()
         // Tensors go back into the dictionary before a failure is reported, so a retrying caller isn't handed a dictionary with holes in it.
         for (index, output) in program.outputs.enumerated() {
             outputs[output.name] = targets[index]
@@ -203,22 +209,52 @@ public final class MetalCompiledGraph: CompiledGraph {
             layerCount: UInt32(cache?.shape.layerCount ?? 0),
             headStride: UInt32(cache?.shape.headDimension ?? 0))
         // Unretained is safe only because this function blocks until the GPU is done and everything it names (buffers owned by `program`, cache planes owned by the caller) outlives the call by construction.
-        guard let commands = context.queue.makeCommandBufferWithUnretainedReferences(),
-            let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
-        else {
-            throw refusal("the queue refused a command encoder")
+        guard let commands = context.queue.makeCommandBufferWithUnretainedReferences() else {
+            throw refusal("the queue refused a command buffer")
         }
-        // Groups are computed over buffer slots, not value names, so a recycled buffer is treated as a dependency exactly like a shared value would be.
         let residency = Residency(cache)
+        var encoder: (any MTLComputeCommandEncoder)?
         for (position, group) in program.groups.enumerated() {
             for index in group {
-                encode(index, on: encoder, residency: residency)
+                #if canImport(MetalPerformanceShaders)
+                    if let mps = program.encodings[index].mpsDispatch {
+                        encoder?.endEncoding()
+                        encoder = nil
+                        mps.kernel.encode(
+                            commandBuffer: commands, leftMatrix: mps.left, rightMatrix: mps.right,
+                            resultMatrix: mps.result)
+                        continue
+                    }
+                #endif
+                if encoder == nil {
+                    guard let fresh = commands.makeComputeCommandEncoder(dispatchType: .concurrent)
+                    else {
+                        throw refusal("the queue refused a command encoder")
+                    }
+                    encoder = fresh
+                }
+                if let active = encoder {
+                    encode(index, on: active, residency: residency)
+                }
             }
-            if position + 1 < program.groups.count {
-                encoder.memoryBarrier(scope: .buffers)
+            if position + 1 < program.groups.count, let active = encoder {
+                // If the next group starts with an MPS step, MPS will end and recreate the encoder (implicit barrier).
+                let nextIsMPS: Bool
+                #if canImport(MetalPerformanceShaders)
+                    nextIsMPS =
+                        program.groups[position + 1].first
+                        .map {
+                            program.encodings[$0].mpsDispatch != nil
+                        } ?? false
+                #else
+                    nextIsMPS = false
+                #endif
+                if !nextIsMPS {
+                    active.memoryBarrier(scope: .buffers)
+                }
             }
         }
-        encoder.endEncoding()
+        encoder?.endEncoding()
         commands.commit()
         let encoded = ContinuousClock.now - encodeStart
         return try finish(commands, encoded: encoded, cache: cache, what: "the region")

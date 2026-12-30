@@ -104,9 +104,9 @@ struct Q6KSlice {
         const uint odd = (k0 >> 5u) & 1u;
         const uint qShift = 2u * (2u * upper + odd);
         device const uchar *b = row + (ulong)blk * 210ul;
-        const half d = loadHalfFast(b + 208u);
+        const float d = loadHalf(b + 208u);
         const uint scaleIdx = part * 8u + 2u * (2u * upper + odd) + (sub4 >> 1u);
-        const half scaled = (half)((float)d * (float)signedByte(b[192u + scaleIdx]));
+        const float scaled = d * (float)signedByte(b[192u + scaleIdx]);
         device const uchar *lo = b + part * 64u + odd * 32u + sub4 * 8u;
         device const uchar *hi = b + 128u + part * 32u + sub4 * 8u;
         const uchar4 l0 = load4(lo);
@@ -115,11 +115,11 @@ struct Q6KSlice {
         const uchar4 h1 = load4(hi + 4u);
         const uchar4 n0 = upper == 0u ? (l0 & 0x0Fu) : (l0 >> 4u);
         const uchar4 n1 = upper == 0u ? (l1 & 0x0Fu) : (l1 >> 4u);
-        // Subtract 32 in exact integer arithmetic (-32..31) before casting to half4 to avoid FP16 cancellation.
-        const half4 q0 = half4(int4(n0 | (((h0 >> qShift) & 3u) << 4u)) - 32);
-        const half4 q1 = half4(int4(n1 | (((h1 >> qShift) & 3u) << 4u)) - 32);
-        *(threadgroup half4 *)(dst) = q0 * scaled;
-        *(threadgroup half4 *)(dst + 4u) = q1 * scaled;
+        // Subtract 32 in exact integer arithmetic (-32..31) and scale in FP32 to match `decodeQ6_K` + `HalfStoreSink` bit-for-bit.
+        const float4 q0 = float4(int4(n0 | (((h0 >> qShift) & 3u) << 4u)) - 32);
+        const float4 q1 = float4(int4(n1 | (((h1 >> qShift) & 3u) << 4u)) - 32);
+        *(threadgroup half4 *)(dst) = half4(q0 * scaled);
+        *(threadgroup half4 *)(dst + 4u) = half4(q1 * scaled);
     }
 };
 

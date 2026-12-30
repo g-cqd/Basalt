@@ -17,6 +17,16 @@ struct MetalGraphBuilder {
 
     var narrowing = MetalNarrowing(narrowed: [])
 
+    /// Single lazily-allocated buffer slot holding the shared device-private FP16 weight scratch for MPS prefill.
+    var mpsWeightScratchSlot: Int?
+
+    /// Shared-pool activation buffer identities already claimed by this region (prevents intra-region aliasing).
+    var claimedSharedActivations: Set<ObjectIdentifier> = []
+
+    /// Whether this region's activation buffers may be drawn from `context`'s cross-region shared pool (used for
+    /// multi-token prefill graphs, which execute serially and never hold a pending chained command buffer).
+    var sharesActivationPool = false
+
     /// Whether a projection over a chunk reads a packing's own blocks when it has a kernel that can (see `PackedGEMM.metal`).
     var readsPackedWeights = false
 
@@ -204,7 +214,8 @@ struct MetalGraphBuilder {
             inputs: inputs, outputs: outputs,
             attentionLayers: attentionLayers, cacheRequirement: combinedRequirement(),
             residentByteCount: residentByteCount, activationByteCount: activationByteCount,
-            groups: groups, emissionOrder: order, savesCheckpoint: savesCheckpoint,
+            groups: groups, emissionOrder: order,
+            sharesActivationPool: sharesActivationPool, savesCheckpoint: savesCheckpoint,
             batchSequences: batchSequences)
     }
 

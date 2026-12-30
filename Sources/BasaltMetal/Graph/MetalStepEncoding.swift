@@ -1,9 +1,21 @@
 import BasaltCore
 import Metal
 
+#if canImport(MetalPerformanceShaders)
+    import MetalPerformanceShaders
+#endif
+
 /// Everything one step says to the encoder, resolved as far as a compiled region can resolve it.
-/// SAFETY: `MTLBuffer`/`MTLComputePipelineState` references are written once at compilation and read-only afterwards.
+/// SAFETY: `MTLBuffer`/`MTLComputePipelineState`/`MPSMatrixMultiplication` references are written once at compilation and read-only afterwards.
 struct MetalStepEncoding: @unchecked Sendable {
+    #if canImport(MetalPerformanceShaders)
+        struct MPSDispatch: @unchecked Sendable {
+            let kernel: MPSMatrixMultiplication
+            let left: MPSMatrix
+            let right: MPSMatrix
+            let result: MPSMatrix
+        }
+    #endif
     /// A buffer binding with its device buffer already found.
     struct Binding {
         /// nil when this binding is one of the cache's two planes — see `plane`.
@@ -82,7 +94,12 @@ struct MetalStepEncoding: @unchecked Sendable {
 
     let threadgroups: MTLSize
     let threadsPerThreadgroup: MTLSize
+    #if canImport(MetalPerformanceShaders)
+        let mpsDispatch: MPSDispatch?
+    #endif
+}
 
+extension MetalStepEncoding {
     /// A constant is a binding too — `setBytes` occupies the same argument-table index a buffer would, so tracking only buffers here would silently leave a stale buffer's slot uncleared where a constant now sits; `eliding` skips a step's redundant re-binds and is sound only when steps run in true emission order, else it silently binds one kernel's argument at another's leftover slot.
     static func plan(
         _ steps: [MetalGraphStep], context: MetalContext, buffers: [MetalBufferBox],
@@ -94,53 +111,134 @@ struct MetalStepEncoding: @unchecked Sendable {
         var planned: [MetalStepEncoding] = []
         planned.reserveCapacity(steps.count)
         for (index, step) in steps.enumerated() {
+            #if canImport(MetalPerformanceShaders)
+                if case .mpsMatMul(let spec) = step.kernel {
+                    bound = [:]
+                    selected = nil
+                    scratch = .none
+                    planned.append(
+                        makeMPSEncoding(spec, device: context.device, buffers: buffers))
+                    continue
+                }
+            #endif
             if !eliding {
                 bound = [:]
                 selected = nil
                 scratch = .none
             }
-            var changed: [Binding] = []
-            changed.reserveCapacity(step.bindings.count)
-            for binding in step.bindings {
-                let seq = binding.source == .buffer(0) ? 0 : step.sequenceIndex
-                let seqKey: Int = if case .buffer = binding.source { 0 } else { seq }
-                let occupant = Occupant.source(binding.source, offset: binding.offset, sequenceIndex: seqKey)
-                guard bound[binding.index] != occupant else { continue }
-                bound[binding.index] = occupant
-                changed.append(resolve(binding, sequenceIndex: seqKey, buffers: buffers))
-            }
-            var slots: [Constant] = []
+            let changed = diffBindings(of: step, bound: &bound, buffers: buffers)
             let base = index < constants.count ? constants[index] : 0
-            for (which, at) in step.constantIndices.enumerated() {
-                let offset = base + which * MetalConstantTable.stride
-                let standing = bound[at]
-                guard standing != .constant(offset) else { continue }
-                if case .constant = standing {
-                    slots.append(Constant(offset: offset, index: at, rebind: false))
-                } else {
-                    slots.append(Constant(offset: offset, index: at, rebind: true))
-                }
-                bound[at] = .constant(offset)
-            }
-            // A step declaring `.none` scratch sets its own threadgroup memory and never reads the dynamic length, so leaving a stale one behind it is harmless.
+            let slots = diffConstants(of: step, base: base, bound: &bound)
             let wantsScratch = step.scratch != .none && step.scratch != scratch
             if wantsScratch { scratch = step.scratch }
             let kernels = variants(of: step.kernel)
+            let pipeline = selected == step.kernel ? nil : pipelines(of: step.kernel, context: context)
             planned.append(
-                MetalStepEncoding(
-                    bindings: changed,
-                    pipeline: selected == step.kernel
-                        ? nil
-                        : pipelines(of: step.kernel, context: context),
+                makeComputeEncoding(
+                    bindings: changed, pipeline: pipeline,
                     scratch: wantsScratch ? lengths(of: step.scratch) : nil,
-                    constants: slots,
-                    threadgroups: step.threadgroups,
+                    constants: slots, threadgroups: step.threadgroups,
                     threadsPerThreadgroup: MTLSize(
                         width: kernels.float32.threadsPerThreadgroup, height: 1, depth: 1)))
             selected = step.kernel
         }
         return planned
     }
+
+    private static func diffBindings(
+        of step: MetalGraphStep, bound: inout [Int: Occupant], buffers: [MetalBufferBox]
+    ) -> [Binding] {
+        var changed: [Binding] = []
+        changed.reserveCapacity(step.bindings.count)
+        for binding in step.bindings {
+            let seq = binding.source == .buffer(0) ? 0 : step.sequenceIndex
+            let seqKey: Int = if case .buffer = binding.source { 0 } else { seq }
+            let occupant = Occupant.source(binding.source, offset: binding.offset, sequenceIndex: seqKey)
+            guard bound[binding.index] != occupant else { continue }
+            bound[binding.index] = occupant
+            changed.append(resolve(binding, sequenceIndex: seqKey, buffers: buffers))
+        }
+        return changed
+    }
+
+    private static func diffConstants(
+        of step: MetalGraphStep, base: Int, bound: inout [Int: Occupant]
+    ) -> [Constant] {
+        var slots: [Constant] = []
+        for (which, at) in step.constantIndices.enumerated() {
+            let offset = base + which * MetalConstantTable.stride
+            let standing = bound[at]
+            guard standing != .constant(offset) else { continue }
+            if case .constant = standing {
+                slots.append(Constant(offset: offset, index: at, rebind: false))
+            } else {
+                slots.append(Constant(offset: offset, index: at, rebind: true))
+            }
+            bound[at] = .constant(offset)
+        }
+        return slots
+    }
+
+    private static func makeComputeEncoding(
+        bindings: [Binding], pipeline: Pipeline?, scratch: (float32: Int, float16: Int)?,
+        constants: [Constant], threadgroups: MTLSize, threadsPerThreadgroup: MTLSize
+    ) -> MetalStepEncoding {
+        #if canImport(MetalPerformanceShaders)
+            MetalStepEncoding(
+                bindings: bindings, pipeline: pipeline, scratch: scratch, constants: constants,
+                threadgroups: threadgroups, threadsPerThreadgroup: threadsPerThreadgroup,
+                mpsDispatch: nil)
+        #else
+            MetalStepEncoding(
+                bindings: bindings, pipeline: pipeline, scratch: scratch, constants: constants,
+                threadgroups: threadgroups, threadsPerThreadgroup: threadsPerThreadgroup)
+        #endif
+    }
+
+    #if canImport(MetalPerformanceShaders)
+        private static func makeMPSEncoding(
+            _ spec: MetalGraphStep.MPSMatMulSpec,
+            device: any MTLDevice,
+            buffers: [MetalBufferBox]
+        ) -> MetalStepEncoding {
+            MetalStepEncoding(
+                bindings: [], pipeline: nil, scratch: nil, constants: [],
+                threadgroups: MTLSize(width: 0, height: 0, depth: 0),
+                threadsPerThreadgroup: MTLSize(width: 0, height: 0, depth: 0),
+                mpsDispatch: buildMPSDispatch(spec, device: device, buffers: buffers))
+        }
+
+        private static func buildMPSDispatch(
+            _ spec: MetalGraphStep.MPSMatMulSpec,
+            device: any MTLDevice,
+            buffers: [MetalBufferBox]
+        ) -> MPSDispatch {
+            let inType: MPSDataType = spec.inputIsHalf ? .float16 : .float32
+            let inElem = spec.inputIsHalf ? 2 : 4
+            let outType: MPSDataType = spec.outputIsHalf ? .float16 : .float32
+            let outElem = spec.outputIsHalf ? 2 : 4
+            let left = MPSMatrix(
+                buffer: buffers[spec.inputBuffer].buffer,
+                descriptor: MPSMatrixDescriptor(
+                    rows: spec.rows, columns: spec.inner, rowBytes: spec.inner * inElem,
+                    dataType: inType))
+            let right = MPSMatrix(
+                buffer: buffers[spec.weightBuffer].buffer,
+                descriptor: MPSMatrixDescriptor(
+                    rows: spec.columns, columns: spec.inner, rowBytes: spec.inner * 2,
+                    dataType: .float16))
+            let result = MPSMatrix(
+                buffer: buffers[spec.outputBuffer].buffer,
+                descriptor: MPSMatrixDescriptor(
+                    rows: spec.rows, columns: spec.columns, rowBytes: spec.columns * outElem,
+                    dataType: outType))
+            let kernel = MPSMatrixMultiplication(
+                device: device, transposeLeft: false, transposeRight: true,
+                resultRows: spec.rows, resultColumns: spec.columns, interiorColumns: spec.inner,
+                alpha: 1.0, beta: 0.0)
+            return MPSDispatch(kernel: kernel, left: left, right: right, result: result)
+        }
+    #endif
 
     private static func resolve(
         _ binding: MetalGraphStep.Binding, sequenceIndex: Int, buffers: [MetalBufferBox]
@@ -264,6 +362,7 @@ struct MetalStepEncoding: @unchecked Sendable {
             case .attentionFlash: (.attentionFlashFloat32, .attentionFlashFloat16)
             case .attentionFlashTQ: (.attentionFlashTQ4, .attentionFlashTQ4)
             case .attentionFlashKIVI: (.attentionFlashKIVI4, .attentionFlashKIVI4)
+            case .mpsMatMul: (.elementwise, .elementwise)
         }
     }
 

@@ -220,3 +220,24 @@ kernel void elementwise(
     default: y[gid] = x; break;
     }
 }
+
+/// Fused `silu(gate) * up -> half` written directly into the narrowed FP16 intermediate buffer for `ffn_down`.
+kernel void silu_mul_f32_to_f16(
+    device const float *gate [[buffer(0)]],
+    device const float *up [[buffer(1)]],
+    device half *y [[buffer(2)]],
+    constant ElementwiseParams &p [[buffer(3)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= p.count) { return; }
+    y[gid] = half(silu_of(gate[gid]) * up[gid]);
+}
+
+/// Fast `float -> half` conversion for transient MPS prefill activations when the source is kept in FP32.
+kernel void cast_f32_to_f16(
+    device const float *src [[buffer(0)]],
+    device half *dst [[buffer(1)]],
+    constant ElementwiseParams &p [[buffer(3)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= p.count) { return; }
+    dst[gid] = half(src[gid]);
+}

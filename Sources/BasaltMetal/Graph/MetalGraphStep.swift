@@ -1,7 +1,24 @@
 import BasaltCore
 import Metal
 
+#if canImport(MetalPerformanceShaders)
+    import MetalPerformanceShaders
+#endif
+
 struct MetalGraphStep: Sendable {
+    /// Parameters for an inline `MPSMatrixMultiplication` prefill projection (`C = A × B^T`) encoded directly into
+    /// the graph's command buffer against a shared transient FP16 weight scratch buffer.
+    struct MPSMatMulSpec: Sendable, Equatable {
+        let rows: Int
+        let columns: Int
+        let inner: Int
+        let inputIsHalf: Bool
+        let outputIsHalf: Bool
+        let inputBuffer: Int
+        let weightBuffer: Int
+        let outputBuffer: Int
+    }
+
     enum Kernel: Sendable, Equatable {
         case fixed(MetalKernel)
         case cacheAppend
@@ -18,6 +35,8 @@ struct MetalGraphStep: Sendable {
         case attentionFlashTQ(headDimension: Int)
         /// Tiled 8-query-per-TG KIVI FlashAttention (`attention_flash_kivi4` / `attention_flash_kivi2`).
         case attentionFlashKIVI(headDimension: Int)
+        /// Inline `MPSMatrixMultiplication` prefill projection (`A × B^T`).
+        case mpsMatMul(MPSMatMulSpec)
     }
 
     enum Source: Sendable, Hashable {
@@ -81,6 +100,8 @@ struct MetalGraphStep: Sendable {
         case moeRouter(MoERouterParams)
         case moeGatherMM(GatherMMParams)
         case moeCombine(MoECombineParams)
+        case dequantise(DequantiseParams)
+        case none
     }
 
     let kernel: Kernel
@@ -167,7 +188,7 @@ struct MetalGraphStep: Sendable {
     var category: Category {
         switch payload {
             case .gemv, .skinnyGEMV, .moeGatherMM: .gemv
-            case .gemm: .gemm
+            case .gemm, .dequantise, .none: .gemm
             case .norm: .normalisation
             case .rope, .partialRope: .rotation
             case .elementwise, .split, .moeRouter, .moeCombine: .elementwise
@@ -180,8 +201,11 @@ struct MetalGraphStep: Sendable {
 
     /// Argument-table indices this step's constants occupy — `setBytes` evicts whatever buffer was bound at the index it's given, so this must be spelled out per step. Only `Payload/gemm(_:weightOffset:)` takes two.
     var constantIndices: [Int] {
-        if case .gemm = payload { return [payloadIndex, payloadIndex + 1] }
-        return [payloadIndex]
+        switch payload {
+            case .gemm: return [payloadIndex, payloadIndex + 1]
+            case .none: return []
+            default: return [payloadIndex]
+        }
     }
 }
 

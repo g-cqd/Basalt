@@ -1,6 +1,7 @@
 import BasaltCore
 import Synchronization
 
+// swiftlint:disable type_body_length
 enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemvFloat16 = "gemv_f16"
     case gemvBFloat16 = "gemv_bf16"
@@ -234,6 +235,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case dequantiseHalfQ4_K = "dequantise_half_q4_K"
     case dequantiseHalfQ5_K = "dequantise_half_q5_K"
     case dequantiseHalfQ6_K = "dequantise_half_q6_K"
+    case dequantiseQ6_KBlockHalf = "dequantise_q6_K_blk_f16"
     case dequantiseHalfIQ4_NL = "dequantise_half_iq4_NL"
     case dequantiseHalfIQ4_XS = "dequantise_half_iq4_XS"
     case dequantiseHalfMXFP4 = "dequantise_half_mxfp4"
@@ -258,6 +260,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case deltaRuleChunked = "delta_rule_chunked"
     case querySplit = "split_query_gate"
     case elementwise = "elementwise"
+    case siluMulFloat32ToHalf = "silu_mul_f32_to_f16"
+    case castFloat32ToHalf = "cast_f32_to_f16"
     case appendCacheFloat16 = "kv_append_f16"
     case appendCacheFloat32 = "kv_append_f32"
     case appendCacheKIVI4 = "kv_append_kivi4"
@@ -323,6 +327,7 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gatherMMQ5_K = "gather_mm_q5_K"
     case gatherMMQ6_K = "gather_mm_q6_K"
 }
+// swiftlint:enable type_body_length
 
 extension MetalKernel {
     /// Load-bearing: 256 = 8 simdgroups * 32 for GEMV/rms_norm/split reduction; 128 = 4 simdgroups for tiled GEMMs;
@@ -453,7 +458,11 @@ extension MetalKernel {
     @TaskLocal static var mlxFourBitRowsPerSimdgroup = 1
 
     static let rowsPerThreadgroup = 8
+    static let skinnyMultiMaxBatch = 8
+    static let tileEdge = 64
+}
 
+extension MetalKernel {
     /// Whether a prompt chunk's projections read the checkpoint's quantised blocks (`PackedGEMM.metal`) rather than an fp16
     /// copy unpacked at compile time. `nil` decides by memory: packed only when the unpacked copies would not fit the region.
     @TaskLocal static var readsPackedWeights: Bool?
@@ -466,11 +475,13 @@ extension MetalKernel {
     /// checkpoint, which a speculative verify pass returns to when its second token is rejected. Off by default.
     @TaskLocal static var savesStateAfterFirstToken = false
 
+    /// Minimum token count at which quantised prefill GEMMs use transient `dequantise_f16 + MPSMatrixMultiplication`
+    /// (`4.43 TFLOP/s` on Apple Silicon AGX vs `3.15 TFLOP/s` for hand-written packed GEMM) with a single shared
+    /// device-private scratch buffer. `nil` disables MPS prefill for A/B tests.
+    @TaskLocal static var mpsPrefillMinimumRows: Int? = 32
+
     /// Minimum chunk width at which `emitDeltaRule` dispatches `delta_rule_chunked` (WY chunkwise `simdgroup_float8x8`,
     /// Yang et al., ICLR 2025) when `keyHeadDimension % 8 == 0` and no first-token checkpoint is requested.
     /// Measured crossover on Apple M3 (`128 × 128`, 16 and 32 heads): `T = 128` is 0.95x, `T = 256` is 1.26x, `T = 512` is 1.44x.
     @TaskLocal static var chunkedDeltaMinimumTokens = 160
-
-    static let skinnyMultiMaxBatch = 8
-    static let tileEdge = 64
 }

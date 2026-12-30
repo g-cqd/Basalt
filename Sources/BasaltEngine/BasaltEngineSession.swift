@@ -275,7 +275,7 @@ public actor BasaltEngineSession {
         precompilePrefill: Bool, contextCapacity: Int, dflashBlockSize: Int?
     ) -> [Int] {
         var widths =
-            precompilePrefill ? [8, 32, 128, 512].filter { $0 <= contextCapacity } : []
+            precompilePrefill ? [512, 128, 32, 8].filter { $0 <= contextCapacity } : []
         if let block = dflashBlockSize, block <= contextCapacity, !widths.contains(block) {
             widths.append(block)
         }
