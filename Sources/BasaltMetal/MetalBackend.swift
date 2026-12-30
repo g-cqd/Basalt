@@ -41,6 +41,18 @@ public struct MetalBackend: ComputeBackend, ProbeableBackend {
 
     public func prewarm(_ operations: [OperationDescriptor]) async throws(EngineError) {}
 
+    /// Runs `body` with the Metal compile knobs configured for two-position speculative verification
+    /// (`gemv2_*` shared weight reads and first-token recurrent state checkpointing).
+    public static func withTwoPositionVerifyKnobs<T: Sendable>(
+        _ body: () async -> T
+    ) async -> T {
+        await MetalKernel.$projectsTwoPositionsByGEMV.withValue(true) {
+            await MetalKernel.$savesStateAfterFirstToken.withValue(true) {
+                await body()
+            }
+        }
+    }
+
     // Unreachable through the dispatcher (absent from supportedKinds); these throw rather than silently falling back to CPU, which would be invisible in a profile.
     private func outOfScope(_ what: String) -> EngineError {
         .unsupportedOperation(backend: Self.backendIdentifier.rawValue, operation: what)

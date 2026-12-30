@@ -31,7 +31,13 @@ extension MetalGraphFusion {
     ) -> SwiGLUPair? {
         guard fusesSwiGLUProjection else { return nil }
         let up = graph.nodes[index]
-        guard isProjection(up, of: graph), isOnePosition(up), up.attributes.transposeRight != false,
+        guard isProjection(up, of: graph), up.attributes.transposeRight != false,
+            let upWeightsCheck = graph.constants[up.inputs[1]]
+        else { return nil }
+        let twoPos =
+            MetalKernel.projectsByTwoPositionGEMV(up, weights: upWeightsCheck)
+            && MetalKernel.twoPositionGEMV(for: upWeightsCheck.quantisation)?.swiGLU != nil
+        guard isOnePosition(up) || twoPos,
             let multiplyIndex = soleReader(of: up.output.name, readers: readers, spoken: spoken),
             multiplyIndex > index
         else { return nil }
@@ -53,7 +59,8 @@ extension MetalGraphFusion {
             !spoken[gateIndex]
         else { return nil }
         let gate = graph.nodes[gateIndex]
-        guard isProjection(gate, of: graph), isOnePosition(gate), gate.attributes.transposeRight != false,
+        guard isProjection(gate, of: graph), gate.attributes.transposeRight != false,
+            twoPos ? !isOnePosition(gate) : isOnePosition(gate),
             gate.inputs[0] == up.inputs[0],
             let gateWeights = graph.constants[gate.inputs[1]],
             let upWeights = graph.constants[up.inputs[1]],
@@ -73,9 +80,15 @@ extension MetalGraphFusion {
         at index: Int, of graph: ComputeGraph, readers: MetalValueReaders, spoken: [Bool]
     ) -> Fold? {
         guard let pair = swiGLUPair(up: index, of: graph, readers: readers, spoken: spoken),
-            let weights = graph.constants[graph.nodes[index].inputs[1]],
-            MetalGraphBuilder.gemvKernel(for: weights.quantisation)?.swiGLU != nil
+            let weights = graph.constants[graph.nodes[index].inputs[1]]
         else { return nil }
+        let hasTwin: Bool =
+            if isOnePosition(graph.nodes[index]) {
+                MetalGraphBuilder.gemvKernel(for: weights.quantisation)?.swiGLU != nil
+            } else {
+                MetalKernel.twoPositionGEMV(for: weights.quantisation)?.swiGLU != nil
+            }
+        guard hasTwin else { return nil }
         return Fold(
             kind: .swiGLUProjection, host: index,
             absorbed: [pair.gate, pair.activation, pair.multiply].sorted(),

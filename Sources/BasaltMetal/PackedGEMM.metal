@@ -283,10 +283,16 @@ struct TQ2_0Slice {
 };
 
 #define PACKED_GEMM(name, source, slice, gate, PACKED_BM)                         \
+    PACKED_GEMM_IMPL(name, source, float, slice, gate, PACKED_BM)
+
+#define PACKED_GEMM_HALF_OUT(name, source, slice, PACKED_BM)                      \
+    PACKED_GEMM_IMPL(name, source, half, slice, 1, PACKED_BM)
+
+#define PACKED_GEMM_IMPL(name, source, dest, slice, gate, PACKED_BM)              \
     kernel void name(                                                             \
         device const source *A [[buffer(0)]],                                     \
         device const uchar *weightBytes [[buffer(1)]],                            \
-        device float *C [[buffer(2)]],                                            \
+        device dest *C [[buffer(2)]],                                             \
         constant GEMMParams &p [[buffer(3)]],                                     \
         constant uint &weightOffset [[buffer(4)]],                                \
         GATE_PARAM(gate)                                                          \
@@ -297,7 +303,7 @@ struct TQ2_0Slice {
         constexpr uint PACKED_THREADS = (PACKED_BM) / 32u * 2u * 32u;             \
         constexpr uint rowFragments = 4u;                                         \
         constexpr uint columnFragments = 4u;                                      \
-        constexpr uint STAGES = ((PACKED_BM) == 64u) ? 2u : 1u;                   \
+        constexpr uint STAGES = 2u;                                               \
         alignas(16) threadgroup half As[STAGES][(PACKED_BM) * PACKED_LD];         \
         threadgroup half Bs[STAGES][PACKED_BN * PACKED_LD];                       \
         threadgroup float *stage = (threadgroup float *)As[0];                    \
@@ -385,7 +391,7 @@ struct TQ2_0Slice {
                 for (uint j = 0u; j < columnFragments; ++j)                       \
                     simdgroup_store(                                              \
                         acc[i][j],                                                \
-                        C + (ulong)(row0 + mine * 32u + i * 8u) * p.columns       \
+                        (device float *)C + (ulong)(row0 + mine * 32u + i * 8u) * p.columns \
                             + (col0 + minc * 32u + j * 8u),                       \
                         p.columns, ulong2(0, 0), false);                          \
         } else {                                                                  \
@@ -401,7 +407,7 @@ struct TQ2_0Slice {
                     for (uint t = lane; t < 64u; t += 32u) {                      \
                         const uint rr = r + t / 8u, cc = c + t % 8u;              \
                         if (rr < p.rows && cc < p.columns) {                      \
-                            C[(ulong)rr * p.columns + cc] = GATE_EDGE(            \
+                            C[(ulong)rr * p.columns + cc] = (dest)GATE_EDGE(      \
                                 gate, stage[simdgroup * 64u + t], rr, cc, p.columns); \
                         }                                                         \
                     }                                                             \
@@ -410,6 +416,10 @@ struct TQ2_0Slice {
             }                                                                     \
         }                                                                         \
     }
+
+PACKED_GEMM_HALF_OUT(gemm_q4_K_f16a_gated_f16o, half, Q4KSlice, 64)
+PACKED_GEMM_HALF_OUT(gemm_q6_K_f16a_gated_f16o, half, Q6KSlice, 64)
+PACKED_GEMM_HALF_OUT(gemm_q6_K_f16a_gated_f16o_tall, half, Q6KSlice, 128)
 
 PACKED_GEMM(gemm_q4_K_f32a, float, Q4KSlice, 0, 64)
 PACKED_GEMM(gemm_q4_K_f32a_tall, float, Q4KSlice, 0, 128)

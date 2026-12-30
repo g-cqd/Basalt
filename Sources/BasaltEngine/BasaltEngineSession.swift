@@ -88,6 +88,11 @@ public actor BasaltEngineSession {
     var dflash2Model: DFlash2Model?
     var reusableDFlash2Cache: (any KeyValueCache)?
     var dflash2ResidentTokens: [Int] = []
+    var hybridMTPHead: HybridDraftHead?
+    var compiledMTPHead: CompiledDraftHead?
+    var compiledMTPVerify: CompiledHybridVerify?
+    var reusableMTPHeadCache: (any KeyValueCache)?
+    var preparedHybridMTP = false
     var visionEncoder: VisionEncoder?
     var fullANE: FullANEHandle?
     let dispatcher: BackendDispatcher
@@ -270,7 +275,7 @@ public actor BasaltEngineSession {
         precompilePrefill: Bool, contextCapacity: Int, dflashBlockSize: Int?
     ) -> [Int] {
         var widths =
-            precompilePrefill ? [4, 8, 16, 32, 64, 128, 256, 512].filter { $0 <= contextCapacity } : []
+            precompilePrefill ? [8, 32, 128, 512].filter { $0 <= contextCapacity } : []
         if let block = dflashBlockSize, block <= contextCapacity, !widths.contains(block) {
             widths.append(block)
         }
@@ -309,6 +314,12 @@ public actor BasaltEngineSession {
         dflash2Model = nil
         reusableDFlash2Cache = nil
         dflash2ResidentTokens = []
+        hybridMTPHead = nil
+        compiledMTPHead = nil
+        compiledMTPVerify = nil
+        reusableMTPHeadCache?.reset()
+        reusableMTPHeadCache = nil
+        preparedHybridMTP = false
         visionEncoder = nil
         #if ANE
             fullANE = nil

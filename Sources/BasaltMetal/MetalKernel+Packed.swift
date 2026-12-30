@@ -17,8 +17,17 @@ extension MetalKernel {
     /// The packed-weight GEMM for `scheme`, or `nil` for a packing that has none. Named rather than computed: a kernel name
     /// a typo produced would fail at pipeline creation, but one that existed and was the wrong variant would not.
     static func packedGEMM(
-        for scheme: QuantisationScheme, narrow: Bool, gated: Bool, tall: Bool = false
+        for scheme: QuantisationScheme, narrow: Bool, gated: Bool, tall: Bool = false,
+        narrowOutput: Bool = false
     ) -> MetalKernel? {
+        if narrowOutput {
+            guard narrow, gated else { return nil }
+            switch scheme {
+                case .q4_K: return tall ? nil : .gemmQ4_KFloat16GatedHalfOut
+                case .q6_K: return tall ? .gemmQ6_KFloat16GatedHalfOutTall : .gemmQ6_KFloat16GatedHalfOut
+                default: return nil
+            }
+        }
         let table: [MetalKernel]
         switch scheme {
             case .q4_K:
@@ -76,4 +85,51 @@ extension MetalKernel {
 
     /// Positions the packed GEMM `self` covers per threadgroup.
     var packedTileRows: Int { rawValue.hasSuffix("_tall") ? 128 : 64 }
+
+    /// The two-position GEMV for `scheme`, or `nil` for a packing that has none.
+    static func twoPositionGEMV(for scheme: QuantisationScheme) -> MetalKernel? {
+        switch scheme {
+            case .q4_0: .gemv2Q4_0
+            case .q8_0: .gemv2Q8_0
+            case .q4_K: .gemv2Q4_KBlock
+            case .q5_K: .gemv2Q5_K
+            case .q6_K: .gemv2Q6_KBlock
+            default: nil
+        }
+    }
+
+    /// Multi-position skinny-batch GEMV (`M = 2..8`, single weight read per batch) for speculative
+    /// verification and small-batch projections.
+    static func skinnyMultiGEMV(for scheme: QuantisationScheme, inner: Int) -> MetalKernel? {
+        switch scheme {
+            case .q8_0 where inner % 32 == 0: .gemvMultiQ8_0
+            case .q4_0 where inner % 32 == 0: .gemvMultiQ4_0
+            case .q4_K where inner % 256 == 0: .gemvMultiQ4_K
+            case .q5_K where inner % 256 == 0: .gemvMultiQ5_K
+            case .q6_K where inner % 256 == 0: .gemvMultiQ6_K
+            case .none(.float16): .gemvMultiFloat16
+            case .none(.bfloat16): .gemvMultiBFloat16
+            default: nil
+        }
+    }
+
+    /// Whether `node`, a projection against `weights`, compiles to a multi-position skinny GEMV
+    /// (`SkinnyGEMV.metal`, `M = 2..8`, single weight read per batch) instead of a padded 64×64 tiled GEMM.
+    static func projectsBySkinnyMultiGEMV(_ node: GraphNode, weights: TensorView) -> Bool {
+        guard readsPackedWeights == nil else { return false }
+        let shape = node.output.shape
+        let columns = shape.leadingDimension
+        guard columns > 0, shape.elementCount % columns == 0 else { return false }
+        let rows = shape.elementCount / columns
+        guard rows >= 2, rows <= skinnyMultiMaxBatch else { return false }
+        let inner = weights.shape.leadingDimension
+        return skinnyMultiGEMV(for: weights.quantisation, inner: inner) != nil
+    }
+
+    /// Whether `node`, a projection against `weights`, compiles to a two-position GEMV under the current knobs.
+    static func projectsByTwoPositionGEMV(_ node: GraphNode, weights: TensorView) -> Bool {
+        let shape = node.output.shape
+        return projectsTwoPositionsByGEMV && shape.elementCount == 2 * shape.leadingDimension
+            && twoPositionGEMV(for: weights.quantisation) != nil
+    }
 }

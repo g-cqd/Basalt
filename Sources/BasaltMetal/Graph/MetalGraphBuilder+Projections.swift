@@ -143,7 +143,7 @@ extension MetalGraphBuilder {
         let blockSize = Swift.max(scheme.blockElementCount, 1)
         let source = try binding(of: node.inputs[0]).at(1)
         let weightBinding = try wrap(weights)
-        let destination = try activation(node.output)
+        let destination = try activation(node.output, padded: false)
         var bindings = [
             MetalGraphStep.Binding(.buffer(weightBinding.buffer), at: 0), source,
             MetalGraphStep.Binding(.buffer(destination), at: 2)
@@ -181,7 +181,7 @@ extension MetalGraphBuilder {
         let stride = try MetalBackend.rowStride(of: scheme, inner: inner)
         let source = try binding(of: node.inputs[0]).at(1)
         let weightBinding = try wrap(weights)
-        let destination = try activation(node.output)
+        let destination = try activation(node.output, padded: false)
         steps.append(
             MetalGraphStep(
                 kernel: .fixed(kernel),

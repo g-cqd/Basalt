@@ -109,8 +109,10 @@ struct MetalHybridSpeculationTests {
             outcome.restoredWithoutReplay == (saves ? rejected : 0),
             "\(outcome.restoredWithoutReplay) of \(rejected) rejections restored without a replay")
         if let region {
-            // One head call per proposal, and one more per accepted guess to fill the position it skipped.
-            #expect(region.compiled.submissionCount == outcome.proposed + outcome.accepted)
+            // One head call per proposal, and one advance (or head) call per accepted guess to fill the skipped position.
+            let totalHeadCalls =
+                region.compiled.submissionCount + (region.advanceCompiled?.submissionCount ?? 0)
+            #expect(totalHeadCalls == outcome.proposed + outcome.accepted)
         }
         if let verifier {
             #expect(verifier.compiled.submissionCount == outcome.proposed, "one verify pass a round")

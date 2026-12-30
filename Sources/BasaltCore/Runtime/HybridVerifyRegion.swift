@@ -16,6 +16,7 @@ public final class CompiledHybridVerify: Sendable {
         var hidden: MutableTensor
         var rotary: RotaryStaging
         var outputs: [String: MutableTensor]
+        var normalisedOnly: [String: MutableTensor]
     }
 
     init(compiled: any CompiledGraph, model: LanguageModel) throws(EngineError) {
@@ -31,6 +32,10 @@ public final class CompiledHybridVerify: Sendable {
                     DecodeGraph.logitsName: MutableTensor(
                         dataType: .float32,
                         shape: try TensorShape([architecture.vocabularySize, Self.width])),
+                    DecodeGraph.normalisedName: MutableTensor(
+                        dataType: .float32, shape: try TensorShape([width, Self.width]))
+                ],
+                normalisedOnly: [
                     DecodeGraph.normalisedName: MutableTensor(
                         dataType: .float32, shape: try TensorShape([width, Self.width]))
                 ]))
@@ -82,6 +87,48 @@ public final class CompiledHybridVerify: Sendable {
                 // The head's softcap, where a checkpoint has one, as `LanguageModel.project` applies it.
                 let rows = (0 ..< Self.width).map { Array(values[($0 * vocabulary) ..< (($0 + 1) * vocabulary)]) }
                 return .success((rows.map(softcapped), states))
+            } catch {
+                return .failure(error)
+            }
+        }
+        return try outcome.get()
+    }
+
+    /// Device-side greedy verification: reduces both rows' logits on the GPU via ``GreedyLogitGraph``,
+    /// avoiding multi-megabyte logit copies and CPU argmax scans. Positive `logitScale` and `tanh` softcap
+    /// are strictly monotonic, preserving argmax; negative scales fall back to full logit readback.
+    func verifyGreedy(
+        _ tokens: [Int], from position: Int, cache: any KeyValueCache
+    ) throws(EngineError) -> (choices: [Int], states: MutableTensor) {
+        guard model.support.logitScale > 0, let argmaxGraph = compiled as? any GreedyLogitGraph else {
+            let (logits, states) = try verify(tokens, from: position, cache: cache)
+            return (logits.map(SamplingPolicy.argmax), states)
+        }
+        guard tokens.count == Self.width else {
+            throw EngineError.shapeMismatch(expected: [Self.width], actual: [tokens.count])
+        }
+        let vocabulary = model.architecture.vocabularySize
+        let rows = try tokens.map { (token) throws(EngineError) in
+            try HybridDraftHead.embedding(of: token, model: model)
+        }
+        let outcome: Result<([Int], MutableTensor), EngineError> = staging.withLock { staging in
+            do throws(EngineError) {
+                staging.hidden.withMutableSpan(of: Float.self) { span in
+                    for (position, row) in rows.enumerated() {
+                        for (element, value) in row.enumerated() { span[position * row.count + element] = value }
+                    }
+                }
+                let inputs = try staging.rotary.inputs(
+                    at: [position, position + 1], model: model,
+                    adding: [DecodeGraph.hiddenName: try staging.hidden.view(named: DecodeGraph.hiddenName)])
+                let choices = try argmaxGraph.executeArgmax(
+                    inputs: inputs, logitsOutput: DecodeGraph.logitsName, rows: Self.width,
+                    vocabulary: vocabulary, extraOutputs: &staging.normalisedOnly, cache: cache)
+                guard let states = staging.normalisedOnly[DecodeGraph.normalisedName] else {
+                    throw EngineError.unsupportedOperation(
+                        backend: "verify", operation: "missing normalised states output")
+                }
+                return .success((choices, states))
             } catch {
                 return .failure(error)
             }

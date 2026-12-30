@@ -18,6 +18,7 @@ extension MetalKernel {
             case .gemvQ4_KBlock: .gemvQ4_KBlockSwiGLU
             case .gemvQ5_KBlock: .gemvQ5_KBlockSwiGLU
             case .gemvQ6_KBlock: .gemvQ6_KBlockSwiGLU
+            case .gemv2Q6_KBlock: .gemv2Q6_KBlockSwiGLU
             case .gemvFloat32Normalising: .gemvFloat32NormalisingSwiGLU
             case .gemvFloat16Normalising: .gemvFloat16NormalisingSwiGLU
             case .gemvBFloat16Normalising: .gemvBFloat16NormalisingSwiGLU

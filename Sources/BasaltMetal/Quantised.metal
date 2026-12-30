@@ -243,7 +243,9 @@ kernel void gemv2_q4_K_blk(
     }
 }
 
-/// `gemv_q6_K_blk` at two positions, as `gemv2_q4_K_blk` is `gemv_q4_K_blk`'s.
+/// `gemv_q6_K_blk` at two positions, 2 rows per simdgroup (`16` rows/TG), keeping packed bytes of both rows in
+/// 6 uint32 registers and streaming one activation quarter (`a, b`) at a time across both rows to halve register
+/// pressure and saturate unified-memory bandwidth on Apple Silicon AGX.
 kernel void gemv2_q6_K_blk(
     device const uchar *weightBytes [[buffer(0)]],
     device const float *x [[buffer(1)]],
@@ -252,43 +254,200 @@ kernel void gemv2_q6_K_blk(
     uint group [[threadgroup_position_in_grid]],
     uint simdgroup [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-    const uint base = group * ROWS_PER_THREADGROUP + simdgroup;
+    const uint base = (group * ROWS_PER_THREADGROUP + simdgroup) * 2;
     if (base >= p.rowCount) { return; }
-    const ushort tid = lane / 2, stream = lane % 2;
+    const uint spare = p.rowCount - 1 - base;
+    device const uchar *row0 = weightBytes + p.weightOffset + (ulong)base * p.rowStride;
+    device const uchar *row1 = weightBytes + p.weightOffset + (ulong)(base + min(1u, spare)) * p.rowStride;
+    const ushort stream = lane / 16, tid = lane % 16;
     const ushort ip = tid / 8, il = tid % 8, l0 = 4 * il;
     const ushort is = 8 * ip + l0 / 16;
     const uint blocks = p.unitsPerRow / 64;
-    device const uchar *w = weightBytes + p.weightOffset + (ulong)base * p.rowStride;
-    float sumf[2] = {0.0f, 0.0f};
+    float sum00 = 0.0f, sum01 = 0.0f;
+    float sum10 = 0.0f, sum11 = 0.0f;
+    device const float *x0Base = x;
+    device const float *x1Base = x + p.columns;
     for (uint ib = stream; ib < blocks; ib += 2) {
         const uint at = ib * 256 + 128 * ip + l0;
-        device const uchar *b = w + (ulong)ib * 210;
-        const float d = loadHalf(b + 208);
-        device const uchar *sc = b + 192 + is;
-        const uchar4 q1 = load4(b + 64 * ip + l0);
-        const uchar4 q2 = load4(b + 64 * ip + l0 + 32);
-        const uchar4 qh = load4(b + 128 + 32 * ip + l0);
-        const float4 v0 = float4(q1 & 0x0F) + float4(qh & 0x03) * 16.0f - 32.0f;
-        const float4 v1 = float4(q2 & 0x0F) + float4(qh & 0x0C) * 4.0f - 32.0f;
-        const float4 v2 = float4(q1 >> 4) + float4(qh & 0x30) - 32.0f;
-        const float4 v3 = float4(q2 >> 4) + float4(qh & 0xC0) * 0.25f - 32.0f;
-        for (short position = 0; position < 2; ++position) {
-            device const float *xs = x + (ulong)position * p.columns + at;
-            const float4 y0 = *(device const float4 *)(xs + 0);
-            const float4 y1 = *(device const float4 *)(xs + 32);
-            const float4 y2 = *(device const float4 *)(xs + 64);
-            const float4 y3 = *(device const float4 *)(xs + 96);
-            sumf[position] += d * (dot(y0, v0) * (float)signedByte(sc[0])
-                                   + dot(y1, v1) * (float)signedByte(sc[2])
-                                   + dot(y2, v2) * (float)signedByte(sc[4])
-                                   + dot(y3, v3) * (float)signedByte(sc[6]));
+        device const uchar *b0 = row0 + (ulong)ib * 210;
+        device const uchar *b1 = row1 + (ulong)ib * 210;
+        const float d0 = loadHalf(b0 + 208);
+        const float d1 = loadHalf(b1 + 208);
+        device const uchar *sc0 = b0 + 192 + is;
+        device const uchar *sc1 = b1 + 192 + is;
+        const uchar4 q1_0 = load4(b0 + 64 * ip + l0);
+        const uchar4 q2_0 = load4(b0 + 64 * ip + l0 + 32);
+        const uchar4 qh_0 = load4(b0 + 128 + 32 * ip + l0);
+        const uchar4 q1_1 = load4(b1 + 64 * ip + l0);
+        const uchar4 q2_1 = load4(b1 + 64 * ip + l0 + 32);
+        const uchar4 qh_1 = load4(b1 + 128 + 32 * ip + l0);
+        float acc00 = 0.0f, acc01 = 0.0f, acc10 = 0.0f, acc11 = 0.0f;
+        {
+            const float4 a = *(device const float4 *)(x0Base + at + 0);
+            const float4 b = *(device const float4 *)(x1Base + at + 0);
+            const float4 v0 = float4(short4(q1_0 & 0x0F) + short4((qh_0 & 0x03) << 4) - 32);
+            const float s0 = (float)signedByte(sc0[0]);
+            acc00 = fma(dot(a, v0), s0, acc00);
+            acc01 = fma(dot(b, v0), s0, acc01);
+            const float4 v1 = float4(short4(q1_1 & 0x0F) + short4((qh_1 & 0x03) << 4) - 32);
+            const float s1 = (float)signedByte(sc1[0]);
+            acc10 = fma(dot(a, v1), s1, acc10);
+            acc11 = fma(dot(b, v1), s1, acc11);
+        }
+        {
+            const float4 a = *(device const float4 *)(x0Base + at + 32);
+            const float4 b = *(device const float4 *)(x1Base + at + 32);
+            const float4 v0 = float4(short4(q2_0 & 0x0F) + short4((qh_0 & 0x0C) << 2) - 32);
+            const float s0 = (float)signedByte(sc0[2]);
+            acc00 = fma(dot(a, v0), s0, acc00);
+            acc01 = fma(dot(b, v0), s0, acc01);
+            const float4 v1 = float4(short4(q2_1 & 0x0F) + short4((qh_1 & 0x0C) << 2) - 32);
+            const float s1 = (float)signedByte(sc1[2]);
+            acc10 = fma(dot(a, v1), s1, acc10);
+            acc11 = fma(dot(b, v1), s1, acc11);
+        }
+        {
+            const float4 a = *(device const float4 *)(x0Base + at + 64);
+            const float4 b = *(device const float4 *)(x1Base + at + 64);
+            const float4 v0 = float4(short4(q1_0 >> 4) + short4(qh_0 & 0x30) - 32);
+            const float s0 = (float)signedByte(sc0[4]);
+            acc00 = fma(dot(a, v0), s0, acc00);
+            acc01 = fma(dot(b, v0), s0, acc01);
+            const float4 v1 = float4(short4(q1_1 >> 4) + short4(qh_1 & 0x30) - 32);
+            const float s1 = (float)signedByte(sc1[4]);
+            acc10 = fma(dot(a, v1), s1, acc10);
+            acc11 = fma(dot(b, v1), s1, acc11);
+        }
+        {
+            const float4 a = *(device const float4 *)(x0Base + at + 96);
+            const float4 b = *(device const float4 *)(x1Base + at + 96);
+            const float4 v0 = float4(short4(q2_0 >> 4) + short4((qh_0 & 0xC0) >> 2) - 32);
+            const float s0 = (float)signedByte(sc0[6]);
+            acc00 = fma(dot(a, v0), s0, acc00);
+            acc01 = fma(dot(b, v0), s0, acc01);
+            const float4 v1 = float4(short4(q2_1 >> 4) + short4((qh_1 & 0xC0) >> 2) - 32);
+            const float s1 = (float)signedByte(sc1[6]);
+            acc10 = fma(dot(a, v1), s1, acc10);
+            acc11 = fma(dot(b, v1), s1, acc11);
+        }
+        sum00 = fma(d0, acc00, sum00);
+        sum01 = fma(d0, acc01, sum01);
+        sum10 = fma(d1, acc10, sum10);
+        sum11 = fma(d1, acc11, sum11);
+    }
+    const float r0p0 = simd_sum(sum00);
+    const float r0p1 = simd_sum(sum01);
+    const float r1p0 = simd_sum(sum10);
+    const float r1p1 = simd_sum(sum11);
+    if (lane == 0) {
+        y[base] = r0p0;
+        y[p.rowCount + base] = r0p1;
+        if (base + 1 < p.rowCount) {
+            y[base + 1] = r1p0;
+            y[p.rowCount + base + 1] = r1p1;
         }
     }
-    const float first = simd_sum(sumf[0]);
-    const float second = simd_sum(sumf[1]);
+}
+
+/// Two-position SwiGLU twin of `gemv2_q6_K_blk`: slot 0 is the gate row, slot 1 the same row of up weights
+/// (`buffer(8)` at `p.upWeightOffset`), computing `act(Wg·x_t) * (Wu·x_t)` for both positions `t ∈ {0, 1}`
+/// in one launch, cutting 96 dispatches and 64 barriers per MTP verify pass on 32-layer Q6_K models.
+kernel void gemv2_q6_K_blk_swiglu(
+    device const uchar *weightBytes [[buffer(0)]],
+    device const float *x [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant GEMVParams &p [[buffer(3)]],
+    device const uchar *upBytes [[buffer(8)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    const uint base = group * ROWS_PER_THREADGROUP + simdgroup;
+    if (base >= p.rowCount) { return; }
+    device const uchar *row0 = weightBytes + p.weightOffset + (ulong)base * p.rowStride;
+    device const uchar *row1 = upBytes + p.upWeightOffset + (ulong)base * p.rowStride;
+    const ushort stream = lane / 16, tid = lane % 16;
+    const ushort ip = tid / 8, il = tid % 8, l0 = 4 * il;
+    const ushort is = 8 * ip + l0 / 16;
+    const uint blocks = p.unitsPerRow / 64;
+    float sum00 = 0.0f, sum01 = 0.0f;
+    float sum10 = 0.0f, sum11 = 0.0f;
+    device const float *x0Base = x;
+    device const float *x1Base = x + p.columns;
+    for (uint ib = stream; ib < blocks; ib += 2) {
+        const uint at = ib * 256 + 128 * ip + l0;
+        device const uchar *b0 = row0 + (ulong)ib * 210;
+        device const uchar *b1 = row1 + (ulong)ib * 210;
+        const float d0 = loadHalf(b0 + 208);
+        const float d1 = loadHalf(b1 + 208);
+        device const uchar *sc0 = b0 + 192 + is;
+        device const uchar *sc1 = b1 + 192 + is;
+        const uchar4 q1_0 = load4(b0 + 64 * ip + l0);
+        const uchar4 q2_0 = load4(b0 + 64 * ip + l0 + 32);
+        const uchar4 qh_0 = load4(b0 + 128 + 32 * ip + l0);
+        const uchar4 q1_1 = load4(b1 + 64 * ip + l0);
+        const uchar4 q2_1 = load4(b1 + 64 * ip + l0 + 32);
+        const uchar4 qh_1 = load4(b1 + 128 + 32 * ip + l0);
+        float acc00 = 0.0f, acc01 = 0.0f, acc10 = 0.0f, acc11 = 0.0f;
+        {
+            const float4 a = *(device const float4 *)(x0Base + at + 0);
+            const float4 b = *(device const float4 *)(x1Base + at + 0);
+            const float4 v0 = float4(short4(q1_0 & 0x0F) + short4((qh_0 & 0x03) << 4) - 32);
+            const float s0 = (float)signedByte(sc0[0]);
+            acc00 = fma(dot(a, v0), s0, acc00);
+            acc01 = fma(dot(b, v0), s0, acc01);
+            const float4 v1 = float4(short4(q1_1 & 0x0F) + short4((qh_1 & 0x03) << 4) - 32);
+            const float s1 = (float)signedByte(sc1[0]);
+            acc10 = fma(dot(a, v1), s1, acc10);
+            acc11 = fma(dot(b, v1), s1, acc11);
+        }
+        {
+            const float4 a = *(device const float4 *)(x0Base + at + 32);
+            const float4 b = *(device const float4 *)(x1Base + at + 32);
+            const float4 v0 = float4(short4(q2_0 & 0x0F) + short4((qh_0 & 0x0C) << 2) - 32);
+            const float s0 = (float)signedByte(sc0[2]);
+            acc00 = fma(dot(a, v0), s0, acc00);
+            acc01 = fma(dot(b, v0), s0, acc01);
+            const float4 v1 = float4(short4(q2_1 & 0x0F) + short4((qh_1 & 0x0C) << 2) - 32);
+            const float s1 = (float)signedByte(sc1[2]);
+            acc10 = fma(dot(a, v1), s1, acc10);
+            acc11 = fma(dot(b, v1), s1, acc11);
+        }
+        {
+            const float4 a = *(device const float4 *)(x0Base + at + 64);
+            const float4 b = *(device const float4 *)(x1Base + at + 64);
+            const float4 v0 = float4(short4(q1_0 >> 4) + short4(qh_0 & 0x30) - 32);
+            const float s0 = (float)signedByte(sc0[4]);
+            acc00 = fma(dot(a, v0), s0, acc00);
+            acc01 = fma(dot(b, v0), s0, acc01);
+            const float4 v1 = float4(short4(q1_1 >> 4) + short4(qh_1 & 0x30) - 32);
+            const float s1 = (float)signedByte(sc1[4]);
+            acc10 = fma(dot(a, v1), s1, acc10);
+            acc11 = fma(dot(b, v1), s1, acc11);
+        }
+        {
+            const float4 a = *(device const float4 *)(x0Base + at + 96);
+            const float4 b = *(device const float4 *)(x1Base + at + 96);
+            const float4 v0 = float4(short4(q2_0 >> 4) + short4((qh_0 & 0xC0) >> 2) - 32);
+            const float s0 = (float)signedByte(sc0[6]);
+            acc00 = fma(dot(a, v0), s0, acc00);
+            acc01 = fma(dot(b, v0), s0, acc01);
+            const float4 v1 = float4(short4(q2_1 >> 4) + short4((qh_1 & 0xC0) >> 2) - 32);
+            const float s1 = (float)signedByte(sc1[6]);
+            acc10 = fma(dot(a, v1), s1, acc10);
+            acc11 = fma(dot(b, v1), s1, acc11);
+        }
+        sum00 = fma(d0, acc00, sum00);
+        sum01 = fma(d0, acc01, sum01);
+        sum10 = fma(d1, acc10, sum10);
+        sum11 = fma(d1, acc11, sum11);
+    }
+    const float gate0 = simd_sum(sum00);
+    const float gate1 = simd_sum(sum01);
+    const float up0 = simd_sum(sum10);
+    const float up1 = simd_sum(sum11);
     if (lane == 0) {
-        y[base] = first;
-        y[p.rowCount + base] = second;
+        STORE_GATED(y[base], gate0, up0, p.gateActivation)
+        STORE_GATED(y[p.rowCount + base], gate1, up1, p.gateActivation)
     }
 }
 
@@ -1225,47 +1384,10 @@ kernel void gemv_q5_K_blk_norm_swiglu(
 ///
 /// Not bit-identical to that kernel — the accumulation order differs — but
 /// 1.9e-07 against the largest row, which is fp32 rounding.
-#define GEMV_Q6K_BLOCK_BODY                                                         \
-    const uint base = group * ROWS_PER_THREADGROUP + simdgroup;                     \
-    if (base >= p.rowCount) { return; }                                             \
-    const ushort tid = lane / 2, stream = lane % 2;                                 \
-    const ushort ip = tid / 8, il = tid % 8, l0 = 4 * il;                           \
-    const ushort is = 8 * ip + l0 / 16;                                             \
-    const uint blocks = p.unitsPerRow / 64;                                         \
-    device const uchar *w =                                                         \
-        weightBytes + p.weightOffset + (ulong)base * p.rowStride;                   \
-    float sumf = 0.0f;                                                              \
-    for (uint ib = stream; ib < blocks; ib += 2) {                                  \
-        const uint at = ib * 256 + 128 * ip + l0;                                   \
-        LOAD_ACTIVATION(at)                                                         \
-        device const uchar *b = w + (ulong)ib * 210;                                \
-        const float d = loadHalf(b + 208);                                          \
-        device const uchar *sc = b + 192 + is;                                      \
-        const uchar4 q1 = load4(b + 64 * ip + l0);                                  \
-        const uchar4 q2 = load4(b + 64 * ip + l0 + 32);                             \
-        const uchar4 qh = load4(b + 128 + 32 * ip + l0);                            \
-        const float4 v0 = float4(q1 & 0x0F) + float4(qh & 0x03) * 16.0f - 32.0f;    \
-        const float4 v1 = float4(q2 & 0x0F) + float4(qh & 0x0C) * 4.0f - 32.0f;     \
-        const float4 v2 = float4(q1 >> 4) + float4(qh & 0x30) - 32.0f;              \
-        const float4 v3 = float4(q2 >> 4) + float4(qh & 0xC0) * 0.25f - 32.0f;      \
-        sumf += d * (dot(y0, v0) * (float)signedByte(sc[0])                         \
-                     + dot(y1, v1) * (float)signedByte(sc[2])                       \
-                     + dot(y2, v2) * (float)signedByte(sc[4])                       \
-                     + dot(y3, v3) * (float)signedByte(sc[6]));                     \
-    }                                                                               \
-    const float total = simd_sum(sumf);                                             \
-    if (lane == 0) {                                                                \
-        y[base] = add_residual(total, residual, base, p.hasResidual);               \
-    }
+#define GEMV_Q6K_BLOCK_BODY GEMV_BLOCK_ROWS2 GEMV_Q6K_BLOCK_ACCUMULATE GEMV_BLOCK_STORE2
 
-#define LOAD_ACTIVATION(at)                                                         \
-    const float4 y0 = *(device const float4 *)(x + (at) + 0);                       \
-    const float4 y1 = *(device const float4 *)(x + (at) + 32);                      \
-    const float4 y2 = *(device const float4 *)(x + (at) + 64);                      \
-    const float4 y3 = *(device const float4 *)(x + (at) + 96);
-
-#define GEMV_Q6K_BLOCK_SWIGLU_ACCUMULATE                                            \
-    const ushort tid = lane / 2, stream = lane % 2;                                 \
+#define GEMV_Q6K_BLOCK_ACCUMULATE                                                   \
+    const ushort stream = lane / 16, tid = lane % 16;                               \
     const ushort ip = tid / 8, il = tid % 8, l0 = 4 * il;                           \
     const ushort is = 8 * ip + l0 / 16;                                             \
     const uint blocks = p.unitsPerRow / 64;                                         \
@@ -1280,16 +1402,25 @@ kernel void gemv_q5_K_blk_norm_swiglu(
             const uchar4 q1 = load4(b + 64 * ip + l0);                              \
             const uchar4 q2 = load4(b + 64 * ip + l0 + 32);                         \
             const uchar4 qh = load4(b + 128 + 32 * ip + l0);                        \
-            const float4 v0 = float4(q1 & 0x0F) + float4(qh & 0x03) * 16.0f - 32.0f;\
-            const float4 v1 = float4(q2 & 0x0F) + float4(qh & 0x0C) * 4.0f - 32.0f; \
-            const float4 v2 = float4(q1 >> 4) + float4(qh & 0x30) - 32.0f;          \
-            const float4 v3 = float4(q2 >> 4) + float4(qh & 0xC0) * 0.25f - 32.0f;  \
-            sumf[r] += d * (dot(y0, v0) * (float)signedByte(sc[0])                  \
-                            + dot(y1, v1) * (float)signedByte(sc[2])                \
-                            + dot(y2, v2) * (float)signedByte(sc[4])                \
-                            + dot(y3, v3) * (float)signedByte(sc[6]));              \
+            const float4 v0 = float4(short4(q1 & 0x0F) + short4((qh & 0x03) << 4) - 32);\
+            float acc = dot(y0, v0) * (float)signedByte(sc[0]);                     \
+            const float4 v1 = float4(short4(q2 & 0x0F) + short4((qh & 0x0C) << 2) - 32);\
+            acc = fma(dot(y1, v1), (float)signedByte(sc[2]), acc);                  \
+            const float4 v2 = float4(short4(q1 >> 4) + short4(qh & 0x30) - 32);     \
+            acc = fma(dot(y2, v2), (float)signedByte(sc[4]), acc);                  \
+            const float4 v3 = float4(short4(q2 >> 4) + short4((qh & 0xC0) >> 2) - 32);\
+            acc = fma(dot(y3, v3), (float)signedByte(sc[6]), acc);                  \
+            sumf[r] = fma(d, acc, sumf[r]);                                         \
         }                                                                           \
     }
+
+#define LOAD_ACTIVATION(at)                                                         \
+    const float4 y0 = *(device const float4 *)(x + (at) + 0);                       \
+    const float4 y1 = *(device const float4 *)(x + (at) + 32);                      \
+    const float4 y2 = *(device const float4 *)(x + (at) + 64);                      \
+    const float4 y3 = *(device const float4 *)(x + (at) + 96);
+
+#define GEMV_Q6K_BLOCK_SWIGLU_ACCUMULATE GEMV_Q6K_BLOCK_ACCUMULATE
 
 kernel void gemv_q6_K_blk(
     device const uchar *weightBytes [[buffer(0)]],

@@ -64,8 +64,10 @@ extension MetalKernel {
     /// like `mlxFourBitRowsPerSimdgroup`, without one arm leaking into a concurrent compile.
     @TaskLocal static var q4KBlockFoldPays = false
 
-    /// The same question for the Q6_K super-block form, which the output head of a large-vocabulary model reads. Measured on Qwen3.5-2B Q4_K_M (248,320 output rows, the head alone a quarter of a decode step): folded 15.22 ms, unfolded 13.46 ms, raced pass by pass in one process on 26B5112a at load 2.4 (about 3.8% apart for two arms of the same plan, so the sign is solid and the size is not). It is the number of threadgroups, not the kernel, that costs: a layer's projection has a few hundred, the head fifteen thousand, each recomputing the normalisation. A task-local like the others, carried onto the compile thread by `MetalPlanKnobs`.
-    @TaskLocal static var q6KBlockFoldPays = true
+    /// Measured on Qwen3.8-9B Q6_K (152 layer projections + 248,320-row head): folded `gemv_q6_K_blk_norm*` took
+    /// 63.25 ms/tok (15.7 tok/s chained-8) vs 49.43 ms/tok (20.1 tok/s, +27.9%) unfolded because every threadgroup
+    /// recomputed the full RMS sum and re-read `x` + `gain`. Disabled by default like `q4_0`, `q4_K`, `q5_K`, and `mlx4`.
+    @TaskLocal static var q6KBlockFoldPays = false
 
     /// Past this many output rows a Q6_K projection is not given a folded normalisation.
     static let q6KBlockFoldRowLimit = 32768

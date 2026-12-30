@@ -123,4 +123,96 @@ struct MetalTwoPositionGEMVTests {
                 #expect(worst < MetalHybridKernelTests.tolerance, "worst relative difference \(worst)")
         }
     }
+
+    @Test
+    func `two-position Q6_K SwiGLU projection matches the three unfused launches`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let inner = 512
+        let rows = 70
+        let gateWeights = try MetalFixtures.tensor(
+            shape: [inner, rows], scheme: .q6_K, seed: 101, name: "w_gate")
+        let upWeights = try MetalFixtures.tensor(
+            shape: [inner, rows], scheme: .q6_K, seed: 202, name: "w_up")
+        let inputDesc = GraphValue(name: "x", shape: try TensorShape([inner, 2]), dataType: .float32)
+        let outDesc = GraphValue(name: "y", shape: try TensorShape([rows, 2]), dataType: .float32)
+        let graph = ComputeGraph(
+            name: "swiglu2.q6_K",
+            inputs: [inputDesc],
+            outputs: [outDesc],
+            constants: ["w_gate": gateWeights, "w_up": upWeights],
+            nodes: [
+                GraphNode(
+                    operation: .matmul, inputs: ["x", "w_gate"],
+                    output: GraphValue(name: "g", shape: try TensorShape([rows, 2]), dataType: .float32),
+                    attributes: GraphAttributes(transposeRight: true)),
+                GraphNode(
+                    operation: .silu, inputs: ["g"],
+                    output: GraphValue(name: "sg", shape: try TensorShape([rows, 2]), dataType: .float32)),
+                GraphNode(
+                    operation: .matmul, inputs: ["x", "w_up"],
+                    output: GraphValue(name: "u", shape: try TensorShape([rows, 2]), dataType: .float32),
+                    attributes: GraphAttributes(transposeRight: true)),
+                GraphNode(
+                    operation: .multiply, inputs: ["sg", "u"], output: outDesc)
+            ])
+        try graph.validate()
+
+        let input = GraphFixtures.values(count: 2 * inner, seed: 303, scale: 1.5)
+        let fused = try await MetalGraphFusion.$fusesSwiGLUProjection.withValue(true) {
+            try await run(graph, input: input, tokens: 2, backend: backend)
+        }
+        let unfused = try await MetalGraphFusion.$fusesSwiGLUProjection.withValue(false) {
+            try await run(graph, input: input, tokens: 2, backend: backend)
+        }
+        #expect(fused.kernels == ["gemv2_q6_K_blk_swiglu"], "expected fused 2-pos SwiGLU, got \(fused.kernels)")
+        let produced = fused.bits.map { Float(bitPattern: $0) }
+        let reference = unfused.bits.map { Float(bitPattern: $0) }
+        let worst = HybridKernelHarness.worstRelativeError(produced, reference)
+        #expect(worst < MetalHybridKernelTests.tolerance, "worst relative difference \(worst)")
+    }
+
+    @Test
+    func `GreedyLogitGraph executeArgmax matches host SamplingPolicy argmax on multi-row output`() async throws {
+        guard let backend = MetalFixtures.backend() else { return }
+        let inner = 512
+        let vocab = 1024
+        let weights = try MetalFixtures.tensor(
+            shape: [inner, vocab], scheme: .q6_K, seed: 77, name: "w_head")
+        let graph = ComputeGraph(
+            name: "argmax2.q6_K",
+            inputs: [GraphValue(name: "x", shape: try TensorShape([inner, 2]), dataType: .float32)],
+            outputs: [GraphValue(name: "logits", shape: try TensorShape([vocab, 2]), dataType: .float32)],
+            constants: ["w_head": weights],
+            nodes: [
+                GraphNode(
+                    operation: .matmul, inputs: ["x", "w_head"],
+                    output: GraphValue(name: "logits", shape: try TensorShape([vocab, 2]), dataType: .float32),
+                    attributes: GraphAttributes(transposeRight: true))
+            ])
+        try graph.validate()
+        let compiled = try await MetalKernel.$projectsTwoPositionsByGEMV.withValue(true) {
+            try await backend.compile(graph)
+        }
+        let argmaxGraph = try #require(compiled as? any GreedyLogitGraph)
+        let input = GraphFixtures.values(count: 2 * inner, seed: 88, scale: 2.0)
+        var tensor = MutableTensor(dataType: .float32, shape: try TensorShape([inner, 2]))
+        tensor.withMutableSpan(of: Float.self) { span in
+            for i in input.indices { span[i] = input[i] }
+        }
+        let view = try tensor.view(named: "x")
+        var fullOut: [String: MutableTensor] = [
+            "logits": MutableTensor(dataType: .float32, shape: try TensorShape([vocab, 2]))
+        ]
+        try compiled.execute(inputs: ["x": view], outputs: &fullOut, cache: nil)
+        let flat = try fullOut["logits"]!.toFloat32Array()
+        let expected = [
+            SamplingPolicy.argmax(Array(flat[0 ..< vocab])),
+            SamplingPolicy.argmax(Array(flat[vocab ..< (2 * vocab)]))
+        ]
+        var extra: [String: MutableTensor] = [:]
+        let got = try argmaxGraph.executeArgmax(
+            inputs: ["x": view], logitsOutput: "logits", rows: 2, vocabulary: vocab,
+            extraOutputs: &extra, cache: nil)
+        #expect(got == expected)
+    }
 }

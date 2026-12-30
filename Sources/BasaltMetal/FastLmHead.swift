@@ -36,7 +36,8 @@ public final class FastLmHead: Sendable {
 
     /// SAFETY: read-only buffers allocated once at init; scratch buffers are mutated exclusively under `scratchLock`.
     private struct Buffers: @unchecked Sendable {
-        let weights: any MTLBuffer
+        let weightsBox: MetalBufferBox
+        var weights: any MTLBuffer { weightsBox.buffer }
         let sketch: any MTLBuffer
         let rowScales: any MTLBuffer
         let subErrNorms: any MTLBuffer
@@ -86,19 +87,29 @@ public final class FastLmHead: Sendable {
         let sDim = Swift.min(dim, sketchDimension)
         let kCount = Swift.min(vocab, candidateCount)
 
-        // Materialise rows once at init to build the zero-calibration top-energy INT8 sketch & error bounds.
-        var f32Tensor = MutableTensor(dataType: .float32, shape: weights.shape)
-        try BlockDequantiser.dequantise(weights, into: &f32Tensor)
-        let weightFloats = try f32Tensor.toFloat32Array()
-
-        let (topCols, remMask) = Self.selectTopEnergyColumns(
-            weightFloats, vocab: vocab, dim: dim, count: sDim)
-        let sketchData = Self.buildSketch(
-            weightFloats, vocab: vocab, dim: dim, topCols: topCols, remMask: remMask)
+        // Stream in 1024-row chunks (<16 MB peak host RAM instead of >4 GB for 248K x 4096 vocabularies).
+        let (topCols, remMask) = try Self.selectTopEnergyColumnsChunked(
+            weights, vocab: vocab, dim: dim, count: sDim)
+        let sketchData = try Self.buildSketchChunked(
+            weights, vocab: vocab, dim: dim, topCols: topCols, remMask: remMask)
 
         let ctx = backend.context
-        guard let weightBuf = ctx.makeBuffer(bytes: weights.bytes),
-            let sketchBuf = ctx.makeBuffer(array: sketchData.sketch),
+        var wrappedWeight: (box: MetalBufferBox, offset: Int)?
+        _ = ctx.withDeviceBuffer(weights.bytes) { buffer, offset in
+            wrappedWeight = (MetalBufferBox(buffer, backing: weights), offset)
+        }
+        let weightBox: MetalBufferBox
+        let resolvedWeightOffset: Int
+        if let wrappedWeight {
+            weightBox = wrappedWeight.box
+            resolvedWeightOffset = wrappedWeight.offset
+        } else if let copied = ctx.makeBuffer(bytes: weights.bytes) {
+            weightBox = MetalBufferBox(copied)
+            resolvedWeightOffset = 0
+        } else {
+            throw EngineError.allocationTooLarge(requested: weights.bytes.count, limit: ctx.allocationBytes)
+        }
+        guard let sketchBuf = ctx.makeBuffer(array: sketchData.sketch),
             let scaleBuf = ctx.makeBuffer(array: sketchData.scales),
             let subErrBuf = ctx.makeBuffer(array: sketchData.subErrNorms),
             let remNormBuf = ctx.makeBuffer(array: sketchData.remNorms),
@@ -126,12 +137,12 @@ public final class FastLmHead: Sendable {
         self.context = ctx
         self.verifyKernel = verifyKernel
         self.rowStride = rowStride
-        self.weightOffset = 0
+        self.weightOffset = resolvedWeightOffset
         self.unitsPerRow = unitsPerRow
         self.topColumns = topCols
         self.remainderMask = remMask
         self.buffers = Buffers(
-            weights: weightBuf, sketch: sketchBuf, rowScales: scaleBuf,
+            weightsBox: weightBox, sketch: sketchBuf, rowScales: scaleBuf,
             subErrNorms: subErrBuf, remNorms: remNormBuf, xFull: xFullBuf,
             xSub: xSubBuf, approxOut: approxBuf, upperOut: upperBuf,
             candidateIDs: candBuf, logitsOut: logitsBuf)
@@ -315,16 +326,32 @@ extension FastLmHead {
         }
     }
 
-    private static func selectTopEnergyColumns(
-        _ weights: [Float], vocab: Int, dim: Int, count: Int
-    ) -> (topCols: [Int], remainderMask: [Bool]) {
+    private static let initChunkRows = 1024
+
+    private static func selectTopEnergyColumnsChunked(
+        _ weights: TensorView, vocab: Int, dim: Int, count: Int
+    ) throws(EngineError) -> (topCols: [Int], remainderMask: [Bool]) {
         var colEnergy = [Float](repeating: 0, count: dim)
-        for r in 0 ..< vocab {
-            let base = r * dim
-            for c in 0 ..< dim {
-                let v = weights[base + c]
-                colEnergy[c] += v * v
+        let rowStep = Swift.max(1, vocab / 2048)
+        let sampleChunk = Swift.min(initChunkRows, vocab)
+        var r0 = 0
+        while r0 < vocab {
+            let r1 = Swift.min(vocab, r0 + sampleChunk)
+            let slice = try weights.rows(r0 ..< r1)
+            var f32 = MutableTensor(dataType: .float32, shape: slice.shape)
+            try BlockDequantiser.dequantise(slice, into: &f32)
+            let floats = try f32.toFloat32Array()
+            let localRows = r1 - r0
+            var r = 0
+            while r < localRows {
+                let base = r * dim
+                for c in 0 ..< dim {
+                    let v = floats[base + c]
+                    colEnergy[c] += v * v
+                }
+                r += rowStep
             }
+            r0 = r1
         }
         let ranked = (0 ..< dim).sorted { colEnergy[$0] > colEnergy[$1] }
         let topCols = Array(ranked.prefix(count))
@@ -340,41 +367,52 @@ extension FastLmHead {
         let remNorms: [Float]
     }
 
-    private static func buildSketch(
-        _ weights: [Float], vocab: Int, dim: Int, topCols: [Int], remMask: [Bool]
-    ) -> SketchPayload {
+    private static func buildSketchChunked(
+        _ weights: TensorView, vocab: Int, dim: Int, topCols: [Int], remMask: [Bool]
+    ) throws(EngineError) -> SketchPayload {
         let sDim = topCols.count
         var sketch = [Int8](repeating: 0, count: vocab * sDim)
         var scales = [Float](repeating: 0, count: vocab)
         var subErrNorms = [Float](repeating: 0, count: vocab)
         var remNorms = [Float](repeating: 0, count: vocab)
-        for r in 0 ..< vocab {
-            let base = r * dim
-            var maxAbs: Float = 0
-            for j in 0 ..< sDim {
-                let a = abs(weights[base + topCols[j]])
-                if a > maxAbs { maxAbs = a }
+        var r0 = 0
+        while r0 < vocab {
+            let r1 = Swift.min(vocab, r0 + initChunkRows)
+            let slice = try weights.rows(r0 ..< r1)
+            var f32 = MutableTensor(dataType: .float32, shape: slice.shape)
+            try BlockDequantiser.dequantise(slice, into: &f32)
+            let floats = try f32.toFloat32Array()
+            let localRows = r1 - r0
+            for localR in 0 ..< localRows {
+                let r = r0 + localR
+                let base = localR * dim
+                var maxAbs: Float = 0
+                for j in 0 ..< sDim {
+                    let a = abs(floats[base + topCols[j]])
+                    if a > maxAbs { maxAbs = a }
+                }
+                let scale = maxAbs > 0 ? (maxAbs / 127.0) : 0
+                let invScale = scale > 0 ? (1.0 / scale) : 0
+                scales[r] = scale
+                var errSq: Float = 0
+                for j in 0 ..< sDim {
+                    let w = floats[base + topCols[j]]
+                    let scaled = (w * invScale).rounded()
+                    let qInt = scaled.isFinite ? Int(Swift.max(-127.0, Swift.min(127.0, scaled))) : 0
+                    let q = Int8(Swift.max(-127, Swift.min(127, qInt)))
+                    sketch[r * sDim + j] = q
+                    let diff = w - Float(q) * scale
+                    errSq += diff * diff
+                }
+                subErrNorms[r] = errSq.squareRoot()
+                var remSq: Float = 0
+                for c in 0 ..< dim where remMask[c] {
+                    let w = floats[base + c]
+                    remSq += w * w
+                }
+                remNorms[r] = remSq.squareRoot()
             }
-            let scale = maxAbs > 0 ? (maxAbs / 127.0) : 0
-            let invScale = scale > 0 ? (1.0 / scale) : 0
-            scales[r] = scale
-            var errSq: Float = 0
-            for j in 0 ..< sDim {
-                let w = weights[base + topCols[j]]
-                let scaled = (w * invScale).rounded()
-                let qInt = scaled.isFinite ? Int(Swift.max(-127.0, Swift.min(127.0, scaled))) : 0
-                let q = Int8(Swift.max(-127, Swift.min(127, qInt)))
-                sketch[r * sDim + j] = q
-                let diff = w - Float(q) * scale
-                errSq += diff * diff
-            }
-            subErrNorms[r] = errSq.squareRoot()
-            var remSq: Float = 0
-            for c in 0 ..< dim where remMask[c] {
-                let w = weights[base + c]
-                remSq += w * w
-            }
-            remNorms[r] = remSq.squareRoot()
+            r0 = r1
         }
         return SketchPayload(
             sketch: sketch, scales: scales, subErrNorms: subErrNorms, remNorms: remNorms)

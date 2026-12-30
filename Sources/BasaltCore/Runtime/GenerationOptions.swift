@@ -35,7 +35,7 @@ public struct GenerationOptions: Sendable {
         seed: UInt64 = 0,
         stopTokens: Set<Int> = [],
         stopSequences: [[Int]] = [],
-        prefillChunk: Int = 256,
+        prefillChunk: Int = 512,
         decodeBatch: Int = 8,
         logitBias: LogitBias = .none,
         dry: DRYPenalty = .none

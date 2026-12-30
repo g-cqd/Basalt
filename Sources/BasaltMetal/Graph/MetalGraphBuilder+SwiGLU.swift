@@ -40,11 +40,21 @@ extension MetalGraphBuilder {
             inputShape = try shape(of: up.inputs[0])
         }
         let inner = inputShape.leadingDimension
-        guard inner > 0, upWeights.shape.leadingDimension == inner, inputShape.elementCount == inner else {
+        let positions = inner > 0 ? (inputShape.elementCount / inner) : 0
+        guard inner > 0, upWeights.shape.leadingDimension == inner,
+            positions == 1 || (positions == 2 && normalisation == nil),
+            inputShape.elementCount == inner * positions
+        else {
             throw EngineError.shapeMismatch(expected: [inner], actual: [upWeights.shape.leadingDimension])
         }
-        let plain = Self.gemvKernel(for: scheme)
-        guard let kernel = normalisation == nil ? plain?.swiGLU : plain?.normalising?.swiGLU else {
+        let resolvedKernel: MetalKernel?
+        if positions == 2 {
+            resolvedKernel = MetalKernel.twoPositionGEMV(for: scheme)?.swiGLU
+        } else {
+            let plain = Self.gemvKernel(for: scheme)
+            resolvedKernel = normalisation == nil ? plain?.swiGLU : plain?.normalising?.swiGLU
+        }
+        guard let kernel = resolvedKernel else {
             throw EngineError.unsupportedQuantisation(
                 "no SwiGLU GEMV reads \(scheme)\(normalisation == nil ? "" : " through a normalisation")")
         }
@@ -59,7 +69,7 @@ extension MetalGraphBuilder {
         ]
         let gain = try gainBinding(normalisation, inner: inner, fallback: activationBinding)
         if let binding = gain.binding { bindings.append(binding) }
-        let destination = try activation(product.output)
+        let destination = try activation(product.output, padded: false)
         bindings.append(MetalGraphStep.Binding(.buffer(destination), at: 2))
         steps.append(
             MetalGraphStep(

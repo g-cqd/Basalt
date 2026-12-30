@@ -82,55 +82,52 @@ extension BasaltEngineSession {
             continuation: continuation, reasoningCloseTokens: reasoningCloseTokens,
             reasoningOpenToken: reasoningFormat.flatMap { tokenizer.tokenID(for: $0.openTag) },
             checkpointAt: prefixCheckpointPosition(for: request, prompt: prompt))
-        let canZeroBandwidthSpec = canUseZeroBandwidthSpec(
-            request: request, options: options, constraint: constraint, cache: cache)
 
         var state = StreamState(splitter: reasoningSplitter(for: request))
-        var reportedCached = 0
-
-        if !request.imageSources.isEmpty {
-            try runMultimodalStream(ctx: ctx, cache: cache, state: &state)
-        } else if steersReasoning(request, constraint: constraint) {
-            reportedCached = reusedPrefix
-            try await runPrefixReusingDecode(ctx: ctx, cache: cache, state: &state)
-            state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
-            recordResidentSequence(
-                slotIndex: ctx.slotIndex, prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
-        } else if let handled = try maybeRunFullANE(
-            ctx: ctx, request: request, constraint: constraint, cache: cache, state: &state)
-        {
-            reportedCached = handled
-        } else if let dflash2 = dflash2Model, request.speculate, request.logprobs == nil, constraint == nil,
-            !options.penalties.isActive, !options.logitBias.isActive, !options.dry.isActive,
-            model.architecture.hybrid == nil
-        {
-            reportedCached = try await runDFlash2Speculation(
-                dflash2: dflash2, ctx: ctx, cache: cache, state: &state)
-        } else if var drafter = dflashDrafter, request.speculate, request.logprobs == nil, constraint == nil,
-            isGreedyUnmodified(options),
-            model.architecture.hybrid == nil || (cache is any RecurrentStateRewinding)
-        {
-            reportedCached = reusedPrefix
-            try await runDFlashSpeculation(
-                drafter: &drafter, ctx: ctx, cache: cache, state: &state)
-        } else if let draft = draftModel, request.speculate, request.logprobs == nil, constraint == nil,
-            model.architecture.hybrid == nil, !options.penalties.isActive,
-            !options.logitBias.isActive, !options.dry.isActive
-        {
-            try await runCrossModelSpeculation(draft: draft, ctx: ctx, cache: cache, state: &state)
-        } else if canZeroBandwidthSpec {
-            reportedCached = reusedPrefix
-            try await runZeroBandwidthSpeculation(ctx: ctx, cache: cache, state: &state)
-        } else {
-            reportedCached = ctx.reusedPrefix
-            handedOffToBatch = try await runStandardStream(
-                ctx: ctx, cache: cache, state: &state, batchEligible: batchEligible, cancelled: cancelled)
+        let dispatch = try await dispatchStreamExecution(
+            ctx: ctx, cache: cache, state: &state,
+            batchEligible: batchEligible, cancelled: cancelled)
+        handedOffToBatch = dispatch.handedOff
+        if !handedOffToBatch {
+            finishStream(ctx: ctx, cachedCount: dispatch.reportedCached, state: state)
         }
-
-        if !handedOffToBatch { finishStream(ctx: ctx, cachedCount: reportedCached, state: state) }
     }
 
-    private func canUseZeroBandwidthSpec(
+    private func dispatchStreamExecution(
+        ctx: StreamRunContext,
+        cache: any KeyValueCache,
+        state: inout StreamState,
+        batchEligible: Bool,
+        cancelled: CancellationFlag
+    ) async throws -> (reportedCached: Int, handedOff: Bool) {
+        let request = ctx.request
+        let options = ctx.options
+        let constraint = ctx.constraint
+        if !request.imageSources.isEmpty {
+            try runMultimodalStream(ctx: ctx, cache: cache, state: &state)
+            return (0, false)
+        }
+        if steersReasoning(request, constraint: constraint) {
+            try await runPrefixReusingDecode(ctx: ctx, cache: cache, state: &state)
+            state.hitBudget = !state.hitStop && state.emittedTokens.count >= options.maximumTokens
+            recordResidentSequence(
+                slotIndex: ctx.slotIndex, prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
+            return (ctx.reusedPrefix, false)
+        }
+        if let handled = try maybeRunFullANE(
+            ctx: ctx, request: request, constraint: constraint, cache: cache, state: &state)
+        {
+            return (handled, false)
+        }
+        if let cached = try await maybeRunSpeculativeStream(ctx: ctx, cache: cache, state: &state) {
+            return (cached, false)
+        }
+        let handedOff = try await runStandardStream(
+            ctx: ctx, cache: cache, state: &state, batchEligible: batchEligible, cancelled: cancelled)
+        return (ctx.reusedPrefix, handedOff)
+    }
+
+    func canUseZeroBandwidthSpec(
         request: GenerationRequest, options: GenerationOptions,
         constraint: (any DecodingConstraint)?, cache: any KeyValueCache
     ) -> Bool {
@@ -145,7 +142,7 @@ extension BasaltEngineSession {
             && draftModel == nil
     }
 
-    private func runDFlash2Speculation(
+    func runDFlash2Speculation(
         dflash2: DFlash2Model,
         ctx: StreamRunContext,
         cache: any KeyValueCache,
@@ -220,7 +217,7 @@ extension BasaltEngineSession {
         return sharedPrefix
     }
 
-    private func runDFlashSpeculation(
+    func runDFlashSpeculation(
         drafter: inout DFlashBlockHeadDrafter,
         ctx: StreamRunContext,
         cache: any KeyValueCache,
@@ -245,7 +242,7 @@ extension BasaltEngineSession {
             slotIndex: ctx.slotIndex, prompt: ctx.prompt, emitted: state.emittedTokens, cache: cache)
     }
 
-    private func runCrossModelSpeculation(
+    func runCrossModelSpeculation(
         draft: LanguageModel,
         ctx: StreamRunContext,
         cache: any KeyValueCache,
@@ -271,7 +268,7 @@ extension BasaltEngineSession {
         state.hitBudget = !state.hitStop && state.emittedTokens.count >= ctx.options.maximumTokens
     }
 
-    private func runZeroBandwidthSpeculation(
+    func runZeroBandwidthSpeculation(
         ctx: StreamRunContext,
         cache: any KeyValueCache,
         state: inout StreamState

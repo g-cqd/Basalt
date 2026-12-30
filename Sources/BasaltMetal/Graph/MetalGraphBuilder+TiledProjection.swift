@@ -131,10 +131,13 @@ extension MetalGraphBuilder {
         let columns = weights.shape.dimensions.dropFirst().reduce(1, *)
         let narrow = narrowing.isNarrow(node.inputs[0])
         let epilogue = try Self.gatedEpilogue(of: gated, product: node.output.name)
+        let writtenName = epilogue?.output.name ?? node.output.name
+        let narrowOutput = epilogue != nil && narrowing.isNarrow(writtenName)
         guard
             let kernel = MetalKernel.packedGEMM(
                 for: weights.quantisation, narrow: narrow, gated: epilogue != nil,
-                tall: MetalKernel.prefersTallPackedTile(for: weights.quantisation, rows: rows))
+                tall: MetalKernel.prefersTallPackedTile(for: weights.quantisation, rows: rows),
+                narrowOutput: narrowOutput)
         else {
             throw refusal("matmul \(node.output.name): no packed GEMM reads \(weights.quantisation)")
         }

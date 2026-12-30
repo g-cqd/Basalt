@@ -40,13 +40,30 @@ kernel void argmax_f32(
 
     float best = -INFINITY;
     uint at = ARGMAX_NONE;
-    for (uint index = lane; index < p.count; index += width) {
-        if (argmax_forbidden(index, forbidden, p.forbiddenCount)) { continue; }
-        const float value = logits[index];
-        // Strictly greater: a lane keeps the earliest index at its own max. `>` is false against NaN, so a NaN never wins.
-        if (value > best) {
-            best = value;
-            at = index;
+    if (p.forbiddenCount == 0u) {
+        const uint vecCount = p.count >> 2u;
+        device const float4 *logits4 = (device const float4 *)logits;
+        for (uint v = lane; v < vecCount; v += width) {
+            const float4 vals = logits4[v];
+            const uint base = v << 2u;
+            if (vals.x > best) { best = vals.x; at = base; }
+            if (vals.y > best) { best = vals.y; at = base + 1u; }
+            if (vals.z > best) { best = vals.z; at = base + 2u; }
+            if (vals.w > best) { best = vals.w; at = base + 3u; }
+        }
+        for (uint index = (vecCount << 2u) + lane; index < p.count; index += width) {
+            const float value = logits[index];
+            if (value > best) { best = value; at = index; }
+        }
+    } else {
+        for (uint index = lane; index < p.count; index += width) {
+            if (argmax_forbidden(index, forbidden, p.forbiddenCount)) { continue; }
+            const float value = logits[index];
+            // Strictly greater: a lane keeps the earliest index at its own max. `>` is false against NaN, so a NaN never wins.
+            if (value > best) {
+                best = value;
+                at = index;
+            }
         }
     }
     values[lane] = best;

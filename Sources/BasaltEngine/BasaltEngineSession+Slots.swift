@@ -6,7 +6,10 @@ extension BasaltEngineSession {
     func ensureCompiledPrefills(over cache: any KeyValueCache) async {
         guard !preparedPrefillWidths, metal != nil else { return }
         preparedPrefillWidths = true
-        let candidates = [4, 8, 16, 32, 64, 128, 256, 512].filter { $0 <= contextCapacity }
+        let candidates = [8, 32, 128, 512]
+            .filter {
+                $0 <= contextCapacity && model.compiledPrefills[$0] == nil
+            }
         guard !candidates.isEmpty else { return }
         let (prepared, _) = await model.preparingPrefill(widths: candidates, over: cache)
         model = prepared
@@ -15,7 +18,10 @@ extension BasaltEngineSession {
     func ensureSpeculativePrefills(over cache: any KeyValueCache) async {
         guard !preparedSpeculativeWidths, metal != nil else { return }
         preparedSpeculativeWidths = true
-        let candidates = [2, 3, 4, 5, 6, 7, 8].filter { $0 <= contextCapacity }
+        let candidates = [2, 3, 4, 5, 6, 7, 8]
+            .filter {
+                $0 <= contextCapacity && model.compiledPrefills[$0] == nil
+            }
         guard !candidates.isEmpty else { return }
         let (prepared, _) = await model.preparingPrefill(widths: candidates, over: cache)
         model = prepared

@@ -19,6 +19,15 @@ public struct HybridDraftHead: Sendable {
     /// The block's index among the checkpoint's blocks: the first past the trunk.
     let blockIndex: Int
 
+    /// Lightweight presence check (no weight views constructed) for whether `model` carries a native MTP head.
+    public static func isSupported(by model: LanguageModel) -> Bool {
+        let weights = model.weights
+        let index = weights.architecture.layerCount
+        let prefix = "blk.\(index).nextn."
+        return weights.contains(prefix + "eh_proj.weight")
+            && weights.architecture.attentionSlot(ofLayer: index) != nil
+    }
+
     /// `nil` for a checkpoint that carries no head: the trunk's blocks are `architecture.layerCount`, and the head is the
     /// block after them, with its `nextn` tensors.
     public init?(of model: LanguageModel) throws(EngineError) {
@@ -171,8 +180,7 @@ public struct HybridSpeculativeDecoding: Sendable {
         _ tokens: [Int], from position: Int, cache: any KeyValueCache
     ) throws(EngineError) -> (choices: [Int], states: MutableTensor) {
         if let verifier, verifier.accepts(cache) {
-            let (logits, states) = try verifier.verify(tokens, from: position, cache: cache)
-            return (logits.map(SamplingPolicy.argmax), states)
+            return try verifier.verifyGreedy(tokens, from: position, cache: cache)
         }
         let states = try states(tokens, from: position, cache: cache)
         return (
@@ -180,22 +188,60 @@ public struct HybridSpeculativeDecoding: Sendable {
         )
     }
 
-    private func draft(
+    private func draftGreedy(
         hidden: TensorView, token: Int, position: Int, cache: any KeyValueCache
-    ) throws(EngineError) -> [Float] {
+    ) throws(EngineError) -> Int {
         if let compiledHead, compiledHead.accepts(cache) {
-            return try compiledHead.logits(hidden: hidden, token: token, position: position, cache: cache)
+            return try compiledHead.greedy(hidden: hidden, token: token, position: position, cache: cache)
         }
-        return try head.logits(hidden: hidden, token: token, position: position, model: model, cache: cache)
+        return SamplingPolicy.argmax(
+            try head.logits(hidden: hidden, token: token, position: position, model: model, cache: cache))
     }
 
-    /// The trunk's normalised states for `tokens` at `positions`: a compiled chunk of exactly that width if there is one.
+    private func advanceHead(
+        hidden: TensorView, token: Int, position: Int, cache: any KeyValueCache
+    ) throws(EngineError) {
+        if let compiledHead, compiledHead.accepts(cache) {
+            try compiledHead.advance(hidden: hidden, token: token, position: position, cache: cache)
+            return
+        }
+        _ = try head.logits(hidden: hidden, token: token, position: position, model: model, cache: cache)
+    }
+
+    /// The trunk's normalised states for `tokens` at `positions`, greedily chunking across compiled prefill widths.
     private func states(
         _ tokens: [Int], from position: Int, cache: any KeyValueCache
     ) throws(EngineError) -> MutableTensor {
         let positions = Array(position ..< (position + tokens.count))
         if let prefill = model.compiledPrefills[tokens.count], prefill.accepts(cache) {
             return try prefill.normalisedStates(tokens: tokens, positions: positions, cache: cache)
+        }
+        let sortedWidths = model.compiledPrefills.keys
+            .filter { $0 > 1 && $0 <= tokens.count && model.compiledPrefills[$0]?.accepts(cache) == true }
+            .sorted(by: >)
+        if !sortedWidths.isEmpty {
+            var offset = 0
+            var lastStates: MutableTensor?
+            while offset < tokens.count {
+                let remaining = tokens.count - offset
+                if let w = sortedWidths.first(where: { $0 <= remaining }),
+                    let prefill = model.compiledPrefills[w]
+                {
+                    let end = offset + w
+                    lastStates = try prefill.normalisedStates(
+                        tokens: Array(tokens[offset ..< end]),
+                        positions: Array(positions[offset ..< end]),
+                        cache: cache)
+                    offset = end
+                } else {
+                    lastStates = try model.normalisedStates(
+                        tokens: Array(tokens[offset...]),
+                        positions: Array(positions[offset...]),
+                        cache: cache, scratch: nil)
+                    offset = tokens.count
+                }
+            }
+            if let lastStates { return lastStates }
         }
         return try model.normalisedStates(
             tokens: tokens, positions: positions, cache: cache, scratch: nil)
@@ -209,31 +255,88 @@ public struct HybridSpeculativeDecoding: Sendable {
         SamplingPolicy.argmax(try model.project(hidden, scratch: nil).toFloat32Array())
     }
 
+    private func prefillPromptAndFirstToken(
+        prompt: [Int], cachedPrefixCount: Int, cache: any KeyValueCache
+    ) throws(EngineError) -> (hidden: TensorView, next: Int) {
+        let clampedPrefix = Swift.max(0, Swift.min(cachedPrefixCount, prompt.count - 1))
+        let suffix = Array(prompt[clampedPrefix...])
+        if suffix.count >= 2, model.compiledPrefills[suffix.count] == nil,
+            let verifier, verifier.accepts(cache)
+        {
+            try prefillCompiledLead(
+                suffix: suffix, count: suffix.count - 2, basePosition: clampedPrefix,
+                verifier: verifier, cache: cache)
+            let lead = suffix.count - 2
+            let (tailChoices, tailStates) = try verifier.verifyGreedy(
+                [suffix[lead], suffix[lead + 1]], from: clampedPrefix + lead, cache: cache)
+            return (try row(tailStates, 1), tailChoices[1])
+        }
+        let prompted = try states(suffix, from: clampedPrefix, cache: cache)
+        let lastRow = prompted.shape.dimensions.count >= 2 ? prompted.shape.dimensions[1] - 1 : 0
+        let hidden = try row(prompted, lastRow)
+        return (hidden, try greedy(hidden))
+    }
+
+    private func prefillCompiledLead(
+        suffix: [Int], count: Int, basePosition: Int,
+        verifier: CompiledHybridVerify, cache: any KeyValueCache
+    ) throws(EngineError) {
+        guard count > 0 else { return }
+        let sortedWidths = model.compiledPrefills.keys
+            .filter { $0 > 1 && $0 <= count && model.compiledPrefills[$0]?.accepts(cache) == true }
+            .sorted(by: >)
+        var offset = 0
+        while offset < count {
+            let remaining = count - offset
+            if let width = sortedWidths.first(where: { $0 <= remaining }),
+                let prefill = model.compiledPrefills[width]
+            {
+                let end = offset + width
+                _ = try prefill.normalisedStates(
+                    tokens: Array(suffix[offset ..< end]),
+                    positions: Array((basePosition + offset) ..< (basePosition + end)),
+                    cache: cache)
+                offset = end
+            } else if remaining >= 2 {
+                _ = try verifier.verifyGreedy(
+                    [suffix[offset], suffix[offset + 1]], from: basePosition + offset, cache: cache)
+                offset += 2
+            } else {
+                _ = try model.logitsOfLastPosition(
+                    tokens: [suffix[offset]], positions: [basePosition + offset], cache: cache)
+                offset += 1
+            }
+        }
+    }
+
     public func generate(
         prompt: [Int], maximumTokens: Int, stopTokens: Set<Int> = [],
-        cache: any RecurrentStateRewinding, headCache: any KeyValueCache
+        cache: any RecurrentStateRewinding, headCache: any KeyValueCache,
+        cachedPrefixCount: Int = 0,
+        onToken: ((Int) -> Bool)? = nil
     ) throws(EngineError) -> Outcome {
         guard !prompt.isEmpty, maximumTokens >= 1 else {
             throw EngineError.shapeMismatch(expected: [1], actual: [Swift.min(prompt.count, maximumTokens)])
         }
-        let prompted = try states(prompt, from: 0, cache: cache)
-        var hidden = try row(prompted, prompt.count - 1)
-        var next = try greedy(hidden)
+        var (hidden, next) = try prefillPromptAndFirstToken(
+            prompt: prompt, cachedPrefixCount: cachedPrefixCount, cache: cache)
         var emitted = [next]
         var position = prompt.count
         var headPosition = prompt.count - 1
         var proposed = 0
         var accepted = 0
         var restoredWithoutReplay = 0
-        // Learned from the first round: whether the verify pass leaves the state after its first token in the checkpoint
-        // (a region compiled under the backend's saving knob), so that no round copies the state beforehand.
+        var stoppedByCallback = (onToken?(next) == false)
         var verifySaves: Bool?
         func finished() -> Bool {
-            emitted.count >= maximumTokens || stopTokens.contains(emitted[emitted.count - 1])
+            stoppedByCallback || emitted.count >= maximumTokens || stopTokens.contains(emitted[emitted.count - 1])
+        }
+        func emit(_ token: Int) {
+            emitted.append(token)
+            if let onToken, !onToken(token) { stoppedByCallback = true }
         }
         while !finished() {
-            let guess = SamplingPolicy.argmax(
-                try draft(hidden: hidden, token: next, position: headPosition, cache: headCache))
+            let guess = try draftGreedy(hidden: hidden, token: next, position: headPosition, cache: headCache)
             headPosition += 1
             proposed += 1
             let before = cache.statePosition
@@ -249,31 +352,25 @@ public struct HybridSpeculativeDecoding: Sendable {
             let first = choices[0]
             if first == guess {
                 accepted += 1
-                // The head's own cache gets the position it skipped, so its next proposal attends over all of them.
-                _ = try draft(
+                try advanceHead(
                     hidden: try row(verified, 0), token: guess, position: headPosition, cache: headCache)
                 headPosition += 1
-                emitted.append(guess)
+                emit(guess)
                 if finished() { break }
                 hidden = try row(verified, 1)
                 next = choices[1]
-                emitted.append(next)
+                emit(next)
                 position += 2
-            } else if saved {
-                // The verify pass left the state after the kept token: return to it, nothing to replay.
-                try cache.restoreCheckpoint()
-                restoredWithoutReplay += 1
-                hidden = try row(verified, 0)
-                next = first
-                emitted.append(next)
-                position += 1
             } else {
                 try cache.restoreCheckpoint()
-                // The kept token alone, through the compiled decode step when there is one; its result is already known.
-                _ = try model.logitsOfLastPosition(tokens: [next], positions: [position], cache: cache)
+                if saved {
+                    restoredWithoutReplay += 1
+                } else {
+                    _ = try model.logitsOfLastPosition(tokens: [next], positions: [position], cache: cache)
+                }
                 hidden = try row(verified, 0)
                 next = first
-                emitted.append(next)
+                emit(next)
                 position += 1
             }
         }

@@ -180,7 +180,7 @@ struct MetalSwiGLUProjectionTests {
         let reached = Set(MetalKernel.allCases.compactMap(\.swiGLU))
         let shipped = Set(MetalKernel.allCases.filter { $0.rawValue.hasSuffix("_swiglu") })
         #expect(reached == shipped)
-        #expect(shipped.count == 16)
+        #expect(shipped.count == 17)
         #expect(MetalKernel.gemvFloat32NormalisingSwiGLU.normalisesItsActivation)
         #expect(!MetalKernel.gemvFloat32SwiGLU.normalisesItsActivation)
     }

@@ -93,7 +93,7 @@ extension MetalCompileKnobTests {
                 await MetalGraphFusion.$fusesDecodeAttention.withValue(false) {
                     await MetalGraphFusion.$fusesSwiGLUProjection.withValue(false) {
                         await MetalKernel.$q4KBlockFoldPays.withValue(true) {
-                            await MetalKernel.$q6KBlockFoldPays.withValue(false) {
+                            await MetalKernel.$q6KBlockFoldPays.withValue(true) {
                                 await MetalKernel.$mlxFourBitRowsPerSimdgroup.withValue(4) {
                                     await MetalKernel.$readsPackedWeights.withValue(true) {
                                         await MetalKernel.$packedTileRows.withValue(128) {
@@ -112,7 +112,7 @@ extension MetalCompileKnobTests {
         #expect(!read.fusesDecodeAttention)
         #expect(!read.fusesSwiGLUProjection)
         #expect(read.q4KBlockFoldPays)
-        #expect(!read.q6KBlockFoldPays)
+        #expect(read.q6KBlockFoldPays)
         #expect(read.mlxFourBitRowsPerSimdgroup == 4)
         #expect(read.readsPackedWeights == true)
         #expect(read.packedTileRows == 128)

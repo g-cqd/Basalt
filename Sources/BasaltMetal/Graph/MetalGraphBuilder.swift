@@ -51,10 +51,12 @@ struct MetalGraphBuilder {
     var level = 0
 
     @discardableResult
-    mutating func activation(_ value: GraphValue) throws(EngineError) -> Int {
-        let slot = try take(
-            byteCount: Self.activationBytes(
-                of: value.shape, elementBytes: elementBytes(of: value.name)))
+    mutating func activation(_ value: GraphValue, padded: Bool = true) throws(EngineError) -> Int {
+        let byteCount =
+            padded
+            ? Self.activationBytes(of: value.shape, elementBytes: elementBytes(of: value.name))
+            : Swift.max(value.shape.elementCount, 1) * elementBytes(of: value.name)
+        let slot = try take(byteCount: byteCount)
         slots[value.name] = slot
         shapes[value.name] = value.shape
         return slot
