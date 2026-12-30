@@ -1,20 +1,20 @@
 {
-  "alVersion": "0.118.0+w118",
-  "artifact": "Artifacts/CAlBasalt.xcframework",
-  "buildCommand": "al bundle --xcframework --spm -O3 -o Artifacts/CAlBasalt AlSources/basalt_bridge.al",
-  "headers": {
-    "Artifacts/CAlBasalt.xcframework/ios-arm64-simulator/Headers/al_bundle.h": "3a5295545e4c2f1fd829c90f4054d3ab434878adca09af0a8191fa16c0039281",
-    "Artifacts/CAlBasalt.xcframework/ios-arm64/Headers/al_bundle.h": "3a5295545e4c2f1fd829c90f4054d3ab434878adca09af0a8191fa16c0039281",
-    "Artifacts/CAlBasalt.xcframework/macos-arm64/Headers/al_bundle.h": "3a5295545e4c2f1fd829c90f4054d3ab434878adca09af0a8191fa16c0039281"
-  },
   "schemaVersion": 1,
-  "slices": {
-    "Artifacts/CAlBasalt.xcframework/ios-arm64-simulator/iossim.a": "3f7a3710b33c639b7f27be8b04ce745a21d825bb6fe502aab392dd79f9d0d970",
-    "Artifacts/CAlBasalt.xcframework/ios-arm64/ios.a": "863198879383e2f2638ed32777d568ed77ee7b3cf84f48bbb2b42d42ad72311b",
-    "Artifacts/CAlBasalt.xcframework/macos-arm64/macos.a": "693d93089db4d5dbfdeecbb61d86f23e2466c2ff52516b438ea668d4fcb28d90"
-  },
+  "artifact": "Artifacts/CAlBasalt.xcframework",
+  "alVersion": "0.121.0+w121",
+  "buildCommand": "al bundle --xcframework -O3 -o Artifacts/CAlBasalt AlSources/basalt_bridge.al",
   "sources": {
-    "AlSources/basalt/kernels.al": "e5f882cc71f4d8787ea03808b08624a70fd7df0ae59bb8a5c339646f9d1b11a5",
-    "AlSources/basalt_bridge.al": "a2203d53dffb0859ae24664f4a1cce2d7650f42289b04972466a2276126e16e2"
+    "AlSources/basalt_bridge.al": "36886e6f78366965a602c88e3f7c1f7dcfb2073998777b8343895b45002776b5",
+    "AlSources/basalt/kernels.al": "1f10819151702f87789703bec07cdd9bd9adc34e3b03c977826f1e1661190821"
+  },
+  "slices": {
+    "Artifacts/CAlBasalt.xcframework/macos-arm64/macos.a": "d971336255d360d190764ad0679ad46257eb9461e4881baef938e07cd6ad4f7b",
+    "Artifacts/CAlBasalt.xcframework/ios-arm64/ios.a": "b4895b07e877de0cee8ee2ca7b38cc7119e9a9dfd403047a8bc4d0c11ca00315",
+    "Artifacts/CAlBasalt.xcframework/ios-arm64-simulator/iossim.a": "c89d91950bf67c26ef359e5e9ef7876f4caff8ed5e7f0d5489185061c9aa442f"
+  },
+  "headers": {
+    "Artifacts/CAlBasalt.xcframework/macos-arm64/Headers/al_bundle.h": "3a5295545e4c2f1fd829c90f4054d3ab434878adca09af0a8191fa16c0039281",
+    "Artifacts/CAlBasalt.xcframework/ios-arm64/Headers/al_bundle.h": "3a5295545e4c2f1fd829c90f4054d3ab434878adca09af0a8191fa16c0039281",
+    "Artifacts/CAlBasalt.xcframework/ios-arm64-simulator/Headers/al_bundle.h": "3a5295545e4c2f1fd829c90f4054d3ab434878adca09af0a8191fa16c0039281"
   }
 }

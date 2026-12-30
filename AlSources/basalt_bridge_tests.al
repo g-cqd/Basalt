@@ -214,5 +214,27 @@ suite "Basalt Verified al Bridge (46 Zero-Copy Exports: U1..U6, A1..A8, SDOT/SMM
         var shaOut = Span<u8>(stack: 32)
         expect(alBasaltSha256(b"abc", &shaOut) == 1)
         expect(shaOut[0] == 0xBA && shaOut[1] == 0x78 && shaOut[2] == 0x16 && shaOut[3] == 0xBF)
+
+        // Fail-closed contract checks across boundary/invalid inputs
+        expect(alBasaltDequantMXFP4(mxSrc, &mxOut, blocks: 0) == 0)
+        expect(alBasaltDequantNVFP4(nvSrc, &nvOut, blocks: 0) == 0)
+        expect(alBasaltDequantTQ1Zero(tq2Src, &tq2Out, blocks: 0) == 0)
+        expect(alBasaltDequantTQ2Zero(tq2Src, &tq2Out, blocks: 0) == 0)
+        expect(alBasaltDequantQ4Zero(q4Src, &q4Out, blocks: 0) == 0)
+        expect(alBasaltDequantQ8Zero(q8Src, &q8Out, blocks: 0) == 0)
+        expect(alBasaltDequantPairedVQ16(vqSrc, &vqOut, blocks: 0) == 0)
+        expect(alBasaltDequantQTIP256(qtSrc, &qtOut, blocks: 0) == 0)
+        expect(alBasaltMhcSinkhornF32(skIn, &skOut, size: 0, iterations: 10) == 0)
+        expect(alBasaltDotQ8ZeroQ8ZeroF32(q8A, q8B, blocks: 0) == 0.0)
+        expect(alBasaltDotQ4ZeroQ8ZeroF32(q4W, q8B, blocks: 0) == 0.0)
+        expect(alBasaltDotF16PackedF32(f16A, f16B, count: 0) == 0.0)
+        expect(alBasaltDotBf16PackedF32(bfA, bfB, count: 0) == 0.0)
+        expect(alBasaltGemmI8Smmla2x2(rA0, rA1, rB0, rB1, kCols: 2_000_000, &smOut) == 0)
+        expect(alBasaltSwaLayerCapacity(isLocal: 1, fullCapacity: 2_000_000, slidingWindow: 1024) == 1_048_576)
+        expect(alBasaltNeuralReflexStep(currentK: 50, accepted: 1, drafted: 1, minK: 40, maxK: 50) == 0)
+        var shortOut = Span<u8>(stack: 16)
+        expect(alBasaltBlake3Hash(b"", &shortOut) == 0)
+        expect(alBasaltSha256(b"abc", &shortOut) == 0)
+        expect(alBasaltLut64(shortOut, lIdx, &lOut, count: 16) == 0)
     }
 }

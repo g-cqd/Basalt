@@ -1,0 +1,60 @@
+; id: flightSlotNext
+; claim: formal contract and trap-freedom proof for BasaltFormalContracts.flightSlotNext(current:flightCount:)
+; expect: sat unsat unsat unsat unsat unsat unsat unsat unsat
+(set-logic QF_BV)
+(declare-const |current| (_ BitVec 64))
+(declare-const |flightCount| (_ BitVec 64))
+
+; obligation: flightSlotNext_non_vacuity (preconditions of `BasaltFormalContracts.flightSlotNext(current:flightCount:)` are satisfiable (non-vacuous))
+(push)
+(assert (and (bvsge |current| (_ bv0 64)) (bvslt |current| |flightCount|) (bvsge |flightCount| (_ bv1 64)) (bvsle |flightCount| (_ bv16 64))))
+(check-sat)
+(pop)
+
+; obligation: flightSlotNext_trap-freedom_1 (checked `+` does not overflow)
+(push)
+(assert (and (and (bvsge |current| (_ bv0 64)) (bvslt |current| |flightCount|) (bvsge |flightCount| (_ bv1 64)) (bvsle |flightCount| (_ bv16 64))) (not (= (bvadd ((_ sign_extend 1) |current|) ((_ sign_extend 1) (_ bv1 64))) ((_ sign_extend 1) ((_ extract 63 0) (bvadd ((_ sign_extend 1) |current|) ((_ sign_extend 1) (_ bv1 64)))))))))
+(check-sat)
+(pop)
+
+; obligation: flightSlotNext_ensures_1 (postcondition `result >= 0` holds on all exit paths)
+(push)
+(assert (and (and (bvsge |current| (_ bv0 64)) (bvslt |current| |flightCount|) (bvsge |flightCount| (_ bv1 64)) (bvsle |flightCount| (_ bv16 64))) (not (bvsge (ite (bvsge (bvadd |current| (_ bv1 64)) |flightCount|) (_ bv0 64) (bvadd |current| (_ bv1 64))) (_ bv0 64)))))
+(check-sat)
+(pop)
+
+; obligation: flightSlotNext_ensures_2 (postcondition `result < flightCount` holds on all exit paths)
+(push)
+(assert (and (and (bvsge |current| (_ bv0 64)) (bvslt |current| |flightCount|) (bvsge |flightCount| (_ bv1 64)) (bvsle |flightCount| (_ bv16 64))) (not (bvslt (ite (bvsge (bvadd |current| (_ bv1 64)) |flightCount|) (_ bv0 64) (bvadd |current| (_ bv1 64))) |flightCount|))))
+(check-sat)
+(pop)
+
+; obligation: flightSlotNext_ensures_3 (postcondition `implies(current + 1 == flightCount, result == 0)` holds on all exit paths)
+(push)
+(assert (and (and (bvsge |current| (_ bv0 64)) (bvslt |current| |flightCount|) (bvsge |flightCount| (_ bv1 64)) (bvsle |flightCount| (_ bv16 64))) (not (=> (= (bvadd |current| (_ bv1 64)) |flightCount|) (= (ite (bvsge (bvadd |current| (_ bv1 64)) |flightCount|) (_ bv0 64) (bvadd |current| (_ bv1 64))) (_ bv0 64))))))
+(check-sat)
+(pop)
+
+; obligation: flightSlotNext_ensures_4 (postcondition `implies(current + 1 < flightCount, result == current + 1)` holds on all exit paths)
+(push)
+(assert (and (and (bvsge |current| (_ bv0 64)) (bvslt |current| |flightCount|) (bvsge |flightCount| (_ bv1 64)) (bvsle |flightCount| (_ bv16 64))) (not (=> (bvslt (bvadd |current| (_ bv1 64)) |flightCount|) (= (ite (bvsge (bvadd |current| (_ bv1 64)) |flightCount|) (_ bv0 64) (bvadd |current| (_ bv1 64))) (bvadd |current| (_ bv1 64)))))))
+(check-sat)
+(pop)
+
+; obligation: flightSlotNext_trap-freedom_2 (checked `+` does not overflow)
+(push)
+(assert (and (and (bvsge |current| (_ bv0 64)) (bvslt |current| |flightCount|) (bvsge |flightCount| (_ bv1 64)) (bvsle |flightCount| (_ bv16 64))) (not (= (bvadd ((_ sign_extend 1) |current|) ((_ sign_extend 1) (_ bv1 64))) ((_ sign_extend 1) ((_ extract 63 0) (bvadd ((_ sign_extend 1) |current|) ((_ sign_extend 1) (_ bv1 64)))))))))
+(check-sat)
+(pop)
+
+; obligation: flightSlotNext_trap-freedom_3 (checked `+` does not overflow)
+(push)
+(assert (and (and (bvsge |current| (_ bv0 64)) (bvslt |current| |flightCount|) (bvsge |flightCount| (_ bv1 64)) (bvsle |flightCount| (_ bv16 64))) (not (= (bvadd ((_ sign_extend 1) |current|) ((_ sign_extend 1) (_ bv1 64))) ((_ sign_extend 1) ((_ extract 63 0) (bvadd ((_ sign_extend 1) |current|) ((_ sign_extend 1) (_ bv1 64)))))))))
+(check-sat)
+(pop)
+
+; obligation: flightSlotNext_trap-freedom_4 (checked `+` does not overflow)
+(push)
+(assert (and (and (and (bvsge |current| (_ bv0 64)) (bvslt |current| |flightCount|) (bvsge |flightCount| (_ bv1 64)) (bvsle |flightCount| (_ bv16 64))) (bvslt (bvadd |current| (_ bv1 64)) |flightCount|)) (not (= (bvadd ((_ sign_extend 1) |current|) ((_ sign_extend 1) (_ bv1 64))) ((_ sign_extend 1) ((_ extract 63 0) (bvadd ((_ sign_extend 1) |current|) ((_ sign_extend 1) (_ bv1 64)))))))))
+(check-sat)
+(pop)

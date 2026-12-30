@@ -1,5 +1,5 @@
 {
-  "originHash" : "13575b47432fd83034aa50185aabd34f80c053befaa11d5afd81ffab7dfb188a",
+  "originHash" : "285f724063486ccbea9101a6cbfdcd57526cab28fd1b3fc2f76b6cb8bd2eef9c",
   "pins" : [
     {
       "identity" : "abysm",
@@ -43,6 +43,15 @@
       "location" : "https://github.com/g-cqd/AemiSearch.git",
       "state" : {
         "revision" : "2b73052f7bd0ea1f4a100e0439ec602b81fb5386",
+        "version" : "0.2.9"
+      }
+    },
+    {
+      "identity" : "contracts",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/g-cqd/Contracts.git",
+      "state" : {
+        "revision" : "77ce0c7027be3906be77ef919074e420f841fc20",
         "version" : "0.2.9"
       }
     },

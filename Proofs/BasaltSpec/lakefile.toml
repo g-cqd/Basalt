@@ -1,0 +1,5 @@
+name = "BasaltSpec"
+defaultTargets = ["BasaltSpec"]
+
+[[lean_lib]]
+name = "BasaltSpec"

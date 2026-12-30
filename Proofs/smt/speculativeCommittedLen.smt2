@@ -1,0 +1,73 @@
+; id: speculativeCommittedLen
+; claim: formal contract and trap-freedom proof for BasaltFormalContracts.speculativeCommittedLen(baseLen:drafted:accepted:)
+; expect: sat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat
+(set-logic QF_BV)
+(declare-const |baseLen| (_ BitVec 64))
+(declare-const |drafted| (_ BitVec 64))
+(declare-const |accepted| (_ BitVec 64))
+
+; obligation: speculativeCommittedLen_non_vacuity (preconditions of `BasaltFormalContracts.speculativeCommittedLen(baseLen:drafted:accepted:)` are satisfiable (non-vacuous))
+(push)
+(assert (and (bvsge |baseLen| (_ bv0 64)) (bvsle |baseLen| (_ bv1000000 64)) (bvsge |drafted| (_ bv1 64)) (bvsle |drafted| (_ bv32 64)) (bvsge |accepted| (_ bv0 64)) (bvsle |accepted| |drafted|)))
+(check-sat)
+(pop)
+
+; obligation: speculativeCommittedLen_trap-freedom_1 (checked `+` does not overflow)
+(push)
+(assert (and (and (bvsge |baseLen| (_ bv0 64)) (bvsle |baseLen| (_ bv1000000 64)) (bvsge |drafted| (_ bv1 64)) (bvsle |drafted| (_ bv32 64)) (bvsge |accepted| (_ bv0 64)) (bvsle |accepted| |drafted|)) (not (= (bvadd ((_ sign_extend 1) |baseLen|) ((_ sign_extend 1) |accepted|)) ((_ sign_extend 1) ((_ extract 63 0) (bvadd ((_ sign_extend 1) |baseLen|) ((_ sign_extend 1) |accepted|))))))))
+(check-sat)
+(pop)
+
+; obligation: speculativeCommittedLen_trap-freedom_2 (checked `+` does not overflow)
+(push)
+(assert (and (and (bvsge |baseLen| (_ bv0 64)) (bvsle |baseLen| (_ bv1000000 64)) (bvsge |drafted| (_ bv1 64)) (bvsle |drafted| (_ bv32 64)) (bvsge |accepted| (_ bv0 64)) (bvsle |accepted| |drafted|)) (not (= (bvadd ((_ sign_extend 1) (bvadd |baseLen| |accepted|)) ((_ sign_extend 1) (_ bv1 64))) ((_ sign_extend 1) ((_ extract 63 0) (bvadd ((_ sign_extend 1) (bvadd |baseLen| |accepted|)) ((_ sign_extend 1) (_ bv1 64)))))))))
+(check-sat)
+(pop)
+
+; obligation: speculativeCommittedLen_ensures_1 (postcondition `result >= baseLen + 1` holds on all exit paths)
+(push)
+(assert (and (and (bvsge |baseLen| (_ bv0 64)) (bvsle |baseLen| (_ bv1000000 64)) (bvsge |drafted| (_ bv1 64)) (bvsle |drafted| (_ bv32 64)) (bvsge |accepted| (_ bv0 64)) (bvsle |accepted| |drafted|)) (not (bvsge (bvadd (bvadd |baseLen| |accepted|) (_ bv1 64)) (bvadd |baseLen| (_ bv1 64))))))
+(check-sat)
+(pop)
+
+; obligation: speculativeCommittedLen_ensures_2 (postcondition `result <= baseLen + drafted + 1` holds on all exit paths)
+(push)
+(assert (and (and (bvsge |baseLen| (_ bv0 64)) (bvsle |baseLen| (_ bv1000000 64)) (bvsge |drafted| (_ bv1 64)) (bvsle |drafted| (_ bv32 64)) (bvsge |accepted| (_ bv0 64)) (bvsle |accepted| |drafted|)) (not (bvsle (bvadd (bvadd |baseLen| |accepted|) (_ bv1 64)) (bvadd (bvadd |baseLen| |drafted|) (_ bv1 64))))))
+(check-sat)
+(pop)
+
+; obligation: speculativeCommittedLen_ensures_3 (postcondition `result == baseLen + accepted + 1` holds on all exit paths)
+(push)
+(assert (and (and (bvsge |baseLen| (_ bv0 64)) (bvsle |baseLen| (_ bv1000000 64)) (bvsge |drafted| (_ bv1 64)) (bvsle |drafted| (_ bv32 64)) (bvsge |accepted| (_ bv0 64)) (bvsle |accepted| |drafted|)) (not (= (bvadd (bvadd |baseLen| |accepted|) (_ bv1 64)) (bvadd (bvadd |baseLen| |accepted|) (_ bv1 64))))))
+(check-sat)
+(pop)
+
+; obligation: speculativeCommittedLen_trap-freedom_3 (checked `+` does not overflow)
+(push)
+(assert (and (and (bvsge |baseLen| (_ bv0 64)) (bvsle |baseLen| (_ bv1000000 64)) (bvsge |drafted| (_ bv1 64)) (bvsle |drafted| (_ bv32 64)) (bvsge |accepted| (_ bv0 64)) (bvsle |accepted| |drafted|)) (not (= (bvadd ((_ sign_extend 1) |baseLen|) ((_ sign_extend 1) (_ bv1 64))) ((_ sign_extend 1) ((_ extract 63 0) (bvadd ((_ sign_extend 1) |baseLen|) ((_ sign_extend 1) (_ bv1 64)))))))))
+(check-sat)
+(pop)
+
+; obligation: speculativeCommittedLen_trap-freedom_4 (checked `+` does not overflow)
+(push)
+(assert (and (and (bvsge |baseLen| (_ bv0 64)) (bvsle |baseLen| (_ bv1000000 64)) (bvsge |drafted| (_ bv1 64)) (bvsle |drafted| (_ bv32 64)) (bvsge |accepted| (_ bv0 64)) (bvsle |accepted| |drafted|)) (not (= (bvadd ((_ sign_extend 1) |baseLen|) ((_ sign_extend 1) |drafted|)) ((_ sign_extend 1) ((_ extract 63 0) (bvadd ((_ sign_extend 1) |baseLen|) ((_ sign_extend 1) |drafted|))))))))
+(check-sat)
+(pop)
+
+; obligation: speculativeCommittedLen_trap-freedom_5 (checked `+` does not overflow)
+(push)
+(assert (and (and (bvsge |baseLen| (_ bv0 64)) (bvsle |baseLen| (_ bv1000000 64)) (bvsge |drafted| (_ bv1 64)) (bvsle |drafted| (_ bv32 64)) (bvsge |accepted| (_ bv0 64)) (bvsle |accepted| |drafted|)) (not (= (bvadd ((_ sign_extend 1) (bvadd |baseLen| |drafted|)) ((_ sign_extend 1) (_ bv1 64))) ((_ sign_extend 1) ((_ extract 63 0) (bvadd ((_ sign_extend 1) (bvadd |baseLen| |drafted|)) ((_ sign_extend 1) (_ bv1 64)))))))))
+(check-sat)
+(pop)
+
+; obligation: speculativeCommittedLen_trap-freedom_6 (checked `+` does not overflow)
+(push)
+(assert (and (and (bvsge |baseLen| (_ bv0 64)) (bvsle |baseLen| (_ bv1000000 64)) (bvsge |drafted| (_ bv1 64)) (bvsle |drafted| (_ bv32 64)) (bvsge |accepted| (_ bv0 64)) (bvsle |accepted| |drafted|)) (not (= (bvadd ((_ sign_extend 1) |baseLen|) ((_ sign_extend 1) |accepted|)) ((_ sign_extend 1) ((_ extract 63 0) (bvadd ((_ sign_extend 1) |baseLen|) ((_ sign_extend 1) |accepted|))))))))
+(check-sat)
+(pop)
+
+; obligation: speculativeCommittedLen_trap-freedom_7 (checked `+` does not overflow)
+(push)
+(assert (and (and (bvsge |baseLen| (_ bv0 64)) (bvsle |baseLen| (_ bv1000000 64)) (bvsge |drafted| (_ bv1 64)) (bvsle |drafted| (_ bv32 64)) (bvsge |accepted| (_ bv0 64)) (bvsle |accepted| |drafted|)) (not (= (bvadd ((_ sign_extend 1) (bvadd |baseLen| |accepted|)) ((_ sign_extend 1) (_ bv1 64))) ((_ sign_extend 1) ((_ extract 63 0) (bvadd ((_ sign_extend 1) (bvadd |baseLen| |accepted|)) ((_ sign_extend 1) (_ bv1 64)))))))))
+(check-sat)
+(pop)

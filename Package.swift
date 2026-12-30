@@ -187,6 +187,10 @@ let package = Package(
         .package(
             url: "https://github.com/g-cqd/AemiSearch.git",
             from: "0.2.9"),
+        // Formal `@Spec` / `@Proof` annotations verified by `fcheck verify` (Z3 SMT2 + Lean 4) & `fcheck proofs`.
+        .package(
+            url: "https://github.com/g-cqd/Contracts.git",
+            from: "0.2.9"),
         // Linear-time RE# symbolic derivative DFA engine (Varatalu, Veanes & Ernits, POPL 2025)
         // for regex-constrained decoding and JSON Schema `pattern` enforcement in `BasaltStructured`.
         // Already in the resolved graph beneath `AemiJSON`; pinned to the exact same revision.
@@ -215,7 +219,8 @@ let package = Package(
                 .product(name: "AemiJSON", package: "AemiJSON"),
                 .product(name: "AemiKernels", package: "Aemi"),
                 .product(name: "AemiIO", package: "Aemi"),
-                .product(name: "AemiVector", package: "AemiSearch")
+                .product(name: "AemiVector", package: "AemiSearch"),
+                .product(name: "Contracts", package: "Contracts")
             ],
             swiftSettings: .strict),
         .target(

@@ -1,0 +1,45 @@
+{
+  "proofs": {
+    "smt2": {
+      "paths": ["Proofs/smt"],
+      "solver": "aemiformal",
+      "verify": true
+    },
+    "tla": {
+      "paths": ["docs/formal"],
+      "verify": true
+    },
+    "require": [
+      "smt2:anePaddedSeqLen",
+      "smt2:aneSplitProjection",
+      "smt2:canCompileAneInProcess",
+      "smt2:canTruncateKV",
+      "smt2:coreMLAlignedAneChannels",
+      "smt2:engramHeadRangeFits",
+      "smt2:fastLmHeadCandidates",
+      "smt2:flightSlotNext",
+      "smt2:isAneSlotReadableByGpu",
+      "smt2:isOecpEnvelopeSizeOk",
+      "smt2:isValidShardCount",
+      "smt2:neuralReflexStep",
+      "smt2:snapshotSliceFits",
+      "smt2:sparseAttentionBlockCount",
+      "smt2:speculativeCommittedLen",
+      "smt2:swaLayerCapacity",
+      "tla:ANEThreeFlightHandoff!BoundedInFlight",
+      "tla:ANEThreeFlightHandoff!GpuNeverReadsInvalidSlot",
+      "tla:ANEThreeFlightHandoff!TypeOK",
+      "tla:ANEThreeFlightHandoff!WatchdogNeverExposesUnwrittenSlot",
+      "tla:ModelRegistryLifecycle!AtMostOneInFlightLoadPerModel",
+      "tla:ModelRegistryLifecycle!TypeOK",
+      "tla:ModelRegistryLifecycle!ZeroLeakedSessions",
+      "tla:SSDPrefixSnapshotAtomicity!DiskSnapshotAlwaysComplete",
+      "tla:SSDPrefixSnapshotAtomicity!NeverPartialCorruptedCache",
+      "tla:SSDPrefixSnapshotAtomicity!TypeOK",
+      "tla:SpeculativeKVRollback!CacheMatchesCommittedLen",
+      "tla:SpeculativeKVRollback!MonotonicCommitted",
+      "tla:SpeculativeKVRollback!NeverTruncatesBelowEvicted",
+      "tla:SpeculativeKVRollback!TypeOK"
+    ]
+  }
+}
