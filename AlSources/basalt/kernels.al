@@ -801,5 +801,183 @@ pub struct BasaltVerifiedKernels: Sendable {
         }
         1
     }
+
+    /// `kvalues_iq4nl`: 16 bell-fitted non-linear levels for `IQ4_NL` and `IQ4_XS`.
+    private static fun iq4nlLevel(_ nibble: u8) -> f32
+    spec { effects no_alloc, no_recursion } {
+        let idx: u8 = nibble & 0x0F
+        if idx == 0 { return -127.0 }
+        if idx == 1 { return -104.0 }
+        if idx == 2 { return -83.0 }
+        if idx == 3 { return -65.0 }
+        if idx == 4 { return -49.0 }
+        if idx == 5 { return -35.0 }
+        if idx == 6 { return -22.0 }
+        if idx == 7 { return -10.0 }
+        if idx == 8 { return 1.0 }
+        if idx == 9 { return 13.0 }
+        if idx == 10 { return 25.0 }
+        if idx == 11 { return 38.0 }
+        if idx == 12 { return 53.0 }
+        if idx == 13 { return 69.0 }
+        if idx == 14 { return 89.0 }
+        113.0
+    }
+
+    private static fun readU32LE(_ src: Span<u8>, off: usize) -> u32
+    spec {
+        effects no_alloc, no_recursion
+        requires off <= 1_000_000_000 && off + 4 <= src.count && src.count <= 1_000_000_000
+    } {
+        (src[off] as u32)
+            | ((src[off +% 1] as u32) << 8)
+            | ((src[off +% 2] as u32) << 16)
+            | ((src[off +% 3] as u32) << 24)
+    }
+
+    /// Proved `Q4_1` block dequantizer (`20` bytes -> `32` `f32` weights).
+    pub static fun dequantQ4One(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
+    spec { effects no_alloc, no_recursion } {
+        if blocks == 0 || blocks > 131_072 || src.count < blocks *% 20 || out.count < blocks *% 32 {
+            return 0
+        }
+        if src.count > 1_000_000_000 { return 0 }
+        var b: usize = 0
+        while b < blocks limit 131_072 {
+            let bOff: usize = b *% 20
+            let oOff: usize = b *% 32
+            let d: f32 = LowPrecFp.f16ToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff))
+            let m: f32 = LowPrecFp.f16ToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff +% 2))
+            var j: usize = 0
+            while j < 16 limit 16 {
+                let q: u8 = src[bOff +% 4 +% j]
+                out[oOff +% j] = ((q & 0x0F) as f32) * d + m
+                out[oOff +% 16 +% j] = ((q >> 4) as f32) * d + m
+                j +%= 1
+            }
+            b +%= 1
+        }
+        1
+    }
+
+    /// Proved `Q5_0` block dequantizer (`22` bytes -> `32` `f32` weights).
+    pub static fun dequantQ5Zero(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
+    spec { effects no_alloc, no_recursion } {
+        if blocks == 0 || blocks > 131_072 || src.count < blocks *% 22 || out.count < blocks *% 32 {
+            return 0
+        }
+        if src.count > 1_000_000_000 { return 0 }
+        var b: usize = 0
+        while b < blocks limit 131_072 {
+            let bOff: usize = b *% 22
+            let oOff: usize = b *% 32
+            let d: f32 = LowPrecFp.f16ToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff))
+            let qh: u32 = BasaltVerifiedKernels.readU32LE(src, off: bOff +% 2)
+            var j: usize = 0
+            while j < 16 limit 16 {
+                let q: u8 = src[bOff +% 6 +% j]
+                let ju: u32 = j as u32
+                let loBit: u32 = ((qh >> ju) & 1) << 4
+                let hiBit: u32 = ((qh >> (ju +% 16)) & 1) << 4
+                let lo: i32 = (((q & 0x0F) as u32) | loBit) as i32 - 16
+                let hi: i32 = (((q >> 4) as u32) | hiBit) as i32 - 16
+                out[oOff +% j] = (lo as f32) * d
+                out[oOff +% 16 +% j] = (hi as f32) * d
+                j +%= 1
+            }
+            b +%= 1
+        }
+        1
+    }
+
+    /// Proved `Q5_1` block dequantizer (`24` bytes -> `32` `f32` weights).
+    pub static fun dequantQ5One(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
+    spec { effects no_alloc, no_recursion } {
+        if blocks == 0 || blocks > 131_072 || src.count < blocks *% 24 || out.count < blocks *% 32 {
+            return 0
+        }
+        if src.count > 1_000_000_000 { return 0 }
+        var b: usize = 0
+        while b < blocks limit 131_072 {
+            let bOff: usize = b *% 24
+            let oOff: usize = b *% 32
+            let d: f32 = LowPrecFp.f16ToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff))
+            let m: f32 = LowPrecFp.f16ToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff +% 2))
+            let qh: u32 = BasaltVerifiedKernels.readU32LE(src, off: bOff +% 4)
+            var j: usize = 0
+            while j < 16 limit 16 {
+                let q: u8 = src[bOff +% 8 +% j]
+                let ju: u32 = j as u32
+                let loBit: u32 = ((qh >> ju) & 1) << 4
+                let hiBit: u32 = ((qh >> (ju +% 16)) & 1) << 4
+                let lo: u32 = ((q & 0x0F) as u32) | loBit
+                let hi: u32 = ((q >> 4) as u32) | hiBit
+                out[oOff +% j] = (lo as f32) * d + m
+                out[oOff +% 16 +% j] = (hi as f32) * d + m
+                j +%= 1
+            }
+            b +%= 1
+        }
+        1
+    }
+
+    /// Proved `IQ4_NL` block dequantizer (`18` bytes -> `32` `f32` weights).
+    pub static fun dequantIQ4NL(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
+    spec { effects no_alloc, no_recursion } {
+        if blocks == 0 || blocks > 131_072 || src.count < blocks *% 18 || out.count < blocks *% 32 {
+            return 0
+        }
+        if src.count > 1_000_000_000 { return 0 }
+        var b: usize = 0
+        while b < blocks limit 131_072 {
+            let bOff: usize = b *% 18
+            let oOff: usize = b *% 32
+            let d: f32 = LowPrecFp.f16ToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff))
+            var j: usize = 0
+            while j < 16 limit 16 {
+                let q: u8 = src[bOff +% 2 +% j]
+                out[oOff +% j] = d * BasaltVerifiedKernels.iq4nlLevel(q & 0x0F)
+                out[oOff +% 16 +% j] = d * BasaltVerifiedKernels.iq4nlLevel(q >> 4)
+                j +%= 1
+            }
+            b +%= 1
+        }
+        1
+    }
+
+    /// Proved `IQ4_XS` super-block dequantizer (`136` bytes -> `256` `f32` weights).
+    pub static fun dequantIQ4XS(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
+    spec { effects no_alloc, no_recursion } {
+        if blocks == 0 || blocks > 16_384 || src.count < blocks *% 136 || out.count < blocks *% 256 {
+            return 0
+        }
+        if src.count > 1_000_000_000 { return 0 }
+        var b: usize = 0
+        while b < blocks limit 16_384 {
+            let bOff: usize = b *% 136
+            let d: f32 = LowPrecFp.f16ToF32(BasaltVerifiedKernels.readU16LE(src, off: bOff))
+            let hiScales: u32 = BasaltVerifiedKernels.readU16LE(src, off: bOff +% 2) as u32
+            var grp: usize = 0
+            while grp < 8 limit 8 {
+                let packed: u8 = src[bOff +% 4 +% (grp >> 1)]
+                let shift: u32 = ((grp & 1) as u32) *% 4
+                let lo: u32 = ((packed as u32) >> shift) & 0x0F
+                let level: i32 = (lo | (((hiScales >> ((grp as u32) *% 2)) & 3) << 4)) as i32
+                let scale: f32 = d * ((level - 32) as f32)
+                let qOff: usize = bOff +% 8 +% grp *% 16
+                let oOff: usize = b *% 256 +% grp *% 32
+                var j: usize = 0
+                while j < 16 limit 16 {
+                    let q: u8 = src[qOff +% j]
+                    out[oOff +% j] = scale * BasaltVerifiedKernels.iq4nlLevel(q & 0x0F)
+                    out[oOff +% 16 +% j] = scale * BasaltVerifiedKernels.iq4nlLevel(q >> 4)
+                    j +%= 1
+                }
+                grp +%= 1
+            }
+            b +%= 1
+        }
+        1
+    }
 }
 

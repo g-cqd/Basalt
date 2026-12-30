@@ -15,6 +15,19 @@ extension MetalBackend {
             sketchDimension: sketchDimension)
     }
 
+    /// Non-throwing convenience wrapper returning `nil` when `weights` uses an unsupported quantisation
+    /// or layout so session initialization never fails when opting into `FastLmHead`.
+    public func makeFastLmHeadIfSupported(
+        weights: TensorView,
+        sketchDimension: Int = 64,
+        candidateCount: Int = 256
+    ) -> FastLmHead? {
+        try? makeFastLmHead(
+            weights: weights,
+            sketchDimension: sketchDimension,
+            candidateCount: candidateCount)
+    }
+
     /// Evaluates greedy `argmax` over `head` for `hidden` (`elementCount == head.hiddenDimension`),
     /// returning the winning token ID, exact FP32 logit, and candidate verification telemetry.
     public func greedyTokenFast(

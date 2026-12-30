@@ -256,6 +256,17 @@ extension BasaltEngineSession {
         if let aneNote, !aneNote.contains("fallback") { return aneNote }
         return hasMetal ? "metal" : "cpu"
     }
+
+    /// Zero-cost host diagnostic summary for the public SIP-safe CoreML ANE co-processor mode.
+    /// Returns `CoreMLANECoProcessor.hostSummary()` when `mode == .coreML`, and `nil` otherwise.
+    public static func coreMLSummary(for mode: AcceleratorMode) -> String? {
+        guard mode == .coreML else { return nil }
+        #if canImport(BasaltCoreML)
+            return CoreMLANECoProcessor.hostSummary()
+        #else
+            return nil
+        #endif
+    }
 }
 
 extension BasaltEngineSession {

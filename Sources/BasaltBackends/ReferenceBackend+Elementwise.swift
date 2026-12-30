@@ -21,6 +21,23 @@ extension ReferenceBackend {
         if let source = request.gain { gain = try Self.materialise(source) }
         guard rowLength > 0 else { return }
         let epsilon = request.epsilon
+        let rows = values.count / rowLength
+        if AlBasaltBridge.isAvailable, rowLength <= 1_048_576, let gain, gain.count >= rowLength {
+            var rowOut = [Float](repeating: 0, count: rowLength)
+            var allOk = true
+            for row in 0 ..< rows {
+                let base = row * rowLength
+                let slice = Array(values[base ..< (base + rowLength)])
+                guard AlBasaltBridge.rmsNorm(input: slice, weights: gain, epsilon: epsilon, into: &rowOut) else {
+                    allOk = false
+                    break
+                }
+                output.withMutableSpan(of: Float.self) { destination in
+                    for index in 0 ..< rowLength { destination[base + index] = rowOut[index] }
+                }
+            }
+            if allOk { return }
+        }
 
         output.withMutableSpan(of: Float.self) { destination in
             for row in 0 ..< (values.count / rowLength) {

@@ -63,6 +63,11 @@ int32_t al_basalt_dequant_q4_0_f32(const uint8_t * AL_COUNTED_BY(src_len) src, s
 int32_t al_basalt_dequant_q8_0_f32(const uint8_t * AL_COUNTED_BY(src_len) src, size_t src_len, float * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t blocks);
 int32_t al_basalt_dequant_q4_k_f32(const uint8_t * AL_COUNTED_BY(src_len) src, size_t src_len, float * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t blocks);
 int32_t al_basalt_dequant_q6_k_f32(const uint8_t * AL_COUNTED_BY(src_len) src, size_t src_len, float * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t blocks);
+int32_t al_basalt_dequant_q4_1_f32(const uint8_t * AL_COUNTED_BY(src_len) src, size_t src_len, float * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t blocks);
+int32_t al_basalt_dequant_q5_0_f32(const uint8_t * AL_COUNTED_BY(src_len) src, size_t src_len, float * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t blocks);
+int32_t al_basalt_dequant_q5_1_f32(const uint8_t * AL_COUNTED_BY(src_len) src, size_t src_len, float * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t blocks);
+int32_t al_basalt_dequant_iq4_nl_f32(const uint8_t * AL_COUNTED_BY(src_len) src, size_t src_len, float * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t blocks);
+int32_t al_basalt_dequant_iq4_xs_f32(const uint8_t * AL_COUNTED_BY(src_len) src, size_t src_len, float * AL_COUNTED_BY(out_cap) out, size_t out_cap, size_t *out_out_len, size_t blocks);
 
 #ifdef __cplusplus
 }

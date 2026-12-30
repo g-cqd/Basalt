@@ -3,7 +3,7 @@ import BasaltAccelerate
 import BasaltBackends
 public import BasaltCore
 import BasaltFormats
-import BasaltMetal
+public import BasaltMetal
 import BasaltStructured
 import BasaltText
 public import Foundation
@@ -66,6 +66,9 @@ public actor BasaltEngineSession {
 
     /// Detected Metal hardware tier (`metal30`, `metal31BFloat`, `metal40NAX`), or `nil` when CPU-only.
     public nonisolated var metalHardwareTierName: String? { metal?.hardwareTier.rawValue }
+
+    /// Diagnostic Metal 4 / NAX capability summary for host apps, or `nil` when CPU-only.
+    public nonisolated var metalCapabilitiesSummary: String? { metal?.metal4Capabilities.summary }
 
     struct PrefixCacheSlot {
         let cache: any KeyValueCache
@@ -319,6 +322,36 @@ public actor BasaltEngineSession {
     /// Attaches a pre-built `VisionEncoder` (for custom / synthetic multimodal testing or embedding).
     public func attachVisionEncoder(_ encoder: VisionEncoder) {
         self.visionEncoder = encoder
+    }
+
+    /// Builds a cached 2-stage zero-calibration `FastLmHead` for this session's output projection
+    /// (`output.weight` / `lm_head.weight` or tied embedding), or returns `nil` if CPU-only or unsupported.
+    public func makeFastLmHead(
+        sketchDimension: Int = 64,
+        candidateCount: Int = 256
+    ) -> FastLmHead? {
+        guard let metal,
+            let weights = Self.lmHeadWeightView(
+                in: baseWeights, tiesWordEmbeddings: model.tiesWordEmbeddings)
+        else { return nil }
+        return metal.makeFastLmHeadIfSupported(
+            weights: weights,
+            sketchDimension: sketchDimension,
+            candidateCount: candidateCount)
+    }
+
+    private static func lmHeadWeightView(
+        in weights: ModelWeights, tiesWordEmbeddings: Bool
+    ) -> TensorView? {
+        let conventions: [(embedding: String, head: String)] = [
+            ("token_embd.weight", "output.weight"),
+            ("model.embed_tokens.weight", "lm_head.weight")
+        ]
+        for pair in conventions where weights.contains(pair.embedding) {
+            let name = (!tiesWordEmbeddings && weights.contains(pair.head)) ? pair.head : pair.embedding
+            return try? weights.view(of: name)
+        }
+        return nil
     }
 }
 

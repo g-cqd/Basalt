@@ -1,3 +1,7 @@
+#if canImport(al_bundle)
+    internal import al_bundle
+#endif
+
 /// The lattice-codebook super-blocks, `IQ2_S` through `IQ4_XS`. Unlike a K-quant (arithmetic on its own bits), an i-quant weight is a lookup into an offline-fitted table, so nothing in a block can be checked against anything else in it — which is why ``IQuantDequantiserTests`` compares bit patterns against `ggml`'s own output rather than asserting properties. The regularity most likely to be got backwards: the *sign bytes of `IQ2_S` live inside `qs`* (64 bytes = 32 indices + 32 signs), so a reader that treats `qs` as 64 indices decodes the second half of every super-block as noise.
 extension BlockDequantiser {
     @inline(__always)
@@ -131,6 +135,21 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
+        #if canImport(al_bundle)
+            if blocks > 0, blocks <= 131_072 {
+                let ok: Bool = source.withUnsafeBytes { sRaw in
+                    destination.withUnsafeMutableBufferPointer { dBuf in
+                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            let dPtr = dBuf.baseAddress
+                        else { return false }
+                        var outLen = 0
+                        return unsafe al_basalt_dequant_iq4_nl_f32(
+                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
+                    }
+                }
+                if ok { return }
+            }
+        #endif
         for block in 0 ..< blocks {
             let base = block * 18
             let d = half(source, base)
@@ -151,6 +170,21 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
+        #if canImport(al_bundle)
+            if blocks > 0, blocks <= 16_384 {
+                let ok: Bool = source.withUnsafeBytes { sRaw in
+                    destination.withUnsafeMutableBufferPointer { dBuf in
+                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            let dPtr = dBuf.baseAddress
+                        else { return false }
+                        var outLen = 0
+                        return unsafe al_basalt_dequant_iq4_xs_f32(
+                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
+                    }
+                }
+                if ok { return }
+            }
+        #endif
         for block in 0 ..< blocks {
             let base = block * 136
             let d = half(source, base)
