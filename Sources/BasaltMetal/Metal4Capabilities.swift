@@ -1,3 +1,4 @@
+public import BasaltCore
 public import Metal
 
 /// Runtime Metal 4 / Apple10+ Neural Accelerator (`NAX`) capability report probed safely
@@ -30,6 +31,17 @@ public struct Metal4Capabilities: Sendable, Equatable {
                 "\(hardwareTier.rawValue)(prefill=\(recommendedPrefillWidth),nax=\(supportsInlineTensorOps),mxfp4Plane=true)"
         }
         return "\(hardwareTier.rawValue)(prefill=\(recommendedPrefillWidth),nax=\(supportsInlineTensorOps))"
+    }
+
+    /// Returns the Metal 4 inline NAX GEMM function name for `dtype` when this hardware tier supports
+    /// inline TensorOps (`metal40NAX`), or `nil` on Apple7–9 or unsupported data types.
+    public func naxKernelIfAvailable(for dtype: TensorDataType) -> String? {
+        guard supportsInlineTensorOps else { return nil }
+        switch dtype {
+            case .float16: return MetalKernel.gemmNAXFP16.rawValue
+            case .bfloat16: return MetalKernel.gemmNAXBF16.rawValue
+            default: return nil
+        }
     }
 
     /// Probes `device` and the live OS version to construct an exact capability report.
@@ -72,5 +84,15 @@ extension MetalBackend {
     /// Metal 4 / NAX capability report for this GPU backend.
     public var metal4Capabilities: Metal4Capabilities {
         Metal4Capabilities.detect(for: context.device)
+    }
+
+    /// Returns `true` only when BOTH the GPU supports Metal 4 inline NAX TensorOps AND the compiled
+    /// `MTLLibrary` ships the corresponding NAX GEMM function for `dtype`.
+    public func canDispatchNAXGemm(for dtype: TensorDataType) -> Bool {
+        let caps = metal4Capabilities
+        guard caps.supportsInlineTensorOps,
+            let kernelName = caps.naxKernelIfAvailable(for: dtype)
+        else { return false }
+        return context.library.makeFunction(name: kernelName) != nil
     }
 }

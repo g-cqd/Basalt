@@ -47,6 +47,8 @@ enum MetalKernel: String, CaseIterable, Hashable, Sendable {
     case gemmBFloat16NativeFloat32Gated = "gemm_bf16_native_f32a_gated"
     case gemmBFloat16NativeFloat32NarrowGated = "gemm_bf16_native_f32a_narrow_gated"
     case gemmBFloat16NativeFloat32ExactGated = "gemm_bf16_native_f32a_exact_gated"
+    case gemmNAXFP16 = "gemm_nax_fp16_f32a"
+    case gemmNAXBF16 = "gemm_nax_bf16_f32a"
     case gemmQ4_KFloat32 = "gemm_q4_K_f32a"
     case gemmQ4_KFloat16 = "gemm_q4_K_f16a"
     case gemmQ4_KFloat32Gated = "gemm_q4_K_f32a_gated"
@@ -349,6 +351,7 @@ extension MetalKernel {
                 .gemmBFloat16NativeFloat32Exact,
                 .gemmBFloat16NativeFloat32Gated, .gemmBFloat16NativeFloat32NarrowGated,
                 .gemmBFloat16NativeFloat32ExactGated,
+                .gemmNAXFP16, .gemmNAXBF16,
                 .gemmFloat32Gated, .gemmFloat32NarrowGated,
                 .gemmQ4_KFloat32, .gemmQ4_KFloat16, .gemmQ4_KFloat32Gated, .gemmQ4_KFloat16Gated,
                 .gemmQ5_KFloat32, .gemmQ5_KFloat16, .gemmQ5_KFloat32Gated, .gemmQ5_KFloat16Gated,
@@ -366,6 +369,11 @@ extension MetalKernel {
                 FlashAttentionLayout.simdgroups * 32
             default: 256
         }
+    }
+
+    /// Optional Metal 4.0 Apple10+ NAX inline TensorOps kernels (compiled only under MSL >= 400 and probed only on Apple10+).
+    var isOptionalMetal4NAX: Bool {
+        self == .gemmNAXFP16 || self == .gemmNAXBF16
     }
 
     /// Flash/split kernels need a compile-time head-dimension function constant; an unresolved constant fails pipeline creation, so these are skipped at probe time.

@@ -41,10 +41,21 @@ struct MetalContext: Sendable {
                 "no default.metallib in \(Bundle.module.bundlePath): "
                     + "\(error.localizedDescription)")
         }
+        let hardwareTier = MetalHardwareTier.detect(for: device)
         let flashPipelines = FlashPipelineCache(library: library, device: device)
         var pipelines: [MetalKernel: any MTLComputePipelineState] = [:]
         pipelines.reserveCapacity(MetalKernel.allCases.count)
         for kernel in MetalKernel.allCases {
+            if kernel.isOptionalMetal4NAX {
+                if hardwareTier.supportsMetal4TensorOps,
+                    let function = library.makeFunction(name: kernel.rawValue),
+                    let pso = try? device.makeComputePipelineState(function: function),
+                    pso.maxTotalThreadsPerThreadgroup >= kernel.threadsPerThreadgroup
+                {
+                    pipelines[kernel] = pso
+                }
+                continue
+            }
             guard let function = library.makeFunction(name: kernel.rawValue) else {
                 return .failure("default.metallib has no kernel named \(kernel.rawValue)")
             }
@@ -71,7 +82,6 @@ struct MetalContext: Sendable {
                     + "threads per threadgroup, below the \(kernel.threadsPerThreadgroup) "
                     + "its dispatch geometry requires")
         }
-        let hardwareTier = MetalHardwareTier.detect(for: device)
         let workingSet = Int(device.recommendedMaxWorkingSetSize)
         return .success(
             MetalContext(

@@ -29,6 +29,21 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
+        #if canImport(al_bundle)
+            if blocks > 0, blocks <= 16_384 {
+                let ok: Bool = source.withUnsafeBytes { sRaw in
+                    destination.withUnsafeMutableBufferPointer { dBuf in
+                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            let dPtr = dBuf.baseAddress
+                        else { return false }
+                        var outLen = 0
+                        return unsafe al_basalt_dequant_q2_k_f32(
+                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
+                    }
+                }
+                if ok { return }
+            }
+        #endif
         for block in 0 ..< blocks {
             let base = block * 84
             let scalesBase = base
@@ -65,6 +80,21 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
+        #if canImport(al_bundle)
+            if blocks > 0, blocks <= 16_384 {
+                let ok: Bool = source.withUnsafeBytes { sRaw in
+                    destination.withUnsafeMutableBufferPointer { dBuf in
+                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            let dPtr = dBuf.baseAddress
+                        else { return false }
+                        var outLen = 0
+                        return unsafe al_basalt_dequant_q3_k_f32(
+                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
+                    }
+                }
+                if ok { return }
+            }
+        #endif
         let lowNibbles: UInt32 = 0x0f0f_0f0f
         let topPairs: UInt32 = 0x0303_0303
         for block in 0 ..< blocks {
@@ -165,6 +195,21 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
+        #if canImport(al_bundle)
+            if blocks > 0, blocks <= 16_384 {
+                let ok: Bool = source.withUnsafeBytes { sRaw in
+                    destination.withUnsafeMutableBufferPointer { dBuf in
+                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            let dPtr = dBuf.baseAddress
+                        else { return false }
+                        var outLen = 0
+                        return unsafe al_basalt_dequant_q5_k_f32(
+                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
+                    }
+                }
+                if ok { return }
+            }
+        #endif
         for block in 0 ..< blocks {
             let base = block * 176
             let d = half(source, base)

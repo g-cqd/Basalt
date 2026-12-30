@@ -43,6 +43,34 @@ extension MetalBackend {
         return try head.selectArgMax(hidden: values, exactFallback: exactFallback)
     }
 
+    /// Evaluates greedy `argmax` across `rowCount` contiguous hidden rows (`[hiddenDimension, rowCount]`)
+    /// through `head` for speculative draft verification (`DFlash2` / `EAGLE-3` verifying `K = 4..8` positions).
+    public func greedyTokensFastBatch(
+        hiddenRows: TensorView,
+        rowCount: Int,
+        head: FastLmHead,
+        exactFallback: Bool = true
+    ) throws(EngineError) -> [FastLmHead.Result] {
+        guard rowCount > 0 else {
+            throw EngineError.invalidShape(dimensions: [rowCount])
+        }
+        let dim = head.hiddenDimension
+        let expected = rowCount * dim
+        guard hiddenRows.shape.elementCount == expected else {
+            throw EngineError.shapeMismatch(
+                expected: [expected], actual: [hiddenRows.shape.elementCount])
+        }
+        let allValues = try hiddenRows.materialisedFloat32()
+        var results: [FastLmHead.Result] = []
+        results.reserveCapacity(rowCount)
+        for row in 0 ..< rowCount {
+            let start = row * dim
+            let slice = Array(allValues[start ..< (start + dim)])
+            results.append(try head.selectArgMax(hidden: slice, exactFallback: exactFallback))
+        }
+        return results
+    }
+
     /// Seamless greedy token selector: dispatches through `cachedHead` (`FastLmHead`) when prebuilt,
     /// otherwise falls back cleanly to exact Metal `matrixMultiply` + `argmax` (or CPU dequantized dot
     /// product if `weights.quantisation` has no Metal GEMV kernel).
