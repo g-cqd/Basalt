@@ -150,6 +150,7 @@ public enum RHTStateCodec {
     // MARK: - Fast Walsh-Hadamard Transform
 
     static func fwhtInPlace(_ data: inout [Float]) {
+        if AlBasaltBridge.fwhtInPlace(&data) { return }
         let n = data.count
         var step = 1
         while step < n {

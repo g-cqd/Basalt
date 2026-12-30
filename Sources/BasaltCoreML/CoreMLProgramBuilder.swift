@@ -157,7 +157,7 @@
             return out
         }
 
-        private static func inspectPlanWithANESupport(
+        static func inspectPlanWithANESupport(
             compiledModelURL: URL,
             configuration: MLModelConfiguration
         ) async throws(CoreMLANEError) -> (CoreMLComputePlanGate.PlanReport, Bool) {

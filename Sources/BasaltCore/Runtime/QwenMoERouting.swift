@@ -63,6 +63,16 @@ public enum QwenMoERouting {
             throw EngineError.malformedField("MoE router row has no finite logit, so it has no probabilities")
         }
 
+        if AlBasaltBridge.isAvailable, count <= 1_024, topK <= 64 {
+            let row = (0 ..< count).map { logits[$0] }
+            if let routed = AlBasaltBridge.moeRouteTopK(row, topK: topK),
+                routed.experts.count == topK, routed.weights.count == topK
+            {
+                return MoERoutingSelection(
+                    experts: routed.experts.map(Int.init), weights: routed.weights)
+            }
+        }
+
         // Binary32 throughout, in upstream's order. `logit - maximum` is at most zero, so `exp` cannot overflow, and the maximum
         // itself contributes exactly 1, so the sum is at least 1 and its reciprocal is a normal number.
         var exponentials = [Float](repeating: 0, count: count)

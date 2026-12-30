@@ -257,4 +257,20 @@ extension AlBasaltBridge {
             return false
         #endif
     }
+
+    /// Zero-copy verified in-place Fast Walsh-Hadamard Transform (`1 <= count <= 4096`, power of two).
+    @discardableResult
+    public static func fwhtInPlace(_ data: inout [Float]) -> Bool {
+        #if canImport(al_bundle)
+            let n = data.count
+            guard n > 0, n <= 4096, (n & (n - 1)) == 0 else { return false }
+            var outLen = 0
+            let rc: Int32 = data.withUnsafeMutableBufferPointer { buf in
+                unsafe al_basalt_fwht_inplace_f32(buf.baseAddress, buf.count, &outLen, n)
+            }
+            return rc == 1
+        #else
+            return false
+        #endif
+    }
 }

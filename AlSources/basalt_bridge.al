@@ -48,13 +48,7 @@ pub fun alBasaltMoeRouteTopK(
     _ outWeights: inout Span<f32>
 ) -> i32
 spec { effects no_alloc, no_recursion } {
-    let eCnt: usize = logits.count
-    if eCnt == 0 || eCnt > 1024 || topK == 0 || topK > 64 || topK > eCnt
-        || outExperts.count < topK || outWeights.count < topK { return 0 }
-    var expBuf = Span<f32>(stack: 1024)
-    MoeRouter.routeTopK(
-        logits, expertCount: eCnt, topK: topK, normalizeTopK: true, &expBuf, &outExperts, &outWeights
-    ) ? 1 : 0
+    BasaltVerifiedKernels.moeRouteTopKExact(logits, topK: topK, &outExperts, &outWeights)
 }
 
 @export("al_basalt_dequant_mxfp4_f32")
@@ -266,6 +260,12 @@ spec { effects no_alloc, no_recursion } {
 pub fun alBasaltDequantQ5K(_ src: Span<u8>, _ out: inout Span<f32>, blocks: usize) -> i32
 spec { effects no_alloc, no_recursion } {
     BasaltVerifiedKernels.dequantQ5K(src, &out, blocks: blocks)
+}
+
+@export("al_basalt_fwht_inplace_f32")
+pub fun alBasaltFwhtInPlaceF32(_ data: inout Span<f32>, n: usize) -> i32
+spec { effects no_alloc, no_recursion } {
+    BasaltVerifiedKernels.fwhtInPlaceF32(&data, n: n)
 }
 
 suite "Basalt Verified al Bridge (U1/U4/U5/U6 + A1/A3/A5/A6/A7/A8 + Core ML)" {

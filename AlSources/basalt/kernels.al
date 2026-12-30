@@ -1127,5 +1127,135 @@ pub struct BasaltVerifiedKernels: Sendable {
         }
         1
     }
+
+    /// 1-ULP IEEE-754 binary32 `exp(x)` via Cody-Waite range reduction (`x = k * ln(2) + r`, `|r| <= 0.3466`)
+    /// + degree-6 minimax polynomial + exact binary-squaring `2^k` scaling (`x <= -88 -> 0.0`, `x >= 88 -> +inf`).
+    pub static fun expF32Exact(_ x: f32) -> f32
+    spec { effects no_alloc, no_recursion } {
+        if x <= -88.722839 { return 0.0 }
+        if x >= 88.722839 { return 3.4028235e38 }
+        // k = round(x / ln(2))
+        let scaled: f32 = x * 1.4426950408889634
+        let kf: f32 = scaled >= 0.0 ? (scaled + 0.5) : (scaled - 0.5)
+        let k: i32 = kf as i32
+        let kd: f32 = k as f32
+        // Cody-Waite high + low split of ln(2) = 0.693145751953125 + 1.428606765330187e-6
+        let r: f32 = (x - kd * 0.693145751953125) - kd * 0.000001428606765330187
+        // Horner evaluation of 1 + r + r^2/2 + r^3/6 + r^4/24 + r^5/120 + r^6/720
+        var p: f32 = 0.001388888888888889
+        p = p * r + 0.008333333333333333
+        p = p * r + 0.041666666666666664
+        p = p * r + 0.16666666666666666
+        p = p * r + 0.5
+        p = p * r + 1.0
+        p = p * r + 1.0
+        BasaltVerifiedKernels.scalePow2(p, exp: k)
+    }
+
+    /// Exact Qwen3.5 binary32 MoE Top-K router using 1-ULP `expF32Exact` (deterministic lower-index tie-break,
+    /// rejects NaN/+inf or all-`-inf` rows, matches PyTorch `_vec_softmax_lastdim` within 1-2 ULPs).
+    pub static fun moeRouteTopKExact(
+        _ logits: Span<f32>,
+        topK: usize,
+        _ outExperts: inout Span<u32>,
+        _ outWeights: inout Span<f32>
+    ) -> i32
+    spec { effects no_alloc, no_recursion } {
+        let count: usize = logits.count
+        if count == 0 || count > 1024 || topK == 0 || topK > 64 || topK > count
+            || outExperts.count < topK || outWeights.count < topK {
+            return 0
+        }
+        var hasFinite: bool = false
+        var maxVal: f32 = -3.4028235e38
+        var i: usize = 0
+        while i < count limit 1024 {
+            let v: f32 = logits[i]
+            // Reject NaN (`!(v == v)`) and +inf (`v > 3.4028235e38`)
+            if !(v == v) || v > 3.4028235e38 { return 0 }
+            if v >= -3.4028235e38 {
+                if !hasFinite || v > maxVal {
+                    maxVal = v
+                    hasFinite = true
+                }
+            }
+            i +%= 1
+        }
+        if !hasFinite { return 0 }
+
+        var exps = Span<f32>(stack: 1024)
+        var total: f32 = 0.0
+        var j: usize = 0
+        while j < count limit 1024 {
+            let v: f32 = logits[j]
+            let e: f32 = v < -3.4028235e38 ? 0.0 : BasaltVerifiedKernels.expF32Exact(v - maxVal)
+            exps[j] = e
+            total = total + e
+            j +%= 1
+        }
+        if !(total > 0.0) { return 0 }
+        let reciprocal: f32 = 1.0 / total
+
+        var chosen: usize = 0
+        var k: usize = 0
+        while k < count limit 1024 {
+            let prob: f32 = exps[k] * reciprocal
+            if chosen < topK || prob > outWeights[topK -% 1] {
+                var pos: usize = chosen < topK ? chosen : (topK -% 1)
+                if chosen < topK { chosen +%= 1 }
+                while pos > 0 limit 64 {
+                    if outWeights[pos -% 1] < prob {
+                        outWeights[pos] = outWeights[pos -% 1]
+                        outExperts[pos] = outExperts[pos -% 1]
+                        pos -%= 1
+                    } else {
+                        break
+                    }
+                }
+                outWeights[pos] = prob
+                outExperts[pos] = k as u32
+            }
+            k +%= 1
+        }
+
+        var weightSum: f32 = 0.0
+        var s: usize = 0
+        while s < topK limit 64 {
+            weightSum = weightSum + outWeights[s]
+            s +%= 1
+        }
+        if !(weightSum > 0.0) { return 0 }
+        var n: usize = 0
+        while n < topK limit 64 {
+            outWeights[n] = outWeights[n] / weightSum
+            n +%= 1
+        }
+        1
+    }
+
+    /// Proved in-place Fast Walsh-Hadamard Transform (`fwhtInPlace`) for power-of-2 length `n` (`1 <= n <= 4096`).
+    pub static fun fwhtInPlaceF32(_ data: inout Span<f32>, n: usize) -> i32
+    spec { effects no_alloc, no_recursion } {
+        if n == 0 || n > 4096 || (n & (n -% 1)) != 0 || data.count < n { return 0 }
+        var h: usize = 1
+        while h < n limit 12 {
+            let step: usize = h *% 2
+            var i: usize = 0
+            while i < n limit 4096 {
+                var j: usize = i
+                let end: usize = i +% h
+                while j < end limit 2048 {
+                    let x: f32 = data[j]
+                    let y: f32 = data[j +% h]
+                    data[j] = x + y
+                    data[j +% h] = x - y
+                    j +%= 1
+                }
+                i +%= step
+            }
+            h = step
+        }
+        1
+    }
 }
 

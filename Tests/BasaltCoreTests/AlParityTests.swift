@@ -291,5 +291,14 @@ struct AlParityTests {
             #expect(ok)
             for i in 0 ..< total { #expect(bdVals[i] == alVals[i]) }
         }
+
+        // Wave P7: proved FWHT involution (FWHT(FWHT(x)) == n * x)
+        let orig: [Float] = (0 ..< 128).map { Float($0 - 64) * 0.25 }
+        var vec = orig
+        #expect(AlBasaltBridge.fwhtInPlace(&vec))
+        #expect(AlBasaltBridge.fwhtInPlace(&vec))
+        for i in 0 ..< 128 {
+            #expect(abs(vec[i] - orig[i] * 128.0) < 1e-3)
+        }
     }
 }

@@ -5,20 +5,44 @@
     /// Self-contained CoreML Specification v7 (`MILSpec.Program`) protobuf wire encoder and MILBlob v2
     /// weight packer (zero third-party dependencies, 100% public CoreML `.mlpackage` format).
     enum CoreMLSpecV7Encoder {
-        static func packMILBlobV2(fp16: [UInt16]) -> Data {
-            let payloadBytes = fp16.count * 2
-            var data = Data(count: 128 + payloadBytes)
-            writeLE32(&data, at: 0, 1)  // count = 1
-            writeLE32(&data, at: 4, 2)  // storageVersion = 2
-            writeLE32(&data, at: 64, 0xDEAD_BEEF)  // chunk magic
-            writeLE32(&data, at: 68, 1)  // dtype = FP16
-            writeLE64(&data, at: 72, UInt64(payloadBytes))
-            writeLE64(&data, at: 80, 128)  // absolute data offset
-            for (i, bits) in fp16.enumerated() {
-                data[128 + i * 2] = UInt8(bits & 0xFF)
-                data[128 + i * 2 + 1] = UInt8(bits >> 8)
+        /// Packs multiple FP16 weight tensors into a single multi-chunk `MILBlob v2` (`weight.bin`)
+        /// with 64-byte per-chunk headers (`+64 + 64*i`, `0xDEADBEEF` magic, FP16 dtype tag = 1) and
+        /// 64-byte aligned payload offsets. Returns `(blobBytes, headerOffsets)`.
+        static func packMultiMILBlobV2(fp16Tensors: [[UInt16]]) -> (bytes: Data, headerOffsets: [UInt64]) {
+            let count = fp16Tensors.count
+            let headerTableEnd = 64 + 64 * Swift.max(1, count)
+            let dataStart = (headerTableEnd + 63) & ~63
+            var totalBytes = dataStart
+            for tensor in fp16Tensors {
+                let raw = tensor.count * 2
+                totalBytes += (raw + 63) & ~63
             }
-            return data
+            var data = Data(count: totalBytes)
+            writeLE32(&data, at: 0, UInt32(count))  // count
+            writeLE32(&data, at: 4, 2)  // storageVersion = 2
+
+            var offsets: [UInt64] = []
+            offsets.reserveCapacity(count)
+            var dataCursor = dataStart
+            for (index, tensor) in fp16Tensors.enumerated() {
+                let headerOffset = 64 + 64 * index
+                let payloadBytes = tensor.count * 2
+                writeLE32(&data, at: headerOffset, 0xDEAD_BEEF)
+                writeLE32(&data, at: headerOffset + 4, 1)  // dtype = FP16
+                writeLE64(&data, at: headerOffset + 8, UInt64(payloadBytes))
+                writeLE64(&data, at: headerOffset + 16, UInt64(dataCursor))
+                for (i, bits) in tensor.enumerated() {
+                    data[dataCursor + i * 2] = UInt8(bits & 0xFF)
+                    data[dataCursor + i * 2 + 1] = UInt8(bits >> 8)
+                }
+                offsets.append(UInt64(headerOffset))
+                dataCursor += (payloadBytes + 63) & ~63
+            }
+            return (data, offsets)
+        }
+
+        static func packMILBlobV2(fp16: [UInt16]) -> Data {
+            packMultiMILBlobV2(fp16Tensors: [fp16]).bytes
         }
 
         static func manifestJSON() -> String {
@@ -46,15 +70,66 @@
                 """
         }
 
-        static func encodeConv1x1Model(inChannels: Int, outChannels: Int, sequence: Int) -> Data {
-            let ops: [Data] = [
+        /// Encodes a full 3-projection SwiGLU FFN `MILSpec.Program` (`CoreML6` opset):
+        /// `gate = conv(x, wg); sig = sigmoid(gate); silu = mul(gate, sig);`
+        /// `up = conv(x, wu); act = mul(silu, up); y = conv(act, wd)`.
+        static func encodeSwiGLUFFNModel(
+            hidden: Int,
+            intermediate: Int,
+            sequence: Int,
+            weightOffsets: (gate: UInt64, up: UInt64, down: UInt64)
+        ) -> Data {
+            let path = "@model_path/weights/weight.bin"
+            let ffnDims = [1, intermediate, 1, sequence]
+            let outDims = [1, hidden, 1, sequence]
+            var ops: [Data] = [
+                pbBlobConst("wg", dims: [intermediate, hidden, 1, 1], path: path, offset: weightOffsets.gate),
+                pbBlobConst("wu", dims: [intermediate, hidden, 1, 1], path: path, offset: weightOffsets.up),
+                pbBlobConst("wd", dims: [hidden, intermediate, 1, 1], path: path, offset: weightOffsets.down)
+            ]
+            ops.append(contentsOf: pbConvParamConsts())
+            ops.append(contentsOf: [
+                pbConv1x1(name: "gate", input: "x", weight: "wg", outputDims: ffnDims),
                 pbOp(
-                    "const", inputs: [],
-                    outputs: [pbNamedType("w", pbTensorType(10, [outChannels, inChannels, 1, 1]))],
-                    attrs: [
-                        ("name", pbImmStr("w")),
-                        ("val", pbBlobFP16([outChannels, inChannels, 1, 1], "@model_path/weights/weight.bin", 64))
-                    ]),
+                    "sigmoid", inputs: [("x", pbArg("gate"))],
+                    outputs: [pbNamedType("sig", pbTensorType(10, ffnDims))],
+                    attrs: [("name", pbImmStr("sig"))]),
+                pbOp(
+                    "mul", inputs: [("x", pbArg("gate")), ("y", pbArg("sig"))],
+                    outputs: [pbNamedType("silu", pbTensorType(10, ffnDims))],
+                    attrs: [("name", pbImmStr("silu"))]),
+                pbConv1x1(name: "up", input: "x", weight: "wu", outputDims: ffnDims),
+                pbOp(
+                    "mul", inputs: [("x", pbArg("silu")), ("y", pbArg("up"))],
+                    outputs: [pbNamedType("act", pbTensorType(10, ffnDims))],
+                    attrs: [("name", pbImmStr("act"))]),
+                pbConv1x1(name: "y", input: "act", weight: "wd", outputDims: outDims)
+            ])
+            return wrapSingleIOProgram(ops: ops, inDims: outDims, outDims: outDims)
+        }
+
+        static func encodeConv1x1Model(inChannels: Int, outChannels: Int, sequence: Int) -> Data {
+            let inDims = [1, inChannels, 1, sequence]
+            let outDims = [1, outChannels, 1, sequence]
+            var ops: [Data] = [
+                pbBlobConst(
+                    "w", dims: [outChannels, inChannels, 1, 1],
+                    path: "@model_path/weights/weight.bin", offset: 64)
+            ]
+            ops.append(contentsOf: pbConvParamConsts())
+            ops.append(pbConv1x1(name: "y", input: "x", weight: "w", outputDims: outDims))
+            return wrapSingleIOProgram(ops: ops, inDims: inDims, outDims: outDims)
+        }
+
+        private static func pbBlobConst(_ name: String, dims: [Int], path: String, offset: UInt64) -> Data {
+            pbOp(
+                "const", inputs: [],
+                outputs: [pbNamedType(name, pbTensorType(10, dims))],
+                attrs: [("name", pbImmStr(name)), ("val", pbBlobFP16(dims, path, offset))])
+        }
+
+        private static func pbConvParamConsts() -> [Data] {
+            [
                 pbOp(
                     "const", inputs: [], outputs: [pbNamedType("st", pbTensorType(23, [2]))],
                     attrs: [("name", pbImmStr("st")), ("val", pbImmI32Vec([1, 1]))]),
@@ -69,26 +144,32 @@
                     attrs: [("name", pbImmStr("dl")), ("val", pbImmI32Vec([1, 1]))]),
                 pbOp(
                     "const", inputs: [], outputs: [pbNamedType("g", pbTensorType(23, []))],
-                    attrs: [("name", pbImmStr("g")), ("val", pbImmI32Scalar(1))]),
-                pbOp(
-                    "conv",
-                    inputs: [
-                        ("x", pbArg("x")), ("weight", pbArg("w")), ("strides", pbArg("st")),
-                        ("pad_type", pbArg("pt")), ("pad", pbArg("pd")),
-                        ("dilations", pbArg("dl")), ("groups", pbArg("g"))
-                    ],
-                    outputs: [pbNamedType("y", pbTensorType(10, [1, outChannels, 1, sequence]))],
-                    attrs: [("name", pbImmStr("y"))])
+                    attrs: [("name", pbImmStr("g")), ("val", pbImmI32Scalar(1))])
             ]
+        }
+
+        private static func pbConv1x1(name: String, input: String, weight: String, outputDims: [Int]) -> Data {
+            pbOp(
+                "conv",
+                inputs: [
+                    ("x", pbArg(input)), ("weight", pbArg(weight)), ("strides", pbArg("st")),
+                    ("pad_type", pbArg("pt")), ("pad", pbArg("pd")),
+                    ("dilations", pbArg("dl")), ("groups", pbArg("g"))
+                ],
+                outputs: [pbNamedType(name, pbTensorType(10, outputDims))],
+                attrs: [("name", pbImmStr(name))])
+        }
+
+        private static func wrapSingleIOProgram(ops: [Data], inDims: [Int], outDims: [Int]) -> Data {
             var block = pbStr(2, "y")
             for op in ops { block.append(pbBytes(3, op)) }
-            var fn = pbBytes(1, pbNamedType("x", pbTensorType(10, [1, inChannels, 1, sequence])))
+            var fn = pbBytes(1, pbNamedType("x", pbTensorType(10, inDims)))
             fn.append(pbStr(2, "CoreML6"))
             fn.append(pbMap(3, "CoreML6", block))
             var prog = pbVarintField(1, 1)
             prog.append(pbMap(2, "main", fn))
-            var desc = pbBytes(1, pbFeature("x", [1, inChannels, 1, sequence]))
-            desc.append(pbBytes(10, pbFeature("y", [1, outChannels, 1, sequence])))
+            var desc = pbBytes(1, pbFeature("x", inDims))
+            desc.append(pbBytes(10, pbFeature("y", outDims)))
             var model = pbVarintField(1, 7)
             model.append(pbBytes(2, desc))
             model.append(pbBytes(502, prog))
