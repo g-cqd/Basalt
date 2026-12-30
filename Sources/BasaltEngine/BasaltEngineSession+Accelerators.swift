@@ -12,6 +12,9 @@ import Metal
 #if ANE
     import BasaltANE
 #endif
+#if canImport(BasaltCoreML)
+    import BasaltCoreML
+#endif
 
 /// Accelerator mode controlling how prefill & decode execute across Apple Silicon's compute fabrics
 /// (Metal GPU, Apple Neural Engine, and CPU AMX).
@@ -20,6 +23,10 @@ public enum AcceleratorMode: Sendable, Equatable, CustomStringConvertible {
     case metal
     /// Host CPU only (AMX + Accelerate + reference; skips Metal GPU and ANE).
     case cpu
+    /// **Public SIP-Safe CoreML ANE Co-Processor**: Metal GPU paired with 100% public Core ML
+    /// Apple Neural Engine co-processing (`CoreMLANECoProcessor`), safe under Hardened Runtime,
+    /// App Store review, and `Ask` (`traits: []`).
+    case coreML
     /// **The Killer Combo**: Full fused multi-layer Apple Neural Engine prefill (`ANEFullTransformer`,
     /// zero per-layer CPU sync, direct unified-memory FP16 KV handoff into `MetalKeyValueCache`)
     /// paired with **Compiled Metal Decode** for generation!
@@ -38,6 +45,7 @@ public enum AcceleratorMode: Sendable, Equatable, CustomStringConvertible {
         switch self {
             case .metal: "metal"
             case .cpu: "cpu"
+            case .coreML: "coreml"
             case .aneHybrid(let w): "ane-hybrid(chunk=\(w))"
             case .ane(let w): "ane(chunk=\(w))"
             case .anePrefill(let w): "ane-prefill(chunk=\(w))"
@@ -54,10 +62,13 @@ extension BasaltEngineSession {
         #if ANE
             let ane: ANEGraphBackend?
         #endif
+        #if canImport(BasaltCoreML)
+            let coreMLCoProcessor: CoreMLANECoProcessor?
+        #endif
         let summary: String
     }
 
-    /// Probes available accelerators (Metal, AMX, Accelerate, ANE) for `mode`.
+    /// Probes available accelerators (Metal, AMX, Accelerate, public CoreML ANE, private ANE) for `mode`.
     static func discoverBackends(mode: AcceleratorMode) throws -> DiscoveredBackends {
         var backends: [any ComputeBackend] = [ReferenceBackend()]
         var names = ["reference"]
@@ -83,6 +94,10 @@ extension BasaltEngineSession {
                     nil
                 }
         #endif
+        #if canImport(BasaltCoreML)
+            let coreMLCoProcessor: CoreMLANECoProcessor? =
+                mode == .coreML ? (try? CoreMLANECoProcessor.defaultCoProcessor()) : nil
+        #endif
 
         if let metal {
             backends.append(metal)
@@ -98,15 +113,34 @@ extension BasaltEngineSession {
             backends.append(acc)
             names.append("accelerate")
         }
+        #if canImport(BasaltCoreML)
+            if coreMLCoProcessor != nil {
+                names.append("coreml-ane")
+            }
+        #endif
         #if ANE
             if ane != nil {
                 names.append("ane")
             }
-            return DiscoveredBackends(
-                backends: backends, metal: metal, ane: ane, summary: names.joined(separator: ", "))
+            #if canImport(BasaltCoreML)
+                return DiscoveredBackends(
+                    backends: backends, metal: metal, ane: ane,
+                    coreMLCoProcessor: coreMLCoProcessor,
+                    summary: names.joined(separator: ", "))
+            #else
+                return DiscoveredBackends(
+                    backends: backends, metal: metal, ane: ane, summary: names.joined(separator: ", "))
+            #endif
         #else
-            return DiscoveredBackends(
-                backends: backends, metal: metal, summary: names.joined(separator: ", "))
+            #if canImport(BasaltCoreML)
+                return DiscoveredBackends(
+                    backends: backends, metal: metal,
+                    coreMLCoProcessor: coreMLCoProcessor,
+                    summary: names.joined(separator: ", "))
+            #else
+                return DiscoveredBackends(
+                    backends: backends, metal: metal, summary: names.joined(separator: ", "))
+            #endif
         #endif
     }
 
@@ -180,7 +214,7 @@ extension BasaltEngineSession {
                         return (nil, "ane-split-fallback(\(error))")
                     }
 
-                case .metal, .cpu:
+                case .metal, .cpu, .coreML:
                     return (nil, nil)
             }
         }
@@ -201,6 +235,14 @@ extension BasaltEngineSession {
         mode: AcceleratorMode,
         discovered: DiscoveredBackends
     ) async -> (fullANE: FullANEHandle?, note: String?) {
+        if mode == .coreML {
+            #if canImport(BasaltCoreML)
+                if discovered.coreMLCoProcessor != nil {
+                    return (nil, "coreml")
+                }
+            #endif
+            return (nil, "coreml-fallback(unavailable)")
+        }
         #if ANE
             return await configureANEAcceleration(
                 on: &model, weights: weights, contextCapacity: contextCapacity,

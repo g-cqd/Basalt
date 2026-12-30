@@ -64,6 +64,9 @@ public actor BasaltEngineSession {
     /// Alias for `effectiveAcceleratorMode`.
     public nonisolated var effectiveAccelerator: String { effectiveAcceleratorMode }
 
+    /// Detected Metal hardware tier (`metal30`, `metal31BFloat`, `metal40NAX`), or `nil` when CPU-only.
+    public nonisolated var metalHardwareTierName: String? { metal?.hardwareTier.rawValue }
+
     struct PrefixCacheSlot {
         let cache: any KeyValueCache
         var tokens: [Int] = []
@@ -263,7 +266,8 @@ public actor BasaltEngineSession {
     private static func initialPrefillWidths(
         precompilePrefill: Bool, contextCapacity: Int, dflashBlockSize: Int?
     ) -> [Int] {
-        var widths = precompilePrefill ? [4, 8, 16, 32, 64, 128, 256].filter { $0 <= contextCapacity } : []
+        var widths =
+            precompilePrefill ? [4, 8, 16, 32, 64, 128, 256, 512].filter { $0 <= contextCapacity } : []
         if let block = dflashBlockSize, block <= contextCapacity, !widths.contains(block) {
             widths.append(block)
         }

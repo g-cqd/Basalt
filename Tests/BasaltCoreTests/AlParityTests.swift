@@ -210,4 +210,51 @@ struct AlParityTests {
         }
         #expect(rejectedTamper)
     }
+
+    @Test("Wave P3 al GGUF header validator, Q4_0/Q8_0 dequant bit-exact parity & TokenSampling.argmax")
+    func waveP3GGUFHeaderQ4Q8AndArgmaxParity() throws {
+        guard AlBasaltBridge.isAvailable else { return }
+        var hdr = [UInt8](repeating: 0, count: 24)
+        hdr[0] = 0x47
+        hdr[1] = 0x47
+        hdr[2] = 0x55
+        hdr[3] = 0x46
+        hdr[4] = 3
+        hdr[8] = 128
+        hdr[16] = 32
+        #expect(AlBasaltBridge.validateGGUFHeader(hdr))
+        hdr[4] = 99
+        #expect(!AlBasaltBridge.validateGGUFHeader(hdr))
+
+        for scheme in [QuantisationScheme.q4_0, .q8_0] {
+            let total = 256
+            let bytes = try scheme.byteCount(forElements: total)
+            var raw = [UInt8](repeating: 0, count: bytes)
+            let h = Float16(0.25).bitPattern
+            let blkSize = scheme == .q4_0 ? 18 : 34
+            for b in 0 ..< (total / 32) {
+                raw[b * blkSize] = UInt8(h & 0xFF)
+                raw[b * blkSize + 1] = UInt8(h >> 8)
+                for j in 2 ..< blkSize { raw[b * blkSize + j] = UInt8((b * 17 + j * 13) & 0xFF) }
+            }
+            let shape = try TensorShape([total, 1])
+            let desc = try TensorDescriptor(name: "t", shape: shape, quantisation: scheme, dataOffset: 0)
+            let view = try TensorView(descriptor: desc, bytes: Data(raw))
+            var swiftOut = MutableTensor(dataType: .float32, shape: shape)
+            try BlockDequantiser.dequantise(view, into: &swiftOut)
+            let swiftVals = try swiftOut.toFloat32Array()
+
+            var alVals = [Float](repeating: 0, count: total)
+            let ok =
+                scheme == .q4_0
+                ? AlBasaltBridge.dequantQ4Zero(raw, blocks: total / 32, into: &alVals)
+                : AlBasaltBridge.dequantQ8Zero(raw, blocks: total / 32, into: &alVals)
+            #expect(ok)
+            for i in 0 ..< total { #expect(swiftVals[i] == alVals[i]) }
+        }
+
+        // TokenSampling.argmax now runs through proved al_basalt_argmax_checked_f32
+        #expect(SamplingPolicy.argmax([-1.0, 4.5, 4.5, 2.0]) == 1)
+        #expect(SamplingPolicy.argmax([.nan, -.infinity, .nan]) == 0)
+    }
 }

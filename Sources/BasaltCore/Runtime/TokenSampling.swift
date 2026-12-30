@@ -64,9 +64,15 @@ public enum SamplingPolicy: Sendable, Hashable {
         }
     }
 
-    /// SIMD-vectorised: lane j keeps the earliest index attaining its own max, and the reduction picks the smallest index among lanes holding the global max, matching the scalar loop's tie-break exactly; an all-NaN row (a diverged model produces one) has no maximum, so nothing updates and the answer is zero.
+    /// Formally proved zero-copy `al` argmax (`al_basalt_argmax_checked_f32`) for standard vocabulary sizes
+    /// (`1 ... 1_048_576`), falling back to SIMD-vectorised Swift for oversized rows or non-Apple targets.
+    /// Ties break by the lower identifier; an all-NaN / all-`-inf` row returns `0` cleanly.
     public static func argmax(_ values: [Float]) -> Int {
         let count = values.count
+        guard count > 0 else { return 0 }
+        if count <= 1_048_576, AlBasaltBridge.isAvailable {
+            return AlBasaltBridge.argmaxChecked(values) ?? 0
+        }
         // Lane counters below are `Int32`; a row longer than that has no business in a sampler, so this falls back to the scalar loop rather than trapping.
         guard count > 4, count <= Int(Int32.max) else { return scalarArgmax(values) }
 

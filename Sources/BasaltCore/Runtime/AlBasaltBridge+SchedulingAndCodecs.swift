@@ -164,4 +164,59 @@ extension AlBasaltBridge {
             return start ..< Swift.max(start, end)
         #endif
     }
+
+    /// Proved GGUF v2/v3 header validator (`U2`): checks `"GGUF"` magic, version `2..=3`, and bounded counts.
+    public static func validateGGUFHeader(_ bytes: [UInt8]) -> Bool {
+        #if canImport(al_bundle)
+            guard bytes.count >= 24 else { return false }
+            let rc: Int32 = bytes.withUnsafeBufferPointer { buf in
+                unsafe al_basalt_gguf_validate_header(buf.baseAddress, buf.count)
+            }
+            return rc == 1
+        #else
+            guard bytes.count >= 24,
+                bytes[0] == 0x47, bytes[1] == 0x47, bytes[2] == 0x55, bytes[3] == 0x46
+            else { return false }
+            let ver = UInt32(bytes[4]) | (UInt32(bytes[5]) << 8) | (UInt32(bytes[6]) << 16) | (UInt32(bytes[7]) << 24)
+            return ver == 2 || ver == 3
+        #endif
+    }
+
+    /// Zero-copy verified `Q4_0` block dequantizer (`18` bytes -> `32` `Float`s per block).
+    @discardableResult
+    public static func dequantQ4Zero(_ raw: [UInt8], blocks: Int, into output: inout [Float]) -> Bool {
+        #if canImport(al_bundle)
+            guard blocks > 0, raw.count >= blocks * 18, output.count >= blocks * 32 else { return false }
+            var outLen = 0
+            let rc: Int32 = raw.withUnsafeBufferPointer { sBuf in
+                output.withUnsafeMutableBufferPointer { oBuf in
+                    unsafe al_basalt_dequant_q4_0_f32(
+                        sBuf.baseAddress, sBuf.count,
+                        oBuf.baseAddress, oBuf.count, &outLen, blocks)
+                }
+            }
+            return rc == 1
+        #else
+            return false
+        #endif
+    }
+
+    /// Zero-copy verified `Q8_0` block dequantizer (`34` bytes -> `32` `Float`s per block).
+    @discardableResult
+    public static func dequantQ8Zero(_ raw: [UInt8], blocks: Int, into output: inout [Float]) -> Bool {
+        #if canImport(al_bundle)
+            guard blocks > 0, raw.count >= blocks * 34, output.count >= blocks * 32 else { return false }
+            var outLen = 0
+            let rc: Int32 = raw.withUnsafeBufferPointer { sBuf in
+                output.withUnsafeMutableBufferPointer { oBuf in
+                    unsafe al_basalt_dequant_q8_0_f32(
+                        sBuf.baseAddress, sBuf.count,
+                        oBuf.baseAddress, oBuf.count, &outLen, blocks)
+                }
+            }
+            return rc == 1
+        #else
+            return false
+        #endif
+    }
 }
