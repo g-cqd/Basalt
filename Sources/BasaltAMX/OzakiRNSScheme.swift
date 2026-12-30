@@ -72,7 +72,8 @@ public struct OzakiRNSScheme: Sendable, Equatable {
     /// (including 1 sign bit for centered reconstruction `[-M/2, M/2)`).
     public static func solve(targetBits: Int, inner: Int = 4096) -> OzakiRNSScheme {
         let safeK = Swift.max(inner, 1)
-        let maxHalf = Swift.min(127, Int(Double(Int32.max / Int32(Swift.min(safeK, 131_072))).squareRoot()))
+        let root = Double(Int32.max / Int32(Swift.min(safeK, 131_072))).squareRoot()
+        let maxHalf = root.isFinite ? Swift.min(127, Int(Swift.max(0.0, Swift.min(127.0, root)))) : 0
         // Highest admissible power-of-two modulus `2^b <= 2 * maxHalf` (`256` -> centered `[-128, 127]`!).
         // Note: `m = 256` uses `[-128, 127]` (`128^2 * K <= 2^31 - 1` holds up to `K = 131,071`!).
         let allow256 = Int64(safeK) * 128 * 128 <= Int64(Int32.max)

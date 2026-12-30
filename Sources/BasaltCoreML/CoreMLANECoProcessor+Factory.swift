@@ -77,7 +77,8 @@
                     lowPowerMode: lowPowerMode)
                 switch Self.route(ctx) {
                     case .offloadToANE(let share):
-                        let pct = Int((share * 100.0).rounded())
+                        let scaled = (share * 100.0).rounded()
+                        let pct = scaled.isFinite ? Int(Swift.max(0.0, Swift.min(100.0, scaled))) : 0
                         return "\(role.rawValue)=ane(\(pct)%)"
                     case .keepOnGPU:
                         return "\(role.rawValue)=gpu"

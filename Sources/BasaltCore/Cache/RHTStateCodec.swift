@@ -1,3 +1,4 @@
+import Contracts
 public import Foundation
 
 /// Randomized Hadamard Transform + rowwise INT8 codec (`rht_int8_rowwise_v1`) for compressing
@@ -67,7 +68,7 @@ public enum RHTStateCodec {
             let invScale = scale > 0 ? 1.0 / scale : 0
             let dstBase = r * padded
             for c in 0 ..< padded {
-                let q = Int((scratch[c] * invScale).rounded())
+                let q = CheckedFloatCast.toInt((scratch[c] * invScale).rounded()) ?? 0
                 quants[dstBase + c] = Int8(Swift.max(-127, Swift.min(127, q)))
             }
         }

@@ -1,3 +1,5 @@
+import Contracts
+
 /// Zero-bandwidth speculative drafters tailored for Apple Silicon single-request decoding
 /// (where arXiv:2610.31479 shows secondary draft models often regress due to shared DRAM bandwidth,
 /// whereas deterministic grammar states and prompt/history suffix tables cost ~0 bytes of weight traffic):
@@ -65,8 +67,10 @@ public struct SuffixDrafter: TokenDrafter {
 
         guard bestStart >= 0, bestStart < n else { return [] }
         let limit: Int
-        if let mult = lengthMultiplier {
-            limit = Swift.min(maximum, Swift.max(1, Int((Double(bestLength) * mult).rounded(.down))))
+        if let mult = lengthMultiplier,
+            let scaled = CheckedFloatCast.toInt((Double(bestLength) * mult).rounded(.down))
+        {
+            limit = Swift.min(maximum, Swift.max(1, scaled))
         } else {
             limit = maximum
         }

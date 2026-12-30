@@ -82,9 +82,13 @@
             guard coverage >= minimumWeightedCoverage else {
                 let cpuSample = report.cpuFallbackOperations.prefix(4).joined(separator: ", ")
                 let gpuSample = report.gpuFallbackOperations.prefix(4).joined(separator: ", ")
+                let covScaled = (coverage * 100).rounded()
+                let covPct = covScaled.isFinite ? Int(Swift.max(0.0, Swift.min(100.0, covScaled))) : 0
+                let minScaled = (minimumWeightedCoverage * 100).rounded()
+                let minPct = minScaled.isFinite ? Int(Swift.max(0.0, Swift.min(100.0, minScaled))) : 0
                 let detail =
-                    "ANE weighted op coverage \(Int((coverage * 100).rounded()))% < "
-                    + "\(Int((minimumWeightedCoverage * 100).rounded()))% "
+                    "ANE weighted op coverage \(covPct)% < "
+                    + "\(minPct)% "
                     + "(cpu=[\(cpuSample)], gpu=[\(gpuSample)])"
                 throw .computePlanRejected(aneCoverage: coverage, reason: detail)
             }

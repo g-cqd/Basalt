@@ -117,8 +117,9 @@ struct MLXConfiguration: Sendable {
         _ = try MLXConfigurationValidation.product(heads, headDimension, field: "head_dim query projection")
         _ = try MLXConfigurationValidation.product(keyValueHeads, headDimension, field: "head_dim KV projection")
         let rotaryDim: Int
-        if let frac = payload.partial_rotary_factor, frac > 0, frac < 1 {
-            rotaryDim = Int((Double(headDimension) * frac).rounded())
+        if let frac = payload.partial_rotary_factor, frac.isFinite, frac > 0, frac < 1 {
+            let scaled = (Double(headDimension) * frac).rounded()
+            rotaryDim = scaled.isFinite ? Int(Swift.max(0.0, Swift.min(Double(headDimension), scaled))) : headDimension
         } else {
             rotaryDim = headDimension
         }
@@ -161,8 +162,9 @@ struct MLXConfiguration: Sendable {
         let globalDim = payload.global_head_dim ?? localDim
         let globalKV = payload.num_global_key_value_heads ?? localKV
         let globalRot: Int
-        if let frac = payload.partial_rotary_factor, frac > 0, frac < 1 {
-            globalRot = Int((Double(globalDim) * frac).rounded())
+        if let frac = payload.partial_rotary_factor, frac.isFinite, frac > 0, frac < 1 {
+            let scaled = (Double(globalDim) * frac).rounded()
+            globalRot = scaled.isFinite ? Int(Swift.max(0.0, Swift.min(Double(globalDim), scaled))) : globalDim
         } else {
             globalRot = globalDim
         }

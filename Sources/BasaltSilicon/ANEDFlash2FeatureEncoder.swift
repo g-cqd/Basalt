@@ -90,7 +90,8 @@ public final class ANEDFlash2FeatureEncoder: @unchecked Sendable {
                     scales[o] = Float16(scale).bitPattern
                     let dstRow = o * dimension
                     for i in 0 ..< dimension {
-                        let q = Int((fcWeightsRowMajor[srcRow + i] * inv).rounded())
+                        let scaled = (fcWeightsRowMajor[srcRow + i] * inv).rounded()
+                        let q = scaled.isFinite ? Int(Swift.max(-127.0, Swift.min(127.0, scaled))) : 0
                         w8[dstRow + i] = Int8(Swift.max(-127, Swift.min(127, q)))
                     }
                 }
@@ -111,8 +112,10 @@ public final class ANEDFlash2FeatureEncoder: @unchecked Sendable {
                     scales[o] = Float16(scale).bitPattern
                     let dstRow = (o * dimension) / 2
                     for i in stride(from: 0, to: dimension, by: 2) {
-                        let q0 = Swift.max(-8, Swift.min(7, Int((fcWeightsRowMajor[srcRow + i] * inv).rounded())))
-                        let q1 = Swift.max(-8, Swift.min(7, Int((fcWeightsRowMajor[srcRow + i + 1] * inv).rounded())))
+                        let s0 = (fcWeightsRowMajor[srcRow + i] * inv).rounded()
+                        let s1 = (fcWeightsRowMajor[srcRow + i + 1] * inv).rounded()
+                        let q0 = s0.isFinite ? Int(Swift.max(-8.0, Swift.min(7.0, s0))) : 0
+                        let q1 = s1.isFinite ? Int(Swift.max(-8.0, Swift.min(7.0, s1))) : 0
                         w4[dstRow + (i / 2)] = UInt8(q0 & 0x0F) | UInt8((q1 & 0x0F) << 4)
                     }
                 }

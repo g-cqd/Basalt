@@ -27,9 +27,13 @@
             /// ANE intermediate channel count rounded up to a 32-channel ANE tile boundary and clamped
             /// cleanly to `0 ... intermediateDimension`.
             public var aneChannels: Int {
-                guard intermediateDimension > 0, aneShare > 0.0 else { return 0 }
+                guard intermediateDimension > 0, aneShare.isFinite, aneShare > 0.0 else { return 0 }
                 let clampedShare = Swift.max(0.0, Swift.min(1.0, aneShare))
-                let raw = Int(Double(intermediateDimension) * clampedShare)
+                let rawFloat = Double(intermediateDimension) * clampedShare
+                let raw =
+                    rawFloat.isFinite
+                    ? Int(Swift.max(0.0, Swift.min(Double(intermediateDimension), rawFloat)))
+                    : 0
                 guard raw > 0 else { return 0 }
                 let aligned = ((raw + 31) / 32) * 32
                 return Swift.min(intermediateDimension, Swift.max(0, aligned))

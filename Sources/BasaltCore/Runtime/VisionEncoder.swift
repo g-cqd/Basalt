@@ -1,3 +1,4 @@
+import Contracts
 import Foundation
 
 /// Vision Transformer (ViT / SigLIP / CLIP / LLaVA / Gemma 3-4 / Qwen2-VL) encoder + multimodal
@@ -302,9 +303,10 @@ public struct VisionEncoder: Sendable {
     ) throws(EngineError) -> MutableTensor {
         let d = input.shape.dimensions[0]
         let n = input.shape.dimensions[1]
-        let grid = Int(Double(n).squareRoot().rounded())
-        guard grid * grid == n, grid % merge == 0 else {
-            throw EngineError.shapeMismatch(expected: [grid * grid], actual: [n])
+        guard n >= 0, let grid = CheckedFloatCast.toInt(Double(n).squareRoot().rounded()),
+            grid * grid == n, grid % merge == 0
+        else {
+            throw EngineError.shapeMismatch(expected: [n], actual: [n])
         }
         let outGrid = grid / merge
         let outTokens = outGrid * outGrid

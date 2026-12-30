@@ -63,9 +63,11 @@ extension ChannelSplitANEFFN {
         totalIntermediate totalF: Int,
         aneShare: Double
     ) -> (gpuChannels: Int, aneChannels: Int) {
-        guard totalF >= 64, aneShare > 0.0 else { return (totalF, 0) }
+        guard totalF >= 64, aneShare.isFinite, aneShare > 0.0 else { return (totalF, 0) }
         let clamped = Swift.max(0.10, Swift.min(0.90, aneShare))
-        let rawAne = Int((Double(totalF) * clamped).rounded())
+        let rawFloat = (Double(totalF) * clamped).rounded()
+        guard rawFloat.isFinite, rawFloat >= 0, rawFloat <= Double(totalF) else { return (totalF, 0) }
+        let rawAne = Int(rawFloat)
         let aneC = Swift.min(totalF - 32, Swift.max(32, (rawAne / 32) * 32))
         let gpuC = totalF - aneC
         guard aneC > 0, gpuC > 0 else { return (totalF, 0) }

@@ -235,7 +235,11 @@ public final class MetalANEPipeline: @unchecked Sendable {
             }
 
             // Arm bounded fail-open watchdog so an ANE stall never triggers a 5 s GPU reset.
-            let deadlineMs = UInt64(deadlineSeconds * 1_000.0)
+            let rawMs = deadlineSeconds * 1_000.0
+            let deadlineMs: UInt64 =
+                rawMs.isFinite && rawMs >= 0.0
+                ? UInt64(Swift.min(rawMs, Double(UInt64(60_000))))
+                : 0
             watchdogQueue.async { [weak self] in
                 guard let self else { return }
                 let completed = slot.bridge.waitForCompletion(timeoutMilliseconds: deadlineMs)

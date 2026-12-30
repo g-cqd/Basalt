@@ -361,7 +361,9 @@ extension FastLmHead {
             var errSq: Float = 0
             for j in 0 ..< sDim {
                 let w = weights[base + topCols[j]]
-                let q = Int8(Swift.max(-127, Swift.min(127, Int((w * invScale).rounded()))))
+                let scaled = (w * invScale).rounded()
+                let qInt = scaled.isFinite ? Int(Swift.max(-127.0, Swift.min(127.0, scaled))) : 0
+                let q = Int8(Swift.max(-127, Swift.min(127, qInt)))
                 sketch[r * sDim + j] = q
                 let diff = w - Float(q) * scale
                 errSq += diff * diff

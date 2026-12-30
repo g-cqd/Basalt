@@ -35,7 +35,8 @@
         public static func formatDecision(_ decision: RooflineDecision) -> String {
             switch decision {
                 case .offloadToANE(let share):
-                    let pct = Int((share * 100.0).rounded(.down))
+                    let scaled = (share * 100.0).rounded(.down)
+                    let pct = scaled.isFinite ? Int(Swift.max(0.0, Swift.min(100.0, scaled))) : 0
                     return "ane(\(pct)%)"
                 case .keepOnGPU(let reason):
                     return "gpu(\(reason))"

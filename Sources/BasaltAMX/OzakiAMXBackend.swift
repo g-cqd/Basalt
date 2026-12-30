@@ -120,7 +120,12 @@ public struct OzakiAMXBackend: ComputeBackend, ProbeableBackend {
             let mul = exp2(expShift)
             scales[r] = exp2(-expShift)
             for c in 0 ..< cols {
-                ints[base + c] = Int64((Double(values[base + c]) * mul).rounded(.toNearestOrEven))
+                let scaled = (Double(values[base + c]) * mul).rounded(.toNearestOrEven)
+                if scaled.isFinite, scaled >= -maxMag, scaled <= maxMag {
+                    ints[base + c] = Int64(scaled)
+                } else {
+                    ints[base + c] = 0
+                }
             }
         }
         return (ints, scales)
@@ -129,7 +134,8 @@ public struct OzakiAMXBackend: ComputeBackend, ProbeableBackend {
     /// Computes `(bitsA, bitsB)` so `cols * (2^bitsA - 1) * (2^bitsB - 1) < M / 2` (`|Z| < M / 2`).
     static func truncationBits(for scheme: OzakiRNSScheme, inner: Int) -> Int {
         let logK = log2(Double(Swift.max(inner, 1)))
-        let perOperand = Int(floor((scheme.dynamicRangeBits - 1.05 - logK) * 0.5))
+        let rawBits = floor((scheme.dynamicRangeBits - 1.05 - logK) * 0.5)
+        let perOperand = rawBits.isFinite ? Int(Swift.max(4.0, Swift.min(26.0, rawBits))) : 4
         return Swift.min(Swift.max(perOperand, 4), 26)
     }
 

@@ -43,14 +43,16 @@ public enum AcceleratorMode: Sendable, Equatable, CustomStringConvertible {
 
     public var description: String {
         switch self {
-            case .metal: "metal"
-            case .cpu: "cpu"
-            case .coreML: "coreml"
-            case .aneHybrid(let w): "ane-hybrid(chunk=\(w))"
-            case .ane(let w): "ane(chunk=\(w))"
-            case .anePrefill(let w): "ane-prefill(chunk=\(w))"
+            case .metal: return "metal"
+            case .cpu: return "cpu"
+            case .coreML: return "coreml"
+            case .aneHybrid(let w): return "ane-hybrid(chunk=\(w))"
+            case .ane(let w): return "ane(chunk=\(w))"
+            case .anePrefill(let w): return "ane-prefill(chunk=\(w))"
             case .aneChannelSplit(let share, let w):
-                "ane-split(ane=\(Int((share * 100).rounded()))%,chunk=\(w))"
+                let scaled = (share * 100).rounded()
+                let pct = scaled.isFinite ? Int(Swift.max(0.0, Swift.min(100.0, scaled))) : 0
+                return "ane-split(ane=\(pct)%,chunk=\(w))"
         }
     }
 }
@@ -206,9 +208,11 @@ extension BasaltEngineSession {
                             try await ChannelSplitMultiLayerPrefillOffload.compile(
                                 weights: weights, layerRange: 0 ..< model.layerCount, tokens: width,
                                 aneShare: share, ane: ane, gpuBackend: gpuPeer, device: dev)
+                        let scaled = (share * 100).rounded()
+                        let pct = scaled.isFinite ? Int(Swift.max(0.0, Swift.min(100.0, scaled))) : 0
                         return (
                             nil,
-                            "ane-split(\(model.layerCount)L@\(width),ane=\(Int((share * 100).rounded()))%)"
+                            "ane-split(\(model.layerCount)L@\(width),ane=\(pct)%)"
                         )
                     } catch {
                         return (nil, "ane-split-fallback(\(error))")
