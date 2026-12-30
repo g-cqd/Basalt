@@ -300,5 +300,11 @@ struct AlParityTests {
         for i in 0 ..< 128 {
             #expect(abs(vec[i] - orig[i] * 128.0) < 1e-3)
         }
+
+        // Single-proxy CRC32C (RFC 3720) & constant-time BLAKE3 (official empty vector)
+        #expect(AlBasaltBridge.crc32c(Array("123456789".utf8)) == 0xE306_9283)
+        let b3Empty = try #require(AlBasaltBridge.blake3Hash([]))
+        #expect(b3Empty.count == 32)
+        #expect(b3Empty[0] == 0xAF && b3Empty[1] == 0x13 && b3Empty[2] == 0x49 && b3Empty[3] == 0xB9)
     }
 }

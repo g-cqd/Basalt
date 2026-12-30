@@ -273,4 +273,33 @@ extension AlBasaltBridge {
             return false
         #endif
     }
+
+    /// Zero-copy verified Castagnoli CRC32C (`AlAccel.crc32c`, RFC 3720).
+    public static func crc32c(_ bytes: [UInt8], seed: UInt32 = 0) -> UInt32? {
+        #if canImport(al_bundle)
+            return bytes.withUnsafeBufferPointer { buf in
+                unsafe al_basalt_crc32c(buf.baseAddress, buf.count, seed)
+            }
+        #else
+            return nil
+        #endif
+    }
+
+    /// Zero-copy verified constant-time BLAKE3 32-byte digest (`al.std.crypto.blake3`).
+    public static func blake3Hash(_ bytes: [UInt8]) -> [UInt8]? {
+        #if canImport(al_bundle)
+            var out = [UInt8](repeating: 0, count: 32)
+            var outLen = 0
+            let rc: Int32 = bytes.withUnsafeBufferPointer { inBuf in
+                out.withUnsafeMutableBufferPointer { outBuf in
+                    unsafe al_basalt_blake3_hash(
+                        inBuf.baseAddress, inBuf.count,
+                        outBuf.baseAddress, outBuf.count, &outLen)
+                }
+            }
+            return rc == 1 ? out : nil
+        #else
+            return nil
+        #endif
+    }
 }

@@ -1,6 +1,8 @@
 /// Formally Verified Zero-Copy C11 `@export` Surface (`CAlBasalt`, `proven mod basalt.al_bridge`).
 proven mod basalt.al_bridge
 
+use al.std.crypto.blake3
+use al.std.intrinsics.accel
 use al.std.ml.dequant
 use al.std.ml.iquant
 use al.std.ml.moe_router
@@ -266,6 +268,20 @@ spec { effects no_alloc, no_recursion } {
     BasaltVerifiedKernels.fwhtInPlaceF32(&data, n: n)
 }
 
+@export("al_basalt_crc32c")
+pub fun alBasaltCrc32c(_ data: Span<u8>, seed: u32) -> u32
+spec { effects no_alloc, no_recursion } {
+    AlAccel.crc32c(data, seed: seed)
+}
+
+@export("al_basalt_blake3_hash")
+pub fun alBasaltBlake3Hash(_ data: Span<u8>, _ out32: inout Span<u8>) -> i32
+spec { effects no_alloc, no_recursion } {
+    if out32.count < 32 { return 0 }
+    Blake3.hash(data, &out32)
+    1
+}
+
 suite "Basalt Verified al Bridge (U1/U4/U5/U6 + A1/A3/A5/A6/A7/A8 + Core ML)" {
     test "MXFP4, NVFP4, TQ1_0, TQ2_0 exact decoding and ANE proved invariants" {
         // MXFP4: e=127 -> d=0.5; q[0] = 0x21 (lo=1->1.0*0.5=0.5, hi=2->2.0*0.5=1.0)
@@ -399,5 +415,11 @@ suite "Basalt Verified al Bridge (U1/U4/U5/U6 + A1/A3/A5/A6/A7/A8 + Core ML)" {
         q8Src[3] = 251  // -5
         expect(alBasaltDequantQ8Zero(q8Src, &q8Out, blocks: 1) == 1)
         expect(q8Out[0] == 5.0 && q8Out[1] == -5.0)
+
+        // Single-proxy CRC32C (RFC 3720) & BLAKE3 (official empty vector af1349b9...)
+        expect(alBasaltCrc32c(b"123456789", seed: 0) == 0xE306_9283)
+        var b3Out = Span<u8>(stack: 32)
+        expect(alBasaltBlake3Hash(b"", &b3Out) == 1)
+        expect(b3Out[0] == 0xAF && b3Out[1] == 0x13 && b3Out[2] == 0x49 && b3Out[3] == 0xB9)
     }
 }
