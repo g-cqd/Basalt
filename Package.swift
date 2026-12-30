@@ -351,6 +351,7 @@ let package = Package(
             dependencies: [
                 "BasaltCore", "BasaltFormats", "BasaltBackends",
                 .target(name: "BasaltMetal", condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS])),
+                .target(name: "BasaltCoreML", condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS])),
                 "BasaltStructured",
                 .target(name: "BasaltAMX", condition: .when(platforms: [.macOS], traits: ["AMX"])),
                 .target(name: "BasaltAccelerate", condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS])),

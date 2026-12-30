@@ -1,7 +1,12 @@
 import Foundation
 
+#if canImport(al_bundle)
+    internal import al_bundle
+#endif
+
 /// Bit-exact CPU dequantisers for 2026 OCP/NVIDIA microscaling FP4 (`MXFP4`, `NVFP4`) and ternary (`TQ1_0`, `TQ2_0`)
 /// block formats, matching `ggml/src/ggml-quants.c` and `ggml-impl.h`.
+/// On Apple platforms, delegates zero-copy directly to the formally proved `al` `CAlBasalt` kernels (`37` RUP proofs).
 extension BlockDequantiser {
     /// E2M1 FP4 values (doubled, matching `kvalues_fp4` in `ggml-common.h`).
     private static let fp4DoubledValues: [Float] = [
@@ -42,6 +47,21 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
+        #if canImport(al_bundle)
+            if blocks > 0, blocks <= 131_072 {
+                let ok: Bool = source.withUnsafeBytes { sRaw in
+                    destination.withUnsafeMutableBufferPointer { dBuf in
+                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            let dPtr = dBuf.baseAddress
+                        else { return false }
+                        var outLen = 0
+                        return unsafe al_basalt_dequant_mxfp4_f32(
+                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
+                    }
+                }
+                if ok { return }
+            }
+        #endif
         for block in 0 ..< blocks {
             let base = block * 17
             let d = e8m0ToFloatHalf(byte(source, base))
@@ -59,6 +79,21 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
+        #if canImport(al_bundle)
+            if blocks > 0, blocks <= 65_536 {
+                let ok: Bool = source.withUnsafeBytes { sRaw in
+                    destination.withUnsafeMutableBufferPointer { dBuf in
+                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            let dPtr = dBuf.baseAddress
+                        else { return false }
+                        var outLen = 0
+                        return unsafe al_basalt_dequant_nvfp4_f32(
+                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
+                    }
+                }
+                if ok { return }
+            }
+        #endif
         for block in 0 ..< blocks {
             let base = block * 36
             let out = block * 64
@@ -80,6 +115,21 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
+        #if canImport(al_bundle)
+            if blocks > 0, blocks <= 16_384 {
+                let ok: Bool = source.withUnsafeBytes { sRaw in
+                    destination.withUnsafeMutableBufferPointer { dBuf in
+                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            let dPtr = dBuf.baseAddress
+                        else { return false }
+                        var outLen = 0
+                        return unsafe al_basalt_dequant_tq1_0_f32(
+                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
+                    }
+                }
+                if ok { return }
+            }
+        #endif
         let pow3: [UInt8] = [1, 3, 9, 27, 81]
         for block in 0 ..< blocks {
             let base = block * 54
@@ -123,6 +173,21 @@ extension BlockDequantiser {
         _ source: RawSpan, into destination: inout MutableSpan<Float>,
         blocks: Int
     ) {
+        #if canImport(al_bundle)
+            if blocks > 0, blocks <= 16_384 {
+                let ok: Bool = source.withUnsafeBytes { sRaw in
+                    destination.withUnsafeMutableBufferPointer { dBuf in
+                        guard let sPtr = unsafe sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            let dPtr = dBuf.baseAddress
+                        else { return false }
+                        var outLen = 0
+                        return unsafe al_basalt_dequant_tq2_0_f32(
+                            sPtr, sRaw.count, dPtr, dBuf.count, &outLen, blocks) == 1
+                    }
+                }
+                if ok { return }
+            }
+        #endif
         for block in 0 ..< blocks {
             let base = block * 66
             let d = half(source, base + 64)

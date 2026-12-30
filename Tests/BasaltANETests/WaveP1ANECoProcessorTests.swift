@@ -28,15 +28,16 @@ struct WaveP1ANECoProcessorTests {
             }
         }
 
-        // M1/M2 Base/Pro: 0.625; M3/M4 Base/Pro: 0.50; M3/M4 Max: 0.35; M5/M6: 0.18-0.25.
-        #expect(ChannelSplitANEFFN.aneShare(chipGeneration: 1, tier: .base, sequenceLength: 512) == 0.625)
-        #expect(ChannelSplitANEFFN.aneShare(chipGeneration: 2, tier: .pro, sequenceLength: 512) == 0.625)
-        #expect(ChannelSplitANEFFN.aneShare(chipGeneration: 3, tier: .pro, sequenceLength: 512) == 0.50)
-        #expect(ChannelSplitANEFFN.aneShare(chipGeneration: 4, tier: .base, sequenceLength: 512) == 0.50)
-        #expect(ChannelSplitANEFFN.aneShare(chipGeneration: 4, tier: .max, sequenceLength: 512) == 0.35)
-        #expect(ChannelSplitANEFFN.aneShare(chipGeneration: 5, tier: .pro, sequenceLength: 512) == 0.25)
-        #expect(ChannelSplitANEFFN.aneShare(chipGeneration: 5, tier: .max, sequenceLength: 512) == 0.18)
-        #expect(ChannelSplitANEFFN.aneShare(chipGeneration: 6, tier: .ultra, sequenceLength: 512) == 0.18)
+        // Single proved al roofline table (AlSources/basalt_bridge.al):
+        // M1/M2 Base: 0.70, Pro: 0.625; M3/M4 Base: 0.625, Pro: 0.50, Max: 0.35; M5/M6 Pro: 0.25, Max: 0.18, Ultra: 0.16.
+        #expect(abs(ChannelSplitANEFFN.aneShare(chipGeneration: 1, tier: .base, sequenceLength: 512) - 0.70) < 1e-6)
+        #expect(abs(ChannelSplitANEFFN.aneShare(chipGeneration: 2, tier: .pro, sequenceLength: 512) - 0.625) < 1e-6)
+        #expect(abs(ChannelSplitANEFFN.aneShare(chipGeneration: 3, tier: .pro, sequenceLength: 512) - 0.50) < 1e-6)
+        #expect(abs(ChannelSplitANEFFN.aneShare(chipGeneration: 4, tier: .base, sequenceLength: 512) - 0.625) < 1e-6)
+        #expect(abs(ChannelSplitANEFFN.aneShare(chipGeneration: 4, tier: .max, sequenceLength: 512) - 0.35) < 1e-6)
+        #expect(abs(ChannelSplitANEFFN.aneShare(chipGeneration: 5, tier: .pro, sequenceLength: 512) - 0.25) < 1e-6)
+        #expect(abs(ChannelSplitANEFFN.aneShare(chipGeneration: 5, tier: .max, sequenceLength: 512) - 0.18) < 1e-6)
+        #expect(abs(ChannelSplitANEFFN.aneShare(chipGeneration: 6, tier: .ultra, sequenceLength: 512) - 0.16) < 1e-6)
     }
 
     @Test("ChannelSplitANEFFN resolves 32-channel-aligned splits and clamps extreme shares safely")

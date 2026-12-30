@@ -14,25 +14,18 @@ extension ChannelSplitANEFFN {
         tier: SiliconTier,
         sequenceLength: Int
     ) -> Double {
-        guard sequenceLength >= ANEFullTransformer.minimumDecodeSequenceWidth else { return 0.0 }
-        switch chipGeneration {
-            case ...2:
-                switch tier {
-                    case .base, .pro: return 0.625
-                    case .max, .ultra: return 0.45
-                }
-            case 3, 4:
-                switch tier {
-                    case .base, .pro: return 0.50
-                    case .max: return 0.35
-                    case .ultra: return 0.25
-                }
-            default:
-                switch tier {
-                    case .base, .pro: return 0.25
-                    case .max, .ultra: return 0.18
-                }
-        }
+        let tierIndex: Int =
+            switch tier {
+                case .base: 0
+                case .pro: 1
+                case .max: 2
+                case .ultra: 3
+            }
+        return Double(
+            AlBasaltBridge.heteroANEShare(
+                chipGeneration: Swift.max(1, chipGeneration),
+                tier: tierIndex,
+                sequenceLength: Swift.max(0, sequenceLength)))
     }
 
     /// Infers `(chipGeneration, tier)` for the live host from `ANEArchitecture.host()` and `MTLDevice.name`.

@@ -123,15 +123,23 @@ public enum QwenMoEFeedForward {
             router: weights.router, expertCount: weights.expertCount,
             sharedExpert: weights.sharedExpert, perExpertScale: weights.perExpertScale,
             topK: topK, activation: activation)
-        return try forwardImpl(input: input, config: config, dispatcher: dispatcher) { index throws(EngineError) in
-            try weights.expertBank.expert(layer: weights.layerIndex, index: index)
-        }
+        return try forwardImpl(
+            input: input,
+            config: config,
+            dispatcher: dispatcher,
+            onSelectedExperts: { selected in
+                weights.expertBank.prefetchExperts(layer: weights.layerIndex + 1, experts: selected)
+            },
+            resolveExpert: { index throws(EngineError) in
+                try weights.expertBank.expert(layer: weights.layerIndex, index: index)
+            })
     }
 
     private static func forwardImpl(
         input: TensorView,
         config: ForwardConfig,
         dispatcher: BackendDispatcher,
+        onSelectedExperts: (([Int]) -> Void)? = nil,
         resolveExpert: (Int) throws(EngineError) -> ExpertWeights
     ) throws(EngineError) -> MutableTensor {
         let (router, expertCount, sharedExpert, perExpertScale, topK, activation) = (
@@ -169,6 +177,7 @@ public enum QwenMoEFeedForward {
             let selection = try rowSlice.withUnsafeBufferPointer { (buf) throws(EngineError) -> MoERoutingSelection in
                 try QwenMoERouting.route(logits: unsafe Span(_unsafeElements: buf), topK: topK)
             }
+            onSelectedExperts?(selection.experts)
 
             var tokenAccum = [Float](repeating: 0, count: hidden)
             for (expertIndex, weight) in zip(selection.experts, selection.weights) {
